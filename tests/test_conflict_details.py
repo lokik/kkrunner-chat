@@ -1,4 +1,4 @@
-from kkrunner.files import OutputFiles
+from kkrunner.files import OutputFiles, OutputDeclarations
 """Collision reporting exposes exact (or conservatively overlapping) file paths."""
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
@@ -35,7 +35,7 @@ def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
 
     def record(*names):
         return manager.new_record(directory=tmp_path, files=FileManifest(
-            outputs=tuple(FileEntry(str(tmp_path / name)) for name in names),
+            outputs=OutputDeclarations(tuple(FileEntry(str(tmp_path / name)) for name in names)),
         ))
 
     first = manager.reserve(record("first.out"))
@@ -83,7 +83,7 @@ def test_remote_only_footprint_still_checks_active_history(tmp_path):
         return manager.new_record(
             directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
             files=FileManifest(
-                outputs=(FileEntry(remote_path="/work/out", collect=False),),
+                outputs=OutputDeclarations((FileEntry(remote_path="/work/out", collect=False),)),
                 mapping=FileMapping(str(tmp_path), "/work"),
             ),
         )
@@ -130,7 +130,7 @@ def test_cleanup_reference_overlap(path, reference, directory, expected):
 def test_recursive_glob_reservations(tmp_path, pattern, relative, expected):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(str(tmp_path / pattern), kind="pattern"),)))
+        outputs=OutputDeclarations((FileEntry(str(tmp_path / pattern), kind="pattern"),))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
         stdout=FileEntry(str(tmp_path / relative))))
     assert submission_conflicts(first, second) == expected
@@ -140,7 +140,7 @@ def test_recursive_glob_reservations(tmp_path, pattern, relative, expected):
 def test_directory_reservation_covers_hidden_descendants(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(str(tmp_path / "tree"), kind="directory"),)))
+        outputs=OutputDeclarations((FileEntry(str(tmp_path / "tree"), kind="directory"),))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
         stdout=FileEntry(str(tmp_path / "tree/.hidden/deep.dat"))))
     assert submission_conflicts(first, second)
@@ -229,7 +229,7 @@ def test_literal_stream_conflicts_with_matching_output_glob(tmp_path):
     first = manager.new_record(directory=tmp_path, files=FileManifest(
         stdout=FileEntry(str(tmp_path / "result[1].log"))))
     second = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(str(tmp_path / "result*.log"), kind="pattern"),)))
+        outputs=OutputDeclarations((FileEntry(str(tmp_path / "result*.log"), kind="pattern"),))))
     assert submission_conflicts(first, second)
     assert submission_conflicts(second, first)
 
@@ -240,7 +240,7 @@ def test_literal_directory_reserves_its_tree_not_a_similarly_named_tree(tmp_path
     manager = RunManager(RunStore(tmp_path / "runs"))
     directory = tmp_path / "tree[1]"
     first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(str(directory), kind="directory"),)))
+        outputs=OutputDeclarations((FileEntry(str(directory), kind="directory"),))))
     references = referenced_paths(first)
     for path, expected in ((directory / ".hidden" / "data", True),
                            (tmp_path / "tree1" / "data", False)):
@@ -267,13 +267,13 @@ def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(tmp_path / "tree[1]", kind="directory"),)))
+        outputs=OutputDeclarations((FileEntry(tmp_path / "tree[1]", kind="directory"),))))
     for name, expected in (("tree1", False), ("tree[1]", True),
                            ("tree[1]/nested", True), ("tree[1]/../tree2", False),
                            (".", True)):
         path = tmp_path / name
         second = manager.new_record(directory=tmp_path, files=FileManifest(
-            outputs=(FileEntry(path, kind="directory"),)))
+            outputs=OutputDeclarations((FileEntry(path, kind="directory"),))))
         assert submission_conflicts(first, second) == expected
         assert submission_conflicts(second, first) == expected
         assert any(file_reference_overlaps(str(path), ref, directory=True)
@@ -290,11 +290,11 @@ def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path,
     mapping = FileMapping(str(tmp_path), "/work")
     cached = manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(caches=(entry,), mapping=mapping, output_sync=policy),
+        files=FileManifest(outputs=OutputDeclarations(caches=(entry,)), mapping=mapping, output_sync=policy),
     )
     writer = manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(outputs=(entry,), mapping=FileMapping(str(tmp_path), "/work")),
+        files=FileManifest(outputs=OutputDeclarations((entry,)), mapping=FileMapping(str(tmp_path), "/work")),
     )
     expected = {("target", "read", "write"), ("target", "write", "write"),
                 ("local", "read", "write")}
@@ -309,7 +309,7 @@ def test_conflict_inspection_returns_each_run_once_even_with_multiple_collisions
 
     def record(*names):
         return manager.new_record(directory=tmp_path, files=FileManifest(
-            outputs=tuple(FileEntry(str(tmp_path / name)) for name in names),
+            outputs=OutputDeclarations(tuple(FileEntry(str(tmp_path / name)) for name in names)),
         ))
 
     first = manager.reserve(record("one", "two"))
@@ -401,12 +401,12 @@ def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkey
         return FileEntry(str(tmp_path / name), **kwargs)
 
     left = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(entry("shared"), entry("one.dat"), entry("tree/nested"),
-                 *(entry(f"unrelated-{i}") for i in range(20))),
+        outputs=OutputDeclarations((entry("shared"), entry("one.dat"), entry("tree/nested"),
+                 *(entry(f"unrelated-{i}") for i in range(20)))),
     ))
     right = manager.new_record(directory=tmp_path, files=FileManifest(
         inputs=(entry("shared"), *(entry(f"other-{i}") for i in range(20))),
-        outputs=(entry("*.dat", kind="pattern"), entry("tree", kind="directory")),
+        outputs=OutputDeclarations((entry("*.dat", kind="pattern"), entry("tree", kind="directory"))),
     ))
     original = FileReference.overlaps
 
@@ -572,8 +572,8 @@ def test_component_matching_preserves_glob_and_prefix_semantics(path, pattern, h
 def test_directory_and_glob_reservations_are_symmetric(tmp_path, name, pattern, expected):
     manager = RunManager(RunStore(tmp_path / "runs"))
     directory = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(tmp_path / name, kind="directory"),)))
+        outputs=OutputDeclarations((FileEntry(tmp_path / name, kind="directory"),))))
     wildcard = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(tmp_path / pattern, kind="pattern"),)))
+        outputs=OutputDeclarations((FileEntry(tmp_path / pattern, kind="pattern"),))))
     assert submission_conflicts(directory, wildcard) == expected
     assert submission_conflicts(wildcard, directory) == expected

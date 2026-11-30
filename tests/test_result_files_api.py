@@ -8,7 +8,7 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, FileAccess, LocalTarget, SshTarget
-from kkrunner.files import FileEntry, FileManifest, FileState, OutputFiles
+from kkrunner.files import FileEntry, FileManifest, FileState, OutputFiles, OutputDeclarations
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.targets.implementations.unavailable import UnavailableTarget
 
@@ -40,10 +40,10 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     current = tmp_path / "artifact-new.dat"
     wildcard = tmp_path / "artifact-*.dat"
     current.write_text("new run")
-    manifest = discover_local_files(FileManifest(outputs=(
+    manifest = discover_local_files(FileManifest(outputs=OutputDeclarations((
         FileEntry(local_path=str(wildcard), kind="pattern", availability_state="pending"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
-    )))
+    ))))
     # A new match after discovery must not enter the frozen result set.
     stale.write_text("older run")
     captured = capture_result_files(manifest)
@@ -58,9 +58,9 @@ def test_capture_still_discovers_pending_local_outputs(tmp_path):
 
     output = tmp_path / "locally-generated.out"
     output.write_text("current")
-    captured = capture_result_files(FileManifest(outputs=(
+    captured = capture_result_files(FileManifest(outputs=OutputDeclarations((
         FileEntry(local_path=str(output), availability_state="pending"),
-    )))
+    ))))
     assert tuple(str(version.path) for version in captured.output_versions) == (str(output),)
     assert captured.outputs[0].availability_state == "available"
 

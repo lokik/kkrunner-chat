@@ -1,6 +1,6 @@
 """Durable completion and retry ownership without application result readers."""
 
-from kkrunner.files import InputFiles
+from kkrunner.files import InputFiles, OutputDeclarations
 from kkrunner import FilePlan
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
@@ -349,9 +349,9 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     output = original_root / "part-one.dat"
     output.write_text("answer")
     manifest = FileManifest(
-        outputs=(
+        outputs=OutputDeclarations((
             FileEntry(output, "/work/part-one.dat", "available"),
-        ),
+        )),
         mapping=FileMapping(original_root, "/work", shared_filesystem=shared),
 
     )
@@ -375,7 +375,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     remote_writer = peer.new_record(
         directory=other_root, remote_directory="/work", target=target,
         files=FileManifest(
-            outputs=(FileEntry(other_root / output.name, "/work/part-one.dat"),),
+            outputs=OutputDeclarations((FileEntry(other_root / output.name, "/work/part-one.dat"),)),
             mapping=FileMapping(other_root, "/work", shared_filesystem=shared),
         ),
     )
@@ -391,7 +391,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         ))
         peer.reserve(reader)
         writer = peer.new_record(directory=original_root, files=FileManifest(
-            outputs=(FileEntry(output),),
+            outputs=OutputDeclarations((FileEntry(output),)),
         ))
         with pytest.raises(DuplicateSubmissionError):
             peer.reserve(writer)
@@ -401,7 +401,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         # A local wildcard declaration no longer reserves files that were
         # never collected for this run.
         peer.reserve(peer.new_record(directory=original_root, files=FileManifest(
-            outputs=(FileEntry(original_root / "part-later.dat"),),
+            outputs=OutputDeclarations((FileEntry(original_root / "part-later.dat"),)),
         )))
         return output.read_text()
 

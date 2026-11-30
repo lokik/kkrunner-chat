@@ -1,4 +1,4 @@
-from kkrunner.files import InputFiles, OutputFiles
+from kkrunner.files import InputFiles, OutputFiles, OutputDeclarations
 import json
 from dataclasses import replace
 
@@ -59,7 +59,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     cache = FileEntry(remote_path="/remote/cache", remote_baseline=(1, 2, 3, 4, 5, 6))
     record = replace(record, files=FileManifest(
         inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
-        caches=(cache,),
+        outputs=OutputDeclarations(caches=(cache,)),
     ))
     saved = store.save(record)
     data = saved.to_dict()
@@ -70,14 +70,15 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert "output_versions" not in data["files"]
     assert "cache_baselines" not in data["files"]
     assert "initial_caches" not in data["files"]
-    assert data["files"]["caches"][0]["remote_baseline"] == cache.remote_baseline
+    assert "caches" not in data["files"]
+    assert data["files"]["outputs"]["caches"][0]["remote_baseline"] == cache.remote_baseline
     assert set(data["files"]["inputs"]) == {"entries"}
     assert data["files"]["inputs"]["entries"][0]["version"]["path"] == str(path)
     assert data["files"]["inputs"]["entries"][0]["version"]["digest"] == record.files.input_versions[0].digest
     assert RunRecord(**json.loads(json.dumps(data))) == record
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 13
+    assert loaded.schema_version == 14
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (
@@ -286,17 +287,17 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
 def test_output_membership_round_trips_independently_of_publication(entries):
     from dataclasses import asdict
 
-    files = FileManifest(outputs=entries)
+    files = FileManifest(outputs=OutputDeclarations(entries))
     frozen = files.freeze_outputs()
     assert frozen.outputs == OutputFiles(entries)
     assert frozen.captured_at is None
     data = asdict(frozen)
-    assert set(data["outputs"]) == {"entries", "captured_at"}
+    assert set(data["outputs"]) == {"entries", "caches", "captured_at"}
     assert data["outputs"]["captured_at"] is None
     restored = FileManifest(**json.loads(json.dumps(data)))
     assert restored == frozen
     assert restored.freeze_outputs() is restored
-    assert type(files.outputs) is tuple
+    assert type(files.outputs) is OutputDeclarations
     captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
     data = json.loads(json.dumps(asdict(captured)))
     assert "captured_at" not in data
@@ -308,8 +309,22 @@ def test_output_membership_round_trips_independently_of_publication(entries):
 def test_materialized_output_rejects_unexpanded_cache_on_decode(tmp_path):
     from dataclasses import asdict
 
-    files = FileManifest(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),))
+    files = FileManifest(outputs=OutputDeclarations(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),)))
     data = asdict(files)
-    data["outputs"] = {"entries": []}
+    data["outputs"]["captured_at"] = None
     with pytest.raises(ValueError, match="concrete result manifest"):
         FileManifest(**json.loads(json.dumps(data)))
+
+
+def test_output_and_cache_membership_round_trip_together(tmp_path):
+    from dataclasses import asdict
+
+    output = FileEntry(tmp_path / "result")
+    cache = FileEntry(tmp_path / "cache", "/remote/cache", remote_baseline=(1, 2))
+    declared = FileManifest(outputs=OutputDeclarations((output,), (cache,)))
+    assert FileManifest(**json.loads(json.dumps(asdict(declared)))) == declared
+    frozen = declared.freeze_outputs()
+    assert frozen.outputs == OutputFiles((output,), (cache,))
+    assert frozen.caches is frozen.outputs.caches
+    assert "caches" not in asdict(frozen)
+    assert FileManifest(**json.loads(json.dumps(asdict(frozen)))) == frozen

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kkrunner.files import InputFiles
+from kkrunner.files import InputFiles, OutputDeclarations
 import os
 
 import pytest
@@ -331,7 +331,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
                  "/remote/tree": ("directory",)}
     caches = tuple(replace(entry, remote_baseline=baselines.get(entry.remote_path)) for entry in caches)
     files = FileManifest(stdout=FileEntry(output, availability_state="available", version=version),
-                         caches=caches)
+                         outputs=OutputDeclarations(caches=caches))
     if failure == "transfer":
         files = files.with_file_availabilities({
             str(tmp_path / "cache.dat"): ("failed", "download failed"),
@@ -450,7 +450,7 @@ def test_final_version_index_reads_concrete_entries_without_projections(tmp_path
     result = entry(output, "result")
     files = FileManifest(
         inputs=InputFiles((first, later_input, before)),
-        stdout=stream, outputs=(result, after),
+        stdout=stream, outputs=OutputDeclarations((result, after)),
     )
 
     def unexpected(self):
@@ -503,7 +503,7 @@ def test_final_capture_keeps_normalized_receipt_precedence(tmp_path, reverse):
                FileEntry(path, availability_state="available", version=current))
     if reverse:
         entries = entries[::-1]
-    manifest = FileManifest(outputs=entries)
+    manifest = FileManifest(outputs=OutputDeclarations(entries))
     assert manifest.normalized_output_versions() == {str(path): current}
     assert manifest.normalized_output_versions()[str(path)] is current
     result = snapshot_result_files(manifest, sync=False)
@@ -525,7 +525,7 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     output = FileEntry(path, availability_state="available", version=version)
     cache = FileEntry(tmp_path / "cache", availability_state="available")
     scratch = FileEntry(tmp_path / "scratch", collect=False)
-    files = FileManifest(stdout=output, outputs=(output, scratch), caches=(cache,))
+    files = FileManifest(stdout=output, outputs=OutputDeclarations((output, scratch), caches=(cache,)),)
 
     def unexpected(*args):
         pytest.fail("Publication must not compare content identities")

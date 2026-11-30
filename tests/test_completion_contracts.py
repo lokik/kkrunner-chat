@@ -1,4 +1,4 @@
-from kkrunner.files import OutputFiles
+from kkrunner.files import OutputFiles, OutputDeclarations
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 from ._helpers import use_test_client
@@ -28,7 +28,7 @@ def test_missing_output_respects_optionality(tmp_path, optional):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
-        files=FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),)),
+        files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),))),
     ))
     record = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert record.state == RunState.FINISHED
@@ -446,7 +446,7 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change)
     manager = RunManager(RunStore(tmp_path / "runs"))
     directory = tmp_path / "output-directory"
     directory.mkdir()
-    manifest = capture_result_files(FileManifest(outputs=(FileEntry(directory, kind="tree"),)))
+    manifest = capture_result_files(FileManifest(outputs=OutputDeclarations((FileEntry(directory, kind="tree"),))))
     assert manifest.captured_at is not None
     assert manifest.state is FileState.CURRENT
     assert manifest.output_versions == ()
@@ -913,11 +913,11 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record, preprocessing=True)
     run._record = record
-    files = FileManifest(outputs=(
+    files = FileManifest(outputs=OutputDeclarations((
         FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
         FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
         FileEntry(str(tmp_path / "pending"), availability_state="pending"),
-    ))
+    )))
 
     def unexpected(_):
         pytest.fail("Completion must reuse its selected failed file")
@@ -1304,7 +1304,7 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
         source.unlink()
     inputs = () if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions))
     files = FileManifest(input=FileEntry(source), inputs=inputs,
-                         outputs=OutputFiles(captured_at=captured) if captured is not None else ())
+                         outputs=OutputFiles(captured_at=captured) if captured is not None else OutputDeclarations())
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert outcome.input_file == (str(source) if expected else None)
 

@@ -1,3 +1,4 @@
+from kkrunner.files import OutputDeclarations
 """The same result declaration policy applies before local or remote capture."""
 from pathlib import Path
 
@@ -21,8 +22,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
     name = "missing*" if kind == "pattern" else "missing-dir"
     missing = FileEntry(local / name, target / name, kind=kind,
                         optional=optional, availability_state="pending")
-    files = FileManifest(outputs=(first, missing) if role == "output" else (first,),
-                         caches=(missing,) if role == "cache" else ())
+    files = FileManifest(outputs=OutputDeclarations((first, missing) if role == "output" else (first,), caches=(missing,) if role == "cache" else ()),)
     observations = [
         ("output", first, [(str((target if remote else local) / "first-one.dat"), "file")]),
         (role, missing, []),
@@ -67,8 +67,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     excluded = FileEntry(local / "scratch", target / "scratch", kind="tree", collect=False)
     done = FileEntry(local / "done", target / "done", availability_state="available")
     remote_only = FileEntry(remote_path=target / "cache")
-    files = FileManifest(stdout=stream, outputs=(pattern, alias, literal, tree, excluded, done),
-                         caches=(remote_only, pattern))
+    files = FileManifest(stdout=stream, outputs=OutputDeclarations((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern)),)
 
     exact, expansions, requests = result_discovery_plan(files, remote=remote, include_streams=False)
     assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])
@@ -88,13 +87,13 @@ def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, rem
     local, target = tmp_path / "local", tmp_path / "remote"
     tree = FileEntry(local / "tree", target / "tree", kind="tree")
     literal = FileEntry(local / "tree" / "member", target / "tree" / "member", kind="directory")
-    files = FileManifest(outputs=(tree, literal))
+    files = FileManifest(outputs=OutputDeclarations((tree, literal)))
     root = target if remote else local
     matches = [(str(root / "tree"), "directory"), (str(root / "tree" / "member"), "file")]
     mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
     with pytest.raises(ValueError, match="Conflicting result member kinds"):
         record_result_patterns(files, [("output", tree, matches)], remote_to_local=mapping)
-    assert files.outputs == (tree, literal)
+    assert files.outputs.entries == (tree, literal)
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -103,7 +102,7 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
     declaration = FileEntry(local / "part*", target / "part*", kind="pattern")
     known = FileEntry(local / "part-one", target / "part-one", optional=True,
                       availability_state="available", write=True)
-    files = FileManifest(outputs=(known, declaration))
+    files = FileManifest(outputs=OutputDeclarations((known, declaration)))
     match = str((target if remote else local) / "part-one")
     mapping = (lambda path: local / Path(path).name) if remote else None
     result = record_result_patterns(files, [("output", declaration, [(match, "file")])],

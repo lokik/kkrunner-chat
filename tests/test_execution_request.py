@@ -1,6 +1,6 @@
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
-from kkrunner.files import InputFiles
+from kkrunner.files import InputFiles, OutputDeclarations
 from kkrunner import FilePlan
 import asyncio
 import io
@@ -493,24 +493,26 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     manifest = FileManifest(
         inputs={"entries": [{"local_path": str(tmp_path / "input"),
                              "version": {"path": str(tmp_path / "input"), "fingerprint": None}}]},
-        outputs=({"local_path": str(tmp_path / "output"),
-                  "version": {"path": str(tmp_path / "output"), "fingerprint": None}},),
-        caches=[{"local_path": str(tmp_path / "cache")}],
+        outputs=OutputDeclarations(({"local_path": str(tmp_path / "output"),
+                  "version": {"path": str(tmp_path / "output"), "fingerprint": None}},), caches=[{"local_path": str(tmp_path / "cache")}]),
     )
     updated = replace(manifest, output_sync="never")
     assert isinstance(manifest.inputs, InputFiles)
     assert type(manifest.inputs.entries) is tuple
     assert isinstance(manifest.inputs.entries[0], FileEntry)
-    for name, cls in (("outputs", FileEntry), ("caches", FileEntry)):
-        entries = getattr(manifest, name)
+    for name in ("entries", "caches"):
+        entries = getattr(manifest.outputs, name)
         assert type(entries) is tuple
-        assert isinstance(entries[0], cls)
-        assert getattr(updated, name) is entries
+        assert isinstance(entries[0], FileEntry)
+        assert getattr(updated.outputs, name) is entries
+    assert updated.outputs is manifest.outputs
     assert isinstance(manifest.inputs.entries[0].version, FileVersion)
     assert updated.inputs is manifest.inputs
     assert isinstance(manifest.outputs[0].version, FileVersion)
     assert updated.outputs[0].version is manifest.outputs[0].version
-    changed = replace(updated, outputs=(*updated.outputs, {"local_path": str(tmp_path / "other")}))
+    changed = replace(updated, outputs=replace(
+        updated.outputs, entries=(*updated.outputs, {"local_path": str(tmp_path / "other")}),
+    ))
     assert changed.outputs[-1] == FileEntry(tmp_path / "other")
     assert changed.inputs is updated.inputs
 
@@ -524,9 +526,8 @@ def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_
     replacement = FileEntry(stream.local_path, availability_state="available")
     manifest = FileManifest(
         stdout=stream, stderr=stream,
-        outputs=(output, replacement, FileEntry(tmp_path / "scratch", collect=False),
-                 FileEntry(remote_path="/remote/only")),
-        caches=(cache,),
+        outputs=OutputDeclarations((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
+                 FileEntry(remote_path="/remote/only")), caches=(cache,)),
     )
     assert manifest.output_files == (stream.local_path, output.local_path)
     assert manifest.result_files == (replacement, output, cache)

@@ -10,7 +10,7 @@ from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
-from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest, FileMapping
+from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest, FileMapping, OutputDeclarations
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
@@ -154,11 +154,11 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         directory=tmp_path,
         files=FileManifest(
             stdout=FileEntry(local_path=str(output), availability_state="available"),
-            outputs=(
+            outputs=OutputDeclarations((
                 FileEntry(
                     local_path=str(other), availability_state="failed", availability_message="temporary transport error"
                 ),
-            ),
+            )),
         ),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,

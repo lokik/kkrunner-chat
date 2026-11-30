@@ -18,7 +18,7 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner.files.availability import local_manifest
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
 from kkrunner.remote.handles import decode_handle, encode_handle
@@ -171,7 +171,7 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path):
 
 def test_wildcards_track_concrete_file_availability(tmp_path):
     (tmp_path / "one.dat").write_text("x")
-    files = FileManifest(outputs=(FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),))
+    files = FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
     status = ExecutionStatus(RunState.FINISHED)
     updated = local_manifest(files, status)
     member, = updated.outputs

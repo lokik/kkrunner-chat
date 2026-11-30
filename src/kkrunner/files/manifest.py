@@ -289,21 +289,15 @@ class InputFiles:
 
 
 @dataclass(frozen=True)
-class OutputFiles:
-    """Frozen output membership; uncollected entries retain only their footprint.
-
-    Collected members are literal files or directories, independent of whether
-    their bytes have been published locally yet.
-    """
+class OutputDeclarations:
+    """Mapped output/cache declarations before terminal discovery."""
 
     entries: tuple[FileEntry, ...] = ()
-    captured_at: Optional[str] = None
+    caches: tuple[FileEntry, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "entries", _file_entries(self.entries))
-        if any(entry.collect and entry.kind not in ("file", "directory")
-               for entry in self.entries):
-            raise ValueError("File collection requires a concrete result manifest")
+        object.__setattr__(self, "caches", _file_entries(self.caches))
 
     def __iter__(self):
         return iter(self.entries)
@@ -316,15 +310,26 @@ class OutputFiles:
 
 
 @dataclass(frozen=True)
+class OutputFiles(OutputDeclarations):
+    """Frozen output and cache membership, independent of local publication."""
+
+    captured_at: Optional[str] = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        if any(entry.collect and entry.kind not in ("file", "directory")
+               for entry in chain(self.entries, self.caches)):
+            raise ValueError("File collection requires a concrete result manifest")
+
+
+@dataclass(frozen=True)
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
     # One active input representation. The pre-launch auxiliary declarations
     # are replaced by InputFiles, including when no input member exists.
     inputs: tuple[FileEntry, ...] | InputFiles = ()
-    outputs: tuple[FileEntry, ...] | OutputFiles = ()
-    # Cache declarations and target observations share the same collection.
-    caches: tuple[FileEntry, ...] = ()
+    outputs: OutputDeclarations | OutputFiles = OutputDeclarations()
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     mapping: Optional[FileMapping] = None
@@ -436,28 +441,24 @@ class FileManifest:
         return cls(
             input=None if primary is None else inputs.pop(primary._local_identity()),
             inputs=tuple(inputs.values()),
-            outputs=tuple(outputs.values()),
-            caches=tuple(caches.values()),
+            outputs=OutputDeclarations(tuple(outputs.values()), tuple(caches.values())),
             stdin=stdin,
             stdout=stdout, stderr=stderr,
             input_sync=plan.input_sync, output_sync=plan.output_sync,
         )
 
     def __post_init__(self):
-        for name, cls in (("inputs", InputFiles), ("outputs", OutputFiles)):
-            entries = getattr(self, name)
-            normalized = (cls(**entries) if isinstance(entries, dict) else
-                          entries if isinstance(entries, cls) else _file_entries(entries))
-            if normalized is not entries:
-                object.__setattr__(self, name, normalized)
-        for name in ("caches", "failed_declarations"):
-            entries = getattr(self, name)
-            normalized = _file_entries(entries)
-            if normalized is not entries:
-                object.__setattr__(self, name, normalized)
-        if isinstance(self.outputs, OutputFiles) and any(
-                entry.collect and entry.kind not in ("file", "directory") for entry in self.caches):
-            raise ValueError("File collection requires a concrete result manifest")
+        inputs = self.inputs
+        normalized = (InputFiles(**inputs) if isinstance(inputs, dict) else
+                      inputs if isinstance(inputs, InputFiles) else _file_entries(inputs))
+        if normalized is not inputs:
+            object.__setattr__(self, "inputs", normalized)
+        if isinstance(self.outputs, dict):
+            cls = OutputFiles if "captured_at" in self.outputs else OutputDeclarations
+            object.__setattr__(self, "outputs", cls(**self.outputs))
+        elif not isinstance(self.outputs, OutputDeclarations):
+            raise TypeError("FileManifest.outputs must be OutputDeclarations or OutputFiles")
+        object.__setattr__(self, "failed_declarations", _file_entries(self.failed_declarations))
         if any(entry.kind not in ("pattern", "tree")
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
@@ -517,7 +518,11 @@ class FileManifest:
         """Commit concrete output and cache membership before collection."""
         if isinstance(self.outputs, OutputFiles):
             return self
-        return replace(self, outputs=OutputFiles(self.outputs))
+        return replace(self, outputs=OutputFiles(self.outputs.entries, self.outputs.caches))
+
+    @property
+    def caches(self):
+        return self.outputs.caches
 
     @property
     def captured_at(self):
@@ -625,8 +630,7 @@ class FileManifest:
         outputs, caches = tuple(selected(failed.outputs)), tuple(selected(failed.caches))
         if not diagnostics:
             return failed
-        return replace(failed, outputs=replace(failed.outputs, entries=outputs)
-                       if isinstance(failed.outputs, OutputFiles) else outputs, caches=caches,
+        return replace(failed, outputs=replace(failed.outputs, entries=outputs, caches=caches),
                        failed_declarations=(*failed.failed_declarations, *diagnostics))
 
     def map_entries(self, transform, *, results_only=False, mapping=None):
@@ -642,17 +646,20 @@ class FileManifest:
             return result
 
         def mapped_collection(collection, role):
-            materialized = isinstance(collection, (InputFiles, OutputFiles))
+            materialized = isinstance(collection, InputFiles)
             entries = collection.entries if materialized else collection
             transformed = tuple(mapped(entry, role) for entry in entries)
             if all(before is after for before, after in zip(entries, transformed)):
                 return collection
             return replace(collection, entries=transformed) if materialized else transformed
 
+        entries = mapped_collection(self.outputs.entries, "output")
+        caches = mapped_collection(self.caches, "cache")
+        outputs = (self.outputs if entries is self.outputs.entries and caches is self.caches
+                   else replace(self.outputs, entries=entries, caches=caches))
         changes = dict(
             stdout=mapped(self.stdout, "output"), stderr=mapped(self.stderr, "output"),
-            outputs=mapped_collection(self.outputs, "output"),
-            caches=mapped_collection(self.caches, "cache"),
+            outputs=outputs,
         )
         if not results_only:
             changes.update(input=mapped(self.input, "input"), stdin=mapped(self.stdin, "input"),

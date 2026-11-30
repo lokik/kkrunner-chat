@@ -1,4 +1,4 @@
-from kkrunner.files import InputFiles
+from kkrunner.files import InputFiles, OutputDeclarations
 from dataclasses import replace
 
 import pytest
@@ -85,7 +85,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
     output.write_text("result")
     manifest = FileManifest(
         input=FileEntry(source), inputs=InputFiles((FileEntry(source, version=baseline),)),
-        outputs=(FileEntry(output),),
+        outputs=OutputDeclarations((FileEntry(output),)),
     )
     record = store.save(manager.new_record(directory=tmp_path, files=manifest))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING)
@@ -271,7 +271,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(str(tmp_path / "missing")),),
+        outputs=OutputDeclarations((FileEntry(str(tmp_path / "missing")),)),
     )))
     collecting = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.DISCOVERING)
@@ -457,7 +457,7 @@ def test_remote_file_mutation_only_conflicts_in_target_namespace(tmp_path):
     peer = RunManager(manager.store)
     proposed = peer.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(outputs=(unrelated,), mapping=mapping),
+        files=FileManifest(outputs=OutputDeclarations((unrelated,)), mapping=mapping),
     )
     with manager.file_mutation((unrelated,), remote_of=historical):
         assert peer.file_reference_records() == (active,)
@@ -477,9 +477,9 @@ def test_file_mutation_reserves_only_selected_files_until_scope_ends(tmp_path, f
     manager = RunManager(store)
     peer = RunManager(RunStore(store.directory))
     path = tmp_path / "out"
-    proposed = peer.new_record(directory=tmp_path, files=FileManifest(outputs=(FileEntry(path),)))
+    proposed = peer.new_record(directory=tmp_path, files=FileManifest(outputs=OutputDeclarations((FileEntry(path),))))
     unrelated = peer.new_record(directory=tmp_path, files=FileManifest(
-        outputs=(FileEntry(tmp_path / "unrelated"),),
+        outputs=OutputDeclarations((FileEntry(tmp_path / "unrelated"),)),
     ))
 
     with ThreadPoolExecutor(max_workers=1) as pool:
