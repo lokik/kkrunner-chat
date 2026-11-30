@@ -401,12 +401,14 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 
 @portable
 @depends_on(observe_file_subscription)
-async def controlled_named_files(paths, sinks, offsets, completion, poll_interval, *, output, control,
+async def controlled_named_files(completion, stdout, stderr, *, stdout_path, stderr_path,
+                                 stdout_offset, stderr_offset, poll_interval, output, control,
                                  reader=None):
     """Observe files while awaiting native or client-managed completion."""
     facts, drained, error = await observe_file_subscription(
-        completion, paths, sinks, offsets, control, output=output, poll_interval=poll_interval,
-        reader=reader,
+        completion, {"out": stdout_path, "err": stderr_path},
+        {"out": stdout, "err": stderr}, {"out": stdout_offset, "err": stderr_offset},
+        control, output=output, poll_interval=poll_interval, reader=reader,
     )
     if control is not None or error is not None:
         facts = dict(facts)
@@ -432,8 +434,7 @@ async def replay_named_output(facts, stdout, stderr, *, stdout_path, stderr_path
     completion = asyncio.get_running_loop().create_future()
     completion.set_result(facts)
     return await controlled_named_files(
-        {"out": stdout_path, "err": stderr_path},
-        {"out": stdout, "err": stderr},
-        {"out": stdout_offset, "err": stderr_offset},
-        completion, poll_interval, output=output, control=control,
+        completion, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+        stdout_offset=stdout_offset, stderr_offset=stderr_offset,
+        poll_interval=poll_interval, output=output, control=control,
     )

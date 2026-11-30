@@ -45,10 +45,7 @@ class DirectBackend(Backend):
         """
         if type(poll_interval) not in (int, float) or not 0.05 <= poll_interval <= 10:
             raise ValueError("Invalid follow interval")
-        offsets = {"out": stdout_offset, "err": stderr_offset}
-        paths = {"out": stdout_path, "err": stderr_path}
-        sinks = {"out": stdout, "err": stderr}
-        for kind, offset in offsets.items():
+        for kind, offset in (("out", stdout_offset), ("err", stderr_offset)):
             if offset is not None and (type(offset) is not int or offset < 0):
                 raise ValueError(f"Invalid {kind} output offset")
         import asyncio
@@ -61,7 +58,9 @@ class DirectBackend(Backend):
                 await asyncio.sleep(poll_interval)
 
         return await controlled_named_files(
-            paths, sinks, offsets, completion(), poll_interval, output=output, control=control,
+            completion(), stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+            stdout_offset=stdout_offset, stderr_offset=stderr_offset,
+            poll_interval=poll_interval, output=output, control=control,
         )
 
     @classmethod

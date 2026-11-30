@@ -911,8 +911,8 @@ def test_client_managed_completion_owns_its_future(tmp_path, output):
         facts = {"state": "finished", "return_code": 7}
         control.feed_data(b"complete " + json.dumps(facts).encode() + b"\n")
         reply = await asyncio.wait_for(controlled_named_files(
-            {"out": path}, {"out": sink}, {"out": 0},
-            None, .02, output=output, control=control,
+            None, sink, None, stdout_path=path, stderr_path=None,
+            stdout_offset=0, stderr_offset=0, poll_interval=.02, output=output, control=control,
         ), 2)
         assert reply == {**facts, "output_drained": output}
         assert sink.getvalue() == (b"output" if output else b"")
@@ -924,7 +924,10 @@ def test_client_managed_completion_requires_control_channel():
     from kkrunner.support.growing_file_tail import controlled_named_files
 
     with pytest.raises(ValueError, match="requires a control channel"):
-        asyncio.run(controlled_named_files({}, {}, {}, None, .02, output=False, control=None))
+        asyncio.run(controlled_named_files(
+            None, None, None, stdout_path=None, stderr_path=None,
+            stdout_offset=0, stderr_offset=0, poll_interval=.02, output=False, control=None,
+        ))
 
 
 def test_native_completion_rejects_client_completion_command():
@@ -936,8 +939,32 @@ def test_native_completion_rejects_client_completion_command():
         native = asyncio.get_running_loop().create_future()
         with pytest.raises(ValueError, match="Unknown observation control command"):
             await asyncio.wait_for(controlled_named_files(
-                {}, {}, {}, native, .02, output=False, control=control,
+                native, None, None, stdout_path=None, stderr_path=None,
+                stdout_offset=0, stderr_offset=0, poll_interval=.02, output=False, control=control,
             ), 2)
         assert native.cancelled()
+
+    asyncio.run(check())
+
+
+def test_named_file_observation_projects_both_streams_and_offsets(tmp_path):
+    import io
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    async def check():
+        out, err = tmp_path / "out", tmp_path / "err"
+        out.write_bytes(b"old-output")
+        err.write_bytes(b"prefix-error")
+        stdout, stderr = io.BytesIO(), io.BytesIO()
+        finished = asyncio.get_running_loop().create_future()
+        facts = {"state": "finished", "return_code": 0}
+        finished.set_result(facts)
+        reply = await controlled_named_files(
+            finished, stdout, stderr, stdout_path=out, stderr_path=err,
+            stdout_offset=4, stderr_offset=7, poll_interval=.02, output=True, control=None,
+        )
+        assert reply == facts
+        assert stdout.getvalue() == b"output"
+        assert stderr.getvalue() == b"error"
 
     asyncio.run(check())

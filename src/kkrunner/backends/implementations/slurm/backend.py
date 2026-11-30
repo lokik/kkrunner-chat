@@ -153,7 +153,7 @@ class SlurmBackend(Backend):
         """Tail named files; the client supplies the shared scheduler completion."""
         decode_handle(remote_id, expected_kind="slurm")
         return await controlled_named_files(
-            {"out": stdout_path, "err": stderr_path}, {"out": stdout, "err": stderr},
-            {"out": stdout_offset, "err": stderr_offset},
-            None, poll_interval, output=output, control=control,
+            None, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+            stdout_offset=stdout_offset, stderr_offset=stderr_offset,
+            poll_interval=poll_interval, output=output, control=control,
         )
