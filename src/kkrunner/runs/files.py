@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
-from itertools import chain
+from itertools import chain, repeat
 from subprocess import SubprocessError
 
 from kkrunner.client.file_access import FileAccess
@@ -165,10 +165,10 @@ def retrieve_result_files(record, *, reserve):
                     versions[path] = version
 
     result_paths = {entry.local_path for entry in files.outputs.caches
-                    if entry.collect and entry.kind == "file" and entry.local_path is not None}
+                    if entry.collect and entry.kind == "file" and entry.local_path in missing}
     for entry in files.outputs.collected():
         # Only concrete regular results have availability to update.
-        if entry.kind == "file" and entry.local_path is not None:
+        if entry.kind == "file" and entry.local_path in missing:
             result_paths.add(entry.local_path)
         if (version := entry.version) is not None:
             path = os.path.abspath(version.path)
@@ -185,14 +185,11 @@ def retrieve_result_files(record, *, reserve):
         source_directory, resolved = access.resolve_result_files(record, missing)
     except (OSError, SubprocessError) as exc:
         # A context-level failure affects every requested path.
-        source_directory, resolved = None, dict.fromkeys(missing, exc)
-    for path in missing:
-        entry = resolved.get(path)
-        if isinstance(entry, (OSError, SubprocessError)) or entry is None:
+        source_directory, resolved = None, zip(missing, repeat(exc))
+    for path, entry in resolved:
+        if isinstance(entry, (OSError, SubprocessError)):
             if path in result_paths:
-                message = (str(entry) if entry is not None
-                           else f"Historical file was not retrieved: {path}")
-                updates[path] = (FileAvailabilityState.FAILED.value, message)
+                updates[path] = (FileAvailabilityState.FAILED.value, str(entry))
             continue
         previous, expected_digest, aliases = transfers.get(entry.local_path, (entry, None, []))
         if previous.remote_path != entry.remote_path:
