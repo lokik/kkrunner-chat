@@ -163,7 +163,8 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
             target=target,
             files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(source))), mapping=mapping),
         )
-        assert access.resolve_result_files(record, (source,)) == (None, {})
+        root, resolved = access.resolve_result_files(record, {source: None})
+        assert root is None and tuple(resolved) == ()
     assert not destination.exists()
     assert source.read_text() == "result"
 

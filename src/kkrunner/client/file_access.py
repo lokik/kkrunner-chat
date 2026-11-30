@@ -51,29 +51,30 @@ class FileAccess:
         )
 
     def resolve_result_files(self, run, files):
-        """Resolve selected local/recorded-remote pairs without observing the target."""
+        """Iterate selected path resolutions without observing the target."""
         self._validate_target(run)
-        results = {}
         if not transport.requires_file_transfer(self.target, shared_filesystem=run.files.shared_filesystem):
-            return None, results  # No independent target copy exists.
+            return None, iter(())  # No independent target copy exists.
         if run.files.mapping is None:
             raise ValueError("Remote file access requires a committed file mapping")
         mapping = run.files.mapping.validated()
         remote_root = mapping.remote_root
-        for value, recorded in files.items():
-            try:
-                local = os.path.abspath(os.fspath(value))
-                remote = mapping.map_local(local, recorded=recorded)
-                remote = posixpath.normpath(posixpath.join(remote_root, remote))
-                if (remote == remote_root
-                        or posixpath.commonpath((remote_root, remote)) != remote_root):
-                    raise ValueError(f"File {remote} is outside source root {remote_root}")
-                # Resolve the parent without following the final destination
-                # symlink. The transfer owns remote existence and containment.
-                results[value] = FileEntry(local_path=directory_entry_path(local), remote_path=remote)
-            except (OSError, SubprocessError) as exc:
-                results[value] = exc
-        return remote_root, results
+        def resolved():
+            for value, recorded in files.items():
+                try:
+                    local = os.path.abspath(os.fspath(value))
+                    remote = mapping.map_local(local, recorded=recorded)
+                    remote = posixpath.normpath(posixpath.join(remote_root, remote))
+                    if (remote == remote_root
+                            or posixpath.commonpath((remote_root, remote)) != remote_root):
+                        raise ValueError(f"File {remote} is outside source root {remote_root}")
+                    # Resolve the parent without following the final destination
+                    # symlink. The transfer owns remote existence and containment.
+                    yield value, FileEntry(local_path=directory_entry_path(local), remote_path=remote)
+                except (OSError, SubprocessError) as exc:
+                    yield value, exc
+
+        return remote_root, resolved()
 
     def _remote_cleanup(self, run, paths, *, expected=None):
         """Operate on declared remote files, including TAUDIR outside the run directory."""
