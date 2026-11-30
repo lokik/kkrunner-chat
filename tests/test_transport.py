@@ -1441,6 +1441,28 @@ def test_client_owned_archive_stage_rejects_unexpected_or_missing_members(tmp_pa
     assert set(path.name for path in destination.iterdir()) <= {"result"}
 
 
+@pytest.mark.parametrize("inside", [False, True])
+def test_ssh_directory_download_confines_parent_alias(tmp_path, inside):
+    root = tmp_path / "remote"
+    root.mkdir()
+    parent = (root if inside else tmp_path) / "actual"
+    (parent / "tree").mkdir(parents=True)
+    (parent / "tree" / "data").write_bytes(b"payload")
+    (root / "alias").symlink_to(parent, target_is_directory=True)
+    source = root / "alias" / "tree"
+    destination = tmp_path / "result"
+    transport = _LoopbackSshTransport(compression=None)
+    if inside:
+        asyncio.run(transport.get_directory(source, destination, source_directory=root))
+        assert (destination / "data").read_bytes() == b"payload"
+    else:
+        with pytest.raises(OSError):
+            asyncio.run(transport.get_directory(source, destination, source_directory=root))
+        assert not destination.exists()
+        asyncio.run(transport.get_directory(source, destination))
+        assert (destination / "data").read_bytes() == b"payload"
+
+
 @pytest.mark.parametrize("batch", [False, True])
 def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
     source, destination = tmp_path / "source", tmp_path / "destination"

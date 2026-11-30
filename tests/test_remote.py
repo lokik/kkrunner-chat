@@ -442,9 +442,9 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
             super().__init__()
             self.directory_downloads = []
 
-        async def get_directory(self, source, destination):
+        async def get_directory(self, source, destination, **kwargs):
             self.directory_downloads.append((Path(source), Path(destination)))
-            await super().get_directory(source, destination)
+            return await super().get_directory(source, destination, **kwargs)
 
     transport = DirectorySpy()
     workdir = tmp_path / "local" / "calculation"
@@ -789,9 +789,9 @@ def test_remote_directory_cache_policy(tmp_path, policy, modify, expected, trans
             super().__init__()
             self.directory_downloads = []
 
-        async def get_directory(self, source, destination):
+        async def get_directory(self, source, destination, **kwargs):
             self.directory_downloads.append((Path(source), Path(destination)))
-            await super().get_directory(source, destination)
+            return await super().get_directory(source, destination, **kwargs)
 
     local = tmp_path / "local/calculation/cache-tree"
     local.mkdir(parents=True)
@@ -1637,6 +1637,37 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
         assert not destination.exists()
         assert session.files.outputs[0].availability_state == "failed"
     assert source.read_bytes() == b"payload"
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_mapped_directory_download_respects_source_root(tmp_path, inside):
+    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import FileEntry, FileManifest, FileMapping
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    parent = (remote if inside else tmp_path) / "actual"
+    (parent / "tree").mkdir(parents=True)
+    (parent / "tree" / "data").write_bytes(b"payload")
+    (remote / "alias").symlink_to(parent, target_is_directory=True)
+    destination = local / "tree"
+    files = FileManifest(
+        outputs=(FileEntry(destination, remote / "alias" / "tree", kind="directory"),),
+        mapping=FileMapping(local, remote, output_sync="always"),
+    )
+    session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping), None,
+                          files=files, directory=WorkingDirectory(str(local), str(remote)))
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    if inside:
+        result = asyncio.run(session.finalize_async(status, sync=False))
+        assert (destination / "data").read_bytes() == b"payload"
+        assert result.outputs[0].availability_state == "available"
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(session.finalize_async(status, sync=False))
+        assert not destination.exists()
+        assert session.files.outputs[0].availability_state == "failed"
 
 
 @pytest.mark.parametrize("policy", ("always", "missing", "changed"))

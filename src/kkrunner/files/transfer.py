@@ -105,7 +105,7 @@ def transfer_path(root, name, *, source):
 
 @portable
 @depends_on(transfer_path, directory_entries, stat_identity)
-def send_archive(directory, compression="", tree=False):
+def send_archive(directory, compression="", tree=False, *, source_directory=None):
     """Stream exact pairs or one complete tree with tarfile's native codec."""
     import json
     import os
@@ -121,9 +121,19 @@ def send_archive(directory, compression="", tree=False):
             yield Path(name).as_posix()
 
     root = Path(directory)
+    if source_directory is not None:
+        boundary = Path(source_directory)
+        if not boundary.is_absolute():
+            raise ValueError("A confined source directory must be absolute")
+        if not root.is_absolute():
+            root = boundary / root
+        root = Path(os.path.abspath(root))
+        root.relative_to(Path(os.path.abspath(boundary)))
     if tree and root.is_symlink():
         raise ValueError(f"Invalid source directory: {root}")
     root = root.resolve()
+    if source_directory is not None:
+        root.relative_to(boundary.resolve())
     files = tree_entries(root) if tree else json.load(sys.stdin.buffer)
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|" + compression,
                       format=tarfile.PAX_FORMAT, dereference=True) as archive:
