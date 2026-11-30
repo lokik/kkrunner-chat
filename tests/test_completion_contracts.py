@@ -107,6 +107,36 @@ def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypat
     assert manager.store.get(run.id).files == run.files
 
 
+@pytest.mark.parametrize("processing", [False, True])
+def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypatch, processing):
+    from kkrunner import ExecutionSpec
+    from kkrunner.execution import FailurePhase
+    from kkrunner.runs import run as run_module
+
+    error = OSError("completion interrupted")
+
+    def fail(*args):
+        raise error
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec(("true",), directory=tmp_path),
+        tracked=manager, process_result=(lambda outcome: outcome) if processing else None,
+    )
+    monkeypatch.setattr(run_module,
+                        "process_captured_outcome" if processing else "captured_outcome",
+                        fail)
+
+    with pytest.raises(OSError, match="completion interrupted") as caught:
+        run.run()
+    assert caught.value is error
+    saved = manager.store.get(run.id)
+    assert saved.state == RunState.FINISHED
+    assert saved.file_state == RunFileState.FAILED
+    assert saved.file_failure_phase == (FailurePhase.POSTPROCESSING if processing else FailurePhase.FILES)
+    assert saved.files.captured_at is not None
+
+
 def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(tmp_path, monkeypatch):
     from kkrunner.client.file_session import FileSession
 
