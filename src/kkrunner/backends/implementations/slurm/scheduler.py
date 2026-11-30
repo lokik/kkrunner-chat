@@ -101,8 +101,14 @@ def _identity_rows(output, columns):
                 yield (native_id, name), fields[2:]
 
 
-def _matching_ids(output, marker):
-    return {native_id for (native_id, name), _ in _identity_rows(output, 2) if name == marker}
+def _accounting_rows(cluster, *filters, fields=()):
+    """Query native job identities, optionally with additional accounting facts."""
+    columns = ("JobIDRaw", "JobName%64", *fields)
+    output = _scheduler_output(scheduler_command(
+        "sacct", cluster, "--local", "-X", "--duplicates", "-n", "-P", *filters,
+        "--format=" + ",".join(columns),
+    ))
+    return _identity_rows(output, len(columns))
 
 
 def _slurm_time(value):
@@ -165,17 +171,16 @@ def statuses(identities, cluster=None):
     if not missing:
         return results
     try:
-        output = _scheduler_output(scheduler_command(
-            "sacct", cluster, "--local", "-X", "--duplicates", "-n", "-P", "-j",
-            ",".join(sorted({key[0] for key in missing})),
-            "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit",
-        ))
+        rows = _accounting_rows(
+            cluster, "-j", ",".join(sorted({key[0] for key in missing})),
+            fields=("State%32", "ExitCode", "Submit"),
+        )
     except (OSError, subprocess.SubprocessError):
-        output = ""
+        rows = ()
     # Duplicates include old IDs and earlier requeue attempts. Match the
     # marker first, then choose the newest submission of that identity.
     accounting = {}
-    for key, (state, code, submitted) in _identity_rows(output, 5):
+    for key, (state, code, submitted) in rows:
         if key not in missing:
             continue
         submitted = submitted.strip()
@@ -203,10 +208,11 @@ def recover(run_id, *, submitted_at=None, cluster=None):
         for (native_id, _), facts in _queue_statuses(cluster, lambda identity: identity[1] == marker).items()
     }
     if not matches and submitted_at is not None:
-        matches = dict.fromkeys(_matching_ids(_scheduler_output(scheduler_command(
-            "sacct", cluster, "--local", "-X", "--duplicates", "-n", "-P",
-            f"--starttime={_slurm_time(submitted_at)}", "--format=JobIDRaw,JobName%64",
-        )), marker))
+        matches = dict.fromkeys(
+            native_id for (native_id, name), _ in
+            _accounting_rows(cluster, f"--starttime={_slurm_time(submitted_at)}")
+            if name == marker
+        )
     if len(matches) > 1:
         raise RuntimeError(f"Multiple Slurm jobs carry KKRunner run id {run_id!r}")
     # Missing rows are not proof that no submission occurred.
