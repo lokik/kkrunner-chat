@@ -853,11 +853,13 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     stdout, stderr, other = (tmp_path / name for name in ("stdout", "stderr", "result.dat"))
     for path in (stdout, stderr, other):
         path.write_text(path.name)
+    def stream(path):
+        return FileEntry(path, version=FileVersion.capture(path) if path.name in captured else None)
+
     files = FileManifest(
-        stdout=None if layout == "none" else FileEntry(stdout),
-        stderr=None if layout == "none" else FileEntry(stdout if layout == "merged" else stderr),
-        outputs=(FileEntry(other),),
-        output_versions=tuple(FileVersion.capture(tmp_path / name) for name in (*captured, other.name)),
+        stdout=None if layout == "none" else stream(stdout),
+        stderr=None if layout == "none" else stream(stdout if layout == "merged" else stderr),
+        outputs=(FileEntry(other, version=FileVersion.capture(other)),),
         captured_at="2026-11-29T21:00:00+00:00",
     )
     outcome = captured_outcome(files, ExecutionStatus(RunState.FINISHED, return_code=0))
