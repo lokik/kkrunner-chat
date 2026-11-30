@@ -543,3 +543,46 @@ def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdi
         assert native.resources is None
         assert shlex.split(script.splitlines()[1]) == ["exec", "serial"]
         assert "--ntasks=1" in args
+
+
+def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
+    from kkrunner.backends.implementations.psij import support
+
+    async def exercise():
+        registered = asyncio.Event()
+
+        class Job(NativeJob):
+            def set_job_status_callback(self, callback):
+                super().set_job_status_callback(callback)
+                registered.set()
+
+        native = Job()
+        native.update("ACTIVE")
+        monkeypatch.setattr(support, "_attach_job", lambda _: native)
+        task = asyncio.create_task(PsijBackend.follow(
+            handle(), io.BytesIO(), io.BytesIO(), output=False,
+        ))
+        try:
+            await asyncio.wait_for(registered.wait(), 2)
+            callback = native.callback
+
+            def deliver():
+                callback(native, NativeStatus("ACTIVE"))
+                callback(native, NativeStatus("COMPLETED", 7, "first"))
+                callback(native, NativeStatus("CANCELED", 1, "second"))
+
+            await asyncio.to_thread(deliver)
+            assert await asyncio.wait_for(task, 2) == {
+                "state": "failed", "return_code": 7,
+                "failure_phase": "execution", "error": "first",
+            }
+            assert native.callback is not callback
+            # A callback already captured by the native thread may arrive
+            # even after deregistration; it must not replace the outcome.
+            await asyncio.to_thread(callback, native, NativeStatus("COMPLETED", 0))
+            await asyncio.sleep(0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
