@@ -252,7 +252,7 @@ def test_remote_executor_uses_remote_only_input(tmp_path, transfer_log):
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -375,7 +375,7 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
 
     class Observed(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -863,7 +863,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
             self.queries = []
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -938,7 +938,7 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -985,7 +985,7 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             digest = kwargs.get("digest", False)
             assert not digest, "ALWAYS does not compare output digests"
@@ -1261,7 +1261,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
             if operation.resolve() is discover_members:
                 calls.append(tuple(args[0]))
             elif operation.resolve() is query_files:
-                assert kwargs["grouped"] is False
+                assert kwargs["additional_sources"] == []
                 queries.append((tuple(args[0]), kwargs["digest"]))
             return super().call(operation, *args, **kwargs)
 
@@ -1332,8 +1332,8 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     sources, options = queries[0]
     input_members = {str(remote / name / "data") for name in names[:2]}
     if policy == FileSyncPolicy.CHANGED:
-        assert set(sources) == input_members | {str(remote / "cache-only"), str(remote / "cache-only/data")}
-        assert options["grouped"] is True
+        assert set(sources) == {str(remote / "cache-only"), str(remote / "cache-only/data")}
+        assert set(options["additional_sources"]) == input_members
         assert options["digest"] == dict.fromkeys(input_members)
     else:
         assert set(sources) == input_members
@@ -1430,7 +1430,7 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
 
     class Observed(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -1512,7 +1512,7 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
             self.queries = []
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
@@ -1591,7 +1591,7 @@ def test_uploaded_directory_member_digest_reused_for_input_capture(tmp_path):
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             digest = kwargs.get("digest", False)
             if digest:
@@ -1683,7 +1683,7 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -1724,7 +1724,7 @@ def test_directory_and_explicit_input_do_not_invalidate_file_receipts(tmp_path):
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -2146,7 +2146,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     staging_directory, session = _executor(Target()).file_session(spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert len(calls) == 1
-    assert calls[0]["grouped"] is True
+    assert set(calls[0]["additional_sources"]) == {str(remote / name) for name in names[:2]}
     assert calls[0]["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
     # The explicit cache path, wildcard and input request share one observation.
     assert sorted(hashes) == sorted(names[:2])

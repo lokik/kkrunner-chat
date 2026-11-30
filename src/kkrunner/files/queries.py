@@ -79,7 +79,7 @@ def expand_file_patterns(sources, *, root=None):
 
 @portable
 @depends_on(_sources, file_digest, _file_kind, stat_identity, expand_file_patterns)
-def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, grouped=False):
+def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, additional_sources=None):
     """Return JSON-safe metadata, including root-constrained wildcard matches.
 
     Rooted callers may reject regular-file aliases using the same resolved
@@ -88,8 +88,9 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
 
     A digest mapping selects concrete paths to hash: None means unconditional,
     an integer means only when the observed file size matches that value.
-    Paths absent from the mapping are metadata-only. Grouped rooted queries
-    retain each original source's membership while observing each path once.
+    Paths absent from the mapping are metadata-only. A rooted query can
+    include additional sources; every observation then has a "matched" flag
+    indicating membership in the primary sources, independent of overlap.
     """
     import errno
     import os
@@ -99,18 +100,21 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
 
     if reject_file_aliases and root is None:
         raise ValueError("Rejecting file aliases requires a source root")
-    if grouped and root is None:
-        raise ValueError("Grouped file queries require a source root")
-    groups = {} if grouped else None
+    if additional_sources is not None and root is None:
+        raise ValueError("Additional file sources require a source root")
     if root is None:
         paths = (os.fsdecode(path) for path in sources)
         real_root = None
     else:
         real_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root)))).resolve()
-        expanded = expand_file_patterns(sources, root=root)
-        paths = dict.fromkeys(path for members in expanded.values() for path in members)
-        if grouped:
-            groups = expanded
+        sources = tuple(sources)
+        extra = () if additional_sources is None else tuple(_sources(additional_sources))
+        expanded = expand_file_patterns((*sources, *extra), root=root)
+        paths = dict.fromkeys((path for source in sources
+                               for path in expanded[os.fsdecode(source)]), True)
+        for source in extra:
+            for path in expanded[os.fsdecode(source)]:
+                paths.setdefault(path, False)
 
     observations = {}
     results = []
@@ -144,11 +148,10 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
             item = {"path": path, "status": "missing"}
         except OSError as exc:
             item = {"path": path, "status": "error", "error": {"errno": exc.errno, "message": str(exc)}}
+        if additional_sources is not None:
+            item["matched"] = paths[path]
         observations[path] = item
         results.append(item)
-    if grouped:
-        return {source: [observations[path] for path in members]
-                for source, members in groups.items()}
     return results
 
 

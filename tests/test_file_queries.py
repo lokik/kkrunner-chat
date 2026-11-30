@@ -434,7 +434,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         def call(self, operation, *args, **kwargs):
             if operation.resolve() is queries.query_files:
                 calls.append((tuple(args[0]), kwargs["root"]))
-                assert kwargs["grouped"] is False
+                assert kwargs["additional_sources"] == []
                 assert kwargs["digest"] is False
             return super().call(operation, *args, **kwargs)
 
@@ -488,7 +488,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.query_files and "grouped" not in kwargs:
+            if operation.resolve() is queries.query_files and "additional_sources" not in kwargs:
                 calls.append((tuple(args[0]), kwargs.get("root"), kwargs.get("digest", False)))
             elif operation.resolve() is queries.discover_members:
                 calls.append((tuple(args[0]), kwargs["root"], False))
@@ -545,7 +545,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not queries.query_files or "grouped" in kwargs:
+            if operation.resolve() is not queries.query_files or "additional_sources" in kwargs:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
@@ -815,23 +815,23 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_grouped_query_preserves_overlapping_membership(tmp_path, factory):
+def test_additional_query_sources_preserve_primary_membership(tmp_path, factory):
     root = tmp_path / "work[1]"
     root.mkdir()
     for name in ("a.dat", "b.dat", "a.txt"):
         (root / name).write_text(name)
-    sources = ("*.dat", "a.*", "./*.dat", "missing-*", "*.dat")
     from kkrunner.targets.contracts import Operation
-    grouped = asyncio.run(factory().call_async(Operation.standalone(queries.query_files),
-                                         list(sources), root=str(root), grouped=True))
-    assert {source: [os.path.basename(item["path"]) for item in items]
-            for source, items in grouped.items()} == {
-        "*.dat": ["a.dat", "b.dat"], "a.*": ["a.dat", "a.txt"],
-        "./*.dat": ["a.dat", "b.dat"], "missing-*": [],
-    }
+    observed = factory().call(Operation.standalone(queries.query_files),
+                              ["*.dat", "./*.dat", "missing-*", "*.dat"], root=str(root),
+                              additional_sources=["a.*", "*.dat", "absent.txt"])
+    assert [(os.path.basename(item["path"]), item["matched"], item["status"])
+            for item in observed] == [
+        ("a.dat", True, "ok"), ("b.dat", True, "ok"),
+        ("a.txt", False, "ok"), ("absent.txt", False, "missing"),
+    ]
 
 
-def test_grouped_query_observes_overlapping_members_once(tmp_path, monkeypatch):
+def test_additional_query_observes_overlapping_members_once(tmp_path, monkeypatch):
     (tmp_path / "a.dat").touch()
     (tmp_path / "b.dat").touch()
     original = queries.stat_identity
@@ -842,10 +842,11 @@ def test_grouped_query_observes_overlapping_members_once(tmp_path, monkeypatch):
         return original(info)
 
     monkeypatch.setattr(queries, "stat_identity", observe)
-    groups = queries.query_files(("*.dat", "a.*", "./*.dat"),
-                                 root=tmp_path, grouped=True)
-    assert groups["*.dat"] == groups["./*.dat"]
-    assert groups["a.*"] == groups["*.dat"][:1]
+    observed = queries.query_files(("*.dat", "./*.dat"), root=tmp_path,
+                                   additional_sources=("a.*", "*.dat"))
+    assert [(os.path.basename(item["path"]), item["matched"]) for item in observed] == [
+        ("a.dat", True), ("b.dat", True),
+    ]
     assert len(observations) == 2
 
 
