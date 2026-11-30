@@ -233,7 +233,8 @@ def test_file_operations_follow_record_owner(tmp_path):
 
 
 @pytest.mark.parametrize("by_id", [False, True])
-def test_history_retrieval_reads_current_bound_record_under_ownership(store, tmp_path, monkeypatch, by_id):
+@pytest.mark.parametrize("operation", ["retrieve_result_files", "collect_files", "mark_failed"])
+def test_history_edits_read_current_bound_record_under_ownership(store, tmp_path, monkeypatch, by_id, operation):
     manager = RunManager(store)
     record = manager.store.save(manager.new_record(directory=tmp_path))
     stale = save_snapshot(record, state=RunState.RUNNING,
@@ -249,7 +250,7 @@ def test_history_retrieval_reads_current_bound_record_under_ownership(store, tmp
         return original_get(run_id)
 
     monkeypatch.setattr(store, "get", get)
-    assert manager.retrieve_result_files(stale.id if by_id else stale) == current
+    assert getattr(manager, operation)(stale.id if by_id else stale) == current
     assert reads == [stale.id]
 
 
@@ -740,3 +741,25 @@ def test_foreign_candidate_store_is_checked_even_if_not_configured(tmp_path, mem
             manager._reserve(candidate, lambda: pytest.fail("Conflicting activation"))
         assert exc.value.conflicts == (active,)
         assert owner.runs() == (active,)
+
+
+
+def test_forget_uses_store_deletion_without_preliminary_resolution(store, tmp_path, monkeypatch):
+    from kkrunner.runs import manager as manager_module
+
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path))
+    owner = store.observation_lock(record)
+    forget = store.forget
+
+    def checked(*args, **kwargs):
+        assert not owner.acquire(blocking=False)
+        return forget(*args, **kwargs)
+
+    monkeypatch.setattr(manager_module, "resolve_record",
+                        lambda *a, **k: pytest.fail("Deletion resolves its own record"))
+    monkeypatch.setattr(store, "forget", checked)
+    assert manager.forget(record, force=True) == record
+    assert owner.acquire(blocking=False)
+    owner.release()
+    assert store.runs() == ()

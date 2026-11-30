@@ -117,8 +117,7 @@ class RunManager:
             with self._scoped_reservation(scope, conflict_stores=(record.store,)):
                 yield
 
-        with self._history_edit(run) as store:
-            record = resolve_record(run, store)
+        with self._history_edit(run) as record:
             return await run_files.retrieve_result_files(record, reserve=reserve)
 
     def new_record(self, **kwargs):
@@ -473,8 +472,7 @@ class RunManager:
         """Collect confirmed output; postprocessing remains a separate operation."""
         if not status.state.is_terminal:
             raise ValueError("Completion requires a confirmed terminal execution state")
-        with self._history_edit(record) as store:
-            current = resolve_record(record, store)
+        with self._history_edit(record) as current:
             if current.is_active and (current.file_state != record.file_state or current.files != record.files):
                 raise ProcessingPending("File progress changed before completion")
             updated, acknowledge = await self._record_observation_owned(
@@ -517,8 +515,7 @@ class RunManager:
         return run_coro_sync(self.collect_files_async(run))
 
     async def collect_files_async(self, run):
-        with self._history_edit(run) as store:
-            current = resolve_record(run, store)
+        with self._history_edit(run) as current:
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
             if (not current.state.is_terminal
@@ -556,8 +553,7 @@ class RunManager:
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
-        with self._history_edit(run, busy_error=ProcessingPending("Another client owns postprocessing")) as store:
-            record = resolve_record(run, store)
+        with self._history_edit(run, busy_error=ProcessingPending("Another client owns postprocessing")) as record:
             claimed = run_coro_sync(self._claim_processing_retry_async(record))
             try:
                 result = process_captured_outcome(claimed, process_result)
@@ -711,18 +707,23 @@ class RunManager:
         return store, owner
 
     @contextmanager
-    def _history_edit(self, run, *, busy_error=None):
-        """Hold file ownership for manual history edits; the operation reads its record."""
+    def _history_lock(self, run, *, busy_error=None):
+        """Hold file ownership without reading the record."""
         store, owner = self._claim_client_files(run, busy_error=busy_error)
         try:
             yield store
         finally:
             owner.release()
 
+    @contextmanager
+    def _history_edit(self, run, *, busy_error=None):
+        """Resolve the current record only after acquiring file ownership."""
+        with self._history_lock(run, busy_error=busy_error) as store:
+            yield resolve_record(run, store)
+
     def mark_failed(self, run, *, message=None):
         """Explicitly override an unowned record, without asserting process termination."""
-        with self._history_edit(run) as store:
-            record = resolve_record(run, store)
+        with self._history_edit(run) as record:
             if not record.is_active:
                 return record
             return record.update_files(file_state=RunFileState.FAILED,
@@ -731,7 +732,7 @@ class RunManager:
 
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""
-        with self._history_edit(run) as store:
+        with self._history_lock(run) as store:
             return store.forget(run, force=force)
 
     def cancel(self, run):
