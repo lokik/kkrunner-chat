@@ -492,7 +492,7 @@ class Run:
             # Only disk-backed history requires a durability barrier.
             request = await self._file_session.prepare_submission_async(
                 sync=self._record.durable,
-                digest_regular_files=self._record.requires_file_digests or validate_inputs is not None,
+                digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
             )
             if self._record.store is None:
                 with self._lock:

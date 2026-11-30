@@ -158,8 +158,10 @@ after a metadata change. On separate filesystems, plain untracked runs
 reuse digests already obtained by regular input transfers or content
 comparison, without hashing retained auxiliary inputs solely for provenance.
 The named main input still has content identity so the returned local
-input path is not mistaken for different target contents. Directory and
-output-transfer semantics are unchanged.
+input path is not mistaken for different target contents. Auxiliary input
+directories are not scanned solely for provenance when no consumer needs
+their content identity; directory digests obtained for synchronization and
+cache baselines are retained. Output directory semantics are unchanged.
 Historical applications should verify captured files before interpreting them.
 :class:`~kkrunner.runs.HistoricalFileMismatchError` indicates that historical content
 was replaced. A missing required local output is an ``FILES`` failure;

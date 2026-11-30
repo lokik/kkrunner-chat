@@ -135,15 +135,15 @@ class FileSession:
                     previous.is_input |= role == "input"
         return plan
 
-    def _needs_regular_input_digest(self, item, digest_regular_files):
+    def _needs_input_digest(self, item, digest_inputs):
         # The named main input is also part of the immediate ExecutionOutcome.
         # Its target contents must match the local copy even without history.
         primary = self._files.input
-        return item.is_input and (digest_regular_files or (
+        return item.is_input and (digest_inputs or (
             primary is not None and primary.local_path == item.entry.local_path
         ))
 
-    async def _stage_inputs(self, plan, remote_root, *, digest_regular_files=True):
+    async def _stage_inputs(self, plan, remote_root, *, digest_inputs=True):
         """Apply one staging policy to all concrete input and cache files."""
         policy = self.context.input_files
         if policy == FileSyncPolicy.NEVER:
@@ -176,7 +176,7 @@ class FileSession:
                    or PurePosixPath(path) in directory.parents
                    for path in regular):
                 await self._stage_regular_inputs(
-                    regular, remote_root, plan, digest_regular_files=digest_regular_files,
+                    regular, remote_root, plan, digest_inputs=digest_inputs,
                 )
                 regular.clear()
             exists, transferred, digest = await self._stage_directory(entry, required=required)
@@ -193,10 +193,10 @@ class FileSession:
             declaration.digest = digest
         if regular:
             await self._stage_regular_inputs(
-                regular, remote_root, plan, digest_regular_files=digest_regular_files,
+                regular, remote_root, plan, digest_inputs=digest_inputs,
             )
 
-    async def _stage_regular_inputs(self, group, remote_root, plan, *, digest_regular_files=True):
+    async def _stage_regular_inputs(self, group, remote_root, plan, *, digest_inputs=True):
         """Compare and transfer one group of already resolved regular files."""
         policy = self.context.input_files
         transport = self.context.target
@@ -205,7 +205,7 @@ class FileSession:
         conditional = {}
         for target, item in group.items():
             entry, required = item.entry, item.required
-            needs_digest = self._needs_regular_input_digest(item, digest_regular_files)
+            needs_digest = self._needs_input_digest(item, digest_inputs)
             value = local_file_signature(entry.local_path)
             local_values[target] = value
             if policy == FileSyncPolicy.ALWAYS:
@@ -701,7 +701,7 @@ class FileSession:
         for directory in sorted(directories):
             fsync_directory(directory)
 
-    async def _capture_staged_files(self, manifest, plan, *, sync, digest_regular_files=True):
+    async def _capture_staged_files(self, manifest, plan, *, sync, digest_inputs=True):
         """Complete the receipts of selected inputs and capture cache baselines."""
         inputs = {target: item for target, item in plan.items() if item.selected and item.is_input}
         if not self.context.transfers_files:
@@ -710,8 +710,10 @@ class FileSession:
             # Both local and shared staging have already selected the exact
             # members. The capture owns durability and strict validation.
             return manifest.caches, snapshot_paths(
-                {os.path.abspath(item.entry.local_path): item.entry.kind for item in inputs.values()},
-                sync=sync, digest_regular_files=digest_regular_files,
+                {os.path.abspath(item.entry.local_path): item.entry.kind
+                 for item in inputs.values()
+                 if item.entry.kind == "file" or self._needs_input_digest(item, digest_inputs)},
+                sync=sync, digest_regular_files=digest_inputs,
             )
 
         capture_caches = bool(manifest.caches) and self.context.output_files != FileSyncPolicy.NEVER
@@ -721,7 +723,7 @@ class FileSession:
         transport = self.context.target
         files = [target for target, item in inputs.items()
                  if item.entry.kind == "file" and item.digest is None
-                 and self._needs_regular_input_digest(item, digest_regular_files)]
+                 and self._needs_input_digest(item, digest_inputs)]
         if files:
             observed = await transport.query_files(files, digest=True)
             for item in observed:
@@ -734,7 +736,8 @@ class FileSession:
 
         directories = list(dict.fromkeys((
             *(target for target, item in inputs.items()
-              if item.entry.kind == "directory" and item.digest is None),
+              if item.entry.kind == "directory" and item.digest is None
+              and self._needs_input_digest(item, digest_inputs)),
             *(target for target in cache_directories if staged_digest(target) is None),
         )))
         receipts = (await transport.call(Operation.standalone(directory_digests), directories)
@@ -797,7 +800,7 @@ class FileSession:
             )
         return self.working_directory, self._files
 
-    async def prepare_submission_async(self, *, sync=True, digest_regular_files=True):
+    async def prepare_submission_async(self, *, sync=True, digest_inputs=True):
         """Stage files and return the request to the caller; retain only file state."""
         if self.spec is None:
             raise SubmissionNotStarted("An observation-only file session cannot submit")
@@ -828,10 +831,10 @@ class FileSession:
                 self._sync_upload_sources(plan)
             remote_root = None if self.is_local else manifest.mapping.remote_root
             await self._stage_inputs(
-                plan, remote_root, digest_regular_files=digest_regular_files,
+                plan, remote_root, digest_inputs=digest_inputs,
             )
             caches, versions = await self._capture_staged_files(
-                manifest, plan, sync=sync, digest_regular_files=digest_regular_files,
+                manifest, plan, sync=sync, digest_inputs=digest_inputs,
             )
             if not self.is_local:
                 request = target_request(
