@@ -413,36 +413,34 @@ class SshTarget(Target):
 
         # The caller owns publication and the local receiver writes into its
         # staging receipts directly. Only the remote producer needs JSON.
-        downloads = []
         receipts = {}
-        staged_pairs = []
         with ExitStack() as stages:
             for source, target in pairs:
                 destination = transfer_path(destination_root, target, source=False)
-                received = SimpleNamespace(fingerprint=None, digest=None)
+                received = SimpleNamespace(source=source, destination=destination,
+                                           fingerprint=None, digest=None)
                 temporary = stages.enter_context(staged_local_file(
                     destination, overwrite=overwrite, receipt=received,
                 ))
-                name = temporary.relative_to(destination_root).as_posix()
-                downloads.append((destination, received))
-                receipts[name] = received
-                staged_pairs.append((source, name))
+                receipts[temporary.relative_to(destination_root).as_posix()] = received
             command = self._archive_command(send_archive, source_root, compression)
             local = partial(receive_archive, destination_root, compression=compression,
                             publish=False, staged_receipts=receipts)
             with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as manifest:
-                json.dump(staged_pairs, manifest)
+                json.dump([(receipt.source, name) for name, receipt in receipts.items()],
+                          manifest)
                 manifest.seek(0)
                 with _transport_errors("file transfer"):
                     await self._transfer_tar(
                         command, local, upload=False, producer_input=manifest,
                     )
             if expected_digest is not None:
-                destination, received = downloads[0]
+                received, = receipts.values()
                 if received.digest != expected_digest:
-                    raise OSError(f"Historical result files have been overwritten: {destination}")
-        return {os.fspath(destination): FileVersion(destination, received.fingerprint, received.digest)
-                for destination, received in downloads}
+                    raise OSError(f"Historical result files have been overwritten: {received.destination}")
+        return {os.fspath(receipt.destination): FileVersion(
+                    receipt.destination, receipt.fingerprint, receipt.digest,
+                ) for receipt in receipts.values()}
 
     async def put_files(self, files, source_directory, destination_directory):
         return await self._transfer_files(files, source_directory, destination_directory, upload=True)
