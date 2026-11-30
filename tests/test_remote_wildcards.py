@@ -800,7 +800,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
 
 
 @pytest.mark.parametrize("invalid", ["missing-pattern", "missing-member", "directory-member",
-                                     "duplicate-pattern", "undeclared-pattern"])
+                                     "duplicate-pattern", "undeclared-pattern", "orphan-member"])
 def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, monkeypatch, invalid):
     from kkrunner import RunState
     from kkrunner.runs.model import WorkingDirectory
@@ -819,6 +819,7 @@ def test_invalid_frozen_collection_plan_fails_before_first_transfer(tmp_path, mo
     records = {
         "missing-pattern": (),
         "missing-member": (("cache", str(pattern), (str(local / "absent.dat"),)),),
+        "orphan-member": (("cache", str(pattern), ()),),
         "directory-member": (membership,),
         "duplicate-pattern": (membership, membership),
         "undeclared-pattern": (membership, ("cache", str(local / "other-*.dat"), ())),
