@@ -276,9 +276,9 @@ def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
 
 def _attached_job(tmp_path, *, state="running", return_code=None):
     """Build a managed Run with real backend identity and cached facts."""
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
-    binding = bind_execution(
+    binding = ExecutionBinding(
         BackendConfig("kkrunner"), LocalTarget(),
     )
     return native_run(binding, backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)

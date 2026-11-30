@@ -64,6 +64,9 @@ class ExecutionBinding:
     """One client owner of an optional live backend invocation."""
 
     def __init__(self, backend, transport):
+        mode = backend.implementation.execution_mode
+        if mode not in ("direct", "managed"):
+            raise ValueError(f"Unknown backend execution mode: {mode!r}")
         self.backend = backend
         self.target = transport
         self._call = None
@@ -233,11 +236,3 @@ class ExecutionBinding:
             # than reporting a failed write as a failed cancellation.
             pass
         return decode_job_status(await call.wait())
-
-
-def bind_execution(backend, transport):
-    """Bind a supported native backend independently of client lifetime."""
-    mode = backend.implementation.execution_mode
-    if mode not in ("direct", "managed"):
-        raise ValueError(f"Unknown backend execution mode: {mode!r}")
-    return ExecutionBinding(backend, transport)

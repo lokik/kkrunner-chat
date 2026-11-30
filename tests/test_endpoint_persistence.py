@@ -68,9 +68,9 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
 
     async def fake_open(client, execution):
         openings.append((client, execution))
-        from kkrunner.client.backend_execution import bind_execution
+        from kkrunner.client.backend_execution import ExecutionBinding
 
-        binding = bind_execution(
+        binding = ExecutionBinding(
             client.backend, client.target,
         )
         return binding, ExecutionStatus(RunState.RUNNING)

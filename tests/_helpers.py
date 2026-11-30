@@ -38,9 +38,9 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
 
 
 def create_native_run_parts(client, spec, *, submission_key=None):
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
-    execution, files = bind_execution(client.backend, client.target), client.file_session(spec)
+    execution, files = ExecutionBinding(client.backend, client.target), client.file_session(spec)
     return native_run(execution, client=client, files=files, spec=spec, submission_key=submission_key,
                       detached=client.default_detached), files
 

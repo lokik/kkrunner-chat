@@ -108,11 +108,11 @@ def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
             ExecutionClient("direct").cancel(record.execution)
         else:
             import asyncio
-            from kkrunner.client.backend_execution import bind_execution
+            from kkrunner.client.backend_execution import ExecutionBinding
 
             client = ExecutionClient("direct")
-            binding = bind_execution(client.backend, client.target, backend_id=record.execution.backend_id)
-            asyncio.run(binding.cancel())
+            binding = ExecutionBinding(client.backend, client.target)
+            asyncio.run(binding.cancel(record.execution.backend_id, detached=record.detached))
     assert manager.store.get(record.id) == record
 
 

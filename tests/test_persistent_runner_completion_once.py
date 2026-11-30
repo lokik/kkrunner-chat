@@ -49,9 +49,9 @@ def _run(tmp_path, *, manager=None, client=None, record=None, callback=None, out
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),
         )
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
-    binding = bind_execution(client.backend, client.target)
+    binding = ExecutionBinding(client.backend, client.target)
     run = Run(binding, client=client, manager=manager, record=record, callback=callback,
               initial_status=ExecutionStatus(RunState.RUNNING))
     job = run

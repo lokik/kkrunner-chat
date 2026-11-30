@@ -568,7 +568,7 @@ def test_late_subscription_replays_only_missing_terminal_output(tmp_path, delive
 @pytest.mark.parametrize("reply", [None, {"state": "unknown"}, {"state": "finished", "return_code": None}])
 def test_reattached_terminal_result_survives_output_observation_failure(tmp_path, reply):
     from kkrunner.backends import DirectBackend
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
     class Transport:
         async def follow(self, *args, **kwargs):
@@ -579,7 +579,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         async def call(self, *args, **kwargs):
             pytest.fail("A known terminal outcome requires no new status query")
 
-    execution = bind_execution(
+    execution = ExecutionBinding(
         BackendConfig("direct"), Transport(),
     )
     job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0), detached=True)
@@ -624,7 +624,7 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch):
 
 def test_late_cancel_reply_does_not_replace_observed_outcome():
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
@@ -639,7 +639,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
                 return {"state": "finished", "return_code": 0}
 
         backend = BackendConfig("kkrunner")
-        execution = bind_execution(backend, Transport())
+        execution = ExecutionBinding(backend, Transport())
         cancellation = asyncio.create_task(execution.cancel("existing", detached=True))
         await entered.wait()
         job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
@@ -720,7 +720,7 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
 def test_attached_cancellation_uses_native_identity(backend_name):
     from kkrunner.backends import configured_backend
     from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
     async def scenario():
         calls = []
@@ -730,13 +730,13 @@ def test_attached_cancellation_uses_native_identity(backend_name):
                 calls.append((operation.method, token))
                 return {"state": "cancelled", "return_code": -15}
 
-        execution = bind_execution(configured_backend(backend_name), Transport())
+        execution = ExecutionBinding(configured_backend(backend_name), Transport())
         status = await execution.cancel("native", detached=True)
         assert status.state == RunState.CANCELLED
         assert status.return_code == -15
         assert calls == [("cancel", "native")]
 
-        execution = bind_execution(configured_backend(backend_name), Transport())
+        execution = ExecutionBinding(configured_backend(backend_name), Transport())
         with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
             await execution.cancel(None, detached=True)
         assert calls == [("cancel", "native")]
@@ -889,7 +889,7 @@ def test_unsupported_status_does_not_restore_stale_running_state(monkeypatch):
 @pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])
 def test_observation_cannot_replace_accepted_native_identity(backend_name):
     from kkrunner.backends import configured_backend
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
 
     async def scenario():
         calls = []
@@ -905,7 +905,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 calls.append((operation.method, tokens))
                 return [{"state": "finished", "return_code": 0} for _ in tokens]
 
-        execution = bind_execution(configured_backend(backend_name), Transport())
+        execution = ExecutionBinding(configured_backend(backend_name), Transport())
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         status, error = await execution.observe("accepted", lambda *_: None, follow_options=options, detached=True)
         assert error is None
@@ -937,7 +937,7 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
 
 @pytest.mark.parametrize("detached", [False, True])
 def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
-    from kkrunner.client.backend_execution import ExecutionBinding, bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.client.contracts import OutputSubscription
 
     async def scenario():
@@ -952,7 +952,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
                 on_output(b"ved", "out")
                 return {"state": "finished", "return_code": 0, "output_drained": True}
 
-        binding = bind_execution(BackendConfig("direct"), Transport())
+        binding = ExecutionBinding(BackendConfig("direct"), Transport())
         assert isinstance(binding, ExecutionBinding)
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
@@ -969,7 +969,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
 
 
 def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
-    from kkrunner.client.backend_execution import bind_execution
+    from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.backends.contracts import SubmissionNotStarted
 
     async def scenario():
@@ -977,7 +977,7 @@ def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
             async def open_call(self, *args, **kwargs):
                 pytest.fail("A new Direct producer must start at the beginning of its streams")
 
-        binding = bind_execution(BackendConfig("direct"), Transport())
+        binding = ExecutionBinding(BackendConfig("direct"), Transport())
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
         with pytest.raises(SubmissionNotStarted, match="requires empty output streams"):
