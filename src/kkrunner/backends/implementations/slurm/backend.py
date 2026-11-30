@@ -65,7 +65,7 @@ class SlurmBackend(Backend):
     default_options = (("cluster", None),)
     execution_mode = "managed"
     default_detached = True
-    _supports = frozenset({
+    supports = frozenset({
         BackendCapability.REATTACH, BackendCapability.RECOVER,
         BackendCapability.STATUS, BackendCapability.BATCH_STATUS,
         BackendCapability.CANCEL, BackendCapability.INDEPENDENT_OUTCOME,

@@ -95,7 +95,7 @@ class PsijBackend(Backend):
             raise ValueError("PSI/J url must be a nonempty string or None")
         return options
 
-    _supports = frozenset({BackendCapability.REATTACH, BackendCapability.STATUS, BackendCapability.CANCEL,
+    supports = frozenset({BackendCapability.REATTACH, BackendCapability.STATUS, BackendCapability.CANCEL,
                            BackendCapability.INDEPENDENT_OUTCOME})
 
     @staticmethod
