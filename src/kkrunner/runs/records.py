@@ -525,9 +525,7 @@ class RunStore:
     def update(self, record: RunRecord, updater):
         """Update an existing record; a missing record is never recreated."""
         self._ensure_layout()
-        with self._lock, FileLock(self._run_lock_path(record.id)):
-            previous_path = self._path_for_id(record.id)
-            latest = self._decode(previous_path)
+        with self._locked_record(record.id) as (previous_path, latest):
             validate_record_identity(latest, record)
             updated = latest._apply_update(updater)
             if updated is latest:
@@ -547,9 +545,7 @@ class RunStore:
         destination and serializes reassignment against project deletion.
         """
         self._ensure_layout()
-        with self._lock, FileLock(self._run_lock_path(run_id)):
-            previous_path = self._path_for_id(run_id)
-            current = self._decode(previous_path)
+        with self._locked_record(run_id) as (previous_path, current):
             if current.project_id != expected_project_id:
                 raise ValueError(f"Run {run_id!r} belongs to a different project now")
             if current.project_id == project_id:
@@ -575,9 +571,7 @@ class RunStore:
         if type(force) is not bool:
             raise TypeError("force must be a bool")
         run_id = run if isinstance(run, str) else run.id
-        with self._lock, FileLock(self._run_lock_path(run_id)):
-            path = self._path_for_id(run_id, check_history=True)
-            record = self._decode(path)
+        with self._locked_record(run_id, check_history=True) as (path, record):
             validate_forget(record, run, force=force)
             durable_unlink(path)
             return record
@@ -586,13 +580,18 @@ class RunStore:
         return self._read_record(run_id)
 
     def _read_record(self, run_id, *, check_history=False):
+        with self._locked_record(run_id, check_history=check_history) as (_, record):
+            return record
+
+    @contextmanager
+    def _locked_record(self, run_id, *, check_history=False):
+        """Keep lookup, decoding and the caller's operation under one per-ID lock."""
         lock_path = self._run_lock_path(run_id)
         if not self.directory.is_dir():
             raise FileNotFoundError(run_id)
-        # A record may move between namespaces during a lifecycle update.
-        # Reuse the per-ID lock so lookup and read see one location.
         with self._lock, FileLock(lock_path):
-            return self._decode(self._path_for_id(run_id, check_history=check_history))
+            path = self._path_for_id(run_id, check_history=check_history)
+            yield path, self._decode(path)
 
     def _day_directories(self):
         if self.directory.is_dir():
