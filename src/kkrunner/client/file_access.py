@@ -68,7 +68,7 @@ class FileAccess:
         remote_root = context.remote_root
         declared = {
             entry.local_path: entry for entry in run.files.entries
-            if entry.local_path is not None
+            if entry.kind == "file" and entry.local_path is not None
         }
         for value in files:
             try:
