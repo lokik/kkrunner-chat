@@ -111,8 +111,18 @@ def test_reactivating_historical_record_searches_date_shards_once(tmp_path, monk
         current, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
     ))
     historical_path = store._path(finished)
+    from kkrunner.runs import records
+
     scans = []
+    prepared = []
     directories = store._day_directories
+    mkdir = records.durable_mkdir
+
+    def prepare(path, **kwargs):
+        prepared.append(path)
+        return mkdir(path, **kwargs)
+
+    monkeypatch.setattr(records, "durable_mkdir", prepare)
 
     def counted():
         scans.append(True)
@@ -123,6 +133,7 @@ def test_reactivating_historical_record_searches_date_shards_once(tmp_path, monk
         current, file_state=RunFileState.COLLECTING,
     ))
     assert len(scans) == 1
+    assert prepared == [store._active_directory]
     assert retry.is_active
     assert not historical_path.exists()
     assert store.get(retry.id) == retry
@@ -182,3 +193,32 @@ def test_noop_disk_update_repairs_interrupted_move_without_rewriting(tmp_path, m
     assert not stranded.exists()
     assert destination.read_bytes() == original
     assert store.get(finished.id) == finished
+
+
+@pytest.mark.parametrize("operation", ["update", "reassign", "change"])
+def test_interrupted_move_rejects_duplicate_in_other_date_shard(tmp_path, operation):
+    from dataclasses import replace
+    from kkrunner import RunState, RunFileState
+
+    store = RunStore(tmp_path / "runs")
+    record = _record(RunManager(store), tmp_path, "recover-duplicate")
+    finished = store.update(record, lambda current: replace(
+        current, state=RunState.FINISHED, file_state=RunFileState.DONE,
+    ))
+    destination = store._path(finished)
+    stranded = store._active_directory / destination.name
+    destination.rename(stranded)
+    duplicate = store.directory / "2000-01-01" / destination.name
+    duplicate.parent.mkdir()
+    original = stranded.read_bytes()
+    duplicate.write_bytes(original)
+
+    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
+        if operation == "update":
+            store.update(finished, lambda current: current)
+        elif operation == "reassign":
+            store.reassign_project(finished.id, None, expected_project_id=None)
+        else:
+            store.update(finished, lambda current: replace(current, message="changed"))
+    assert stranded.read_bytes() == duplicate.read_bytes() == original
+    assert not destination.exists()

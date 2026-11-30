@@ -536,21 +536,13 @@ class RunStore:
 
     def _write_unlocked(self, record, *, previous_path=None):
         destination = self._path(record)
-        path = destination
-        if previous_path is not None and previous_path != destination:
-            if not record.is_active:
-                # The active lookup skipped dated history. Check it before
-                # publishing terminal state. A dated lookup already checked
-                # every shard under the same per-ID lock.
-                self._path_for_id(record.id, check_history=True)
-                # Publish terminal state before removing the active entry.
-                # A crash can leave a terminal record in active/, never an
-                # active reservation hidden in the dated history.
-                path = previous_path
-            else:
-                # Move the old terminal record before publishing active state.
-                self._move_record(previous_path, destination)
-        durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
+        # Publish terminal state before moving out of active/. Reactivation
+        # moves the old terminal record before publishing active state.
+        path = previous_path if previous_path is not None and not record.is_active else destination
+        if previous_path is not None and previous_path != path:
+            self._move_record(previous_path, path)
+        else:
+            durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
         if record.store is not self:
             record = replace(record, store=self)
         durable_write_json(
@@ -597,6 +589,10 @@ class RunStore:
 
     def _commit_update(self, previous_path, current, updated):
         """Publish a change or finish an interrupted move without rewriting."""
+        if not updated.is_active and previous_path.parent == self._active_directory:
+            # Active lookup skipped dated history. Validate all shards before
+            # publishing terminal state or repairing an interrupted move.
+            self._path_for_id(updated.id, check_history=True)
         if updated is current:
             self._move_record(previous_path, self._path(current))
             return current
