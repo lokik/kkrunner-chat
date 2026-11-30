@@ -562,11 +562,7 @@ class FileSession:
                 )
                 from kkrunner.files.availability import bind_cache_baselines
 
-                caches = bind_cache_baselines((*caches, *(
-                    FileEntry(remote_path=remote, remote_baseline=before,
-                              kind="directory" if before == ("directory",) else "file")
-                    for remote, before in signatures.items()
-                )))
+                caches = bind_cache_baselines(caches, signatures)
             elif observation_paths:
                 digest = (True if len(digest_paths) == len(observation_paths)
                           else dict.fromkeys(digest_paths) if digest_paths else False)

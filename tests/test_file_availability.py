@@ -1196,6 +1196,29 @@ def test_cache_observation_is_not_a_literal_pattern_identity(tmp_path):
     assert bound.remote_baseline == observed.remote_baseline
 
 
+def test_raw_cache_signatures_bind_without_temporary_references(tmp_path):
+    from kkrunner.files.availability import bind_cache_baselines
+
+    root = FileEntry(tmp_path / "tree", "/remote/tree", kind="tree")
+    literal = FileEntry(tmp_path / "cache", "/remote/cache")
+    pattern = FileEntry(tmp_path / "data[1]", "/remote/data[1]", kind="pattern")
+    retained = FileEntry(remote_path="/remote/gone", remote_baseline=(3, 4))
+    old = FileEntry(remote_path="/remote/data[1]", remote_baseline=(1, 2))
+    signatures = {root.remote_path: ("directory",), literal.remote_path: (5, 6),
+                  pattern.remote_path: (7, 8), "/remote/tree/empty": ("directory",)}
+    bound_root, bound_literal, unchanged_pattern, gone, observed, empty = bind_cache_baselines(
+        (root, literal, pattern, retained, old), signatures,
+    )
+    assert bound_root.remote_baseline == ("directory",)
+    assert bound_literal.remote_baseline == (5, 6)
+    assert unchanged_pattern is pattern
+    assert gone is retained
+    assert observed == FileEntry(remote_path=pattern.remote_path, remote_baseline=(7, 8))
+    assert empty == FileEntry(remote_path="/remote/tree/empty", kind="directory",
+                              remote_baseline=("directory",))
+    assert signatures[literal.remote_path] == (5, 6)
+
+
 def test_output_boundary_rejects_unexpanded_caches(tmp_path):
     files = FileManifest(outputs=OutputDeclarations(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),)))
     with pytest.raises(ValueError, match="concrete result manifest"):
