@@ -1063,3 +1063,36 @@ def test_native_request_consumes_concrete_selection_once(tmp_path):
         "/remote/job/input.dat", "/remote/job/restart.dat", "/remote/job/absent.dat",
     ]
     assert request["protected_patterns"] == ["/remote/job/restart*"]
+
+
+def test_local_staging_runs_entirely_on_caller_thread(tmp_path, monkeypatch):
+    from threading import get_ident
+    from kkrunner.client import ExecutionClient
+    from kkrunner.targets import LocalTarget
+
+    source = tmp_path / "input.dat"
+    source.write_text("prepared input")
+    spec = ExecutionSpec(
+        ("unused",), file_plan=FilePlan(directory=tmp_path, input_files=("input.dat",)),
+    )
+    session = ExecutionClient(target=LocalTarget()).file_session(spec.file_plan)
+    caller = get_ident()
+    from kkrunner.files import availability
+    snapshot = availability.snapshot_paths
+    observed = []
+
+    def capture(*args, **kwargs):
+        assert get_ident() == caller
+        observed.append(True)
+        return snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(availability, "snapshot_paths", capture)
+    monkeypatch.setattr("kkrunner.client.file_session.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Local staging needs no client loop"))
+    session.submission_footprint()
+    request = session.prepare_submission(spec=spec, sync=False)
+    assert request["argv"] == ["unused"]
+    assert observed == [True]
+    member, = session.files.inputs.entries
+    assert member.local_path == str(source)
+    assert member.version.digest is not None
