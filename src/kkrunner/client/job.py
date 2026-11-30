@@ -346,8 +346,9 @@ class Job:
             future.set_result(result)
 
     async def _cancel_and_publish(self, backend_id):
+        before = self._run.record
         status = await self.execution.cancel(backend_id)
-        self._run._record_cancellation(status)
+        self._run._record_cancellation(status, before=before)
         return status
 
     def cancel(self):

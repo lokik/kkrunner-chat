@@ -306,6 +306,22 @@ def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
     assert len(attempts) == 2
 
 
+@pytest.mark.parametrize("newer_observation", [False, True])
+def test_cancel_reply_uses_native_observation_merge(newer_observation):
+    job, execution, _ = _controlled_job(already_running=True)
+    run = job._run
+    run._record_native(ExecutionStatus(RunState.UNKNOWN))
+
+    async def cancel(backend_id):
+        if newer_observation:
+            run._record_native(ExecutionStatus(RunState.RUNNING))
+        return ExecutionStatus(RunState.QUEUED)
+
+    execution.cancel = cancel
+    assert job.cancel().result(timeout=5).state == RunState.QUEUED
+    assert run.state == (RunState.RUNNING if newer_observation else RunState.QUEUED)
+
+
 def test_cancel_while_observation_closes_reports_undispatched_request():
     job, execution, _ = _controlled_job(already_running=True)
     closing, release_close = Event(), Event()
