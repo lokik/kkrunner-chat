@@ -251,9 +251,9 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
     original = ManagedExecution.observe
     observations = []
 
-    async def observe(self, *args, **kwargs):
-        observations.append(self.backend_id)
-        return await original(self, *args, **kwargs)
+    async def observe(self, backend_id, *args, **kwargs):
+        observations.append(backend_id)
+        return await original(self, backend_id, *args, **kwargs)
 
     monkeypatch.setattr(ManagedExecution, "observe", observe)
     run = ExecutionClient(SupervisedBackend).create_run(
@@ -268,7 +268,7 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
     assert run.backend_id is not None
     assert observations == []
     assert run.wait().return_code == 0
-    assert len(observations) == 1
+    assert observations == [run.backend_id]
 
 
 def test_attached_direct_submit_requires_caller_driven_run(tmp_path):

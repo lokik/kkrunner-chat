@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from ._helpers import save_snapshot
+from ._helpers import native_run, save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
@@ -15,7 +15,6 @@ from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManife
 from kkrunner.files.paths import file_path
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
 from kkrunner.runs.manager import RunManager
-from kkrunner.runs.run import Run
 from kkrunner.runs.records import RunStore
 
 
@@ -113,7 +112,7 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     processed = []
     client = ExecutionClient(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), directory=".")
-    runner = Run(raw, client.file_session(spec), client=client,
+    runner = native_run(raw, client.file_session(spec), client=client,
                  process_result=lambda outcome: processed.append(outcome))
     outcome = runner.run()
     assert outcome.return_code is None

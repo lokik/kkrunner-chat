@@ -5,9 +5,9 @@ import subprocess
 
 import pytest
 
-from ._helpers import save_snapshot
+from ._helpers import native_run, save_snapshot
 
-from kkrunner import ExecutionSpec, Run, RunState
+from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient, StagingSpec
@@ -86,7 +86,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     execution = ManagedExecution(
         client.backend, transport, attachment=True,
     )
-    return Run(execution, session, client=client, backend_id="opaque-handle",
+    return native_run(execution, session, client=client, backend_id="opaque-handle",
                initial_status=ExecutionStatus(RunState.RUNNING)), transport, destination
 
 
@@ -269,13 +269,13 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     if observer == "historical":
         result = manager.update(record, status)
     else:
-        result = Run(execution, session, client=client, manager=manager, record=record,
+        result = native_run(execution, session, client=client, manager=manager, record=record,
                      backend_id="opaque-handle" if record is None else None,
                      initial_status=ExecutionStatus(RunState.RUNNING))
         job = result._job
 
         async def wait(**kwargs):
-            job._apply_status(status)
+            result._record_native(status)
             return job.status()
 
         async def acknowledge(record, **kwargs):

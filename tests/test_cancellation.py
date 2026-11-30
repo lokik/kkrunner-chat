@@ -1,6 +1,6 @@
 """Cancellation races at the current Job/Run ownership boundary."""
 
-from tests._helpers import native_job, prepare_native_submission, drive_native
+from tests._helpers import native_job, native_run, prepare_native_submission, drive_native
 
 import asyncio
 from threading import Event, Thread
@@ -368,7 +368,7 @@ def test_cancel_between_record_submission_and_native_caller(tmp_path, monkeypatc
 
     execution = _ControlledExecution()
     client = ExecutionClient()
-    run = Run(execution, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
+    run = native_run(execution, client.file_session(ExecutionSpec(("program",), directory=tmp_path)),
               client=client)
     job = run._job
     entered, release = Event(), Event()
