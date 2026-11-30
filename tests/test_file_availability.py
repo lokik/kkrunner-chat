@@ -68,6 +68,32 @@ def test_discovers_outputs_and_caches_with_independent_pattern_children(tmp_path
     assert discover_local_files(found) == found
 
 
+def test_local_discovery_expands_shared_pattern_once(tmp_path, monkeypatch):
+    from kkrunner.files import availability
+
+    path = tmp_path / "restart.dat"
+    path.write_text("cache data")
+    pattern = str(tmp_path / "*.dat")
+    entry = FileEntry(pattern, availability_state="pending")
+    files = FileManifest(outputs=(entry,), caches=(CacheEntry(entry),))
+    original = availability.expand_local_candidates
+    calls = []
+
+    def expand(pattern):
+        calls.append(pattern)
+        return original(pattern)
+
+    monkeypatch.setattr(availability, "expand_local_candidates", expand)
+    found = discover_local_files(files)
+    assert calls == [pattern]
+    assert found.result_pattern_members == (
+        ("output", pattern, ()),
+        ("cache", pattern, (str(path),)),
+    )
+    assert len(found.outputs) == 1
+    assert found.caches[-1].file.local_path == str(path)
+
+
 def test_missing_optional_files_are_skipped_without_creating_them(tmp_path):
     missing = tmp_path / "missing.out"
     files = FileManifest(outputs=(FileEntry(local_path=str(missing), optional=True, availability_state="pending"),))
