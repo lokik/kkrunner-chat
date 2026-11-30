@@ -832,3 +832,47 @@ def test_slurm_file_observation_is_standalone_portable_rpc(monkeypatch, tmp_path
     assert facts["state"] == "finished"
     assert facts["output_drained"] is True
     assert data == [("out", b"output")]
+
+
+@pytest.mark.parametrize("controller_failure", [False, True])
+def test_terminal_queue_facts_are_fallback_until_more_precise_observation(monkeypatch, controller_failure):
+    calls = []
+
+    def output(argv):
+        calls.append(argv[0])
+        if argv[0] == "squeue":
+            return (f"1|{name('1')}|RUNNING\n"
+                    f"2|{name('2')}|COMPLETED\n"
+                    f"3|{name('3')}|COMPLETED\n"
+                    f"4|{name('4')}|CANCELLED\n")
+        if argv[0] == "scontrol":
+            if controller_failure:
+                raise subprocess.CalledProcessError(1, argv)
+            return f"JobId=2 JobName={name('2')} JobState=COMPLETED ExitCode=7:0"
+        assert argv[0] == "sacct"
+        assert argv[argv.index("-j") + 1] == ("2,3,4,5" if controller_failure else "3,4,5")
+        return (f"3|{name('3')}|COMPLETED|0:0|2026-10-13T08:00:00\n"
+                f"2|{name('2')}|COMPLETED|0:0|2026-10-13T08:00:00\n")
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status_many([handle(str(i)) for i in range(1, 6)])
+    assert [f["state"] for f in facts] == [
+        "running", "finished" if controller_failure else "failed",
+        "finished", "cancelled", "unknown",
+    ]
+    assert [f["return_code"] for f in facts] == [
+        None, 0 if controller_failure else 7, 0, None, None,
+    ]
+    assert calls == ["squeue", "scontrol", "sacct"]
+
+
+def test_terminal_queue_fallback_survives_both_detail_query_failures(monkeypatch):
+    def output(argv):
+        if argv[0] == "squeue":
+            return f"123|{name()}|COMPLETED\n"
+        raise subprocess.CalledProcessError(1, argv)
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    result = SlurmBackend.status(handle())
+    assert result["state"] == "finished"
+    assert result["return_code"] is None
