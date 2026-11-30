@@ -664,7 +664,7 @@ class FileSession:
         if not self.is_local and self._directory.remote is None:
             if self._mapping is None:
                 raise RuntimeError("Submission requires a file mapping declaration")
-            mapping = run_on_client_loop_sync(self._mapping.resolve, self.target)
+            mapping = self._mapping.resolve(self.target)
             transfer = file_transport.requires_file_transfer(
                 self.target, shared_filesystem=mapping.shared_filesystem,
             )

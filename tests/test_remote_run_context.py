@@ -1,5 +1,4 @@
 from kkrunner import FilePlan
-import asyncio
 
 import pytest
 
@@ -21,8 +20,8 @@ def test_independent_staging_declarations_share_target(tmp_path):
     from kkrunner import FilePlan
     first = FilePlan(mapping=FileMapping(tmp_path, "/scratch/one"), input_sync="always")
     second = FilePlan(mapping=FileMapping(tmp_path, "/scratch/two"), input_sync="missing")
-    a = asyncio.run(first.mapping.canonicalized(target).resolve(target))
-    b = asyncio.run(second.mapping.canonicalized(target).resolve(target))
+    a = first.mapping.canonicalized(target).resolve(target)
+    b = second.mapping.canonicalized(target).resolve(target)
     assert a.local_root == b.local_root == str(tmp_path.resolve())
     assert a.remote_root == "/scratch/one"
     assert b.remote_root == "/scratch/two"
@@ -99,7 +98,7 @@ def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
     monkeypatch.setattr(SshTarget, "home_directory", remote_home)
     directory = tmp_path / "calculation"
     directory.mkdir()
-    mapping = asyncio.run(mapping.resolve(endpoint.target))
+    mapping = mapping.resolve(endpoint.target)
     assert mapping.remote_root == "/work"
     assert mapping.map_local(directory) == "/work/calculation"
     assert mapping.map_remote("/work/calculation") == directory
@@ -131,8 +130,8 @@ def test_home_relative_remote_root_still_resolves_home_once(tmp_path, monkeypatc
         return SimpleNamespace(stdout=b"/home/user")
 
     monkeypatch.setattr(SshTarget, "run", run)
-    assert asyncio.run(mapping.resolve(endpoint.target)).remote_root == expected
-    assert asyncio.run(mapping.resolve(endpoint.target)).remote_root == expected
+    assert mapping.resolve(endpoint.target).remote_root == expected
+    assert mapping.resolve(endpoint.target).remote_root == expected
     assert calls == [("sh", "-c", 'printf "%s" "$HOME"')]
 
 
@@ -209,6 +208,8 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
         return original(self, path)
 
     monkeypatch.setattr(FileMapping, "map_local", map_path)
+    monkeypatch.setattr("kkrunner.support.client_loop.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("Absolute mapping must not enter the event loop"))
     footprint, mapped = session.submission_footprint()
     assert footprint.target == "/remote/work"
     assert mapped.inputs[0].remote_path == footprint.target
@@ -302,7 +303,7 @@ def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
     outside.mkdir()
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=root, remote_root="/remote").canonicalized(target)
-    mapping = asyncio.run(mapping.resolve(target))
+    mapping = mapping.resolve(target)
     root.rmdir()
     root.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
