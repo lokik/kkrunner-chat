@@ -2100,7 +2100,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
         file_plan=FilePlan(
         directory=local,
         input_files=names[:2],
-        cache_files=("part-*.dat", names[3]),
+        cache_files=("part-*.dat", names[0], names[3]),
         **_launch(local, remote, input_files=FileSyncPolicy.NEVER,
                         output_files=FileSyncPolicy.CHANGED),
     ),
@@ -2110,6 +2110,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     assert len(calls) == 1
     assert calls[0]["grouped"] is True
     assert calls[0]["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
+    # The explicit cache path, wildcard and input request share one observation.
     assert sorted(hashes) == sorted(names[:2])
     assert {version.path.name: version.digest for version in session.files.input_versions} == {
         name: original(remote / name) for name in names[:2]

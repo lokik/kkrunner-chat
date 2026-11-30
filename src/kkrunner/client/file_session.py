@@ -356,30 +356,25 @@ class FileSession:
             Operation.standalone(query_files), list(sources), root=remote_root,
             grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
         )
-        present = set()
-        if observation_paths:
-            cache_entries = {}
-            for source, entries in observations.items():
-                for item in checked_files(entries):
-                    path = item["path"]
-                    if item["status"] == "ok" and item["type"] == "file":
+        present, signatures = set(), {}
+        groups = observations.items() if observation_paths else ((None, observations),)
+        for source, entries in groups:
+            cache_source = source is None or source in cache_sources
+            for item in checked_files(entries):
+                if item["status"] != "ok":
+                    continue
+                path, kind = item["path"], item["type"]
+                if observation_paths:
+                    if kind == "file":
                         present.add(path)
                     if "digest" in item:
                         digests[path] = item["digest"]
-                    if source in cache_sources:
-                        cache_entries[path] = item
-            entries = cache_entries.values()
-        else:
-            entries = checked_files(observations)
-        signatures = {}
-        for item in entries:
-            if item["status"] != "ok":
-                continue
-            path = item["path"]
-            if item["type"] == "file":
-                signatures[path] = tuple(item["fingerprint"])
-            elif item["type"] == "directory" and tree_members.get(path) == "directory":
-                signatures[path] = ("directory",)
+                if not cache_source or path in signatures:
+                    continue
+                if kind == "file":
+                    signatures[path] = tuple(item["fingerprint"])
+                elif kind == "directory" and tree_members.get(path) == "directory":
+                    signatures[path] = ("directory",)
         return signatures, present
 
     @staticmethod
