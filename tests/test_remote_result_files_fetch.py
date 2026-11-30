@@ -163,7 +163,7 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     local_second = local_directory / "result-2.dat"
     local_later = local_directory / "result-later.dat"
     assert executor.target.supports_file_transfer
-    _download_discovered(executor, run, (local_input, local_potential, local_output, local_second))
+    _download_discovered(executor, run, dict.fromkeys((local_input, local_potential, local_output, local_second)))
     assert local_input.read_text() == "input"
     assert local_potential.read_text() == "potential"
     assert local_output.read_text() == "output"
@@ -216,7 +216,7 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
         processing_required=True,
     )
     with patch.object(file_transport, "query_target_files", unexpected_query), patch.object(file_transport, "get_files", _batch_download(observed_get)):
-        _download_discovered(executor, run, (local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
+        _download_discovered(executor, run, dict.fromkeys((local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat")))
     assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert (local_root / "calc" / "exact.dat").read_text() == "exact"
     assert existing.read_text() == "keep"
@@ -260,7 +260,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
         processing_required=True,
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        executor.resolve_result_files(run, (local_path,))
+        executor.resolve_result_files(run, {local_path: str(remote_path) if explicit_remote else None})
     assert existing.read_text() == "preserved"
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
 
@@ -657,7 +657,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
         ),
     )
     access = FileAccess(client.target)
-    source_directory, resolved = access.resolve_result_files(record, (destination,))
+    source_directory, resolved = access.resolve_result_files(record, {destination: str(remote / destination.name)})
     entry = resolved[destination]
     with pytest.raises(FileExistsError):
         _download_resolved(access, entry, source_directory=source_directory)
@@ -807,7 +807,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
 
     from kkrunner.files.versions import file_digest
 
-    source_directory, resolved = access.resolve_result_files(run, (destination,))
+    source_directory, resolved = access.resolve_result_files(run, {destination: None})
     entry = resolved[destination]
     with pytest.raises(OSError, match="overwritten"):
         _download_resolved(access, entry, source_directory=source_directory, expected_digest="wrong-digest")
@@ -1995,7 +1995,7 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     monkeypatch.setattr(FileMapping, "resolve", unexpected_query)
-    paths = tuple(local / name for name in names)
+    paths = {local / name: str(remote / name) for name in names}
     source_directory, resolved = FileAccess(target).resolve_result_files(record, paths)
     assert source_directory == str(remote)
     # Even absent remote files are resolved; transfer owns existence checks.
@@ -2028,7 +2028,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
             outputs=OutputDeclarations((FileEntry(path, remote / path.name, version=version),) if role == "output" else ()),
         ),
     )
-    source_directory, resolved = FileAccess(target).resolve_result_files(record, (path,))
+    source_directory, resolved = FileAccess(target).resolve_result_files(record, {path: str(remote / path.name)})
     entry = resolved[path]
     assert entry.local_path == str(path)
     assert entry.remote_path == str(remote / path.name)
@@ -2135,7 +2135,7 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
         pytest.fail("Historical aliases must not query the source")
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    _download_discovered(FileAccess(target), record, aliases)
+    _download_discovered(FileAccess(target), record, dict.fromkeys(aliases, str(member)))
     for path in aliases:
         from pathlib import Path
         assert Path(path).read_text() == "result"
@@ -2166,7 +2166,7 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
         return original_stat(value, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", stat)
-    assert _missing_result_files(files) == (() if exists else (str(path),))
+    assert tuple(_missing_result_files(files)) == (() if exists else (str(path),))
     assert calls == [str(path)]
 
 
@@ -2197,7 +2197,7 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
         return original(value, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    assert _missing_result_files(files) == (() if exists else (str(path),))
+    assert tuple(_missing_result_files(files)) == (() if exists else (str(path),))
     assert calls == [str(path)]
 
 
@@ -2230,7 +2230,7 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
         expected.append(str(result))
         if not captured:
             expected.append(str(pending))
-    assert _missing_result_files(files, include_outputs=include_outputs) == tuple(expected)
+    assert tuple(_missing_result_files(files, include_outputs=include_outputs)) == tuple(expected)
 
 
 def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path, monkeypatch):
@@ -2243,7 +2243,7 @@ def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path
                                   for name in ("z", "a")),
                             captured_at="2026-11-30T12:00:00+00:00"),
     )
-    assert _missing_result_files(files) == tuple(str(tmp_path / name)
+    assert tuple(_missing_result_files(files)) == tuple(str(tmp_path / name)
                                                  for name in ("input", "a", "z"))
 
 
@@ -2317,7 +2317,7 @@ def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkey
 
     monkeypatch.setattr("glob.glob", unexpected)
     monkeypatch.setattr("os.path.isfile", unexpected)
-    assert _missing_result_files(files) == ()
+    assert _missing_result_files(files) == {}
 
 
 def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path, monkeypatch):
@@ -2339,7 +2339,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     monkeypatch.setattr(file_transport, "get_files", _batch_download(LoopbackFileTransfer.get_file))
     access = FileAccess(target)
-    root, resolved = access.resolve_result_files(record, (destination,))
+    root, resolved = access.resolve_result_files(record, {destination: str(remote / destination.name)})
     assert root == str(remote)
     source.unlink()
     source.symlink_to(outside)
@@ -2608,8 +2608,12 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
             mapping=FileMapping(local, remote),
         ),
     )
-    _, resolved = FileAccess(target).resolve_result_files(record, (path,))
-    assert resolved[path].remote_path == literal.remote_path
+    from kkrunner.runs.files import _missing_result_files
+
+    selected = _missing_result_files(record.files)
+    assert selected == {str(path): literal.remote_path}
+    _, resolved = FileAccess(target).resolve_result_files(record, selected)
+    assert resolved[str(path)].remote_path == literal.remote_path
 
 
 @pytest.mark.parametrize("changed", [False, True])
