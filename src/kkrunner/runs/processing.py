@@ -95,7 +95,7 @@ async def collect_result_files(record, *, close_error=None, publish_progress=Non
     error = None
     try:
         if phase == RunFileState.DISCOVERING:
-            await session.discover_async(status)
+            await run_blocking(session.discover, status)
             # The state and the complete selected file set form one durable
             # checkpoint. No collection I/O precedes that commit.
             if publish_progress is not None:

@@ -743,14 +743,14 @@ class FileSession:
                 or status.failure_phase in NO_EXECUTION_FAILURES or self._files.captured_at is not None):
             raise RuntimeError("File finalization requires confirmed uncaptured producer output")
 
-    async def discover_async(self, status):
+    def discover(self, status):
         """Resolve the result set before the owner commits its collection phase."""
         self._check_finalization(status)
         required = status.state == RunState.FINISHED and status.return_code == 0
         try:
             if self.files_are_local:
                 from kkrunner.files.availability import local_manifest
-                self._files = await run_blocking(local_manifest, self._files, status)
+                self._files = local_manifest(self._files, status)
             else:
                 manifest = self._files
                 from kkrunner.files.availability import record_result_patterns, result_discovery_plan
@@ -758,7 +758,7 @@ class FileSession:
                 _, patterns, requests = result_discovery_plan(manifest, remote=True)
                 if requests or manifest.initial_caches:
                     root = manifest.mapping.remote_root
-                    discovered = dict(zip(requests, await self.target.call_async(
+                    discovered = dict(zip(requests, self.target.call(
                         Operation.standalone(discover_members), requests, root=root,
                     ))) if requests else {}
                     self._files = record_result_patterns(

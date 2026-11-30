@@ -40,6 +40,15 @@ def loopback_file_transport(monkeypatch):
         return await original(self, operation, *args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call_async", call)
+
+    original_sync = SshTarget.call
+
+    def call_sync(self, operation, *args, **kwargs):
+        if operation.resolve() is discover_members:
+            return LocalTarget().call(operation, *args, **kwargs)
+        return original_sync(self, operation, *args, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "call", call_sync)
     original_stream = SshTarget.call_stream
 
     async def call_stream(self, operation, *args, **kwargs):
@@ -95,7 +104,7 @@ def _freeze_historical_outputs(record):
     from kkrunner.execution import ExecutionStatus
 
     session = FileSession.from_attachment(record.execution.target, record.files)
-    return asyncio.run(session.discover_async(ExecutionStatus(RunState.CANCELLED)))
+    return session.discover(ExecutionStatus(RunState.CANCELLED))
 
 
 def _download_discovered(access, run, paths):
@@ -1551,20 +1560,20 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     )
     from kkrunner.files.queries import discover_members
     queries = []
-    original = SshTarget.call_async
+    original = SshTarget.call
 
-    async def discover(self, operation, *args, **kwargs):
+    def discover(self, operation, *args, **kwargs):
         if operation.resolve() is discover_members:
             sources = [path for path, _ in args[0]]
             queries.extend(sources)
             if any("bad*" in path for path in sources):
                 raise PermissionError("cannot expand source")
-        return await original(self, operation, *args, **kwargs)
+        return original(self, operation, *args, **kwargs)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("No download may start before every pattern is resolved")
 
-    monkeypatch.setattr(SshTarget, "call_async", discover)
+    monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
     failures = []
     fail_pending = FileManifest.fail_pending_files
@@ -2258,7 +2267,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
         ),
     ))
     session = FileSession.from_attachment(target, record.files)
-    frozen = asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    frozen = session.discover(ExecutionStatus(RunState.FINISHED, return_code=0))
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
     assert {entry.local_path for entry in frozen.outputs if not entry.is_pattern()} == expected
     record = manager.store.update(record, lambda current: replace(current, files=frozen, state=RunState.FINISHED, file_state=RunFileState.COLLECTING))
@@ -2359,7 +2368,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     )
     session = FileSession(_OperationLoopbackTransport(), files,
                           WorkingDirectory(local, remote))
-    frozen = asyncio.run(session.discover_async(ExecutionStatus(RunState.FINISHED, return_code=0)))
+    frozen = session.discover(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert len(frozen.outputs) == 2
     assert all(entry.availability_state == "pending" for entry in frozen.outputs)
     assert all(entry.optional == optional for entry in frozen.outputs)

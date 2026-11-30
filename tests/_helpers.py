@@ -140,5 +140,5 @@ def drive_native(job, *, request=None, submit_only=False):
 
 async def discover_and_collect(session, status, **kwargs):
     """Exercise both filesystem phases in tests without a persisted RunRecord."""
-    await session.discover_async(status)
+    session.discover(status)
     return await session.finalize_async(status, **kwargs)

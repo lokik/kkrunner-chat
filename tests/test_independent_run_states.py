@@ -1289,7 +1289,7 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
         def __init__(self):
             self.files = files
 
-        async def discover_async(self, status):
+        def discover(self, status):
             events.append("discover")
             raise OSError("discovery started")
 

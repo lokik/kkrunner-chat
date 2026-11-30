@@ -150,7 +150,7 @@ def test_file_finalization_owns_pending_artifact_failures(tmp_path):
     session = FileSession.from_attachment(run.execution.target, run.files)
     (tmp_path / "authoritative.out").unlink()
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    asyncio.run(session.discover_async(status))
+    session.discover(status)
     with pytest.raises(FileNotFoundError, match="was not created"):
         asyncio.run(session.finalize_async(status))
     assert session.files.stdout.availability_state == "failed"

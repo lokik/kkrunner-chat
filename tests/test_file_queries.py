@@ -489,9 +489,12 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         async def call_async(self, operation, *args, **kwargs):
             if operation.resolve() is queries.query_files and "grouped" not in kwargs:
                 calls.append((tuple(args[0]), kwargs.get("root"), kwargs.get("digest", False)))
-            elif operation.resolve() is queries.discover_members:
-                calls.append((tuple(args[0]), kwargs["root"], False))
             return await super().call_async(operation, *args, **kwargs)
+
+        def call(self, operation, *args, **kwargs):
+            if operation.resolve() is queries.discover_members:
+                calls.append((tuple(args[0]), kwargs["root"], False))
+            return super().call(operation, *args, **kwargs)
 
     client = ExecutionClient(target=Observed())
     spec = ExecutionSpec(
