@@ -241,7 +241,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
     assert calls == ["opaque-handle"]
     assert attached.record.observed_status().state == RunState.RUNNING
     assert attached.spec is None
-    assert attached._file_session is None
+    assert not hasattr(attached, "_file_session")
     assert attached.files == run.files
     assert attached.execution.directory == run.execution.directory
     assert attached._configure_observation()["stdout_offset"] == 0
@@ -268,7 +268,7 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
     run = native_run(ExecutionBinding(endpoint.backend, endpoint.target),
                      client=endpoint, record=record, initial_status=None)
     expected_paths = (path, None) if role == "stdout" else (None, path)
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert files.stream_paths(remote=True) == expected_paths
     assert files.stream_paths() == (None, None)
     assert run._configure_observation() == {

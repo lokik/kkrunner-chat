@@ -69,8 +69,6 @@ class Run:
         if owned_resources is not None and not isinstance(owned_resources, ExecutionResources):
             raise TypeError("owned_resources must be ExecutionResources or None")
         self._owned_resources = owned_resources
-        self._file_session = None
-        self._output_handles = ()
         self._staging_context = staging_context
         self._spec = spec
         self.client = client
@@ -281,7 +279,7 @@ class Run:
             "stderr_offset": 0 if starting or stderr is not None else None,
         }
 
-    async def _finish_async(self, *, request=None, on_submitted=None, local_io=None, follow_options=None):
+    async def _finish_async(self, *, request=None, handles=(), on_submitted=None, local_io=None, follow_options=None):
         """Observe execution once, then independently finalize its files."""
         completion = None
         pending = None
@@ -357,9 +355,10 @@ class Run:
                         self._record = self._record.update_files(**fields)
 
                 # Release application output handles before collecting files.
+                closing, handles = handles, ()
                 close_error = None
                 try:
-                    self._close_staging_outputs()
+                    _close_distinct(closing)
                 except Exception as exc:
                     close_error = exc
                 fields, error = await collect_result_files(
@@ -396,7 +395,7 @@ class Run:
                 self._exception = error
         except BaseException as exc:
             if not accepted:
-                if self._finish_failed_submission(exc):
+                if self._finish_failed_submission(exc, handles=handles):
                     raise self._exception from exc
                 raise
             self._exception = exc
@@ -410,13 +409,13 @@ class Run:
                     completion["files"] = files
         finally:
             if accepted:
-                await self._settle_async(completion, pending=pending)
+                await self._settle_async(completion, handles=handles, pending=pending)
 
-    async def _settle_async(self, completion, *, pending=None):
+    async def _settle_async(self, completion, *, handles=(), pending=None):
         """Release resources, publish completion, and then release file ownership."""
         receipt = None
         try:
-            with self._end_file_ownership(suppress_errors=True) as close_error:
+            with self._end_file_ownership(handles=handles, suppress_errors=True) as close_error:
                 if close_error is not None:
                     if self._exception is None:
                         self._exception = close_error
@@ -491,19 +490,20 @@ class Run:
             if (self.state not in (RunState.NEW, RunState.CANCELLED)
                     or self.file_state != RunFileState.NEW or self.backend_id is not None):
                 raise RuntimeError(f"Run is already {self.state.value}")
-            if self._staging_context is None and self._file_session is None:
+            if self._staging_context is None:
                 raise RuntimeError("Run has no submission context")
         manager = self.manager
+        session = None
+        handles = ()
         try:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
-            if self._file_session is None:
-                from kkrunner.client.file_session import FileSession
+            from kkrunner.client.file_session import FileSession
 
-                self._file_session = FileSession(self._staging_context, self.files, self.execution.directory)
-                self._staging_context = None
+            session = FileSession(self._staging_context, self.files, self.execution.directory)
+            self._staging_context = None
             if manager is not None:
-                directory, files = await self._file_session.submission_footprint_async()
+                directory, files = await session.submission_footprint_async()
                 with self._lock:
                     if self.state == RunState.CANCELLED:
                         raise asyncio.CancelledError("Run was cancelled before reservation")
@@ -530,7 +530,7 @@ class Run:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # Only disk-backed history requires a durability barrier.
-            request = await self._file_session.prepare_submission_async(
+            request = await session.prepare_submission_async(
                 spec=self._spec,
                 allow_live_streams=self.client.backend.implementation.execution_mode == "direct",
                 sync=self._record.durable,
@@ -539,25 +539,26 @@ class Run:
             if self._record.store is None:
                 with self._lock:
                     self._record = replace(self._record, execution=replace(
-                        self._record.execution, directory=self._file_session.working_directory,
+                        self._record.execution, directory=session.working_directory,
                     ))
-            self._set_file_state(RunFileState.PREPROCESSING, files=self._file_session.files)
+            self._set_file_state(RunFileState.PREPROCESSING, files=session.files)
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
                 local_io = None
-                if not self._file_session.is_local:
+                staging, session = session, None
+                if not staging.is_local:
                     # Remote producers never borrow client output handles.
-                    self._close_staging_outputs()
+                    staging.close()
                 else:
                     # Only the actual live handles survive local staging.
-                    self._output_handles = self._file_session.take_output_handles()
-                    self._file_session = None
+                    handles = staging.take_output_handles()
                     if self.client.backend.implementation.execution_mode == "direct":
                         from kkrunner.client.execution_request import local_call_io
 
                         local_io = partial(local_call_io, self._spec, self.execution.directory)
+                del staging
                 follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise
@@ -584,19 +585,25 @@ class Run:
                     request=request, on_submitted=accepted, submit_only=True, local_io=local_io,
                     follow_options=follow_options,
                 )
-                self._close_staging_outputs()
+                closing, handles = handles, ()
+                _close_distinct(closing)
                 self._release_observation()
         except BaseException as exc:
-            if self._finish_failed_submission(exc):
+            if session is not None:
+                files = session.files
+                handles = session.take_output_handles()
+            else:
+                files = self.files
+            if self._finish_failed_submission(exc, files=files, handles=handles):
                 raise self._exception from exc
             raise
         if observe:
             # From here the observation owns cleanup, including a rejected
             # native submission. Do not catch its errors as staging failures.
-            await self._finish_async(request=request, on_submitted=accepted,
+            await self._finish_async(request=request, handles=handles, on_submitted=accepted,
                                      local_io=local_io, follow_options=follow_options)
 
-    def _finish_failed_submission(self, exc):
+    def _finish_failed_submission(self, exc, *, files=None, handles=()):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
         record = self._record
         submitted = (record.state != RunState.NEW
@@ -605,8 +612,9 @@ class Run:
         definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
         cancelled = definitely_absent and record.state == RunState.CANCELLED
         self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
-        files = self.files if self._file_session is None else self._file_session.files
-        with self._end_file_ownership(suppress_errors=True) as close_error:
+        if files is None:
+            files = record.files
+        with self._end_file_ownership(handles=handles, suppress_errors=True) as close_error:
             if close_error is not None:
                 import logging
                 logging.getLogger(__name__).warning(
@@ -631,17 +639,8 @@ class Run:
             # Otherwise retain the files needed by a possibly live producer.
         return cancelled
 
-    def _close_staging_outputs(self):
-        """Consume the staging session or the local handles transferred from it."""
-        session, self._file_session = self._file_session, None
-        handles, self._output_handles = self._output_handles, ()
-        if session is not None:
-            session.close()
-        if handles:
-            _close_distinct(handles)
-
     @contextmanager
-    def _end_file_ownership(self, *, preserve=True, suppress_errors=False):
+    def _end_file_ownership(self, *, handles=(), preserve=True, suppress_errors=False):
         """Close streams, allow a final record commit, then release resources and ownership.
 
         The caller decides how a stream-close failure affects its operation.
@@ -649,7 +648,7 @@ class Run:
         """
         try:
             try:
-                self._close_staging_outputs()
+                _close_distinct(handles)
             except BaseException as exc:
                 close_error = exc
             else:

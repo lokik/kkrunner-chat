@@ -185,8 +185,8 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     runner = _processed_run(executor, spec)
     runner.add_output_listener(lambda text, kind: seen.append((text, kind)))
     submitted = []
-    result = runner.run(on_submitted=lambda run: submitted.append(run._file_session))
-    assert submitted == [None]
+    result = runner.run(on_submitted=lambda run: submitted.append(output_file.closed))
+    assert submitted == [True]
     assert runner.state == RunState.FINISHED
     assert result.return_code == 0
     assert result.output == b"HELLO\n"
@@ -195,7 +195,7 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     assert runner.backend_id is not None
     assert runner._binding.target is executor.target
     assert Path(runner.execution.directory.remote) == remote_root
-    assert runner._file_session is None
+    assert not hasattr(runner, "_file_session")
 
 
 def test_remote_input_file_and_stdin_staged_only_once(tmp_path):

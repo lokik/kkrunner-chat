@@ -152,7 +152,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     from kkrunner.client.file_session import FileSession
 
     async def rejected(session, **kwargs):
-        assert session is run._file_session
+        assert session.files == run.files
         raise failure
 
     async def unexpected_submit(*args, **kwargs):
@@ -252,7 +252,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     async def stop(*args, **kwargs):
         record = manager.store.get(run.id)
-        assert record.execution.directory == reserved_directories[0] == run._file_session.working_directory
+        assert record.execution.directory == reserved_directories[0] == run.execution.directory
         assert record.execution.directory.remote == str(target)
         mapped_manifest, mapped_directory = calls[0]
         assert record.execution.directory == mapped_directory
@@ -341,10 +341,13 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
     assert run.files.mapping is None
     run.cancel().result(timeout=5)
     assert run.state is RunState.CANCELLED
+    assert run.file_state is RunFileState.NEW
+    with pytest.raises(asyncio.CancelledError):
+        run.run()
     assert run.file_state is RunFileState.DONE
     assert run.files.stdout.availability_state == "skipped"
     assert run.files.mapping is None
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
 
 
 @pytest.mark.parametrize("shared", [False, True])
@@ -366,7 +369,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
         return {"directory": directory.target}
 
     async def reject(*args, **kwargs):
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         assert run._staging_context is None
         assert run.files.shared_filesystem is shared
         raise SubmissionNotStarted("native rejection")

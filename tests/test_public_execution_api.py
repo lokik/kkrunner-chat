@@ -655,7 +655,7 @@ print("live-after", file=sys.stderr, flush=True)
         while not (tmp_path / "started").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
         assert (tmp_path / "started").exists()
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         assert run.wait().return_code == 0
         # The cursor assertion is independent of when the supervisor drains
         # the initial stderr bytes from the child pipe.

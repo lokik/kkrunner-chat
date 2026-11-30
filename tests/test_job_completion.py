@@ -65,7 +65,7 @@ def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
     from kkrunner.client.file_session import FileSession
 
     outcome = run.run()
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
 
     def unexpected(*args):
         pytest.fail("A settled Run has already released its file session")
@@ -93,7 +93,7 @@ def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation
     spec = ExecutionSpec((sys.executable, "-c", "pass"), directory=tmp_path, output_file="out")
     run = ExecutionClient(DirectBackend).create_run(spec)
     assert sessions == []
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert run.files.stdout.local_path == str(tmp_path / "out")
     result = getattr(run, operation)()
     if operation == "cancel":
@@ -101,7 +101,7 @@ def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation
         assert run.state is RunState.CANCELLED
         assert run._staging_context is not None
         run.close()
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert run._staging_context is None
     assert len(sessions) == 2 * int(operation == "run")
     assert all(session() is None for session in sessions)

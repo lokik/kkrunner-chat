@@ -158,19 +158,19 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     output = _TrackedOutput(str(tmp_path / "out.txt"), error=error)
     spec = ExecutionSpec(("true",), directory=tmp_path, output_file=output)
     client = ExecutionClient(SupervisedBackend)
-    files = client.file_session(spec)
-    asyncio.run(files.prepare_submission_async(spec=spec, allow_live_streams=True))
-    from kkrunner.client.backend_execution import ExecutionBinding
-    binding = ExecutionBinding(client.backend, client.target)
-    run = native_run(binding, files, client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING))
+    run = client.create_run(spec)
     job = run
+
+    async def submit(*args, **kwargs):
+        return "job-1", ExecutionStatus(RunState.RUNNING)
 
     async def finished(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
+    monkeypatch.setattr(job._binding, "submit", submit)
     monkeypatch.setattr(job._binding, "observe", finished)
     with pytest.raises(OSError, match="cannot close output"):
-        run.wait()
+        run.run()
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0
     assert job.record.observed_status().failure_phase is None
@@ -178,7 +178,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     assert run.file_state is RunFileState.FAILED
     assert run.file_failure_phase is FailurePhase.DISCOVERY
     assert output.close_calls == 1
-    files.close()
+    run.close()
     assert output.close_calls == 1
 
 
@@ -292,7 +292,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
 
     def fail_close(session):
         closed.append(session)
-        assert run._file_session is None
+        assert not hasattr(run, "_file_session")
         raise error
 
     monkeypatch.setattr(run._binding, "submit", submit)
@@ -304,7 +304,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     assert len(closed) == int(remote)
     assert output.close_calls == int(not remote)
     assert submitted == ([] if remote else [True])
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     if remote:
         assert run.execution.directory.remote == "/remote"
         assert run.files.stdout.remote_path == "/remote/out"

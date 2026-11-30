@@ -514,7 +514,7 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
                          staging=StagingSpec(local_root=".", remote_root="/remote"))
     run = ExecutionClient(target=SshTarget("cluster")).create_run(spec)
     directory, files = run.execution.directory, run.files
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     monkeypatch.chdir(second)
     opened = []
 
@@ -532,6 +532,6 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="stop before submission"):
         run.run()
     assert len(opened) == 1
-    assert run._file_session is None
+    assert not hasattr(run, "_file_session")
     assert run._staging_context is None
     assert run.spec is spec
