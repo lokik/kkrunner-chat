@@ -6,7 +6,7 @@ from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.client.backend_execution import (
-    cancel_native, query_native_status_async, query_native_status,
+    cancel_native, query_native_status,
     require_submission_recovery,
 )
 from kkrunner.targets.contracts import Operation
@@ -174,30 +174,17 @@ class ExecutionClient:
         operation = Operation.for_backend(self.backend.implementation, "acknowledge_submission")
         return await run_on_client_loop(self.target.call_async, operation, identity)
 
-    def _status_identities(self, executions):
+    def status(self, *executions):
+        """Query each distinct native job once, returning facts in caller order."""
         for execution in executions:
             self._validate_execution(execution)
             if not execution.backend_id:
                 raise ValueError("Run lacks a backend identity")
         identities = [execution.backend_id for execution in executions]
-        return identities, list(dict.fromkeys(identities))
-
-    @staticmethod
-    def _ordered_statuses(identities, unique, replies):
+        unique = list(dict.fromkeys(identities))
+        replies = query_native_status(self.backend.implementation, self.target, unique)
         observed = dict(zip(unique, map(decode_job_status, replies)))
         return tuple(observed[identity] for identity in identities)
-
-    def status(self, *executions):
-        """Query each distinct native job once, returning facts in caller order."""
-        identities, unique = self._status_identities(executions)
-        replies = query_native_status(self.backend.implementation, self.target, unique)
-        return self._ordered_statuses(identities, unique, replies)
-
-    async def status_async(self, *executions):
-        """Query native status from an asynchronous observation."""
-        identities, unique = self._status_identities(executions)
-        replies = await query_native_status_async(self.backend.implementation, self.target, unique)
-        return self._ordered_statuses(identities, unique, replies)
 
     def cancel(self, execution):
         """Cancel an accepted execution and return the native facts."""

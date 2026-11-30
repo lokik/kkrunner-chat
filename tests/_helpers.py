@@ -23,12 +23,6 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
 
     if client is None:
         client = ExecutionClient()
-        # A native-operation double may supply independent status evidence.
-        # The production Run now asks its client, not the live binding.
-        if hasattr(execution, "status"):
-            async def status_async(*metadata):
-                return tuple([await execution.status(item.backend_id) for item in metadata])
-            client.status_async = status_async
     if files is None and record is None:
         spec = ExecutionSpec(("true",)) if spec is None else spec
         files = client.file_session(spec.file_plan)
@@ -72,8 +66,8 @@ async def open_native_run_parts(endpoint, execution, manifest, *, output_listene
 
     from kkrunner.client.backend_execution import ExecutionBinding
 
-    status, = await endpoint.status_async(execution)
     binding = ExecutionBinding(endpoint.backend, endpoint.target)
+    status = await binding.status(execution.backend_id)
     record = RunRecord.new(directory=execution.directory, target=execution.target,
                            backend=execution.backend, files=manifest, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)

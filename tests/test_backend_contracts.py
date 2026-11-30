@@ -309,11 +309,16 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
     from kkrunner.targets import LocalTarget
 
     client = ExecutionClient(kind)
+    if kind == "slurm":
+        from tests.test_slurm import handle
+        identity = handle("1")
+    else:
+        identity = "opaque"
     execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
-                                  backend_id="opaque", backend=client.backend)
+                                  backend_id=identity, backend=client.backend)
 
     def status(identities):
-        assert identities == ["opaque"]
+        assert identities == [identity]
         if failure == "transport":
             raise OSError("disconnected")
         if failure == "invalid":
@@ -327,19 +332,20 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
     monkeypatch.setattr(client.backend.implementation, "status", staticmethod(status))
     from kkrunner import ExecutionSpec
 
-    run = native_run(ExecutionBinding(client.backend, client.target), client=client,
-                     spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), backend_id="opaque",
+    binding = ExecutionBinding(client.backend, client.target)
+    run = native_run(binding, client=client,
+                     spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), backend_id=identity,
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
     async def check():
         if failure == "transport":
-            first, second = await client.status_async(execution, execution)
+            first, second = await asyncio.to_thread(client.status, execution, execution)
             assert first is second
             assert first.state == RunState.UNKNOWN
             assert first.message == "Cannot query execution status: disconnected"
             assert await asyncio.to_thread(run.refresh) == RunState.UNKNOWN
             assert run.record.observed_status() == first
-            initial, = await client.status_async(execution)
+            initial = await binding.status(identity)
             assert initial == first
         else:
             message = {
@@ -347,7 +353,9 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
                 "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
             }[failure]
             with pytest.raises(ValueError, match=message):
-                await client.status_async(execution)
+                await binding.status(identity)
+            with pytest.raises(ValueError, match=message):
+                await asyncio.to_thread(client.status, execution)
             with pytest.raises(ValueError, match=message):
                 await asyncio.to_thread(run.refresh)
 

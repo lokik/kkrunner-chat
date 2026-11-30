@@ -216,10 +216,10 @@ def test_live_native_operations_share_run_loop_and_forward_cancellation(monkeypa
 
     async def scenario():
         assert asyncio.get_running_loop() is not shared
-        pending = asyncio.create_task(client.status_async(blocked))
+        pending = asyncio.create_task(run_on_client_loop(binding.status, blocked.backend_id))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            status, = await asyncio.wait_for(client.status_async(execution), 5)
+            status = await asyncio.wait_for(run_on_client_loop(binding.status, execution.backend_id), 5)
             assert status.state is RunState.FINISHED
             status = await asyncio.wait_for(
                 run_on_client_loop(binding.cancel, execution.backend_id, detached=True), 5,

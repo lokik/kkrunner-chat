@@ -226,6 +226,13 @@ class ExecutionBinding:
                     return status, OSError(replay["output_error"])
         return status, None
 
+    async def status(self, backend_id):
+        """Recover native facts for the execution being observed."""
+        reply, = await query_native_status_async(
+            self.backend.implementation, self.target, [backend_id],
+        )
+        return decode_job_status(reply)
+
     async def close(self):
         call, self._call = self._call, None
         if call is not None:
