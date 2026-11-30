@@ -308,3 +308,62 @@ def test_slow_native_commit_does_not_block_control_or_another_run(tmp_path, monk
         assert first.state == RunState.FINISHED
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_cancelled_submission_commit_does_not_launch_or_block_other_run(tmp_path, monkeypatch, memory):
+    from kkrunner import RunState, RunStore
+
+    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
+    client = ExecutionClient(DirectBackend)
+    first = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('unexpected')"),
+                      directory=tmp_path, output_file="first.out"),
+        tracked=manager,
+    )
+    second = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('second')"),
+                      directory=tmp_path, output_file="second.out"),
+    )
+    entered, release = Event(), Event()
+    original = first._begin_native_submission
+
+    def begin():
+        with first._lock:
+            entered.set()
+            assert release.wait(10)
+            original()
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("A cancelled submission boundary must not start a producer")
+
+    monkeypatch.setattr(first, "_begin_native_submission", begin)
+    monkeypatch.setattr(first._binding, "submit", unexpected)
+
+    async def scenario():
+        task = asyncio.create_task(first.run_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            cancellation = first.cancel()
+            assert not cancellation.done()
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert not (tmp_path / "first.out").exists()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        await asyncio.wait_for(asyncio.wrap_future(cancellation), 5)
+        record = manager.store.get(first.id)
+        assert record.state == RunState.CANCELLED
+        assert not record.is_active
+        assert record.execution.backend_id is None
+        assert not (tmp_path / "first.out").exists()
+        assert record == first.record
+        owner = manager.store.observation_lock(record)
+        assert owner.acquire(blocking=False)
+        owner.release()
+
+    asyncio.run(scenario())

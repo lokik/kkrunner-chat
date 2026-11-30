@@ -77,7 +77,7 @@ class Run:
         self.result = None
         self._exception = None
         # Record transactions may block on the store; observer control must
-        # not wait for them. The submission boundary still serializes both.
+        # not wait for the submission or observation commits.
         self._lock = RLock()
         self._control_lock = RLock()
         self._observation_lock = observation_lock
@@ -881,26 +881,33 @@ class Run:
         if submit_only and not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
-        with self._control_lock, self._lock:
+        with self._control_lock:
             if self._loop is not None:
                 raise RuntimeError("Run already has an active caller")
-            if submit_only or request is not None or self.backend_id is None:
+            starting = submit_only or request is not None or self.backend_id is None
+            if starting:
                 if self.state == RunState.CANCELLED:
                     raise SubmissionNotStarted("Run was cancelled before submission")
                 if (self.state != RunState.NEW or request is None
                         or self.backend_id is not None):
                     raise RuntimeError("Run is not prepared for submission")
-                # Publish SUBMITTING and register its active caller atomically.
-                # A cancelled or uncertain submission cannot be replayed.
-                self._record = self._record.begin_submission()
-            # Publish the loop before taking the listener snapshot: a foreign
-            # thread changing listeners during initialization must schedule an update.
+            # Register the native scope before its durable submission boundary.
+            # Cancellation from now on queues a native request, even while the
+            # record is still NEW. No backend call precedes the store commit.
             self._loop = asyncio.get_running_loop()
-            # Standalone submission does not subscribe.
             self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
         completed = False
         try:
             try:
+                if starting:
+                    _, interrupted = await finish_blocking(self._begin_native_submission)
+                    if interrupted is not None:
+                        # No producer has been called: this is a confirmed local
+                        # cancellation, not an ambiguous remote submission.
+                        await finish_blocking(self._record_native, ExecutionStatus(
+                            RunState.CANCELLED, message="Cancelled before backend submission",
+                        ))
+                        raise interrupted
                 await self._monitor_native(request, on_submitted, submit_only=submit_only,
                                            local_io=local_io, follow_options=follow_options)
             finally:
@@ -947,6 +954,10 @@ class Run:
                     future.set_exception(RuntimeError(
                         "Observation ended before cancellation was dispatched"
                     ))
+
+    def _begin_native_submission(self):
+        with self._lock:
+            self._record = self._record.begin_submission()
 
     def _ensure_cancel_task(self, *, starting=False):
         with self._control_lock:
@@ -1006,6 +1017,9 @@ class Run:
                 return future
             self._cancel_future = future
             self._cancel_task = None
+            if self._loop is not None:
+                self._schedule(self._ensure_cancel_task)
+                return future
             if self.state == RunState.NEW:
                 # A prelaunch cancellation only latches the native decision.
                 # Submission (or the caller's close()) owns resource cleanup.
@@ -1016,9 +1030,6 @@ class Run:
                     future.set_exception(exc)
                 else:
                     future.set_result(None)
-                return future
-            if self._loop is not None:
-                self._schedule(self._ensure_cancel_task)
                 return future
             if self.record.execution.backend_id is None:
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))

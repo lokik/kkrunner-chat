@@ -647,3 +647,37 @@ def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkey
         assert execution.observation_calls == 0
 
     asyncio.run(scenario())
+
+
+def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monkeypatch):
+    job, execution, request = _controlled_job()
+    execution.release.set()
+    entered, release = Event(), Event()
+    original = job._begin_native_submission
+
+    def begin():
+        with job._lock:
+            entered.set()
+            assert release.wait(5)
+            original()
+
+    monkeypatch.setattr(job, "_begin_native_submission", begin)
+
+    async def scenario():
+        task = asyncio.create_task(job._execute_native(
+            request=request, follow_options=native_observation(job),
+        ))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert job.state == RunState.NEW
+            cancellation = job.cancel()
+            assert not cancellation.done()
+            assert not execution.entered.is_set()
+        finally:
+            release.set()
+        await asyncio.wait_for(asyncio.wrap_future(cancellation), 5)
+        await asyncio.wait_for(task, 5)
+        assert execution.cancel_calls == 1
+        assert job.state == RunState.CANCELLED
+
+    asyncio.run(scenario())
