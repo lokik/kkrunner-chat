@@ -56,7 +56,13 @@ def running_run(tmp_path, remote=False, output="result.dat"):
 
 
 @pytest.mark.parametrize("remote", [False, True])
-def test_snapshot_growing_file_does_not_change_record_or_canonical_file(tmp_path, remote):
+def test_snapshot_growing_file_does_not_change_record_or_canonical_file(tmp_path, remote, monkeypatch):
+    from kkrunner.client.file_context import FileContext
+
+    async def unexpected_resolution(*args, **kwargs):
+        pytest.fail("A snapshot must use the recorded root")
+
+    monkeypatch.setattr(FileContext, "_resolved_remote_root", unexpected_resolution)
     manager, run, local, source_root = running_run(tmp_path, remote)
     source = source_root / "result.dat"
     source.write_bytes(b"partial\x00")
@@ -534,5 +540,22 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path):
     access = FileAccess(run.execution.target)
     assert access.snapshot_file(run, "result.dat") == b"recorded"
     path = str(local / "result.dat")
-    resolved = asyncio.run(access.resolve_result_files_async(run, (path,)))
+    root, resolved = asyncio.run(access.resolve_result_files_async(run, (path,)))
+    assert root == str(remote.parent)
     assert resolved[path] == FileEntry(path, str(recorded))
+
+
+def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):
+    _, record, local, _ = running_run(tmp_path, True)
+    record = replace(record, files=replace(record.files, mapping=None))
+    access = FileAccess(record.execution.target)
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Missing historical mapping must not trigger target I/O")
+
+    monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
+    with pytest.raises(ValueError, match="requires a committed file mapping"):
+        access.snapshot_file(record, "result.dat")
+    with pytest.raises(ValueError, match="requires a committed file mapping"):
+        asyncio.run(access.resolve_result_files_async(record, (local / "result.dat",)))

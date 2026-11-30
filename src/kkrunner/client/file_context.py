@@ -32,6 +32,7 @@ class FileContext:
             self.remote_root = staging.remote_root
             if not posixpath.isabs(self.remote_root):
                 raise ValueError(f"Recorded remote root must be absolute: {self.remote_root}")
+            self.remote_root = posixpath.normpath(self.remote_root)
         else:
             self.local_root = Path(
                 staging.local_root or (Path("/") if self.target.is_local else Path.home())
