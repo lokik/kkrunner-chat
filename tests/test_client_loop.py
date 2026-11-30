@@ -150,3 +150,35 @@ def test_sync_client_and_file_adapters_share_run_loop(monkeypatch):
         ("run", ("path",)), {"expected": expected},
     )
     assert loops == [shared] * 4
+
+
+def test_sync_history_adapters_share_client_loop(monkeypatch):
+    from kkrunner import RunManager, MemoryRunStore
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    manager = RunManager(MemoryRunStore())
+    loops = []
+
+    async def inspect(*args, **kwargs):
+        loops.append(asyncio.get_running_loop())
+        return args, kwargs
+
+    for name in ("reserve", "complete", "collect_files", "reconcile_acknowledgements",
+                 "refresh", "cancel"):
+        monkeypatch.setattr(manager, name + "_async", inspect)
+
+    async def get_loop():
+        return asyncio.get_running_loop()
+
+    shared = run_on_client_loop_sync(get_loop)
+    assert manager.reserve("record", preprocessing=True, recover_conflicts=True) == (
+        ("record",), {"preprocessing": True, "recover_conflicts": True},
+    )
+    assert manager.complete("record", "status") == (("record", "status"), {})
+    assert manager.collect_files("record") == (("record",), {})
+    assert manager.reconcile_acknowledgements("record") == (("record",), {})
+    assert manager.refresh(("record",), retrieve_ended=True) == (
+        (("record",),), {"on_error": None, "retrieve_ended": True},
+    )
+    assert manager.cancel("record") == (("record",), {})
+    assert loops == [shared] * 6
