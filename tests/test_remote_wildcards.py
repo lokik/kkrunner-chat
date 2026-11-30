@@ -730,12 +730,12 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     try:
         if not present:
             with pytest.raises(FileNotFoundError, match="did not match any files"):
-                asyncio.run(session._resolve_result_patterns(True, None))
+                asyncio.run(session._resolve_result_patterns(True))
             assert calls == [(pattern,)]
             assert session.files.remote_patterns_resolved is False
             assert not any(entry.discovered for entry in session.files.outputs)
             return
-        asyncio.run(session._resolve_result_patterns(True, None))
+        asyncio.run(session._resolve_result_patterns(True))
         member = str(local / "part-one.dat")
         assert calls == [(pattern,)]
         concrete = [entry for entry in session.files.outputs if entry.discovered]
@@ -744,7 +744,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         assert all(entry.availability_state == "available" for entry in session.files.outputs
                    if session.files.is_pattern(entry))
         assert session.files.remote_patterns_resolved is True
-        asyncio.run(session._resolve_result_patterns(True, None))
+        asyncio.run(session._resolve_result_patterns(True))
         assert calls == [(pattern,)]
     finally:
         session.close()

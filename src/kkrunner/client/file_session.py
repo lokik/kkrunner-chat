@@ -348,7 +348,7 @@ class FileSession:
             yield kind, tuple(entry for entry in entries if entry.collect
                               and entry.local_path is not None and entry.remote_path is not None)
 
-    async def _resolve_result_patterns(self, required, on_resolved):
+    async def _resolve_result_patterns(self, required):
         """Freeze concrete remote results before any download."""
         state = self._files.remote_patterns_resolved
         if state is False:
@@ -388,12 +388,8 @@ class FileSession:
             # Do not publish a partial expansion or perform any transfers.
             self._files = replace(self._files.fail_pending_files(str(exc)),
                                   remote_patterns_resolved=False)
-            if on_resolved is not None:
-                on_resolved(self._files)
             raise
         self._files = replace(manifest, remote_patterns_resolved=True)
-        if on_resolved is not None:
-            on_resolved(self._files)
 
     @staticmethod
     def _published_locally(entry):
@@ -791,13 +787,22 @@ class FileSession:
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
             local = self.files_are_local
-            if local:
-                from kkrunner.files.availability import local_manifest
-                self._files = local_manifest(self._files, status)
-            else:
-                await self._resolve_result_patterns(
-                    required and self.context.output_files != FileSyncPolicy.NEVER, on_resolved,
-                )
+            before = self._files
+            try:
+                if local:
+                    from kkrunner.files.availability import local_manifest
+                    self._files = local_manifest(self._files, status)
+                else:
+                    await self._resolve_result_patterns(
+                        required and self.context.output_files != FileSyncPolicy.NEVER,
+                    )
+            finally:
+                # A discovery decision must be committed before any subsequent
+                # transfer or version capture. Both filesystem modes have the
+                # same boundary, including failed remote discovery.
+                if on_resolved is not None and self._files != before:
+                    on_resolved(self._files)
+            if not local:
                 await self._collect_remote_results(required, digest_regular_files=digest_regular_files)
                 # Only a synchronization decision can publish a concrete result.
                 self._files = self._files.skip_pending_files()

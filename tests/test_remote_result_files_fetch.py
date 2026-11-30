@@ -52,7 +52,7 @@ def loopback_file_transport(monkeypatch):
 
 def _freeze_historical_outputs(record):
     session = FileSession.from_attachment(record.execution.target, record.execution, record.files)
-    asyncio.run(session._resolve_result_patterns(False, None))
+    asyncio.run(session._resolve_result_patterns(False))
     return session.files
 
 
@@ -2134,7 +2134,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
         ),
     ))
     session = FileSession.from_attachment(target, record.execution, record.files)
-    asyncio.run(session._resolve_result_patterns(True, None))
+    asyncio.run(session._resolve_result_patterns(True))
     frozen = session.files
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
     assert {entry.local_path for entry in frozen.outputs if not frozen.is_pattern(entry)} == expected
@@ -2238,7 +2238,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     )
     session = FileSession(FileContext(_OperationLoopbackTransport(), files.mapping), files,
                           WorkingDirectory(local, remote))
-    asyncio.run(session._resolve_result_patterns(True, None))
+    asyncio.run(session._resolve_result_patterns(True))
     frozen = session.files
     assert frozen.outputs[0].availability_state == "available"
     assert all(entry.optional == optional for entry in frozen.outputs if entry.discovered)
