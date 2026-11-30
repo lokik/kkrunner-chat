@@ -8,11 +8,14 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
 from kkrunner.backends.implementations.supervised.mailbox import publish_outcome, publish_submission
-from kkrunner.remote.handles import decode_handle
+from kkrunner.remote.handles import encode_handle
+from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import status_reply
 
@@ -82,7 +85,7 @@ def _set_active_state(active, facts):
     temporary.replace(active)
 
 
-async def _run(spec):
+async def _run(spec, remote_id):
     streams = SupervisorStreams(spec["channels"])
     detached = spec["detached"]
     outcome = None
@@ -107,12 +110,12 @@ async def _run(spec):
                 )
                 initial_socket = None  # The asyncio stream now owns the socket.
             try:
-                os.write(int(spec["handshake_fd"]), b"1")
+                os.write(int(spec["handshake_fd"]), b"1" + remote_id.encode("ascii") + b"\n")
             except (BrokenPipeError, ConnectionResetError):
                 if not detached:
                     raise
-                # Release already transferred ownership. A detached calculation
-                # must not depend on the launcher receiving its acknowledgement.
+                # A detached calculation does not depend on the launcher
+                # receiving its acknowledgement.
         finally:
             # Closing the handshake FD also wakes a waiting parent when the
             # supervisor cannot create its FOLLOW socket.
@@ -237,32 +240,34 @@ def main():
         raise RuntimeError(f"Missing {_SPEC_ENV}")
     spec = json.loads(raw)
     fd = spec["handshake_fd"]
+    socket_dir = None
     try:
-        with os.fdopen(fd, "rb", closefd=False) as release:
-            line = release.readline()
-        if not line.endswith(b"\n"):
-            raise RuntimeError("Remote supervisor launch was not released by parent")
-        remote_id = line[:-1].decode("ascii")
-        handle = decode_handle(remote_id, expected_kind="kkrunner")
-        if handle["receipt_id"] != spec["receipt_id"] or handle["socket_path"] != spec["socket_path"]:
-            raise ValueError("Release identity does not match supervisor")
+        identity = ProcessIdentity.read(os.getpid())
+        if identity is None:
+            raise RuntimeError("Unable to verify the started remote process identity")
+        socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
+        spec["socket_path"] = os.path.join(socket_dir, "socket")
+        spec["receipt_id"] = uuid4().hex
+        remote_id = encode_handle({
+            "kind": "kkrunner",
+            "identity": identity.to_dict(),
+            "receipt_id": spec["receipt_id"],
+            "socket_path": spec["socket_path"],
+        })
         if spec["submission_key"] is not None:
-            try:
-                publish_submission(spec["submission_key"], remote_id)
-            except Exception as exc:
-                # The producer has not started: explicitly reject submission.
+            publish_submission(spec["submission_key"], remote_id)
+    except BaseException as exc:
+        try:
+            # No producer could have started.
+            if isinstance(exc, Exception):
                 with os.fdopen(fd, "wb", closefd=False) as response:
                     response.write(b"0" + str(exc).encode("utf-8", errors="replace"))
-                raise
-    except BaseException:
-        os.close(fd)
-        shutil.rmtree(Path(spec["socket_path"]).parent, ignore_errors=True)
+        finally:
+            os.close(fd)
+            if socket_dir is not None:
+                shutil.rmtree(socket_dir, ignore_errors=True)
         raise
-    # The worker closes the same endpoint after reporting readiness.
-    return asyncio.run(_run(spec))
-
-
-
+    return asyncio.run(_run(spec, remote_id))
 
 
 if __name__ == '__main__':

@@ -76,9 +76,9 @@ def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, 
         spec = _spec(tmp_path, wr, detached=False)
         spec["initial_output"] = output
         connection = _initial_connection(spec)
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         with os.fdopen(rd, "rb") as pipe:
-            assert await asyncio.to_thread(pipe.read, 1) == b"1"
+            assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
         reader, writer = await asyncio.open_unix_connection(sock=connection)
         assert await reader.readexactly(8) == b"A2SFOLL1"
         writer.close()
@@ -114,9 +114,9 @@ def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_onl
         if live_only:
             spec.update(output_file=None, error_file=None)
         connection = _initial_connection(spec)
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         with os.fdopen(rd, "rb") as pipe:
-            assert await asyncio.to_thread(pipe.read, 1) == b"1"
+            assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
         reader, writer = await asyncio.open_unix_connection(sock=connection)
         assert await reader.readexactly(8) == b"A2SFOLL1"
         writer.close()
@@ -141,9 +141,9 @@ def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, mon
         monkeypatch.setattr(remote_process_worker, "publish_outcome", lambda _receipt, outcome: captured.append(outcome))
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True)
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         with os.fdopen(rd, "rb") as pipe:
-            assert await asyncio.to_thread(pipe.read, 1) == b"1"
+            assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
             path = spec["socket_path"]
         reader, writer = await asyncio.open_unix_connection(path)
         writer.write(b'{"command":"cancel"}\n')
@@ -206,9 +206,9 @@ def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch):
         (tmp_path / "stdout").write_bytes(b"previous")
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True, argv=[str(tmp_path / "missing-command")])
-        result = await remote_process_worker._run(spec)
+        result = await remote_process_worker._run(spec, "test-identity")
         with os.fdopen(rd, "rb") as pipe:
-            assert pipe.read(1) == b"1"
+            assert pipe.readline() == b"1test-identity\n"
         assert result != 0
         assert (tmp_path / "stdout").read_bytes() == b""
         assert captured[0]["state"] == "failed"
@@ -266,9 +266,9 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
     async def check():
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "print('payload', flush=True)"])
-        await asyncio.wait_for(remote_process_worker._run(spec), 5)
+        await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
         with os.fdopen(rd, "rb") as read_pipe:
-            assert read_pipe.read(1) == b"1"
+            assert read_pipe.readline() == b"1test-identity\n"
 
     asyncio.run(check())
     assert len(reported) == 1
@@ -307,8 +307,8 @@ def test_output_failure_and_stop_request_share_one_notification(tmp_path, monkey
             sys.executable, "-c", "import time; print('payload', flush=True); time.sleep(20)",
         ])
         with os.fdopen(rd, "rb") as pipe:
-            await asyncio.wait_for(remote_process_worker._run(spec), 5)
-            assert pipe.read(1) == b"1"
+            await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
+            assert pipe.readline() == b"1test-identity\n"
 
     asyncio.run(check())
     outcome, = reported
@@ -337,9 +337,9 @@ def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monk
     async def check():
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "print('payload', flush=True)"])
-        assert await asyncio.wait_for(remote_process_worker._run(spec), 5) == 0
+        assert await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5) == 0
         with os.fdopen(rd, "rb") as read_pipe:
-            assert read_pipe.read(1) == b"1"
+            assert read_pipe.readline() == b"1test-identity\n"
 
     asyncio.run(check())
     assert observed == [
@@ -384,9 +384,9 @@ def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
         )
         if merged:
             del spec["channels"]["err"]
-        return_code = await asyncio.wait_for(remote_process_worker._run(spec), 5)
+        return_code = await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
         with os.fdopen(rd, "rb") as pipe:
-            assert pipe.read(1) == b"1"
+            assert pipe.readline() == b"1test-identity\n"
         return return_code
 
     assert asyncio.run(run()) == 0
@@ -416,7 +416,7 @@ def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monke
                             lambda *args: observed.append(args))
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True)
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             await asyncio.wait_for(entered.wait(), 2)
             task.cancel()
@@ -449,9 +449,9 @@ def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkey
 
     async def check():
         rd, wr = os.pipe()
-        result = await asyncio.wait_for(remote_process_worker._run(_spec(tmp_path, wr, detached=True)), 5)
+        result = await asyncio.wait_for(remote_process_worker._run(_spec(tmp_path, wr, detached=True), "test-identity"), 5)
         with os.fdopen(rd, "rb") as pipe:
-            assert pipe.read(1) == b"1"
+            assert pipe.readline() == b"1test-identity\n"
         return result
 
     assert asyncio.run(check()) == 127
@@ -482,8 +482,8 @@ def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monk
         rd, wr = os.pipe()
         spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "raise SystemExit(7)"])
         with os.fdopen(rd, "rb") as pipe:
-            result = await asyncio.wait_for(remote_process_worker._run(spec), 5)
-            assert pipe.read(1) == b"1"
+            result = await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
+            assert pipe.readline() == b"1test-identity\n"
         return result
 
     assert asyncio.run(check()) == 7
@@ -511,10 +511,10 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
         if not named_stderr:
             spec["channels"]["err"] = None
         connection = _initial_connection(spec)
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
 
             async def launched():
                 while not marker.exists():
@@ -580,10 +580,10 @@ def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatc
         client, supervisor = socket.socketpair()
         supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         spec["initial_follower_fd"] = supervisor.detach()
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
                 path = spec["socket_path"]
 
             async def started():
@@ -665,10 +665,10 @@ def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, 
         client, supervisor = socket.socketpair()
         supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         spec["initial_follower_fd"] = supervisor.detach()
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
                 path = spec["socket_path"]
             remote_id = encode_handle({
                 "kind": "kkrunner", "socket_path": path,
@@ -735,10 +735,10 @@ def test_spool_failure_stops_process_despite_other_backpressured_channel(tmp_pat
         client, supervisor = socket.socketpair()
         supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         spec["initial_follower_fd"] = supervisor.detach()
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
                 path = spec["socket_path"]
 
             native = await _wait_for_pending_exit(path)
@@ -784,10 +784,10 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
             sys.executable, "-c",
             "import subprocess, sys; subprocess.Popen([sys.executable, '-c', " + repr(child) + f"]); sys.exit({exit_code})",
         ])
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
                 path = spec["socket_path"]
             remote_id = encode_handle({
                 "kind": "kkrunner", "socket_path": path,
@@ -839,10 +839,10 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
         client, supervisor = socket.socketpair()
         supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         spec["initial_follower_fd"] = supervisor.detach()
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
                 path = spec["socket_path"]
             remote_id = encode_handle({
                 "kind": "kkrunner", "socket_path": path,
@@ -898,10 +898,10 @@ def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, d
         spec.update(output_file=None, error_file=None)
         connection = _initial_connection(spec)
         connection.close()
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
             await asyncio.wait_for(task, 5)
             assert (tmp_path / "completed").exists() is detached
             assert captured[0]["state"] == ("finished" if detached else "cancelled")
@@ -926,10 +926,10 @@ def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatc
         ])
         spec["initial_output"] = False
         connection = _initial_connection(spec)
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
             reader, writer = await asyncio.open_unix_connection(sock=connection)
             try:
                 async def collect():
@@ -990,10 +990,10 @@ def test_supervisor_releases_its_input_handle_after_spawn(tmp_path, monkeypatch)
             "sys.stdout.buffer.write(sys.stdin.buffer.read())",
         ])
         spec["stdin"] = str(source)
-        task = asyncio.create_task(remote_process_worker._run(spec))
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
-                assert await asyncio.to_thread(pipe.read, 1) == b"1"
+                assert await asyncio.to_thread(pipe.readline) == b"1test-identity\n"
             await asyncio.wait_for(released.wait(), 2)
             assert not task.done()
             assert len(opened) == 1 and opened[0].file.closed

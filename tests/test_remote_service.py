@@ -343,96 +343,95 @@ def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeyp
     assert status["return_code"] == 0
 
 
-@pytest.mark.parametrize("release", ["missing", "partial", "wrong", "valid"])
 @pytest.mark.parametrize("tracked", [False, True])
-def test_supervisor_requires_parent_launch_release(tmp_path, monkeypatch, release, tracked):
+def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, tracked):
     import os
-    import socket
+    from pathlib import Path
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    launcher, worker = socket.socketpair()
-    fd = worker.detach()
-    directory = tmp_path / "supervisor"
-    directory.mkdir()
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = str(directory / "socket")
-    remote_id = encode_handle(handle)
+    rd, wr = os.pipe()
     key = "launch-key" if tracked else None
-    spec = {
-        "handshake_fd": fd, "receipt_id": handle["receipt_id"],
-        "socket_path": handle["socket_path"], "submission_key": key,
-    }
+    spec = {"handshake_fd": wr, "submission_key": key}
+    captured = []
 
-    async def run(received):
-        assert received == spec
-        if tracked:
-            assert remote_mailbox.recover_submission(key) == {"remote_id": remote_id}
-        os.write(fd, b"1")
-        os.close(fd)
+    async def run(received, remote_id):
+        handle = decode_handle(remote_id, expected_kind="kkrunner")
+        assert handle["identity"] == process_operations.ProcessIdentity.read(os.getpid()).to_dict()
+        assert handle["receipt_id"] == received["receipt_id"]
+        assert handle["socket_path"] == received["socket_path"]
+        directory = Path(handle["socket_path"]).parent
+        assert directory.is_dir()
+        captured.append(remote_id)
+        try:
+            if tracked:
+                assert remote_mailbox.recover_submission(key) == {"remote_id": remote_id}
+            else:
+                assert not list((tmp_path / "state").rglob("*.json"))
+            os.write(wr, b"1" + remote_id.encode("ascii") + b"\n")
+        finally:
+            os.close(wr)
+            directory.rmdir()
         return 42
 
     monkeypatch.setattr(remote_process_worker, "_run", run)
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
-    with launcher:
-        if release == "valid":
-            launcher.sendall(remote_id.encode("ascii") + b"\n")
-        elif release == "partial":
-            launcher.sendall(remote_id.encode("ascii"))
-        elif release == "wrong":
-            launcher.sendall(encode_handle(dict(handle, receipt_id="b" * 32)).encode("ascii") + b"\n")
-        launcher.shutdown(socket.SHUT_WR)
-        if release == "valid":
-            assert remote_process_worker.main() == 42
-            assert launcher.recv(1) == b"1"
-        else:
-            error = ValueError if release == "wrong" else RuntimeError
-            with pytest.raises(error):
-                remote_process_worker.main()
-            assert not directory.exists()
-            assert not list((tmp_path / "state").rglob("*.json"))
-        assert launcher.recv(1) == b""
-    with pytest.raises(OSError):
-        os.fstat(fd)
+    with os.fdopen(rd, "rb") as response:
+        assert remote_process_worker.main() == 42
+        assert response.read() == b"1" + captured[0].encode("ascii") + b"\n"
 
 
-def test_detached_supervisor_survives_launcher_loss_after_release(tmp_path, monkeypatch, worker_socket_path):
+def test_detached_supervisor_survives_launcher_loss_after_spawn(tmp_path, monkeypatch):
     import os
-    import socket
+    from pathlib import Path
 
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = worker_socket_path
-    remote_id = encode_handle(handle)
-    launcher, worker = socket.socketpair()
-    fd = worker.detach()
+    rd, wr = os.pipe()
+    os.close(rd)
     spec = {
         "argv": [sys.executable, "-c", "from pathlib import Path; Path('completed').touch()"],
         "directory": str(tmp_path),
         "channels": {"out": None, "err": None},
-        "receipt_id": handle["receipt_id"],
-        "socket_path": worker_socket_path,
         "submission_key": "released-run",
-        "handshake_fd": fd,
+        "handshake_fd": wr,
         "detached": True,
     }
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
-    with launcher:
-        launcher.sendall(remote_id.encode("ascii") + b"\n")
-    # The complete release was sent, but no reader remains for the ready byte.
     assert remote_process_worker.main() == 0
     assert (tmp_path / "completed").exists()
-    assert remote_mailbox.recover_submission("released-run") == {"remote_id": remote_id}
+    recovered = remote_mailbox.recover_submission("released-run")
+    handle = decode_handle(recovered["remote_id"], expected_kind="kkrunner")
     assert remote_mailbox.read_outcome(handle["receipt_id"]) == messages.status_reply(RunState.FINISHED, 0)
-    assert not __import__("pathlib").Path(worker_socket_path).parent.exists()
+    assert not Path(handle["socket_path"]).parent.exists()
     with pytest.raises(OSError):
-        os.fstat(fd)
+        os.fstat(wr)
 
 
-def test_supervisor_worker_cannot_bypass_release_barrier(monkeypatch):
-    monkeypatch.setenv(remote_process_worker._SPEC_ENV, "{}")
+@pytest.mark.parametrize("failure", ["identity", "directory"])
+def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failure):
+    import os
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    rd, wr = os.pipe()
+    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({
+        "handshake_fd": wr, "submission_key": "never-started",
+    }))
     monkeypatch.setattr(remote_process_worker, "_run", lambda *_: pytest.fail("worker must not start"))
-    with pytest.raises(KeyError, match="handshake_fd"):
-        remote_process_worker.main()
+    if failure == "identity":
+        monkeypatch.setattr(remote_process_worker.ProcessIdentity, "read", classmethod(lambda cls, pid: None))
+        error, message = RuntimeError, "Unable to verify"
+    else:
+        def fail_directory(**kwargs):
+            raise OSError("cannot allocate socket directory")
+        monkeypatch.setattr(remote_process_worker.tempfile, "mkdtemp", fail_directory)
+        error, message = OSError, "cannot allocate"
+    with os.fdopen(rd, "rb") as response:
+        with pytest.raises(error, match=message):
+            remote_process_worker.main()
+        assert response.read().startswith(b"0" + message.encode())
+    with pytest.raises(OSError):
+        os.fstat(wr)
+    assert remote_mailbox.recover_submission("never-started") is None
 
 
 def test_uncertain_submit_uses_only_temporary_identity_ticket(tmp_path, monkeypatch):
@@ -478,9 +477,9 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker
             "socket_path": worker_socket_path,
             "detached": True,
         }
-        worker = asyncio.create_task(remote_process_worker._run(spec))
+        worker = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         with os.fdopen(rd, "rb") as source:
-            assert await asyncio.to_thread(source.read, 1) == b"1"
+            assert await asyncio.to_thread(source.readline) == b"1test-identity\n"
             socket_path = worker_socket_path
         remote_id = encode_handle(
             {
@@ -583,8 +582,8 @@ def test_failed_submission_ticket_cannot_leave_calculation_running(tmp_path, mon
         "error_file": None,
     }
 
-    # The supervisor itself publishes the ticket after receiving its verified
-    # identity. A real filesystem error must reach the launcher as rejection.
+    # The supervisor publishes its own identity. A real filesystem error
+    # must reach the launcher as rejection.
     blocked = tmp_path / "blocked-state"
     blocked.write_text("not a directory")
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(blocked))
@@ -713,7 +712,7 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
 
         monkeypatch.setattr(remote_process_worker.os, "write", fail_handshake)
     try:
-        assert asyncio.run(remote_process_worker._run(spec)) == 127
+        assert asyncio.run(remote_process_worker._run(spec, "test-identity")) == 127
         if read_fd is not None:
             with os.fdopen(read_fd, "rb") as reader:
                 assert reader.read() == b""
@@ -791,10 +790,10 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         "detached": True,
     }
     try:
-        return_code = asyncio.run(remote_process_worker._run(spec))
+        return_code = asyncio.run(remote_process_worker._run(spec, "test-identity"))
     finally:
         with os.fdopen(reader, "rb") as pipe:
-            assert pipe.read(1) == b"1"
+            assert pipe.readline() == b"1test-identity\n"
     receipt = remote_mailbox.read_outcome(receipt_id)
     assert opened and opened[0].stream.closed
     assert "stdin close failed" in receipt["file_error"]
@@ -812,33 +811,23 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         assert receipt["error"] is None
 
 
-@pytest.mark.parametrize("failure_point", ("socket_directory", "socketpair", "popen"))
+@pytest.mark.parametrize("failure_point", ("pipe", "popen"))
 def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, failure_point):
     """No supervisor can have started; all owned prelaunch IPC must be released."""
     import os
 
-    from kkrunner.runs.base import SubmissionNotStarted
-
-    directory = tmp_path / "socket-directory"
     created = []
-    real_socketpair = process_operations.socket.socketpair
+    real_pipe = os.pipe
 
-    def directory_factory(*, prefix):
-        assert prefix.startswith("kkrunner-follow-")
-        if failure_point == "socket_directory":
-            raise OSError("cannot allocate socket directory")
-        directory.mkdir()
-        return str(directory)
-
-    def socketpair():
-        if failure_point == "socketpair":
-            raise OSError("cannot allocate handshake socket")
-        pair = real_socketpair()
-        created.extend(sock.fileno() for sock in pair)
+    def pipe():
+        if failure_point == "pipe":
+            raise OSError("cannot allocate handshake pipe")
+        pair = real_pipe()
+        created.extend(pair)
         return pair
 
-    monkeypatch.setattr(process_operations.tempfile, "mkdtemp", directory_factory)
-    monkeypatch.setattr(process_operations.socket, "socketpair", socketpair)
+    monkeypatch.setattr(process_operations.os, "pipe", pipe)
+
     def fail_popen(*args, **kwargs):
         assert failure_point == "popen"
         assert set(kwargs["pass_fds"]) == {created[1]}
@@ -849,8 +838,7 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
     monkeypatch.setattr(process_operations.subprocess, "Popen", fail_popen)
     with pytest.raises(SubmissionNotStarted, match="cannot allocate"):
         process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path), "detached": True})
-    assert not directory.exists()
-    assert len(created) == {"socket_directory": 0, "socketpair": 0, "popen": 2}[failure_point]
+    assert len(created) == (0 if failure_point == "pipe" else 2)
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
@@ -871,36 +859,28 @@ def test_supervisor_stream_directory_failure_precedes_submission(tmp_path, monke
         })
 
 
-def test_remote_submit_json_setup_failure_cleans_handshake_and_directory(tmp_path, monkeypatch):
+def test_remote_submit_json_setup_failure_closes_handshake(tmp_path, monkeypatch):
     """Even a non-I/O failure before Popen cannot strand handshake endpoints."""
     import os
 
-    directory = tmp_path / "socket-directory"
-    real_socketpair = process_operations.socket.socketpair
+    real_pipe = os.pipe
     created = []
 
-    def directory_factory(*, prefix):
-        directory.mkdir()
-        return str(directory)
-
-    def socketpair():
-        pair = real_socketpair()
-        created.extend(sock.fileno() for sock in pair)
+    def pipe():
+        pair = real_pipe()
+        created.extend(pair)
         return pair
 
     def broken_json(*args, **kwargs):
         raise TypeError("invalid worker specification")
 
-    monkeypatch.setattr(process_operations.tempfile, "mkdtemp", directory_factory)
-    monkeypatch.setattr(process_operations.socket, "socketpair", socketpair)
+    monkeypatch.setattr(process_operations.os, "pipe", pipe)
     monkeypatch.setattr(process_operations, "json", SimpleNamespace(dumps=broken_json))
     monkeypatch.setattr(
         process_operations.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("supervisor must not start")
     )
     with pytest.raises(TypeError, match="invalid worker specification"):
         process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path), "detached": True})
-    assert not directory.exists()
-    # A serialization failure after allocating IPC must close every descriptor.
     assert len(created) == 2
     for fd in created:
         with pytest.raises(OSError):
@@ -920,46 +900,41 @@ def test_legacy_tick_identity_is_not_reinterpreted_as_seconds():
 
 
 @pytest.mark.parametrize("attached", [False, True])
-def test_unverifiable_identity_prevents_releasing_calculation(tmp_path, monkeypatch, attached):
+@pytest.mark.parametrize("reply", [b"0Unable to verify", b"", b"1partial"])
+def test_launcher_distinguishes_rejection_from_lost_reply(tmp_path, monkeypatch, attached, reply):
     import os
-    from kkrunner.backends.contracts import SubmissionNotStarted
 
     inherited = []
-    original_popen = process_operations.subprocess.Popen
 
     def popen(*args, **kwargs):
         inherited.extend(kwargs["pass_fds"])
         assert len(inherited) == (2 if attached else 1)
-        return original_popen(*args, **kwargs)
-
-    def unverifiable(cls, pid):
-        assert inherited
-        for fd in inherited:
-            with pytest.raises(OSError):
-                os.fstat(fd)
-        return None
+        os.write(inherited[0], reply)
 
     monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
-    monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(unverifiable))
-    marker = tmp_path / "must-not-run"
-    request = {
-        "directory": str(tmp_path),
-        "argv": [sys.executable, "-c", "from pathlib import Path; Path('must-not-run').touch()"],
-        "detached": not attached,
-    }
+    request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"], "detached": not attached}
     if attached:
-        reply = asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
+        operation = lambda: asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
             request, stdout=io.BytesIO(), stderr=io.BytesIO(),
             started=lambda *_: pytest.fail("submission must not be confirmed"),
         ))
-        assert reply["state"] == "failed"
-        assert reply["failure_phase"] == "submission"
-        assert "Unable to verify" in reply["error"]
-        assert reply["remote_id"] is None
     else:
+        operation = lambda: process_operations.SupervisedBackend.submit(request)
+    if attached and reply.startswith(b"0"):
+        result = operation()
+        assert result["failure_phase"] == "submission"
+        assert result["error"] == "Unable to verify"
+        assert result["remote_id"] is None
+    elif reply.startswith(b"0"):
         with pytest.raises(SubmissionNotStarted, match="Unable to verify"):
-            process_operations.SupervisedBackend.submit(request)
-    assert not marker.exists()
+            operation()
+    else:
+        with pytest.raises(RuntimeError, match="did not create") as error:
+            operation()
+        assert not isinstance(error.value, SubmissionNotStarted)
+    for fd in inherited:
+        with pytest.raises(OSError):
+            os.fstat(fd)
 
 
 @pytest.mark.parametrize(
