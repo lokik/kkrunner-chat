@@ -7,6 +7,7 @@ import posixpath
 import subprocess
 from asyncio.subprocess import Process
 from dataclasses import asdict
+from functools import cached_property
 from pathlib import Path
 
 from kkrunner.targets.contracts import Operation
@@ -25,8 +26,14 @@ class Target:
     available = True
     host: str | None
 
+    @cached_property
+    def runtime_cache(self):
+        """Per-instance observations, excluded from persistent configuration."""
+        return {}
+
     def close(self):
-        """Release transport resources, if any."""
+        """Release transport resources and forget cached observations."""
+        self.__dict__.pop("runtime_cache", None)
 
     def to_dict(self):
         """Return the immutable connection settings used for persistence."""

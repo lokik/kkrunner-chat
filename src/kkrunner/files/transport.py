@@ -27,7 +27,8 @@ async def archive_compression(target):
     """Negotiate with the configured target Python, once per transport."""
     if target.compression is None:
         return ""
-    if target._compression_mode is None:
+    cache = target.runtime_cache
+    if archive_compression not in cache:
         requested = ("zstd", "gz") if target.compression == "auto" else (target.compression,)
         local = archive_compressions(requested)
         common = (set(local).intersection(
@@ -35,13 +36,13 @@ async def archive_compression(target):
         ) if local else set())
         for name in requested:
             if name in common:
-                object.__setattr__(target, "_compression_mode", "zst" if name == "zstd" else name)
+                cache[archive_compression] = "zst" if name == "zstd" else name
                 break
         else:
             raise ValueError(
                 f"Archive compression {target.compression!r} is not supported on both hosts"
             )
-    return target._compression_mode
+    return cache[archive_compression]
 
 
 async def _transfer_files(target, files, source_directory, destination_directory, *, upload,
