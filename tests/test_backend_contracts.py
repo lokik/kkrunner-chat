@@ -191,13 +191,16 @@ def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.targets import LocalTarget
 
+    from tests.test_slurm import handle
+
     client = ExecutionClient("slurm")
+    identity = handle("1")
     record = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
-                               backend_id="one", backend=client.backend)
+                               backend_id=identity, backend=client.backend)
 
     async def call(self, operation, identities):
         assert operation.method == "status"
-        assert identities == ["one"]
+        assert identities == [identity]
         if failure == "transport":
             raise OSError("unavailable")
         return []
@@ -302,11 +305,9 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 @pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
 @pytest.mark.parametrize("failure", ["transport", "invalid", "cardinality", "missing_state", "bad_state"])
 def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
-    import asyncio
     from kkrunner.client import ExecutionClient
     from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    from kkrunner.targets import LocalTarget
 
     client = ExecutionClient(kind)
     if kind == "slurm":
@@ -337,30 +338,22 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
                      spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), backend_id=identity,
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
-    async def check():
-        if failure == "transport":
-            first, second = await asyncio.to_thread(client.status, execution, execution)
-            assert first is second
-            assert first.state == RunState.UNKNOWN
-            assert first.message == "Cannot query execution status: disconnected"
-            assert await asyncio.to_thread(run.refresh) == RunState.UNKNOWN
-            assert run.record.observed_status() == first
-            initial = await asyncio.to_thread(binding.status, identity)
-            assert initial == first
-        else:
-            message = {
-                "invalid": "invalid native identity", "cardinality": "cardinality",
-                "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
-            }[failure]
-            with pytest.raises(ValueError, match=message):
-                await asyncio.to_thread(binding.status, identity)
-            with pytest.raises(ValueError, match=message):
-                await asyncio.to_thread(client.status, execution)
-            with pytest.raises(ValueError, match=message):
-                await asyncio.to_thread(run.refresh)
-
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-    run_on_client_loop_sync(check)
+    if failure == "transport":
+        first, second = client.status(execution, execution)
+        assert first is second
+        assert first.state == RunState.UNKNOWN
+        assert first.message == "Cannot query execution status: disconnected"
+        assert run.refresh() == RunState.UNKNOWN
+        assert run.record.observed_status() == first
+    else:
+        message = {
+            "invalid": "invalid native identity", "cardinality": "cardinality",
+            "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
+        }[failure]
+        with pytest.raises(ValueError, match=message):
+            client.status(execution)
+        with pytest.raises(ValueError, match=message):
+            run.refresh()
 
 
 @pytest.mark.parametrize("code", [0, 7, -15])

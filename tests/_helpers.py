@@ -91,7 +91,7 @@ def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None
     from kkrunner.client.backend_execution import ExecutionBinding
 
     binding = ExecutionBinding(endpoint.backend, endpoint.target)
-    status = binding.status(execution.backend_id)
+    status, = endpoint.status(execution)
     record = RunRecord.new(directory=execution.directory, target=execution.target,
                            backend=execution.backend, files=manifest, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)
