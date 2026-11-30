@@ -264,7 +264,7 @@ def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
     restored = FileManifest(**json.loads(json.dumps(asdict(manifest))))
     assert restored == manifest
     assert restored.failed_files == (declaration,)
-    assert not restored.entries
+    assert not tuple(restored.namespace_entries())
 
 
 

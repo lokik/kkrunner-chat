@@ -1586,7 +1586,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert all(entry.kind in ("pattern", "file") for entry in files.result_files)
     assert files.failed_declarations
     assert files.caches == initial
-    assert set(initial) <= set(files.entries)
+    assert set(initial) <= set(files.namespace_entries())
     assert not any(entry.kind in ("pattern", "tree") for entry in files.collected_output_entries)
     assert not any(entry.kind in ("pattern", "tree") for entry in files.caches)
 
@@ -2028,7 +2028,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
 
 
 @pytest.mark.parametrize("remote_content", ("input", "output"))
-def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remote_content, monkeypatch):
+def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remote_content):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -2056,10 +2056,6 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
     ))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            execution=record.execution.submitted("historical"))
-    def unexpected(self):
-        pytest.fail("Historical retrieval must not reconstruct the version projection")
-
-    monkeypatch.setattr(FileManifest, "versions_by_path", property(unexpected))
     restored = manager.retrieve_result_files(record)
     if remote_content == "output":
         assert path.read_text() == "output"

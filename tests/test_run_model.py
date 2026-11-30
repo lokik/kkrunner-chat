@@ -63,7 +63,7 @@ def test_manifest_versions_and_availability_roundtrip():
     assert restored.output_file == "/local/stdout"
     assert restored.input_files == ("/local/in",)
     assert restored.output_files == ("/local/stdout", "/local/stderr", "/local/data")
-    assert restored.versions_by_path == {}
+    assert restored.input_versions == restored.output_versions == ()
     with pytest.raises(ValueError, match="availability"):
         FileEntry("/local/test", availability_state="inconsistent")
 

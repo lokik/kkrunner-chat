@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import chain
 from uuid import uuid4
 
 from kkrunner.targets import LocalTarget, Target
@@ -89,18 +90,18 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
         return {ref for _, ref in _entry_references(record, entries, remote=remote)}
 
     caches = files.caches
-    outputs = (*files.stream_entries, *files.outputs)
+    outputs = chain(files.stream_entries, files.outputs)
     if collecting:
-        # Collection only reads the producer's published artifacts. The
-        # client may still need local inputs for subsequent interpretation.
-        artifacts = (*(entry for entry in outputs if entry.collect), *caches)
+        # Collection reads the producer's results. The client may also
+        # need local inputs for subsequent interpretation.
+        results = chain((entry for entry in outputs if entry.collect), caches)
         separate = directory.remote is not None and not files.shared_filesystem
         if remote and separate:
-            return accesses(artifacts), set()
+            return accesses(results), set()
         reads = accesses(files.input_entries)
         if separate and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER):
-            return reads, accesses(artifacts)
-        return reads | accesses(artifacts), set()
+            return reads, accesses(results)
+        return reads | accesses(results), set()
 
     separate_local = (not remote and directory.remote is not None
                       and files.mapping is not None and not files.shared_filesystem)
@@ -129,10 +130,10 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
 def _add_version_references(files, references):
     """Add captured paths not already projected from the owning entries."""
     inputs = files.inputs.entries if isinstance(files.inputs, InputFiles) else ()
-    paths = {os.path.normpath(entry.version.path)
-             for entry in (*inputs, *files.collected_output_entries)
-             if entry.version is not None}
-    for path in paths:
+    for entry in chain(inputs, files.collected_output_entries):
+        if entry.version is None:
+            continue
+        path = os.path.normpath(entry.version.path)
         if FileReference(path) not in references:
             references.update(FileReference(identity) for identity in local_path_identities(path))
 
@@ -164,7 +165,7 @@ def _reservation_accesses(record, *, remote=None):
     )}
     # A recorded directory is a namespace declaration, not a content version.
     reads.update(ref for _, ref in _entry_references(
-        record, (entry for entry in (*files.input_entries, *files.collected_output_entries)
+        record, (entry for entry in chain(files.input_entries, files.collected_output_entries)
                  if entry.kind == "directory" and entry.availability_state == "available"),
         remote=False,
     ))
@@ -192,7 +193,7 @@ def referenced_paths(record, *, remote=None):
     """All declared references and captured local versions, without expanding globs."""
     if remote is None:
         remote = _location(record).directory.remote is not None
-    references = {ref for _, ref in _entry_references(record, record.files.entries, remote=remote)}
+    references = {ref for _, ref in _entry_references(record, record.files.namespace_entries(), remote=remote)}
     if not remote:
         _add_version_references(record.files, references)
     return references

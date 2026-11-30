@@ -550,10 +550,10 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
         outputs=OutputDeclarations((output, uncollected), caches=(cache,), stdout=stdout, stderr=stderr),
     )
     assert files.stream_entries == (stdout, stderr)
-    assert files.entries == (source, stdin, output, uncollected, cache, stdout, stderr)
+    assert tuple(files.namespace_entries()) == (source, stdin, output, uncollected, cache, stdout, stderr)
     assert uncollected not in files.result_files
     assert cache not in files.result_files
-    assert FileManifest().entries == ()
+    assert not tuple(FileManifest().namespace_entries())
 
 
 def test_capture_named_stream_with_literal_glob_characters(tmp_path):
@@ -876,12 +876,12 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     skipped_files = files.skip_pending_files()
     assert skipped_files.outputs[1:] == (remote, skipped)
     assert skipped_files.caches[1] is remote_cache
-    assert remote in files.entries and remote_cache in files.entries
+    assert {remote, remote_cache} <= set(files.namespace_entries())
     assert files.output_files == (stream.local_path,)
     assert files.result_files == (duplicate, cache)
     assert matching_file(files, stream.local_path) is stream
     assert matching_file(files, skipped.local_path) is None
-    assert skipped in files.entries
+    assert skipped in files.namespace_entries()
 
 
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path):
@@ -949,9 +949,9 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     mapping = FileMapping(local, remote)
     from kkrunner.runs.model import WorkingDirectory
     mapped, _ = mapping.map_footprint(files, WorkingDirectory(str(local)))
-    assert tuple(item.remote_path for item in mapped.entries) == tuple(
+    assert tuple(item.remote_path for item in mapped.namespace_entries()) == tuple(
         item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
-        for item in files.entries
+        for item in files.namespace_entries()
     )
     assert tuple(item.remote_baseline for item in mapped.caches) == ((10, 20), (30, 40))
     skipped = mapped.skip_pending_files()
@@ -1076,7 +1076,6 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
     declaration = files.caches[0]
     assert declaration.remote_baseline == root.remote_baseline
     assert files.caches == (declaration, existing, disappeared)
-    assert set(files.concrete_entries) == {declaration, existing, disappeared}
     result = record_result_patterns(
         files, [("cache", declaration, [("/remote/cache", "directory"),
                                        ("/remote/cache/kept", kind),
@@ -1135,7 +1134,6 @@ def test_exact_cache_baseline_is_consumed_without_expansion(tmp_path):
     bound = replace(declaration, remote_baseline=initial.remote_baseline)
     files = FileManifest(outputs=OutputDeclarations(caches=bind_cache_baselines((declaration, initial))))
     assert files.caches == (bound,)
-    assert files.concrete_entries == (bound,)
     result = record_result_patterns(files, (), remote_to_local=lambda path: tmp_path / "cache.dat")
     assert result.caches == (bound,)
 
@@ -1155,7 +1153,7 @@ def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, 
     assert failed.failed_files == (diagnostic,)
     assert failed.result_files == (diagnostic,)
     assert not failed.outputs
-    assert not failed.entries
+    assert not tuple(failed.namespace_entries())
     assert failed.retry_failed_files() is failed
     assert FileManifest(**asdict(failed)) == failed
     def unexpected(*args, **kwargs):
@@ -1214,5 +1212,5 @@ def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
     assert len(failed.failed_declarations) == 1
     assert failed.caches == (FileEntry(remote_path="/remote/cache", kind="directory",
                                       remote_baseline=("directory",)),)
-    assert failed.entries == failed.caches
+    assert tuple(failed.namespace_entries()) == failed.caches
     assert failed.retry_failed_files() is failed

@@ -399,7 +399,7 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
     assert directory.target == "/remote"
     assert files.mapping == mapping
     assert (files.input_sync, files.output_sync) == ("missing", "always")
-    assert {entry.remote_path for entry in files.entries} == {
+    assert {entry.remote_path for entry in files.namespace_entries()} == {
         "/remote/main.inp", "/remote/stdin", "/remote/extra.inp", "/remote/stdout",
         "/remote/stderr", "/remote/result*.dat", "/remote/cache",
     }

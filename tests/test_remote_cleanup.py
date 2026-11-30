@@ -436,7 +436,6 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
         ),
         files=FileManifest(outputs=OutputDeclarations((declaration, concrete))),
     )
-    assert record.files.concrete_entries == (concrete,)
     with pytest.raises(ValueError, match="declared remote manifest"):
         access.inspect_remote_files(record, (str(pattern),))
     with pytest.raises(ValueError, match="declared remote manifest"):

@@ -639,7 +639,7 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
     session = FileSession(target, manifest, directory)
     assert session.files is manifest
     assert session.working_directory is directory
-    assert {entry.local_path for entry in session.files.entries} == {
+    assert {entry.local_path for entry in session.files.namespace_entries()} == {
         str(first / "work" / name) for name in (
             "input.dat", "extra.dat", "stdout.log", "stderr.log",
             "result-*.dat", "cache.dat",
