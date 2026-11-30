@@ -625,3 +625,28 @@ def test_remote_cleanup_uses_synchronous_transport_timeout(tmp_path, monkeypatch
     deleted, = access.delete_remote_files(record, {str(path): _identity(preview)})
     assert deleted["status"] == "deleted"
     assert timeouts == [15, 45]
+
+
+def test_remote_delete_timeout_does_not_invent_result_or_retry(tmp_path, monkeypatch):
+    transport = LoopbackSshTransport()
+    path = tmp_path / "result.out"
+    path.write_text("result")
+    record = SimpleNamespace(
+        execution=SimpleNamespace(target=transport),
+        files=FileManifest(outputs=(FileEntry(remote_path=str(path)),)),
+    )
+    access = FileAccess(transport)
+    preview, = access.inspect_remote_files(record, (str(path),))
+    original = transport.call
+    calls = []
+
+    def lost_reply(self, operation, *args, **kwargs):
+        calls.append(kwargs["rpc_timeout"])
+        original(operation, *args, **kwargs)
+        raise TimeoutError("Reply lost after remote deletion")
+
+    monkeypatch.setattr(LoopbackSshTransport, "call", lost_reply)
+    with pytest.raises(TimeoutError, match="Reply lost"):
+        access.delete_remote_files(record, {str(path): _identity(preview)})
+    assert calls == [45]
+    assert not path.exists()
