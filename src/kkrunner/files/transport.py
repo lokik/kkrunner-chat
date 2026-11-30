@@ -44,8 +44,8 @@ async def put_file(target, source, destination):
     if not source.is_file():
         raise FileNotFoundError(source)
     destination = PurePosixPath(destination)
-    receipts = await target.put_files(
-        [(source.name, destination.name)],
+    receipts = await put_files(
+        target, [(source.name, destination.name)],
         source_directory=source.parent, destination_directory=destination.parent,
     )
     digest, = receipts.values()
