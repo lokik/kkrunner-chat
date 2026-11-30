@@ -876,3 +876,64 @@ def test_terminal_queue_fallback_survives_both_detail_query_failures(monkeypatch
     result = SlurmBackend.status(handle())
     assert result["state"] == "finished"
     assert result["return_code"] is None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_accounting_newer_attempt_replaces_queue_and_older_conflicts(monkeypatch, reverse):
+    marker = name()
+    rows = [
+        f"123|{marker}|COMPLETED|0:0|2026-10-13T09:00:00",
+        f"123|{marker}|FAILED|7:0|2026-10-13T09:00:00",
+        f"123|{marker}|COMPLETED|0:0|2026-10-13T10:00:00",
+    ]
+    if reverse:
+        rows.reverse()
+
+    def output(argv):
+        if argv[0] == "squeue":
+            return f"123|{marker}|CANCELLED"
+        if argv[0] == "scontrol":
+            return ""
+        assert argv[0] == "sacct"
+        return "\n".join(rows)
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    facts = SlurmBackend.status(handle())
+    assert (facts["state"], facts["return_code"]) == ("finished", 0)
+
+
+def test_accounting_equal_latest_attempts_keep_conflict_and_skip_older_facts(monkeypatch):
+    marker = name()
+    mapped = []
+    original = slurm._facts
+
+    def facts(state, code=None, message=None):
+        mapped.append((state, code))
+        return original(state, code, message)
+
+    def output(argv):
+        if argv[0] == "squeue":
+            return f"123|{marker}|COMPLETED"
+        if argv[0] == "scontrol":
+            return ""
+        assert argv[0] == "sacct"
+        return "\n".join(
+            f"123|{marker}|{state}|{code}|2026-10-13T{time}"
+            for state, code, time in [
+                ("COMPLETED", "0:0", "10:00:00"),
+                ("FAILED", "7:0", "10:00:00"),
+                ("COMPLETED", "0:0", "10:00:00"),
+                ("CANCELLED", "0:15", "09:00:00"),
+            ]
+        )
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    monkeypatch.setattr(slurm, "_facts", facts)
+    result = SlurmBackend.status(handle())
+    assert result["state"] == "unknown"
+    assert result["return_code"] is None
+    assert result["error"] == "Ambiguous Slurm accounting attempts"
+    assert mapped == [
+        ("COMPLETED", None), ("COMPLETED", "0:0"),
+        ("FAILED", "7:0"), ("COMPLETED", "0:0"),
+    ]
