@@ -343,12 +343,28 @@ class Run:
                     if not accepted:
                         raise
                     self._exception = exc
+            # The native call no longer needs application streams, regardless
+            # of whether its output is ready for collection.
+            close_error = None
+            if handles:
+                try:
+                    _, interrupted = await finish_blocking(_close_distinct, handles)
+                    if interrupted is not None and self._exception is None:
+                        self._exception = interrupted
+                except Exception as exc:
+                    close_error = exc
             # Native observation commits facts before returning. Use one snapshot for
             # both the collection decision and its input, never a projected status.
             record = self._record
             if not record.state.is_terminal:
                 if self._exception is None:
                     self.result = ExecutionOutcome.from_files(record.files, record)
+                    self._exception = close_error
+                return
+            if close_error is not None and not record.file_state.is_finalizing:
+                if self._exception is None:
+                    self._exception = close_error
+                receipt, _ = await finish_blocking(self._publish_completion, **self._failed_files(close_error))
                 return
             if record.file_state == RunFileState.WAITING:
                 pending = ProcessingPending("Backend output is still being published")
@@ -358,15 +374,6 @@ class Run:
                 return
 
             if record.file_state != RunFileState.READY:
-                # Release application output handles before collecting files.
-                closing, handles = handles, ()
-                close_error = None
-                try:
-                    _, interrupted = await finish_blocking(_close_distinct, closing)
-                    if interrupted is not None and self._exception is None:
-                        self._exception = interrupted
-                except Exception as exc:
-                    close_error = exc
                 fields, error = await collect_result_files(
                     record, close_error=close_error, publish_progress=self._set_file_state,
                 )
@@ -391,16 +398,10 @@ class Run:
             self._exception = exc
             if self.state.is_terminal and self._record.is_active:
                 # Interrupted collection already published any partial progress.
-                closing, handles = handles, ()
-                if closing:
-                    try:
-                        await finish_blocking(_close_distinct, closing)
-                    except BaseException:
-                        pass  # The original failure takes precedence.
                 receipt, _ = await finish_blocking(self._publish_completion, **self._failed_files(exc))
         finally:
             if accepted:
-                await self._settle_async(receipt, handles=handles, pending=pending)
+                await self._settle_async(receipt, pending=pending)
 
     def _complete_collection(self, fields, error):
         """Consume and publish the collection result while still owning the files."""
@@ -455,24 +456,15 @@ class Run:
             return None
         return self._record
 
-    def _settle_files(self, receipt, handles):
-        """Close remaining streams and release file ownership."""
-        try:
-            with self._end_file_ownership(handles) as close_error:
-                if close_error is not None:
-                    if self._exception is None:
-                        self._exception = close_error
-                    if self.state.is_terminal and self._record.is_active:
-                        receipt = self._publish_completion(**self._failed_files(close_error))
-        except BaseException as exc:
-            if self._exception is None:
-                self._exception = exc
-        return receipt
-
-    async def _settle_async(self, receipt, *, handles=(), pending=None):
-        receipt, interrupted = await finish_blocking(self._settle_files, receipt, handles)
-        if interrupted is not None and self._exception is None:
-            self._exception = interrupted
+    async def _settle_async(self, receipt, *, pending=None):
+        if self._observation_lock is not None:
+            try:
+                _, interrupted = await finish_blocking(self._release_observation)
+                if interrupted is not None and self._exception is None:
+                    self._exception = interrupted
+            except BaseException as exc:
+                if self._exception is None:
+                    self._exception = exc
         # Receipt cleanup is independent of file ownership. A slow or
         # unavailable backend must not prevent another client claiming
         # already captured files for processing.

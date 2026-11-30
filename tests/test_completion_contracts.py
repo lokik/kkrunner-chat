@@ -1267,26 +1267,39 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
     assert not acknowledged
 
 
-def test_stream_close_failure_does_not_replace_existing_completion_error(tmp_path):
+@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("observation_fails", [False, True])
+def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
+    tmp_path, monkeypatch, terminal, observation_fails,
+):
     from kkrunner.runs.base import ExecutionSpec
     from kkrunner.execution import FailurePhase
     from types import SimpleNamespace
     import asyncio
 
     run = ExecutionClient().create_run(ExecutionSpec(("true",), directory=tmp_path))
-    run._record = run.record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     original = OSError("observation failed")
-    run._exception = original
+    close_error = OSError("stream close failed")
+    closed = []
+
+    async def observe(**kwargs):
+        status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
+                  if terminal else ExecutionStatus(RunState.UNKNOWN))
+        run._record_native(status)
+        if observation_fails:
+            raise original
 
     def close():
-        assert not hasattr(run, "_file_session")
-        raise OSError("stream close failed")
+        closed.append(True)
+        raise close_error
 
-    asyncio.run(run._settle_async(None, handles=(SimpleNamespace(close=close),)))
-    assert run.exception is original
-    assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.DISCOVERY
-    assert run.record.file_message == "stream close failed"
-    assert not hasattr(run, "_file_session")
+    monkeypatch.setattr(run, "_execute_native", observe)
+    asyncio.run(run._finish_async(handles=(SimpleNamespace(close=close),)))
 
-
+    assert closed == [True]
+    assert run.exception is (original if observation_fails else close_error)
+    assert run.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
+    assert run.file_state == (RunFileState.FAILED if terminal else RunFileState.NEW)
+    if terminal:
+        assert run.file_failure_phase == FailurePhase.FILES
+        assert run.record.file_message == str(close_error)
