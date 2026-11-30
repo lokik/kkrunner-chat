@@ -321,13 +321,13 @@ def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monk
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 
     observed = []
-    original_terminal = SupervisorStreams.terminal
+    original_finish = SupervisorStreams.finish
 
-    def record_terminal(self, outcome):
+    async def record_finish(self, outcome=None):
         observed.append(outcome)
-        original_terminal(self, outcome)
+        await original_finish(self, outcome)
 
-    monkeypatch.setattr(SupervisorStreams, "terminal", record_terminal)
+    monkeypatch.setattr(SupervisorStreams, "finish", record_finish)
 
     def fail_receipt(*args, **kwargs):
         raise OSError("mailbox fsync failed")
@@ -400,6 +400,37 @@ def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged):
     assert {kind for kind, _ in chunks} == ({"out"} if merged else {"out", "err"})
     assert all(0 < size <= _CHUNK for _, size in chunks)
     assert reported[0]["state"] == "finished"
+
+
+def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monkeypatch):
+    async def check():
+        entered = asyncio.Event()
+        observed = []
+
+        async def wait_before_spawn(*args):
+            entered.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(remote_process_worker, "_start_process", wait_before_spawn)
+        monkeypatch.setattr(remote_process_worker, "publish_outcome",
+                            lambda *args: observed.append(args))
+        rd, wr = os.pipe()
+        spec = _spec(tmp_path, wr, detached=True)
+        task = asyncio.create_task(remote_process_worker._run(spec))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert observed == []
+            assert not Path(spec["socket_path"]).parent.exists()
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            os.close(rd)
+
+    asyncio.run(check())
 
 
 def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkeypatch):
