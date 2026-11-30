@@ -304,9 +304,6 @@ class Run:
             # A failed observation setup must release the claimed files without
             # classifying an unobserved producer or notifying completion.
             try:
-                if self._record.store is not None:
-                    with self._lock:
-                        self._record = resolve_record(self._record, self._record.store)
                 record = self._record
                 observe = record.is_active and self._needs_native_observation(record)
                 if observe:
@@ -689,6 +686,16 @@ class Run:
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
             _, self._observation_lock = self.manager._claim_client_files(self._record)
+        # A prospective submission has no stored snapshot yet. An existing
+        # run must read its authoritative record under the claimed ownership.
+        try:
+            if self._record.store is not None:
+                with self._lock:
+                    self._record = resolve_record(self._record, self._record.store)
+        except BaseException as exc:
+            self._exception = exc
+            self._release_observation()
+            raise
 
     def _release_observation(self):
         lock = self._observation_lock
