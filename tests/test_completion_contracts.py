@@ -73,6 +73,35 @@ def test_completion_callback_receives_finished_result(tmp_path):
     assert results == [run.result]
 
 
+def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monkeypatch):
+    from kkrunner.execution import FailurePhase
+    from kkrunner.runs import run as run_module
+
+    run, _ = _tracked_test_run(tmp_path, monkeypatch)
+    notified = []
+    run.callback = notified.append
+    failure = OSError("collection failed")
+
+    async def submit(*args, **kwargs):
+        return "native-1", ExecutionStatus(RunState.RUNNING)
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+
+    async def collect(record, **kwargs):
+        assert run.result is None
+        return dict(files=record.files, file_state=RunFileState.FAILED,
+                    file_failure_phase=FailurePhase.FILES, file_message=str(failure)), failure
+
+    monkeypatch.setattr(run._job.execution, "submit", submit)
+    monkeypatch.setattr(run._job.execution, "observe", observe)
+    monkeypatch.setattr(run_module, "collect_result_files", collect)
+    with pytest.raises(OSError, match="collection failed"):
+        run.run()
+    assert run.result is None
+    assert notified == [None]
+
+
 def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch, caplog):
     from kkrunner import ProcessingPending
 

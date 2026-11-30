@@ -365,22 +365,33 @@ class Job:
                 return future
             self._cancel_future = future
             self._cancel_task = None
-            if self.state == RunState.NEW:
+            before_submission = self.state == RunState.NEW
+            if before_submission:
                 try:
                     self._run._record_native(replace(self.status(), state=RunState.CANCELLED))
+                    idle = self._run._claim_idle_cancellation()
                 except BaseException as exc:
                     future.set_exception(exc)
-                else:
-                    future.set_result(None)
-                return future
-            if self._loop is not None:
-                self._schedule(self._ensure_cancel_task)
-                return future
-            if self.backend_id is None:
-                future.set_exception(RuntimeError("No execution reference available for cancellation"))
-                return future
-            self._cancel_task = future  # dispatched outside the observation loop
-            backend_id = self.backend_id
+                    return future
+            else:
+                if self._loop is not None:
+                    self._schedule(self._ensure_cancel_task)
+                    return future
+                if self.backend_id is None:
+                    future.set_exception(RuntimeError("No execution reference available for cancellation"))
+                    return future
+                self._cancel_task = future  # dispatched outside the observation loop
+                backend_id = self.backend_id
+
+        if before_submission:
+            try:
+                if idle:
+                    self._run._finish_idle_cancellation()
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(None)
+            return future
 
         try:
             loop = asyncio.get_running_loop()
