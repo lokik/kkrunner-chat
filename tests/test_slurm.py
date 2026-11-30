@@ -622,3 +622,55 @@ def test_controller_does_not_choose_conflicting_duplicate_records(monkeypatch, s
     assert facts["return_code"] is None
     if expected == "unknown":
         assert facts["error"] == "Ambiguous Slurm controller states"
+
+
+@pytest.mark.parametrize("cancel_error, state, raises", [
+    (False, RunState.RUNNING, False),
+    (True, RunState.RUNNING, True),
+    (True, RunState.FINISHED, False),
+    (True, RunState.UNKNOWN, True),
+])
+def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_error, state, raises):
+    from kkrunner.backends.implementations.slurm import backend
+    from kkrunner.execution import ExecutionStatus
+
+    identity = handle(cluster="test")
+    decoded = []
+    queries = []
+    replies = []
+    original_decode = backend.decode_handle
+    original_reply = backend.native_status_reply
+    failure = subprocess.CalledProcessError(1, ["scancel"])
+
+    def decode(value, **kwargs):
+        decoded.append(value)
+        return original_decode(value, **kwargs)
+
+    def output(argv):
+        assert argv == ("scancel", "-M", "test", "--ctld", "--job-name=" + name(), "123")
+        if cancel_error:
+            raise failure
+        return ""
+
+    def statuses(ids, cluster):
+        queries.append((ids, cluster))
+        return {("123", name()): ExecutionStatus(state)}
+
+    def reply(facts):
+        replies.append(facts)
+        return original_reply(facts)
+
+    monkeypatch.setattr(backend, "decode_handle", decode)
+    monkeypatch.setattr(backend, "native_status_reply", reply)
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
+    monkeypatch.setattr(slurm, "statuses", statuses)
+    if raises:
+        with pytest.raises(subprocess.CalledProcessError) as caught:
+            SlurmBackend.cancel(identity)
+        assert caught.value is failure
+        assert replies == []
+    else:
+        assert SlurmBackend.cancel(identity)["state"] == state.value
+        assert replies == [ExecutionStatus(state)]
+    assert decoded == [identity]
+    assert queries == [({("123", name())}, "test")]
