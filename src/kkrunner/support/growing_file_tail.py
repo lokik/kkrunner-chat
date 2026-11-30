@@ -265,19 +265,21 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     stays stopped until another explicit follow request. Already-open file
     descriptors are retained across pauses; no reading or watching takes
     place while unsubscribed. The completion
-    awaitable owns the backend's native wait (or already contains its result);
-    this operation owns the wait. None selects client-supplied completion
-    through the control channel; the observation then owns its completion future.
+    awaitable owns the backend's native wait; a dict supplies already known
+    native facts for replay. None selects client-supplied completion through
+    the control channel. This operation owns the completion future.
     A Direct execution can also provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
     """
     import asyncio
     import inspect
 
-    if completion is None:
-        if control is None:
+    if completion is None or isinstance(completion, dict):
+        if completion is None and control is None:
             raise ValueError("Client-managed completion requires a control channel")
         waiting = asyncio.get_running_loop().create_future()
+        if completion is not None:
+            waiting.set_result(completion)
     else:
         waiting = asyncio.ensure_future(completion)
     controls = tail = stop = None
@@ -367,8 +369,9 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 @portable
 @depends_on(observe_file_subscription)
 async def controlled_named_files(completion, stdout, stderr, *, stdout_path, stderr_path,
-                                 stdout_offset, stderr_offset, poll_interval, output, control):
-    """Observe files while awaiting native or client-managed completion."""
+                                 stdout_offset, stderr_offset, poll_interval=0.2,
+                                 output=True, control=None):
+    """Observe named output with pending or already known native completion."""
     facts, drained, error = await observe_file_subscription(
         completion, {"out": stdout_path, "err": stderr_path},
         {"out": stdout, "err": stderr}, {"out": stdout_offset, "err": stderr_offset},
@@ -382,23 +385,3 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path, std
             facts["output_error"] = error
     return facts
 
-
-@portable
-@depends_on(controlled_named_files)
-async def replay_named_output(facts, stdout, stderr, *, stdout_path, stderr_path,
-                              stdout_offset, stderr_offset, output=True, control=None,
-                              poll_interval=0.2):
-    """Replay saved bytes when an execution has already completed.
-
-    This operation reads only the named streams; it never queries a backend.
-    Return the caller's already known terminal facts unchanged.
-    """
-    import asyncio
-
-    completion = asyncio.get_running_loop().create_future()
-    completion.set_result(facts)
-    return await controlled_named_files(
-        completion, stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
-        stdout_offset=stdout_offset, stderr_offset=stderr_offset,
-        poll_interval=poll_interval, output=output, control=control,
-    )

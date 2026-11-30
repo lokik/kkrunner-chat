@@ -112,7 +112,7 @@ asyncio.run(check())
 
 
 def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path):
-    from kkrunner.support.growing_file_tail import replay_named_output
+    from kkrunner.support.growing_file_tail import controlled_named_files
 
     monkeypatch.setattr(SshTarget, "_command", lambda self, argv, cwd=None: tuple(argv))
     target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
@@ -123,7 +123,7 @@ def test_portable_replay_uses_shared_reader(monkeypatch, tmp_path):
         chunks = []
         facts = {"state": "finished", "return_code": 0}
         result = await target.follow(
-            Operation.standalone(replay_named_output), facts,
+            Operation.standalone(controlled_named_files), facts,
             lambda data, kind: chunks.append((kind, data)),
             stdout_path=str(path), stderr_path=None, stdout_offset=0, stderr_offset=0,
         )

@@ -436,17 +436,17 @@ def test_callback_wakes_silent_file_follower_without_poll_timeout(tmp_path):
 
 
 def test_completed_named_replay_without_subscription_never_opens_stream(tmp_path):
-    from kkrunner.support.growing_file_tail import replay_named_output
+    from kkrunner.support.growing_file_tail import controlled_named_files
 
     facts = {"state": "finished", "return_code": 0}
-    assert asyncio.run(replay_named_output(
+    assert asyncio.run(controlled_named_files(
         facts, None, None, stdout_path=tmp_path / "missing", stderr_path=None,
         stdout_offset=0, stderr_offset=0, output=False,
     )) == facts
 
 
 def test_completed_named_replay_stops_on_unsubscribe(tmp_path):
-    from kkrunner.support.growing_file_tail import replay_named_output
+    from kkrunner.support.growing_file_tail import controlled_named_files
 
     async def check():
         path = tmp_path / "out"
@@ -463,7 +463,7 @@ def test_completed_named_replay_stops_on_unsubscribe(tmp_path):
             def flush(self):
                 pass
 
-        facts = await asyncio.wait_for(replay_named_output(
+        facts = await asyncio.wait_for(controlled_named_files(
             {"state": "finished"}, Sink(), Sink(), stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0, poll_interval=.1, output=True, control=control,
         ), 2)
@@ -724,7 +724,7 @@ def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_p
 
 @pytest.mark.parametrize("controlled", [False, True])
 def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_path, controlled):
-    from kkrunner.support.growing_file_tail import replay_named_output
+    from kkrunner.support.growing_file_tail import controlled_named_files
 
     async def check():
         path = tmp_path / "out"
@@ -738,7 +738,7 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
             def flush(self):
                 pass
 
-        result = await asyncio.wait_for(replay_named_output(
+        result = await asyncio.wait_for(controlled_named_files(
             facts, Sink(), None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0,
             control=asyncio.StreamReader() if controlled else None,
@@ -754,7 +754,7 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
 
 def test_completed_named_replay_freezes_range_before_first_delivery(tmp_path):
     import io
-    from kkrunner.support.growing_file_tail import replay_named_output
+    from kkrunner.support.growing_file_tail import controlled_named_files
 
     path = tmp_path / "out"
     original = b"x" * (65536 * 2)
@@ -769,7 +769,7 @@ def test_completed_named_replay_freezes_range_before_first_delivery(tmp_path):
 
     async def check():
         sink = Sink()
-        result = await asyncio.wait_for(replay_named_output(
+        result = await asyncio.wait_for(controlled_named_files(
             facts, sink, None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=None, poll_interval=3600,
             control=asyncio.StreamReader(),
@@ -1098,5 +1098,31 @@ def test_subscription_retains_native_facts_independent_of_reader(tmp_path, outpu
         assert drained is output
         assert error is None
         assert sink.getvalue() == (b"output" if output else b"")
+
+    asyncio.run(check())
+
+
+def test_known_completion_cannot_be_replaced_by_client_command(tmp_path):
+    import io
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    async def check():
+        path = tmp_path / "out"
+        path.write_bytes(b"x" * (65536 * 3))
+        facts = {"state": "finished", "return_code": 0}
+        control = asyncio.StreamReader()
+        control.feed_data(b'complete {"state":"failed"}\n')
+
+        class Sink(io.BytesIO):
+            async def write(self, data):
+                await asyncio.sleep(.01)
+                return super().write(data)
+
+        with pytest.raises(ValueError, match="Unknown observation control command"):
+            await asyncio.wait_for(controlled_named_files(
+                facts, Sink(), None, stdout_path=path, stderr_path=None,
+                stdout_offset=0, stderr_offset=0, control=control,
+            ), 2)
+        assert facts == {"state": "finished", "return_code": 0}
 
     asyncio.run(check())

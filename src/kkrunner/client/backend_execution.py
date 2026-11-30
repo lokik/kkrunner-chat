@@ -143,10 +143,10 @@ class _Execution:
                 and facts.get("output_drained") is not True
                 and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)):
             if follow_options["stdout_path"] or follow_options["stderr_path"]:
-                from kkrunner.support.growing_file_tail import replay_named_output
+                from kkrunner.support.growing_file_tail import controlled_named_files
                 try:
                     replay = await self.target.follow(
-                        Operation.standalone(replay_named_output), facts, self._output_receiver(on_output, follow_options),
+                        Operation.standalone(controlled_named_files), facts, self._output_receiver(on_output, follow_options),
                         **follow_options, subscription=output_requested,
                     )
                 except Exception as exc:
