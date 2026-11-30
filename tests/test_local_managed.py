@@ -228,12 +228,14 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
 def test_untracked_supervised_run_retains_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
     state = tmp_path / "backend-state"
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state))
-    from kkrunner import submit
+    from kkrunner import ExecutionSpec, FilePlan, Run
 
-    job = submit(
-        [sys.executable, "-c", "print(42)"], backend="kkrunner",
-        directory=tmp_path, output_file="untracked.out",
+    job = Run.create(
+        ExecutionSpec([sys.executable, "-c", "print(42)"],
+                      file_plan=FilePlan(directory=tmp_path, output_file="untracked.out")),
+        backend="kkrunner",
     )
+    job.submit()
     assert job.id == job.record.id
     assert job.record.store is None
     assert job.wait().return_code == 0
@@ -396,7 +398,7 @@ def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(
     submit = """
 import os, sys
 from pathlib import Path
-from kkrunner import submit, RunManager, RunStore
+from kkrunner import ExecutionSpec, FilePlan, Run, RunManager, RunStore
 root = Path(sys.argv[1])
 manager = RunManager(RunStore(root / 'runs'))
 command = '''
@@ -409,10 +411,12 @@ while not Path('resume').exists():
     time.sleep(0.01)
 print(42)
 '''
-run = submit(
-    [sys.executable, '-c', command], directory=root, output_file='run.out',
+run = Run.create(
+    ExecutionSpec([sys.executable, '-c', command],
+                  file_plan=FilePlan(directory=root, output_file='run.out')),
     backend='kkrunner', tracked=manager,
 )
+run.submit()
 print(run.id, flush=True)
 """
     if abrupt_exit:

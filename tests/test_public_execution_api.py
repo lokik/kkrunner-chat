@@ -38,11 +38,11 @@ def test_reusable_client_and_named_streams(tmp_path, capsys):
     assert run.run().return_code == 0
 
 
-@pytest.mark.parametrize("submit", [
-    lambda argv, **kwargs: kkrunner.submit(argv, backend=SupervisedBackend, **kwargs),
-    ExecutionClient(SupervisedBackend).submit,
+@pytest.mark.parametrize("create", [
+    lambda spec, **kwargs: Run.create(spec, backend=SupervisedBackend, **kwargs),
+    ExecutionClient(SupervisedBackend).create_run,
 ])
-def test_submit_returns_started_run_without_waiting(tmp_path, submit):
+def test_submit_returns_started_run_without_waiting(tmp_path, create):
     manager = RunManager(MemoryRunStore())
     received = []
     command = """
@@ -55,11 +55,12 @@ while not Path("resume").exists():
     time.sleep(0.01)
 print(42)
 """
-    job = submit(
-        [sys.executable, "-c", command], directory=tmp_path,
-        output_file="out", tracked=manager,
-        output_listener=lambda text, kind: received.append((text, kind)),
+    job = create(
+        ExecutionSpec([sys.executable, "-c", command],
+                      file_plan=FilePlan(directory=tmp_path, output_file="out")),
+        tracked=manager, output_listener=lambda text, kind: received.append((text, kind)),
     )
+    job.submit()
     try:
         assert isinstance(job, Run)
         assert not job.state.is_terminal

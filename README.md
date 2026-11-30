@@ -22,18 +22,19 @@ save it with `output_file="run.out"`.
 ## Start a job and reconnect later
 
 ```python
-from kkrunner import submit
+from kkrunner import ExecutionSpec, FilePlan, Run
 
-job = submit(
-    ["sh", "-c", "echo started; sleep 120; echo done"],
+job = Run.create(
+    ExecutionSpec(["sh", "-c", "echo started; sleep 120; echo done"],
+                  file_plan=FilePlan(output_file="run.out")),
     backend="kkrunner",
-    output_file="run.out",
     tracked=True,
 )
+job.submit()
 print(job.id)
 ```
 
-`submit()` starts the job without waiting for it to finish. The `kkrunner`
+`job.submit()` starts the job without waiting for it to finish. The `kkrunner`
 backend keeps it running even after you exit Python. `tracked=True` saves
 its details so you can find it again by ID.
 
@@ -86,21 +87,20 @@ run(["echo", "Hello"], backend="slurm", output_file="slurm.out")
 ```
 
 This submits a job to Slurm and waits for its completion. As with other
-backends, you can use `submit()` instead, or add `target="user@cluster"`
-to submit remotely.
+backends, use `Run.create(...)` followed by `job.submit()` to start without
+waiting, or set `target="user@cluster"` to submit remotely.
 
 For example, to run an MPI application through the remote scheduler:
 
 ```python
-from kkrunner import submit
+from kkrunner import ExecutionSpec, FilePlan, Run
 
-job = submit(
-    "my_mpi_program",
+job = Run.create(
+    ExecutionSpec("my_mpi_program", mpi=8, file_plan=FilePlan(output_file="mpi.out")),
     target="user@cluster",
     backend="slurm",
-    mpi=8,
-    output_file="mpi.out",
 )
+job.submit()
 ```
 
 Native Slurm execution needs KKRunner and Slurm command-line tools on the execution host,
