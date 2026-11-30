@@ -481,3 +481,28 @@ def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
     spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (invalid,)})
     with pytest.raises(ValueError, match="named file or path"):
         FileManifest.from_spec(spec)
+
+
+def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
+    from kkrunner.runs.records import RunRecord
+
+    monkeypatch.chdir(tmp_path)
+    directory = WorkingDirectory("work/../case", "/scratch/case")
+    assert directory.local == str(tmp_path / "case")
+    assert directory.remote == "/scratch/case"
+    record = RunRecord.new(directory=directory, target=SshTarget("cluster"))
+    assert record.execution.directory is directory
+    assert RunRecord.new(directory="case", remote_directory="/scratch/case",
+                         target=SshTarget("cluster")).execution.directory == directory
+    with pytest.raises(ValueError, match="already supplied"):
+        RunRecord.new(directory=directory, remote_directory="/other")
+
+
+def test_new_run_shares_working_directory_with_file_session(tmp_path):
+    from kkrunner import ExecutionSpec
+    from kkrunner.client import ExecutionClient
+
+    run = ExecutionClient(target=LocalTarget()).create_run(
+        ExecutionSpec(("unused",), directory=tmp_path),
+    )
+    assert run.record.execution.directory is run._file_session.working_directory

@@ -11,7 +11,7 @@ from kkrunner.backends.config import BackendConfig
 
 @dataclass(frozen=True)
 class WorkingDirectory:
-    """Local working directory and its optional target-side counterpart."""
+    """Absolute local working directory and its optional target-side counterpart."""
 
     local: str
     remote: Optional[str] = None
@@ -19,7 +19,7 @@ class WorkingDirectory:
     def __post_init__(self):
         import os
 
-        object.__setattr__(self, "local", os.fspath(self.local))
+        object.__setattr__(self, "local", os.path.abspath(self.local))
         if self.remote is not None:
             object.__setattr__(self, "remote", os.fspath(self.remote))
 

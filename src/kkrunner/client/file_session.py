@@ -51,13 +51,7 @@ class FileSession:
 
         if spec is None and (files is None or directory is None):
             raise ValueError("An observation session requires saved files and working directory")
-        if directory is None:
-            directory = WorkingDirectory(os.path.abspath(spec.directory))
-        else:
-            local = os.path.abspath(directory.local)
-            if local != directory.local:
-                directory = replace(directory, local=local)
-        self._directory = directory
+        self._directory = WorkingDirectory(spec.directory) if directory is None else directory
         self._files = FileManifest.from_spec(spec) if files is None else files
         self._streams = None
         if spec is not None and not context.target.is_local:

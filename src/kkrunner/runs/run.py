@@ -139,7 +139,7 @@ class Run:
         record = RunRecord.new(
             files=file_session.files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
-            directory=spec.directory, target=client.target, backend=client.backend,
+            directory=file_session.working_directory, target=client.target, backend=client.backend,
             run_id=run_id, project_id=project_id, submission_key=submission_key,
             detached=detached,
         )
