@@ -329,7 +329,7 @@ def test_remote_never_policy_ignores_missing_declared_file(tmp_path, direction, 
     assert result.return_code == 0
     assert not missing.exists()
     if direction == "input":
-        assert str(missing) in {entry.local_path for entry in run.files.inputs}
+        assert not run.files.inputs
         assert str(missing) not in {entry.local_path for entry in run.files.input_members}
         assert all((src != missing for src, _ in transfer_log.uploads))
     else:
@@ -2082,9 +2082,7 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
     request = asyncio.run(session.prepare_submission_async(spec=spec, sync=False))
     assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
     assert {version.path for version in session.files.input_versions} == {local / "kept.dat"}
-    assert {entry.local_path for entry in session.files.inputs} == {
-        str(local / "kept.dat"), str(local / "missing.dat"),
-    }
+    assert not session.files.inputs
     assert {entry.local_path for entry in session.files.input_members} == {str(local / "kept.dat")}
 
 
@@ -2153,6 +2151,4 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
         str(local / "main.dat"), str(local / "retained.dat"),
     }
     assert calls == ["main.dat"]
-    assert {entry.local_path for entry in session.files.inputs} == {
-        str(local / "retained.dat"), str(local / "absent.dat"),
-    }
+    assert not session.files.inputs

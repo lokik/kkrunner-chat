@@ -178,6 +178,7 @@ class FileMapping:
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
+    # Auxiliary input declarations exist only until input materialization.
     inputs: tuple[FileEntry, ...] = ()
     outputs: tuple[FileEntry, ...] = ()
     caches: tuple[FileEntry, ...] = ()
@@ -321,9 +322,11 @@ class FileManifest:
                 entry if isinstance(entry, FileEntry) else FileEntry(**entry)
                 for entry in self.input_members
             ))
-        if self.input_members is not None and any(entry.kind not in ("file", "directory")
-                                                  for entry in self.input_members):
-            raise ValueError("Materialized inputs require literal file or directory entries")
+        if self.input_members is not None:
+            if self.inputs:
+                raise ValueError("Materialized inputs cannot retain auxiliary input declarations")
+            if any(entry.kind not in ("file", "directory") for entry in self.input_members):
+                raise ValueError("Materialized inputs require literal file or directory entries")
         if any(entry.local_path is not None or entry.remote_path is None
                or entry.kind not in ("file", "directory") or entry.remote_baseline is None
                for entry in self.initial_caches):
@@ -459,7 +462,7 @@ class FileManifest:
             # Result publication cannot replace committed input materialization,
             # even if it is empty or contains no captured versions.
             return replace(requested, input_members=self.input_members,
-                           input=self.input, inputs=self.inputs, stdin=self.stdin)
+                           input=self.input, inputs=(), stdin=self.stdin)
         return requested
 
     def skip_pending_files(self):

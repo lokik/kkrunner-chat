@@ -785,7 +785,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     asyncio.run(session.prepare_submission_async(spec=spec, sync=False, digest_inputs=False))
     files = session.files
     member, = files.input_members
-    assert tuple(entry.local_path for entry in files.inputs) == (str(pattern),)
+    assert not files.inputs
     assert member.local_path == str(source)
     assert member.kind == "file"
     assert member.availability_state == "available"

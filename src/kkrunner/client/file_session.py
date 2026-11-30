@@ -589,14 +589,15 @@ class FileSession:
             )
 
         # Every member is literal, including names with glob metacharacters
-        # and directory roots. Keep declarations untouched for reservations.
+        # and directory roots. The original declarations are no longer needed
+        # after staging; native request preparation still uses its local manifest.
         captured = {os.path.abspath(version.path): version for version in versions}
         members = tuple(replace(entry, availability_state="available",
                                 availability_message=None,
                                 version=captured.get(os.path.abspath(entry.local_path))
                                 if entry.local_path is not None else None)
                         for entry in inputs.values())
-        return replace(manifest, input_members=members, initial_caches=initial_caches)
+        return replace(manifest, inputs=(), input_members=members, initial_caches=initial_caches)
 
     def _flush_declared_handles(self, spec):
         """Use live descriptors only after the caller has reserved their paths."""
