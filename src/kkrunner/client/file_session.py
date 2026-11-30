@@ -24,6 +24,7 @@ from kkrunner.files.queries import (
 )
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
+from kkrunner.support.async_utils import run_blocking
 from kkrunner.targets.contracts import Operation
 
 
@@ -48,8 +49,10 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
     """
     if not candidates:
         return {}, {}
-    local_info = ({remote: local_observe(entry.local_path) for remote, entry in candidates.items()}
-                  if local_observe is not None else {})
+    def observe_local():
+        return {remote: local_observe(entry.local_path) for remote, entry in candidates.items()}
+
+    local_info = await run_blocking(observe_local) if local_observe is not None else {}
     digest = {remote: info.st_size if stat.S_ISREG(info.st_mode) else None
               for remote, info in local_info.items() if info is not None}
     for remote in digest_paths:
@@ -61,9 +64,7 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
                 await file_transport.query_target_files(target, list(candidates), digest=selection)}
     if local_observe is not None:
         while True:
-            comparable = {
-                remote: local_observe(entry.local_path) for remote, entry in candidates.items()
-            }
+            comparable = await run_blocking(observe_local)
             local_info = comparable
             needed = [
                 remote for remote, info in comparable.items()
@@ -150,8 +151,8 @@ class FileSession:
                     local_requests[entry.local_path, syntax] = None
                 if separate:
                     remote_requests[entry.remote_path, syntax] = None
-        local = dict(zip(local_requests, discover_members(
-            local_requests, root=None if self.is_local else self.context.local_root,
+        local = dict(zip(local_requests, await run_blocking(
+            discover_members, local_requests, root=None if self.is_local else self.context.local_root,
             reject_file_aliases=not self.is_local,
         ))) if local_requests else {}
         remote = dict(zip(remote_requests, await self.context.target.call(
@@ -224,14 +225,17 @@ class FileSession:
             # for a filesystem shared with the execution target.
             observed = {path for (_, syntax), members in local.items()
                         if self.is_local and syntax == "pattern" for path, _ in members}
-            for target, entry in tuple(plan.items()):
-                exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
-                if entry.local_path in observed or (
-                        entry.local_path is not None and exists(entry.local_path)):
-                    continue
-                if not entry.optional and not self.is_local:
-                    raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
-                del plan[target]
+            def select_existing():
+                for target, entry in tuple(plan.items()):
+                    exists = os.path.isdir if entry.kind == "directory" else os.path.isfile
+                    if entry.local_path in observed or (
+                            entry.local_path is not None and exists(entry.local_path)):
+                        continue
+                    if not entry.optional and not self.is_local:
+                        raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
+                    del plan[target]
+
+            await run_blocking(select_existing)
         return plan, input_targets.intersection(plan)
 
     def _input_digest_targets(self, plan, input_targets, digest_inputs):
@@ -265,48 +269,57 @@ class FileSession:
         policy = self.context.input_files
         transport = self.context.target
         uploads, missing, digests = [], [], {}
-        candidates = group
-        if policy == FileSyncPolicy.ALWAYS:
-            candidates = {}
-            for target, entry in group.items():
-                if local_file_signature(entry.local_path) is not None:
-                    uploads.append((entry.local_path, target))
-                elif not entry.optional:
-                    raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-                else:
-                    candidates[target] = entry
+        def select_candidates():
+            candidates = group
+            if policy == FileSyncPolicy.ALWAYS:
+                candidates = {}
+                for target, entry in group.items():
+                    if local_file_signature(entry.local_path) is not None:
+                        uploads.append((entry.local_path, target))
+                    elif not entry.optional:
+                        raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
+                    else:
+                        candidates[target] = entry
+            return candidates
+
+        candidates = await run_blocking(select_candidates) if policy == FileSyncPolicy.ALWAYS else group
 
         observed, local_info = await _observe_file_pairs(
             transport, candidates,
             local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
             digest_paths=digest_targets,
         )
-        for target, entry in candidates.items():
-            source = entry.local_path
-            remote = observed.get(target)
-            if remote is not None and (remote["status"] != "ok" or remote["type"] != "file"):
-                remote = None
-            if policy == FileSyncPolicy.CHANGED:
-                local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
-            else:
-                remote_value = None if remote is None else remote["size"]
-                signature = (local_file_signature(source)
-                             if policy == FileSyncPolicy.MISSING and remote is None else None)
-                local_value = None if signature is None else signature[0]
-            if local_value is None and remote_value is None:
-                if not entry.optional:
-                    raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
-                missing.append(target)
-                continue
-            if policy.should_transfer(local_value, remote_value):
-                uploads.append((source, target))
-            elif remote is not None and "digest" in remote:
-                digests[target] = remote["digest"]
+        def compare_inputs():
+            for target, entry in candidates.items():
+                source = entry.local_path
+                remote = observed.get(target)
+                if remote is not None and (remote["status"] != "ok" or remote["type"] != "file"):
+                    remote = None
+                if policy == FileSyncPolicy.CHANGED:
+                    local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info[target])
+                else:
+                    remote_value = None if remote is None else remote["size"]
+                    signature = (local_file_signature(source)
+                                 if policy == FileSyncPolicy.MISSING and remote is None else None)
+                    local_value = None if signature is None else signature[0]
+                if local_value is None and remote_value is None:
+                    if not entry.optional:
+                        raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
+                    missing.append(target)
+                    continue
+                if policy.should_transfer(local_value, remote_value):
+                    uploads.append((source, target))
+                elif remote is not None and "digest" in remote:
+                    digests[target] = remote["digest"]
+
+        await run_blocking(compare_inputs)
 
         if uploads:
             # Resolve source aliases only at the transfer boundary.
             received = await file_transport.put_files(
-                transport, [(os.path.realpath(source), target) for source, target in uploads],
+                transport, await run_blocking(
+                    lambda: [(os.path.realpath(source), target) for source, target in uploads],
+                ),
                 source_directory=self.context.local_root,
                 destination_directory=remote_root,
                 digest=[target for _, target in uploads if target in digest_targets],
@@ -381,15 +394,20 @@ class FileSession:
         """Observe selected concrete paths, hashing only possible local matches."""
         policy = self.context.output_files
         transport = self.context.target
-        candidates = {}
-        for entry in entries:
-            local = entry.local_path
-            if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
-                    or kind == "cache" and policy == FileSyncPolicy.MISSING
-                    and local_file_signature(local) is not None):
-                mark(local, "skipped")
-                continue
-            candidates[entry.remote_path] = entry
+        def select_candidates():
+            candidates = {}
+            for entry in entries:
+                local = entry.local_path
+                if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
+                        or kind == "cache" and policy == FileSyncPolicy.MISSING
+                        and local_file_signature(local) is not None):
+                    mark(local, "skipped")
+                    continue
+                candidates[entry.remote_path] = entry
+            return candidates
+
+        candidates = await run_blocking(select_candidates)
+
         compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
         return await _observe_file_pairs(
             transport, candidates, local_observe=_local_stat if compare else None,
@@ -401,36 +419,42 @@ class FileSession:
         transport = self.context.target
         compare = kind == "output" or self.context.output_files == FileSyncPolicy.NEVER
 
-        downloads = []
-        for entry in candidates:
-            local, remote = entry.local_path, entry.remote_path
-            item = observed.get(remote)
-            if item is None:
-                continue
-            version = None
-            if compare:
-                local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
-                transfer = self.context.output_files.should_transfer(remote_value, local_value)
-                # Retaining a different local copy does not publish this result.
-                if transfer or local_value != remote_value:
-                    version = None
-                available = transfer or version is not None
-            else:
-                signature = (tuple(item["fingerprint"])
-                             if item["status"] == "ok" and item["type"] == "file" else None)
-                available = transfer = signature is not None and signature != entry.remote_baseline
-            if transfer:
-                downloads.append((remote, local))
-            else:
-                mark(local, "available" if available else "skipped",
-                     version=version if kind == "output" else None)
+        def compare_outputs():
+            downloads = []
+            for entry in candidates:
+                local, remote = entry.local_path, entry.remote_path
+                item = observed.get(remote)
+                if item is None:
+                    continue
+                version = None
+                if compare:
+                    local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
+                    transfer = self.context.output_files.should_transfer(remote_value, local_value)
+                    # Retaining a different local copy does not publish this result.
+                    if transfer or local_value != remote_value:
+                        version = None
+                    available = transfer or version is not None
+                else:
+                    signature = (tuple(item["fingerprint"])
+                                 if item["status"] == "ok" and item["type"] == "file" else None)
+                    available = transfer = signature is not None and signature != entry.remote_baseline
+                if transfer:
+                    downloads.append((remote, local))
+                else:
+                    mark(local, "available" if available else "skipped",
+                         version=version if kind == "output" else None)
+            return downloads
+
+        downloads = await run_blocking(compare_outputs)
 
         if not downloads:
             return
         root = self._files.mapping.remote_root
         # Preserve the explicit destination's parent alias semantics while
         # publishing only within the established local mapping root.
-        destinations = {local: directory_entry_path(local) for _, local in downloads}
+        destinations = await run_blocking(
+            lambda: {local: directory_entry_path(local) for _, local in downloads},
+        )
         received = {}
         receipt_error = None
         try:
@@ -479,15 +503,18 @@ class FileSession:
         try:
             for kind, entries in self._remote_result_entries():
                 # The committed result set contains only concrete paths.
-                candidates = {}
-                for entry in entries:
-                    if entry.availability_state == "skipped" or self._published_locally(entry):
-                        continue
-                    if entry.remote_path in candidates:
-                        continue
-                    candidates[entry.remote_path] = entry
-                    mark(entry.local_path, "pending")
+                def select_candidates():
+                    candidates = {}
+                    for entry in entries:
+                        if entry.availability_state == "skipped" or self._published_locally(entry):
+                            continue
+                        if entry.remote_path in candidates:
+                            continue
+                        candidates[entry.remote_path] = entry
+                        mark(entry.local_path, "pending")
+                    return candidates
 
+                candidates = await run_blocking(select_candidates)
                 regular = [member for member in candidates.values() if member.kind == "file"]
                 directories = [member for member in candidates.values() if member.kind == "directory"]
                 observed, local_info = await self._observe_regular_results(
@@ -511,14 +538,16 @@ class FileSession:
                     if create and kind == "cache":
                         create = [member.local_path for member in directories
                                   if member.remote_baseline != ("directory",)]
-                    ensure_directories(paths, root=self.context.local_root, create=create)
+                    await run_blocking(ensure_directories, paths, root=self.context.local_root, create=create)
                 await self._collect_regular_files(
                     regular, observed, local_info, kind=kind,
                     mark=mark, digest_regular_files=digest_regular_files,
                 )
                 if paths:
-                    for path, present in ensure_directories(
-                            paths, root=self.context.local_root, create=False).items():
+                    existing = await run_blocking(
+                        ensure_directories, paths, root=self.context.local_root, create=False,
+                    )
+                    for path, present in existing.items():
                         mark(path, "available" if present else "skipped")
         finally:
             def publish(entry, role):
@@ -546,8 +575,8 @@ class FileSession:
         if not self.context.transfers_files:
             from kkrunner.files.availability import snapshot_paths
 
-            versions = snapshot_paths(
-                {os.path.abspath(entry.local_path) for entry in inputs.values() if entry.kind == "file"},
+            versions = await run_blocking(
+                snapshot_paths, {os.path.abspath(entry.local_path) for entry in inputs.values() if entry.kind == "file"},
                 sync=sync, digest_regular_files=digest_inputs,
             )
         else:
@@ -642,7 +671,7 @@ class FileSession:
             elif (manifest.stdout is not None and manifest.stderr is not None
                     and manifest.stdout.local_path == manifest.stderr.local_path):
                 raise ValueError("Remote stdout and stderr must have distinct output files")
-            self._flush_declared_handles(spec)
+            await run_blocking(self._flush_declared_handles, spec)
             if not self.is_local:
                 await self.context.target.run(("mkdir", "-p", "--", directory.target))
 
@@ -682,7 +711,7 @@ class FileSession:
         try:
             if self.files_are_local:
                 from kkrunner.files.availability import local_manifest
-                self._files = local_manifest(self._files, status)
+                self._files = await run_blocking(local_manifest, self._files, status)
             else:
                 manifest = self._files
                 from kkrunner.files.availability import record_result_patterns, result_discovery_plan
@@ -724,8 +753,8 @@ class FileSession:
                 raise error(failures[0].availability_message or "File collection failed")
             from kkrunner.files.availability import snapshot_result_files
 
-            self._files = snapshot_result_files(
-                self._files, sync=sync, digest_regular_files=digest_regular_files,
+            self._files = await run_blocking(
+                snapshot_result_files, self._files, sync=sync, digest_regular_files=digest_regular_files,
             )
             return self._files
         except Exception as exc:

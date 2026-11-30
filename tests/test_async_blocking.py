@@ -367,3 +367,47 @@ def test_cancelled_submission_commit_does_not_launch_or_block_other_run(tmp_path
         owner.release()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stage", ["input", "discovery", "output"])
+def test_slow_local_file_observation_keeps_independent_run_responsive(tmp_path, monkeypatch, stage):
+    from kkrunner.files import availability
+
+    manager = RunManager(MemoryRunStore())
+    client = ExecutionClient(DirectBackend)
+    source = tmp_path / "input"
+    source.write_text("data")
+    first = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('first')"),
+                      directory=tmp_path, input_file=source, output_file="first.out"),
+        tracked=manager,
+    )
+    second = client.create_run(
+        ExecutionSpec((sys.executable, "-c", "print('second')"),
+                      directory=tmp_path, output_file="second.out"),
+    )
+    entered, release = Event(), Event()
+    name = {"input": "snapshot_paths", "discovery": "local_manifest",
+            "output": "snapshot_result_files"}[stage]
+    original = getattr(availability, name)
+
+    def slow(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(availability, name, slow)
+
+    async def scenario():
+        task = asyncio.create_task(first.run_async())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert (await asyncio.wait_for(second.run_async(), 5)).return_code == 0
+            assert not task.done()
+        finally:
+            release.set()
+        assert (await asyncio.wait_for(task, 5)).return_code == 0
+        assert first.file_state == RunFileState.DONE
+
+    asyncio.run(scenario())
