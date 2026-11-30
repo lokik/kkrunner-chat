@@ -473,3 +473,41 @@ def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monke
         with pytest.raises(ValueError, match="different persistent identity"):
             manager.refresh((stale, record))
     assert store.get(record.id) == record
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_sync_refresh_without_pending_work_never_enters_client_loop(tmp_path, monkeypatch, memory):
+    from threading import get_ident
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    caller = get_ident()
+    scans = []
+    runs = store.runs
+
+    def scan(**kwargs):
+        assert get_ident() == caller
+        scans.append(kwargs)
+        return runs(**kwargs)
+
+    monkeypatch.setattr(store, "runs", scan)
+    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+                        lambda *a, **k: pytest.fail("No pending work needs the client loop"))
+    assert manager.refresh() == ()
+    record = store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                            file_state=RunFileState.READY, files=capture_result_files(record.files))
+    assert manager.refresh() == (current,)
+    assert scans == [{"active": True}, {"active": True}]
+    get = store.get
+    reads = []
+
+    def read(run_id):
+        assert get_ident() == caller
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    assert manager.refresh((current, current)) == (current, current)
+    assert reads == [record.id]
