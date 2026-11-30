@@ -86,7 +86,7 @@ class FileSession:
         expanded = {}
         for role, entries in (
             ("input", (manifest.input, manifest.stdin, *manifest.inputs)),
-            ("cache", () if self.is_local else (cache.file for cache in manifest.caches)),
+            ("cache", () if self.is_local else manifest.cache_entries),
         ):
             for entry in entries:
                 if entry is None:

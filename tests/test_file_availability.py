@@ -564,6 +564,8 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
         inputs=(source,), stdin=stdin, stdout=stdout, stderr=stderr,
         outputs=(output, uncollected), caches=(CacheEntry(cache),),
     )
+    assert files.cache_entries == (cache,)
+    assert files.stream_entries == (stdout, stderr)
     assert files.entries == (source, stdin, output, uncollected, cache, stdout, stderr)
     assert uncollected not in files.result_files
     assert cache not in files.result_files
@@ -861,6 +863,7 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     cache = FileEntry(tmp_path / "cache")
     files = FileManifest(stdout=stream, stderr=stream, outputs=(duplicate, remote, skipped),
                          caches=(CacheEntry(cache),))
+    assert files.stream_entries == (stream, stream)
     assert files.collected_output_entries == (stream, stream, duplicate, remote)
     assert files.result_entry_groups() == (
         ("output", (stream, stream, duplicate, remote)), ("cache", (cache,)),

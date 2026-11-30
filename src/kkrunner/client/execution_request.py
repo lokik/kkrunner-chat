@@ -35,12 +35,11 @@ def local_request(spec, directory, files, *, allow_live_streams=False):
 
 def target_request(spec, directory, files, *, path, staged_paths=None):
     """Project manifest roles to the wire request using the selected target paths."""
-    caches = tuple(cache.file for cache in files.caches)
     protected = dict.fromkeys(staged_paths or ())
     patterns = {}
     # Staged input patterns already contribute exact members. Cache patterns
     # also protect pre-existing target-side files that were not uploaded.
-    for entries, protect_patterns in ((files.inputs, staged_paths is None), (caches, True)):
+    for entries, protect_patterns in ((files.inputs, staged_paths is None), (files.cache_entries, True)):
         for entry in entries:
             if not files.is_pattern(entry):
                 protected[path(entry)] = None
