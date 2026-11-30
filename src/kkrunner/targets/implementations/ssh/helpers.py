@@ -10,7 +10,7 @@ def _imported_method(backend, method):
     module, name = backend.__module__, backend.__name__
     if not all(part.isidentifier() for part in module.split(".")):
         raise ValueError("Backend module is not importable")
-    # Both invocation bootstraps consume awaitables returned by the operation.
+    # The framed bootstrap awaits asynchronous observation operations directly.
     source = (
         f"def {method}(*args, **kwargs):\n"
         f"    from {module} import {name}\n"

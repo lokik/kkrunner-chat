@@ -1180,17 +1180,24 @@ def test_relative_file_pairs_mixed_root_path_types():
                             source, target, source_path=PureWindowsPath, destination_path=PurePosixPath)
 
 
-@pytest.mark.parametrize("method, arguments", [("status", ()), ("follow", (None, None))])
-def test_installed_backend_calls_propagate_native_errors_through_ssh(method, arguments):
+def test_installed_backend_calls_propagate_native_errors_through_ssh():
     from kkrunner.backends import SupervisedBackend
     from kkrunner.targets.contracts import Operation
 
-    operation = Operation.for_backend(SupervisedBackend, method)
-    # Both synchronous status and asynchronous follow reject this handle.
-    # The latter must be awaited by the remote JSON bootstrap rather than
-    # serialized as a coroutine.
+    operation = Operation.for_backend(SupervisedBackend, "status")
     with pytest.raises(ValueError, match="Invalid remote execution id"):
-        asyncio.run(_LoopbackSshTransport().call_async(operation, ["!"] if method == "status" else "!", *arguments))
+        asyncio.run(_LoopbackSshTransport().call_async(operation, ["!"]))
+
+
+def test_installed_async_backend_operation_is_not_json_rpc():
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.targets.contracts import Operation
+
+    # Import-only backend wrappers return the coroutine rather than declaring
+    # themselves async. The same RPC contract rejects these as well.
+    operation = Operation.for_backend(SupervisedBackend, "follow")
+    with pytest.raises(TypeError, match="Native operation must be synchronous"):
+        asyncio.run(_LoopbackSshTransport().call_async(operation, "!", None, None))
 
 
 def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_path):

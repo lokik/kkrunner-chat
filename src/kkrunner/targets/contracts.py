@@ -5,6 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
+from kkrunner.support.decorators import portable
+
+
+@portable
+def invoke_sync(function, /, *args, **kwargs):
+    """Invoke an ordinary native operation, never create an event loop for it."""
+    import inspect
+
+    result = function(*args, **kwargs)
+    if inspect.isawaitable(result):
+        if inspect.iscoroutine(result):
+            result.close()
+        raise TypeError("Native operation must be synchronous")
+    return result
+
+
 @dataclass(frozen=True)
 class Operation:
     """Reference a backend method or a standalone function for a transport.

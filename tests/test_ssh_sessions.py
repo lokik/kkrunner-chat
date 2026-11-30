@@ -40,9 +40,12 @@ def _remote_error():
 
 
 @portable
+def _remote_value(value):
+    return value
+
+
+@portable
 async def _remote_async(value):
-    import asyncio
-    await asyncio.sleep(0)
     return value
 
 
@@ -86,6 +89,20 @@ def loopback(monkeypatch):
                      pool_size=2, pool_idle_seconds=2)
 
 
+def test_pooled_rpc_rejects_coroutine_without_discarding_session(loopback):
+    operation = Operation.standalone(_remote_async)
+    pid = Operation.standalone(_remote_pid)
+    first = loopback.call(pid)
+    try:
+        with pytest.raises(TypeError, match="Native operation must be synchronous"):
+            loopback.call(operation, 42)
+        with pytest.raises(TypeError, match="Native operation must be synchronous"):
+            asyncio.run(loopback.call_async(operation, 42))
+        assert loopback.call(pid) == first
+    finally:
+        loopback.close()
+
+
 def test_reuse_install_once_and_isolate_application_errors(loopback):
     pool = loopback
 
@@ -96,13 +113,13 @@ def test_reuse_install_once_and_isolate_application_errors(loopback):
         assert await pool.call_async(Operation.standalone(_add_one), 12) == 25
         assert await pool.call_async(Operation.standalone(_add_one), 13) == 27
         value = {"text": "Příliš žluťoučký kůň", "nested": [None, True, 2.5]}
-        assert await pool.call_async(Operation.standalone(_remote_async), value) == value
+        assert await pool.call_async(Operation.standalone(_remote_value), value) == value
         with pytest.raises(ValueError, match="application error"):
             await pool.call_async(Operation.standalone(_remote_error))
         assert await pool.call_async(Operation.standalone(_remote_pid)) == first
         for invalid, exception in ((object(), TypeError), (float("nan"), ValueError)):
             with pytest.raises(exception):
-                await pool.call_async(Operation.standalone(_remote_async), invalid)
+                await pool.call_async(Operation.standalone(_remote_value), invalid)
             assert await pool.call_async(Operation.standalone(_remote_pid)) == first
 
     try:

@@ -15,6 +15,7 @@ from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.queries import query_files
+from kkrunner.support.decorators import portable
 
 
 def _operation_script(function):
@@ -112,6 +113,26 @@ def test_remote_function_requires_portable_marker():
         return 1
     with pytest.raises(TypeError, match="@portable"):
         _operation_script(nested)
+
+@portable
+async def async_binary_operation(*, stream):
+    return None
+
+
+@pytest.mark.parametrize("direction", ("input", "output"))
+def test_binary_bootstrap_requires_synchronous_native_operation(direction):
+    command = operation_command(
+        Operation.standalone(async_binary_operation), python=(sys.executable, "-I", "-S"),
+        stream=direction,
+    )
+    result = subprocess.run(
+        command, input=json.dumps({"args": [], "kwargs": {}}) + "\n",
+        text=True, capture_output=True,
+    )
+    assert result.returncode != 0
+    assert "Native operation must be synchronous" in result.stderr
+    assert "was never awaited" not in result.stderr
+
 
 @pytest.mark.parametrize("mode", ("json", "framed", "input", "output"))
 def test_remote_bootstraps_are_source_only_and_compile(mode):

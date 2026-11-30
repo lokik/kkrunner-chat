@@ -218,16 +218,29 @@ def test_installed_class_helper_source_never_contains_supervisor_implementation(
     assert "class SupervisorStreams" not in script
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_local_operation_receives_and_returns_native_python_objects(asynchronous):
+def test_local_operation_receives_and_returns_native_python_objects():
     value = object()
 
     def sync(argument):
         assert argument is value
         return argument
 
-    async def async_call(argument):
-        return sync(argument)
+    operation = Operation.standalone(sync)
+    target = LocalTarget()
+    assert target.call(operation, value) is value
+    assert asyncio.run(target.call_async(operation, value)) is value
 
-    operation = Operation.standalone(async_call if asynchronous else sync)
-    assert asyncio.run(LocalTarget().call_async(operation, value)) is value
+
+@portable
+async def portable_async_identity(value):
+    return value
+
+
+@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
+def test_ordinary_operations_do_not_execute_coroutines(endpoint_type):
+    target = endpoint_type()
+    operation = Operation.standalone(portable_async_identity)
+    with pytest.raises(TypeError, match="Native operation must be synchronous"):
+        target.call(operation, 42)
+    with pytest.raises(TypeError, match="Native operation must be synchronous"):
+        asyncio.run(target.call_async(operation, 42))

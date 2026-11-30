@@ -5,13 +5,13 @@ The remote interpreter requires Python's standard library but not KKRunner.
 """
 
 from kkrunner.support.decorators import depends_on, portable
+from kkrunner.targets.contracts import invoke_sync
 
 
 @portable
+@depends_on(invoke_sync)
 def _json_reply(raw, function=None, *, namespace=None):
-    """Invoke one JSON operation, optionally installing pooled definitions."""
-    import asyncio
-    import inspect
+    """Invoke one synchronous JSON operation, optionally installing pooled definitions."""
     import json
     import sys
     from contextlib import redirect_stdout
@@ -29,9 +29,7 @@ def _json_reply(raw, function=None, *, namespace=None):
                     exec(source, namespace, namespace)
                 reply["loaded"] = True
                 function = namespace[payload["function"]]
-            reply["result"] = function(*payload["args"], **payload["kwargs"])
-            if inspect.isawaitable(reply["result"]):
-                reply["result"] = asyncio.run(reply["result"])
+            reply["result"] = invoke_sync(function, *payload["args"], **payload["kwargs"])
             return json.dumps(reply, allow_nan=False, separators=(",", ":"))
     except Exception as exc:
         reply.pop("result", None)
@@ -53,6 +51,7 @@ def _json_call(function):
 
 
 @portable
+@depends_on(invoke_sync)
 def _stream_call(function, direction):
     """Call a function with a binary stream, independently of its meaning.
 
@@ -60,8 +59,6 @@ def _stream_call(function, direction):
     the remaining stdin is the binary stream and stdout is the JSON result.
     Output calls write binary data to stdout and must return None.
     """
-    import asyncio
-    import inspect
     import json
     import sys
     from contextlib import redirect_stdout
@@ -70,9 +67,7 @@ def _stream_call(function, direction):
     output = sys.stdout
     stream = sys.stdin.buffer if direction == "input" else output.buffer
     with redirect_stdout(sys.stderr):
-        result = function(*payload["args"], stream=stream, **payload["kwargs"])
-        if inspect.isawaitable(result):
-            result = asyncio.run(result)
+        result = invoke_sync(function, *payload["args"], stream=stream, **payload["kwargs"])
     if direction == "input":
         json.dump(result, output, allow_nan=False)
     elif result is not None:
