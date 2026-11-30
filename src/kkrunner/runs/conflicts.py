@@ -88,9 +88,8 @@ def _manifest_accesses(record, *, remote=None, collecting=False):
     def accesses(entries):
         return {ref for _, ref in _entry_references(record, entries, remote=remote)}
 
-    caches = tuple(cache.file for cache in files.caches)
-    outputs = tuple(entry for entry in (files.stdout, files.stderr, *files.outputs)
-                    if entry is not None)
+    caches = files.cache_entries
+    outputs = (*files.stream_entries, *files.outputs)
     if collecting:
         # Collection only reads the producer's published artifacts. The
         # client may still need local inputs for subsequent interpretation.
@@ -156,7 +155,7 @@ def _reservation_accesses(record, *, remote=None):
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
     reads = {ref for _, ref in _entry_references(
-        record, (cache.file for cache in files.caches if not files.is_pattern(cache.file)),
+        record, (entry for entry in files.cache_entries if not files.is_pattern(entry)),
         remote=False,
     )}
     reads.update(_version_references(files))

@@ -298,7 +298,7 @@ class FileManifest:
         from kkrunner.files.paths import declaration_matches, local_path_identities
 
         candidates = None
-        for entry in chain(self.input_entries, (cache.file for cache in self.caches),
+        for entry in chain(self.input_entries, self.cache_entries,
                            (entry for entry in self.outputs if not entry.collect)):
             declared = entry.remote_path if remote else entry.local_path
             if declared is None:
@@ -314,16 +314,24 @@ class FileManifest:
         return False
 
     @property
+    def cache_entries(self):
+        return tuple(cache.file for cache in self.caches)
+
+    @property
+    def stream_entries(self):
+        return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
+
+    @property
     def collected_output_entries(self):
         """Named streams and collected outputs, including remote-only entries."""
-        return (*tuple(entry for entry in (self.stdout, self.stderr) if entry is not None),
+        return (*self.stream_entries,
                 *(entry for entry in self.outputs if entry.collect))
 
     def result_entry_groups(self, *, include_streams=True):
         """Result roles in discovery order, retaining every declaration and cache baseline path."""
         outputs = (self.collected_output_entries if include_streams
                    else tuple(entry for entry in self.outputs if entry.collect))
-        return (("output", outputs), ("cache", tuple(cache.file for cache in self.caches)))
+        return (("output", outputs), ("cache", self.cache_entries))
 
     @property
     def result_files(self):
@@ -475,8 +483,7 @@ class FileManifest:
         path. Callers that need a namespace rather than collected results
         must see both sides of every entry.
         """
-        return (*self.input_entries, *self.outputs, *(cache.file for cache in self.caches),
-                *(entry for entry in (self.stdout, self.stderr) if entry is not None))
+        return (*self.input_entries, *self.outputs, *self.cache_entries, *self.stream_entries)
 
     @property
     def concrete_entries(self):
