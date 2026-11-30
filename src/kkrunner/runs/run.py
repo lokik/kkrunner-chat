@@ -34,7 +34,7 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
 from kkrunner.support.async_utils import finish_blocking, run_blocking
 from kkrunner.support.client_loop import (
-    run_on_client_loop, run_on_client_loop_sync, submit_on_client_loop,
+    run_on_client_loop, run_on_client_loop_sync, schedule_on_client_loop,
 )
 
 
@@ -85,7 +85,7 @@ class Run:
         self._control_lock = RLock()
         self._observation_lock = observation_lock
         self._binding = execution
-        self._loop = None
+        self._native_active = False
         self._cancel_future = None
         self._cancel_task = None
         self._observer = None
@@ -789,17 +789,8 @@ class Run:
         self._output_observers.remove(callback)
 
     def _output_listeners_changed(self):
-        loop = self._loop
-        if loop is None:
-            return
-        try:
-            current = asyncio.get_running_loop()
-        except RuntimeError:
-            current = None
-        if current is loop:
-            self._update_output_subscription()
-        else:
-            self._schedule(self._update_output_subscription)
+        if self._native_active:
+            schedule_on_client_loop(self._update_output_subscription, immediate=True)
 
     def _update_output_subscription(self):
         if self._output_requested is not None:
@@ -898,7 +889,7 @@ class Run:
             from kkrunner.backends.contracts import UnsupportedCapability
             raise UnsupportedCapability("This execution requires run() or run_async()")
         with self._control_lock:
-            if self._loop is not None:
+            if self._native_active:
                 raise RuntimeError("Run already has an active caller")
             starting = submit_only or request is not None or self.backend_id is None
             if starting:
@@ -910,7 +901,7 @@ class Run:
             # Register the native scope before its durable submission boundary.
             # Cancellation from now on queues a native request, even while the
             # record is still NEW. No backend call precedes the store commit.
-            self._loop = asyncio.get_running_loop()
+            self._native_active = True
             self._output_requested = None if submit_only else OutputSubscription(self._has_output_listeners)
         completed = False
         try:
@@ -931,12 +922,11 @@ class Run:
                     self._observer = None
                     self._output_requested = None
                     # Only dispatched requests may be awaited here. A queued
-                    # request will be resolved when this caller releases its loop.
+                    # request will be resolved when this native scope closes.
                     cancellation = self._cancel_future if self._cancel_task is not None else None
                 try:
                     if cancellation is not None and not cancellation.done():
-                        # Wait for the published result, regardless of which
-                        # event loop dispatched the native operation.
+                        # Wait for committed cancellation before closing the binding.
                         barrier = asyncio.gather(asyncio.wrap_future(cancellation), return_exceptions=True)
                         interrupted = None
                         while not barrier.done():
@@ -960,7 +950,7 @@ class Run:
                 except BaseException as exc:
                     self._output_error = self._output_error or exc
             with self._control_lock:
-                self._loop = None
+                self._native_active = False
                 future = self._cancel_future if self._cancel_task is None else None
                 terminal = self.state.is_terminal
             if future is not None and not future.done():
@@ -980,30 +970,35 @@ class Run:
             future = self._cancel_future
             record = self.record
             if (future is None or future.done() or self._cancel_task is not None
-                    or record.execution.backend_id is None or (not starting and self._observer is None)):
+                    or record.execution.backend_id is None
+                    or (self._native_active and not starting and self._observer is None)):
                 return
             if not record.state.is_terminal:
-                task = asyncio.create_task(self._cancel_and_publish())
+                task = asyncio.create_task(self._cancel_outcome())
                 self._cancel_task = task
                 task.add_done_callback(lambda task: self._cancel_completed(task, future))
                 return
         future.set_result(None)
 
-    def _cancel_completed(self, task, future):
-        # Resolve the particular request, not whichever request is current
-        # when this callback runs. A caller may immediately submit another.
+    async def _cancel_outcome(self):
         try:
-            result = task.result()
+            return await self._cancel_and_publish(), None
         except BaseException as exc:
-            future.set_exception(exc)
-        else:
+            return None, exc
+
+    def _cancel_completed(self, task, future):
+        try:
+            result, error = task.result()
+        except BaseException as exc:
+            result, error = None, exc
+        # The task no longer owns dispatch when its completion is published.
+        with self._control_lock:
+            if self._cancel_future is future:
+                self._cancel_task = None
+        if error is None:
             future.set_result(result)
-        finally:
-            # Release the task at its own completion, not at observer teardown.
-            # A Future callback may already have installed another request.
-            with self._control_lock:
-                if self._cancel_future is future:
-                    self._cancel_task = None
+        else:
+            future.set_exception(error)
 
     async def _cancel_and_publish(self):
         before = self.record
@@ -1033,8 +1028,8 @@ class Run:
                 return future
             self._cancel_future = future
             self._cancel_task = None
-            if self._loop is not None:
-                self._schedule(self._ensure_cancel_task)
+            if self._native_active:
+                schedule_on_client_loop(self._ensure_cancel_task)
                 return future
             if self.state == RunState.NEW:
                 # A prelaunch cancellation only latches the native decision.
@@ -1050,26 +1045,8 @@ class Run:
             if self.record.execution.backend_id is None:
                 future.set_exception(RuntimeError("No execution reference available for cancellation"))
                 return future
-            self._cancel_task = future  # dispatched outside the observation loop
-
-        try:
-            task = submit_on_client_loop(self._cancel_and_publish)
-        except BaseException as exc:
-            with self._control_lock:
-                if self._cancel_future is future:
-                    self._cancel_task = None
-            future.set_exception(exc)
-        else:
-            task.add_done_callback(lambda task: self._cancel_completed(task, future))
+            schedule_on_client_loop(self._ensure_cancel_task)
         return future
-
-    def _schedule(self, action):
-        loop = self._loop
-        if loop is not None:
-            try:
-                loop.call_soon_threadsafe(action)
-            except RuntimeError:
-                pass  # Observation has already closed its loop.
 
     def _can_stop_observation(self):
         # A reattached observer does not own the original process lifetime,
@@ -1085,7 +1062,7 @@ class Run:
             observer = self._observer
         self._output_listeners_changed()
         if observer is not None and self._can_stop_observation():
-            self._schedule(observer.cancel)
+            schedule_on_client_loop(observer.cancel)
 
 
 __all__ = ["Run"]

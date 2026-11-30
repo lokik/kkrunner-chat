@@ -48,7 +48,12 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
     assert run.files == files
     options = run._configure_observation()
     assert options["stdout_path"] == str(output)
-    asyncio.run(asyncio.wait_for(run._execute_native(follow_options=options), timeout=3))
+    from kkrunner.support.client_loop import run_on_client_loop_sync
+
+    async def observe():
+        await asyncio.wait_for(run._execute_native(follow_options=options), timeout=3)
+
+    run_on_client_loop_sync(observe)
     record = run.record
     assert record.state.value == "unknown"
     assert "identity" in record.message

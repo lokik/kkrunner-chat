@@ -454,7 +454,7 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
         try:
             assert entered.wait(5)
             assert run.record.state == RunState.SUBMITTING
-            assert run._loop is not None
+            assert run._native_active
             cancelled = run.cancel()
             assert not cancelled.done()
         finally:
@@ -471,7 +471,7 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
     closed = []
 
     async def monitor(*args, **kwargs):
-        assert run._loop is asyncio.get_running_loop()
+        assert run._native_active
         assert run._output_requested is not None
         raise RuntimeError("native operation failed before backend call")
 
@@ -479,14 +479,14 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
         closed.append(True)
         assert run._observer is None
         assert run._output_requested is None
-        assert run._loop is asyncio.get_running_loop()
+        assert run._native_active
 
     monkeypatch.setattr(run, "_monitor_native", monitor)
     monkeypatch.setattr(execution, "close", close)
     with pytest.raises(RuntimeError, match="native operation failed"):
-        asyncio.run(run._execute_native(request=request, follow_options=native_observation(run)))
+        run_on_client_loop_sync(run._execute_native, request=request, follow_options=native_observation(run))
     assert closed == [True]
-    assert run._loop is None
+    assert not run._native_active
     assert not execution.entered.is_set()
 
 
@@ -514,7 +514,7 @@ def test_listener_registered_during_native_scope_initialization(tmp_path, monkey
 
     monkeypatch.setattr(run_module, "OutputSubscription", subscription)
     monkeypatch.setattr(run, "_monitor_native", monitor)
-    asyncio.run(run._execute_native(request=request, follow_options=native_observation(run)))
+    run_on_client_loop_sync(run._execute_native, request=request, follow_options=native_observation(run))
     assert seen == [True]
 
 
@@ -568,7 +568,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_caller_is_ca
             await asyncio.wait_for(observation, 5)
         assert closed == [True]
         assert run._cancel_task is None
-        assert run._loop is None
+        assert not run._native_active
 
     run_on_client_loop_sync(scenario)
 
@@ -647,7 +647,7 @@ def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkey
         assert job.backend_id == "job-1"
         assert execution.observation_calls == 0
 
-    asyncio.run(scenario())
+    run_on_client_loop_sync(scenario)
 
 
 def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monkeypatch):
@@ -681,4 +681,4 @@ def test_cancel_during_submission_commit_is_queued_until_backend_acceptance(monk
         assert execution.cancel_calls == 1
         assert job.state == RunState.CANCELLED
 
-    asyncio.run(scenario())
+    run_on_client_loop_sync(scenario)

@@ -68,10 +68,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
         original = client._invoke
 
         async def exercise():
-            loop = asyncio.get_running_loop()
-
             async def invoke(*args, **kwargs):
-                assert asyncio.get_running_loop() is loop
                 return await original(*args, **kwargs)
 
             monkeypatch.setattr(client, "_invoke", invoke)
@@ -110,7 +107,7 @@ def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, 
         execution, files, output_listener=lambda text, kind: events.append((text, kind)),
     ))
     try:
-        assert part_job._loop is None
+        assert not part_job._native_active
         assert events == []
         assert drive_native(part_job).return_code == 0
         assert events == [("replayed output\n", "out")]
