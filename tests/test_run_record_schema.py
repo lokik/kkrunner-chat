@@ -82,7 +82,9 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         replace(record, files=data["files"])
     loaded = store.get(record.id)
     assert loaded == record
-    assert loaded.schema_version == 16
+    assert data["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
+    assert loaded.to_dict()["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
+    assert not hasattr(loaded, "schema_version")
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
     for obsolete in (
