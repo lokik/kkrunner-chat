@@ -142,8 +142,11 @@ async def retrieve_result_files(record, *, reserve):
     # spellings can normalize alike, and the final one takes precedence.
     digests = {os.path.abspath(path): version.digest
                for path, version in sorted(record.files.versions_by_path.items())}
-    # Input identity belongs to materialized inputs, not output availability.
-    result_paths = {entry.local_path for entry in record.files.result_files}
+    # Only concrete regular results have availability to update after a
+    # historical transfer. Expressions and their diagnostics are not paths.
+    result_paths = {entry.local_path
+                    for _, entries in record.files.result_entry_groups() for entry in entries
+                    if entry.kind == "file" and entry.local_path is not None}
 
     # Each destination has one transfer, one agreed digest and all its
     # requested aliases. Reserve all mapped requests before attempting I/O

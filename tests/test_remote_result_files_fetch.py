@@ -1796,7 +1796,7 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     assert restored.files.output_versions == manifest.output_versions
 
 
-def test_historical_retrieval_updates_existing_concrete_entries(tmp_path):
+def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -1824,6 +1824,10 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path):
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
+    def unexpected(self):
+        pytest.fail("Historical publication must not construct the presentation projection")
+
+    monkeypatch.setattr(FileManifest, "result_files", property(unexpected))
     restored = manager.retrieve_result_files(record)
     assert restored.files.output_versions == manifest.output_versions
     assert len(restored.files.outputs) == 2
@@ -2571,3 +2575,26 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     assert files.stderr.availability_state == "available"
     assert files.stderr.version.is_current()
     assert second.read_text() == "independent result"
+
+
+
+def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp_path):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    path = local / "file[1].dat"
+    literal = FileEntry(path, remote / "literal.dat")
+    expression = FileEntry(path, remote / "*.dat", kind="pattern")
+    target = SshTarget("loopback")
+    record = RunRecord(
+        id="literal-mapping", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        created_at="2026-10-13T08:00:00+00:00",
+        updated_at="2026-10-13T08:00:00+00:00",
+        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
+        files=FileManifest(
+            input_members=(literal,), outputs=(expression,),
+            mapping=FileMapping(local, remote),
+        ),
+    )
+    _, resolved = FileAccess(target).resolve_result_files(record, (path,))
+    assert resolved[path].remote_path == literal.remote_path
