@@ -716,10 +716,8 @@ class RunStore:
                             raise
                         del entries[record.id]
                         on_error(exc)
-            for record in sorted(entries.values(), key=lambda item: item.created_at, reverse=newest):
-                if active is False and record.is_active:
-                    continue
-                records.append(record)
-                if limit is not None and len(records) >= limit:
-                    return tuple(records)
+            remaining = None if limit is None else limit - len(records)
+            records.extend(select_history(entries.values(), active=active, limit=remaining, newest=newest))
+            if limit is not None and len(records) >= limit:
+                break
         return tuple(records)
