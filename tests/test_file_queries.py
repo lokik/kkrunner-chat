@@ -110,6 +110,38 @@ def test_directory_digest_portable_over_ssh(tmp_path):
     assert observed == queries.directory_digest(directory)
 
 
+@pytest.mark.parametrize("change", ("resize", "replace", "disappear"))
+def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeypatch, change):
+    path = tmp_path / "input.dat"
+    path.write_bytes(b"old")
+    original = queries.file_digest
+
+    def changed_during_hash(source):
+        digest = original(source)
+        if change == "resize":
+            path.write_bytes(b"new contents")
+        elif change == "replace":
+            info = path.stat()
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"new")
+            os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+            replacement.replace(path)
+        else:
+            path.unlink()
+        return digest
+
+    monkeypatch.setattr(queries, "file_digest", changed_during_hash)
+    reply, = queries.query_files([str(path)], digest=True)
+    assert "digest" not in reply
+    if change == "disappear":
+        assert reply["status"] == "missing"
+    else:
+        assert reply["status"] == "error"
+        with pytest.raises(OSError, match="changed while observing") as error:
+            queries.checked_files([reply])
+        assert error.value.errno == errno.EAGAIN
+
+
 def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
     regular = tmp_path / "file"
     regular.write_bytes(b"contents")
