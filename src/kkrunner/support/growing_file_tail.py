@@ -7,7 +7,7 @@ filesystems). Ordinary file EOF is not a waitable event, even under asyncio.
 
 from __future__ import annotations
 
-from kkrunner.files.streams import deliver_output, select_stream_paths, validate_offsets
+from kkrunner.files.streams import _close_distinct, deliver_output, select_stream_paths, validate_offsets
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -122,10 +122,13 @@ def open_output_sources(paths, sources):
 
 
 @portable
+@depends_on(_close_distinct)
 def close_output_sources(sources):
-    for source in sources.values():
-        source.close()
-    sources.clear()
+    """Retire all owned sources, even if closing one of them fails."""
+    try:
+        _close_distinct(sources.values())
+    finally:
+        sources.clear()
 
 
 @portable
