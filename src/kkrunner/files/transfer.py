@@ -107,6 +107,7 @@ def transfer_path(root, name, *, source):
 def send_archive(directory, compression="", *, stream, files):
     """Stream exact file pairs with tarfile's native codec."""
     import os
+    import stat
     import tarfile
     from pathlib import Path
 
@@ -116,7 +117,7 @@ def send_archive(directory, compression="", *, stream, files):
         for value in files:
             source, destination = (value, value) if isinstance(value, str) else value
             path = transfer_path(root, source, source=True)
-            if not path.is_file():
+            if not stat.S_ISREG(path.stat().st_mode):
                 raise ValueError(f"Not a regular transfer file: {path}")
             with path.open("rb") as source_stream:
                 before = os.fstat(source_stream.fileno())

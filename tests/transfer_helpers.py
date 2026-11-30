@@ -1,18 +1,13 @@
 """In-process file-transfer double for tests of remote execution policy."""
 
-import asyncio
 import os
-import shutil
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
+from tempfile import TemporaryFile
 
 from kkrunner.targets import LocalTarget
 from kkrunner.targets.contracts import Operation
-from kkrunner.files.queries import file_digest, local_file_signature
-from kkrunner.files.fingerprints import file_fingerprint
-from kkrunner.files.versions import FileVersion
-from kkrunner.files.staging import staged_local_file
+from kkrunner.files.transport import get_files as download_files, put_files as upload_files
 from kkrunner.files.transfer import relative_file_pairs, transfer_path
 from kkrunner.files.queries import checked_files, query_files
 
@@ -23,48 +18,44 @@ class LoopbackFileTransfer(LocalTarget):
     is_local = False
     supports_file_transfer = True
 
-    @staticmethod
-    async def _copy_file(source, destination, *, expected_digest=None, overwrite=True, digest=True):
-        if expected_digest is not None and not digest:
-            raise ValueError("Expected digest requires content hashing")
-        source = os.fspath(source)
-        signature = local_file_signature(source)
-        if signature is None:
-            raise FileNotFoundError(source)
-        destination = Path(destination)
-        try:
-            if os.path.samefile(source, destination):
-                if not overwrite:
-                    raise FileExistsError(destination)
-                content_digest = file_digest(source) if digest else None
-                if expected_digest is not None and expected_digest != content_digest:
-                    raise OSError(f"Historical result files have been overwritten: {destination}")
-                return FileVersion(destination, file_fingerprint(source), content_digest)
-        except FileNotFoundError:
-            pass  # A new destination will be published by atomic replacement.
-        receipt = SimpleNamespace(fingerprint=None)
-        with staged_local_file(destination, overwrite=overwrite, receipt=receipt) as temporary:
-            await asyncio.to_thread(shutil.copyfile, source, temporary)
-            content_digest = file_digest(temporary) if digest else None
-            if expected_digest is not None and expected_digest != content_digest:
-                raise OSError(f"Historical result files have been overwritten: {destination}")
-            if local_file_signature(source) != signature:
-                raise RuntimeError(f"Local file changed while copying: {source}")
-            stat = temporary.stat()
-            os.utime(temporary, ns=(stat.st_atime_ns, signature[1]))
-            receipt.fingerprint = file_fingerprint(temporary)
-        return FileVersion(destination, receipt.fingerprint, content_digest)
+    compression = None
+
+    async def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
+        """Invoke either stream endpoint in process, without an SSH subprocess.
+
+        These small policy-test transfers use a temporary stream to avoid
+        introducing worker threads or a second transfer implementation.
+        """
+        function = operation.resolve()
+        with TemporaryFile() as stream:
+            if stream_from is not None:
+                stream_from(stream=stream)
+                stream.seek(0)
+                return function(*args, stream=stream, **kwargs)
+            function(*args, stream=stream, **kwargs)
+            stream.seek(0)
+            return stream_to(stream=stream)
 
     async def put_file(self, source, destination, **kwargs):
-        return (await LoopbackFileTransfer._copy_file(source, destination, **kwargs)).digest
+        source, destination = Path(source).absolute(), Path(destination).absolute()
+        uploaded = await upload_files(
+            LoopbackFileTransfer(), [(source, destination.name)],
+            source.anchor, destination.parent, **kwargs,
+        )
+        digest, = uploaded.values()
+        return digest
 
     async def get_file(self, source, destination, *, source_directory=None, **kwargs):
-        if source_directory is not None:
-            root = Path(source_directory)
-            source = Path(source)
-            relative = source.relative_to(root) if source.is_absolute() else source
-            source = transfer_path(root.resolve(), relative.as_posix(), source=True)
-        return await LoopbackFileTransfer._copy_file(source, destination, **kwargs)
+        source, destination = Path(source), Path(destination).absolute()
+        if source_directory is None:
+            source = source.absolute()
+            source_directory = source.anchor
+        downloaded = await download_files(
+            LoopbackFileTransfer(), [(source, destination.name)],
+            source_directory, destination.parent, **kwargs,
+        )
+        version, = downloaded.values()
+        return version
 
     async def _transfer_files(self, files, source_directory, destination_directory, transfer, *, published=None):
         source_root = Path(source_directory).expanduser().resolve()
