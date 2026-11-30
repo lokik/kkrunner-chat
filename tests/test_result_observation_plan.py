@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kkrunner.client.file_session import FileSession
+from kkrunner.client.file_session import FileSession, _file_pair_evidence
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.files.queries import query_files
@@ -80,8 +80,8 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
         return original(path, **kwargs)
 
     monkeypatch.setattr(FileVersion, "capture", capture)
-    session = FileSession(SimpleNamespace(output_files=policy), FileManifest(), None)
-    transfer, version = session._output_file_action(str(local), observation, info=info)
+    local_value, remote_value, version = _file_pair_evidence(str(local), observation, info)
+    transfer = policy.should_transfer(remote_value, local_value)
 
     compare = policy != FileSyncPolicy.ALWAYS and case in (
         "unequal-content", "equal-content", "disappeared",
@@ -91,7 +91,9 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     destination = (None if case in ("missing-destination", "disappeared") else
                    "source" if case == "equal-content" else "different")
     assert transfer == policy.should_transfer(source, destination)
-    assert (version is not None) == (case == "equal-content" and policy != FileSyncPolicy.ALWAYS)
+    assert (version is not None and local_value == remote_value) == (
+        case == "equal-content" and policy != FileSyncPolicy.ALWAYS
+    )
 
 
 def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monkeypatch):
@@ -153,3 +155,44 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
         missing, digests = asyncio.run(session._stage_regular_inputs({str(remote): entry}, tmp_path, ()))
         assert missing == [str(remote)]
         assert not digests
+
+
+def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
+    from pathlib import Path
+    from kkrunner.files import versions
+
+    local, remote = tmp_path / "source", tmp_path / "target"
+    local.write_text("same")
+    remote.write_text("same")
+    entry = FileEntry(local, remote)
+    original = versions.file_digest
+    reads = []
+
+    def rewrite(path):
+        digest = original(path)
+        if Path(path) == local:
+            reads.append(path)
+            if len(reads) == 1:
+                local.write_text("different")
+        return digest
+
+    async def observe(target, paths, *, digest=False):
+        return query_files(paths, digest=digest)
+
+    async def upload(target, pairs, *, source_directory, destination_directory, digest):
+        assert pairs == [(str(local), str(remote))]
+        remote.write_bytes(local.read_bytes())
+        return {str(remote): original(remote)}
+
+    monkeypatch.setattr(versions, "file_digest", rewrite)
+    monkeypatch.setattr(transport, "query_target_files", observe)
+    monkeypatch.setattr(transport, "put_files", upload)
+    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.CHANGED,
+                                          local_root=tmp_path), FileManifest(), None)
+    missing, digests = asyncio.run(session._stage_regular_inputs(
+        {str(remote): entry}, tmp_path, {str(remote)},
+    ))
+    assert not missing
+    assert len(reads) == 2
+    assert remote.read_text() == "different"
+    assert digests == {str(remote): original(remote)}
