@@ -27,19 +27,16 @@ def observe_loopback_batches(monkeypatch):
     """Only policy tests with explicit transfer hooks need the adapter."""
     from kkrunner.files import transport
 
-    def substitute(operation, member_operation):
+    def substitute(operation):
         async def transfer(target, *args, **kwargs):
-            cls = type(target)
-            if isinstance(target, LoopbackFileTransfer) and (
-                getattr(cls, operation.__name__) is not getattr(LoopbackFileTransfer, operation.__name__)
-                or getattr(cls, member_operation) is not getattr(LoopbackFileTransfer, member_operation)
-            ):
+            if (isinstance(target, LoopbackFileTransfer)
+                    and getattr(type(target), operation.__name__) is not getattr(LoopbackFileTransfer, operation.__name__)):
                 return await getattr(target, operation.__name__)(*args, **kwargs)
             return await operation(target, *args, **kwargs)
         return transfer
 
-    for batch, member in (("put_files", "put_file"), ("get_files", "get_file")):
-        monkeypatch.setattr(transport, batch, substitute(getattr(transport, batch), member))
+    for batch in ("put_files", "get_files"):
+        monkeypatch.setattr(transport, batch, substitute(getattr(transport, batch)))
 
 
 class _OperationLoopbackTransport(LoopbackFileTransfer):
@@ -58,13 +55,23 @@ class _SpyTransport(_OperationLoopbackTransport):
         self.uploads = []
         self.downloads = []
 
-    async def put_file(self, source, destination, **kwargs):
-        self.uploads.append((Path(source), Path(destination)))
-        return await super().put_file(source, destination, **kwargs)
+    async def put_files(self, files, source_directory, destination_directory, **kwargs):
+        pairs = observed_pairs(files, source_directory, destination_directory)
+        self.uploads.extend(pairs)
+        return await super().put_files(files, source_directory, destination_directory, **kwargs)
 
-    async def get_file(self, source, destination, **kwargs):
-        self.downloads.append((Path(source), Path(destination)))
-        return await super().get_file(source, destination, **kwargs)
+    async def get_files(self, files, source_directory, destination_directory, **kwargs):
+        pairs = observed_pairs(files, source_directory, destination_directory)
+        self.downloads.extend(pairs)
+        return await super().get_files(files, source_directory, destination_directory, **kwargs)
+
+
+def observed_pairs(files, source_directory, destination_directory):
+    from kkrunner.files.transfer import relative_file_pairs
+
+    source, destination = Path(source_directory), Path(destination_directory)
+    return [(source / first, destination / second)
+            for first, second in relative_file_pairs(files, source, destination)]
 
 
 def _processed_run(executor, spec):
@@ -850,10 +857,10 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
             self.queries.append((tuple(sources), digest, tuple(self.uploads)))
             return await super().call(operation, *args, **kwargs)
 
-        async def put_file(self, source, destination, **kwargs):
-            digest = await super().put_file(source, destination, **kwargs)
-            self.uploads.append(Path(destination).name)
-            return digest
+        async def put_files(self, files, source_directory, destination_directory, **kwargs):
+            digests = await super().put_files(files, source_directory, destination_directory, **kwargs)
+            self.uploads.extend(Path(destination).name for destination in digests)
+            return digests
 
     target = Target()
     client = _executor(target)
@@ -1161,9 +1168,10 @@ def test_remote_staging_does_not_fsync_local_sources(tmp_path, monkeypatch, sync
     events = []
 
     class Observed(_OperationLoopbackTransport):
-        async def put_file(self, source, destination, **kwargs):
-            events.append(("upload", Path(source)))
-            return await super().put_file(source, destination, **kwargs)
+        async def put_files(self, files, source_directory, destination_directory, **kwargs):
+            events.extend(("upload", source) for source, _ in
+                          observed_pairs(files, source_directory, destination_directory))
+            return await super().put_files(files, source_directory, destination_directory, **kwargs)
 
     client, spec, workdir, remote_root = _text_run(
         tmp_path, Observed(), declared_input_files=("extra.dat",),
@@ -2156,3 +2164,39 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
         }
     finally:
         session.close()
+
+
+def test_observed_transfers_keep_the_actual_batch(tmp_path, monkeypatch):
+    from kkrunner.files import transport
+    from kkrunner.files.transfer import receive_and_publish_archive, send_archive
+
+    source, remote, destination = (tmp_path / name for name in ("source", "remote", "destination"))
+    source.mkdir()
+    names = ("first", "second")
+    for name in names:
+        (source / name).write_text(name)
+    target = _SpyTransport()
+    operations = []
+    original = _SpyTransport.call_stream
+
+    async def observe(self, operation, *args, **kwargs):
+        operations.append(operation.resolve())
+        return await original(self, operation, *args, **kwargs)
+
+    monkeypatch.setattr(_SpyTransport, "call_stream", observe)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Observing a batch must not split it into member transfers")
+
+    monkeypatch.setattr(LoopbackFileTransfer, "put_file", unexpected)
+    monkeypatch.setattr(LoopbackFileTransfer, "get_file", unexpected)
+
+    async def check():
+        await transport.put_files(target, names, source, remote)
+        await transport.get_files(target, names, remote, destination)
+
+    asyncio.run(check())
+    assert operations == [receive_and_publish_archive, send_archive]
+    assert target.uploads == [(source / name, remote / name) for name in names]
+    assert target.downloads == [(remote / name, destination / name) for name in names]
+    assert [(destination / name).read_text() for name in names] == list(names)

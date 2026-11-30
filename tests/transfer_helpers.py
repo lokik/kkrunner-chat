@@ -1,7 +1,6 @@
 """In-process file-transfer double for tests of remote execution policy."""
 
 import os
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -72,23 +71,11 @@ class LoopbackFileTransfer(LocalTarget):
                 published[path] = version
         return result
 
-    async def put_files(self, files, source_directory, destination_directory, *, digest=True):
-        root = Path(destination_directory).expanduser().resolve()
-        selected = digest if isinstance(digest, bool) else {
-            root / name for _, name in relative_file_pairs(digest, root, root)
-        }
+    async def put_files(self, files, source_directory, destination_directory, **kwargs):
+        return await upload_files(self, files, source_directory, destination_directory, **kwargs)
 
-        async def transfer(source, destination):
-            needed = selected if isinstance(selected, bool) else destination in selected
-            return await self.put_file(source, destination, digest=needed)
-
-        return await self._transfer_files(files, source_directory, destination_directory, transfer)
-
-    async def get_files(self, files, source_directory, destination_directory, *, published=None,
-                        digest=True, overwrite=True, expected_digest=None):
-        return await self._transfer_files(files, source_directory, destination_directory,
-                                          partial(self.get_file, digest=digest, overwrite=overwrite,
-                                                  expected_digest=expected_digest), published=published)
+    async def get_files(self, files, source_directory, destination_directory, **kwargs):
+        return await download_files(self, files, source_directory, destination_directory, **kwargs)
 
 
 async def local_query_files(target, sources, *, root=None, digest=False):
