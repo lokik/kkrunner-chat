@@ -85,9 +85,8 @@ class SupervisedBackend(Backend):
             if reply["state"] != RunState.RUNNING.value:
                 return reply
             offsets = dict.fromkeys(paths, 0)
-            live_only = tuple(kind for kind, path in paths.items() if path is None) if control is not None else ()
             return await follow_socket(
-                None, offsets, stdout, stderr, live_only=live_only,
+                None, offsets, stdout, stderr, paths=paths,
                 connection=client, output=output, control=control,
             )
 
@@ -158,13 +157,11 @@ class SupervisedBackend(Backend):
 
         path = handle["socket_path"]
 
-        live_only = tuple(kind for kind, path in paths.items() if path is None) if control is not None else ()
-
         validate_offsets(paths, offsets)
         requires_live_replay = any(paths[kind] is None and offset is not None
                                    for kind, offset in offsets.items())
         try:
-            return await follow_socket(path, offsets, stdout, stderr, live_only=live_only,
+            return await follow_socket(path, offsets, stdout, stderr, paths=paths,
                                        output=output, control=control)
         except SupervisorConnectionError:
             # A completed supervisor has removed its transient socket. Replay
