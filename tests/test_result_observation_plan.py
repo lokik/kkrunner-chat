@@ -31,8 +31,11 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     session = FileSession(SimpleNamespace(target=object(), output_files=policy),
                           FileManifest(), None)
     changes = {entry.local_path: ("pending", None) for entry in entries}
+    def mark(path, state, message=None):
+        changes[path] = (state, message)
+
     observed, local_info = asyncio.run(session._observe_regular_results(
-        entries, kind=role, changes=changes,
+        entries, kind=role, mark=mark,
     ))
 
     paths = ([present] if policy == FileSyncPolicy.NEVER else
@@ -89,3 +92,64 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
                    "source" if case == "equal-content" else "different")
     assert transfer == policy.should_transfer(source, destination)
     assert (version is not None) == (case == "equal-content" and policy != FileSyncPolicy.ALWAYS)
+
+
+def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monkeypatch):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    entries = {}
+    for name in ("one", "two"):
+        source, target = local / name, remote / name
+        source.write_text("different size")
+        target.write_text("same")
+        entries[str(target)] = FileEntry(source, target)
+    calls = []
+
+    async def observe(target, paths, *, digest=False):
+        calls.append((list(paths), digest))
+        result = query_files(paths, digest=digest)
+        if len(calls) == 1:
+            for entry in entries.values():
+                (local / entry.local_path.rsplit("/", 1)[-1]).write_text("same")
+        return result
+
+    async def unexpected_upload(*args, **kwargs):
+        pytest.fail("Identical inputs must be retained")
+
+    monkeypatch.setattr(transport, "query_target_files", observe)
+    monkeypatch.setattr(transport, "put_files", unexpected_upload)
+    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.CHANGED),
+                          FileManifest(), None)
+    missing, digests = asyncio.run(session._stage_regular_inputs(entries, remote, set(entries)))
+    assert not missing
+    assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
+                     (list(entries), True)]
+    assert digests == {item["path"]: item["digest"] for item in query_files(list(entries), digest=True)}
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monkeypatch, required):
+    source, remote = tmp_path / "source", tmp_path / "remote"
+    source.write_text("local")
+    entry = FileEntry(source, remote, optional=not required)
+
+    async def observe(target, paths, *, digest=False):
+        result = query_files(paths, digest=digest)
+        source.unlink()
+        return result
+
+    async def unexpected_upload(*args, **kwargs):
+        pytest.fail("A disappeared input cannot be uploaded")
+
+    monkeypatch.setattr(transport, "query_target_files", observe)
+    monkeypatch.setattr(transport, "put_files", unexpected_upload)
+    session = FileSession(SimpleNamespace(target=object(), input_files=FileSyncPolicy.CHANGED),
+                          FileManifest(), None)
+    if required:
+        with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
+            asyncio.run(session._stage_regular_inputs({str(remote): entry}, tmp_path, ()))
+    else:
+        missing, digests = asyncio.run(session._stage_regular_inputs({str(remote): entry}, tmp_path, ()))
+        assert missing == [str(remote)]
+        assert not digests
