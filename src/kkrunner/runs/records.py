@@ -303,9 +303,12 @@ def _now():
 
 
 def _changed_record(record, **changes):
-    if all(getattr(record, key) == value for key, value in changes.items()):
+    # The file merge returns its authoritative manifest for a no-op.
+    # Content equality intentionally ignores newer filesystem fingerprints.
+    files = changes.pop("files", record.files)
+    if files is record.files and all(getattr(record, key) == value for key, value in changes.items()):
         return record
-    return replace(record, updated_at=_now(), **changes)
+    return replace(record, files=files, updated_at=_now(), **changes)
 
 
 def _native_changes(record, latest, status, *, backend_id=None):

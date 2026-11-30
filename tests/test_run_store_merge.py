@@ -720,3 +720,43 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     assert _update_file_availabilities(completed, updates) == failed
     assert len(stamps) == 1
     assert store.get(record.id) == failed
+
+
+
+@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
+def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkeypatch):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.runs import RunRecord
+
+    path = tmp_path / "out"
+    path.write_text("unchanged")
+    version = FileVersion.capture(path)
+    updated = replace(version, fingerprint=version.fingerprint._replace(
+        mtime_ns=version.fingerprint.mtime_ns + 1,
+    ))
+    files = FileManifest(stdout=FileEntry(path, availability_state="available", version=version))
+    requested = files.with_output_versions((updated,))
+    assert requested == files
+    record = RunRecord.new(directory=tmp_path, files=files)
+    store = None
+    if storage != "local":
+        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+        record = store.save(record)
+
+    def unexpected(*args):
+        pytest.fail("File progress must not compare content identities")
+
+    monkeypatch.setattr(FileVersion, "__eq__", unexpected)
+    refreshed = record.update_files(files=requested)
+    assert refreshed.files.stdout.version.fingerprint == updated.fingerprint
+    if store is not None:
+        assert store.get(record.id).files.stdout.version.fingerprint == updated.fingerprint
+    if storage != "disk":
+        assert refreshed.update_files(files=refreshed.files) is refreshed
+
+    # Final capture stays immutable, including on a later stale publication.
+    captured = refreshed.update_files(files=replace(refreshed.files, captured_at="2026-01-01T00:00:00+00:00"))
+    late = captured.update_files(files=files)
+    assert late.updated_at == captured.updated_at
+    assert late.files.stdout.version.fingerprint == updated.fingerprint
