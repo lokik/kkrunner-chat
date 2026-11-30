@@ -298,7 +298,7 @@ class Run:
                     follow_options = self._configure_observation()
             except BaseException as exc:
                 self._exception = exc
-                await run_blocking(self._release_file_ownership)
+                await run_blocking(self._release_observation)
                 raise
         else:
             record = self._record
@@ -513,8 +513,10 @@ class Run:
             if (self.state not in (RunState.NEW, RunState.CANCELLED)
                     or self.file_state != RunFileState.NEW or self.backend_id is not None):
                 raise RuntimeError(f"Run is already {self.state.value}")
-            if self._staging_context is None:
+            context = self._staging_context
+            if context is None:
                 raise RuntimeError("Run has no submission context")
+            self._staging_context = None
         manager = self.manager
         session = None
         handles = ()
@@ -523,8 +525,8 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             from kkrunner.client.file_session import FileSession
 
-            session = FileSession(self._staging_context, self.files, self.execution.directory)
-            self._staging_context = None
+            session = FileSession(context, self.files, self.execution.directory)
+            del context
             if manager is not None:
                 directory, files = await session.submission_footprint_async()
                 with self._lock:
@@ -677,11 +679,7 @@ class Run:
                 close_error = None
             yield close_error
         finally:
-            self._release_file_ownership()
-
-    def _release_file_ownership(self):
-        self._staging_context = None
-        self._release_observation()
+            self._release_observation()
 
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
@@ -710,7 +708,7 @@ class Run:
         try:
             await run_blocking(self._claim_observation)
         except asyncio.CancelledError:
-            await run_blocking(self._release_file_ownership)
+            await run_blocking(self._release_observation)
             raise
         await self._finish_async()
         return self._result_or_raise()
@@ -745,8 +743,9 @@ class Run:
         return self.state
 
     def close(self):
-        """Release unused client resources; the caller owns operation lifetime."""
-        self._release_file_ownership()
+        """Discard an unused submission and release any observation reservation."""
+        self._staging_context = None
+        self._release_observation()
 
     @property
     def _has_output_listeners(self):
