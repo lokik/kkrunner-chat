@@ -32,6 +32,19 @@ def run_coro_sync(coro):
     return result.result()
 
 
+async def wait_for_completion(future, *, on_cancel=None):
+    """Wait for actual completion without cancelling the Future being observed."""
+    interrupted = None
+    while not future.done():
+        try:
+            await asyncio.wait((future,))
+        except asyncio.CancelledError as exc:
+            if interrupted is None and on_cancel is not None:
+                on_cancel()
+            interrupted = exc
+    return interrupted
+
+
 async def finish_blocking(function, /, *args, **kwargs):
     """Wait for a blocking operation even when its async owner is cancelled.
 
@@ -42,12 +55,7 @@ async def finish_blocking(function, /, *args, **kwargs):
     loop = asyncio.get_running_loop()
     call = partial(copy_context().run, function, *args, **kwargs)
     future = loop.run_in_executor(None, call)
-    interrupted = None
-    while not future.done():
-        try:
-            await asyncio.wait((future,))
-        except asyncio.CancelledError as exc:
-            interrupted = exc
+    interrupted = await wait_for_completion(future)
     return future.result(), interrupted
 
 
