@@ -19,7 +19,7 @@ def test_backend_selection_matches_target_capabilities():
         cls = backend_class(kind)
         assert {BackendCapability.STATUS, BackendCapability.CANCEL,
                 BackendCapability.REATTACH} <= cls.supports
-        for method in ("status", "cancel"):
+        for method in ("status", "status_many", "cancel"):
             assert isinstance(vars(cls)[method], staticmethod)
             operation = Operation.for_backend(cls, method)
             assert operation.backend is cls

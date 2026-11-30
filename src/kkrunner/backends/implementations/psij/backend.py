@@ -11,6 +11,7 @@ from kkrunner.backends.contracts import (
     SubmissionNotStarted,
 )
 from kkrunner.backends.support.messages import (
+    collect_statuses,
     ExecutionRequest,
     StatusReply,
     SubmissionReply,
@@ -143,6 +144,10 @@ class PsijBackend(Backend):
     def status(remote_id: str) -> StatusReply:
         facts = psij_status(_attach_job(remote_id).status, attached=True)
         return native_status_reply(facts)
+
+    @staticmethod
+    def status_many(remote_ids):
+        return collect_statuses(PsijBackend.status, remote_ids)
 
     @staticmethod
     def cancel(remote_id: str) -> StatusReply:

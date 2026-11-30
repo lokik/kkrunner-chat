@@ -7,7 +7,7 @@ from subprocess import SubprocessError
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import BackendCapability, decode_job_status
-from kkrunner.client.backend_execution import bind_execution, cancel_native, status_or_unknown
+from kkrunner.client.backend_execution import bind_execution, cancel_native
 from kkrunner.targets.contracts import Operation
 from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.client.file_context import FileContext
@@ -186,19 +186,15 @@ class ExecutionClient:
 
         identities = [execution.backend_id for execution in executions]
         unique = list(dict.fromkeys(identities))
-        if unique and BackendCapability.BATCH_STATUS in self.backend.supports:
-            try:
-                replies = await self._invoke("status_many", unique)
-            except (OSError, SubprocessError) as exc:
-                return (ExecutionStatus(RunState.UNKNOWN, message=str(exc)),) * len(identities)
-            if len(replies) != len(unique):
-                raise ValueError("Backend status batch cardinality mismatch")
-            observed = dict(zip(unique, map(decode_job_status, replies)))
-        else:
-            observed = {
-                identity: await status_or_unknown(self._invoke("status", identity))
-                for identity in unique
-            }
+        if not unique:
+            return ()
+        try:
+            replies = await self._invoke("status_many", unique)
+        except (OSError, SubprocessError) as exc:
+            return (ExecutionStatus(RunState.UNKNOWN, message=f"Cannot query execution status: {exc}"),) * len(identities)
+        if len(replies) != len(unique):
+            raise ValueError("Backend status batch cardinality mismatch")
+        observed = dict(zip(unique, map(decode_job_status, replies)))
         return tuple(observed[identity] for identity in identities)
 
     def cancel(self, execution):

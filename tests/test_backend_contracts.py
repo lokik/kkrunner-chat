@@ -168,12 +168,9 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
 
     async def call(self, operation, identities):
         calls.append((operation.method, identities))
-        if operation.method == "status_many":
-            assert identities == ["first", "second"]
-            return [status_reply(RunState.RUNNING), status_reply(RunState.UNKNOWN, error="unavailable")]
-        if identities == "second":
-            raise OSError("unavailable")
-        return status_reply(RunState.RUNNING)
+        assert operation.method == "status_many"
+        assert identities == ["first", "second"]
+        return [status_reply(RunState.RUNNING), status_reply(RunState.UNKNOWN, error="unavailable")]
 
     monkeypatch.setattr(LocalTarget, "call", call)
     facts = client.status(first, second, first, second)
@@ -181,12 +178,11 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
         RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.UNKNOWN,
     ]
     assert facts[0] is facts[2] and facts[1] is facts[3]
-    assert calls == ([("status_many", ["first", "second"])] if backend == "slurm"
-                     else [("status", "first"), ("status", "second")])
+    assert calls == [("status_many", ["first", "second"])]
     assert client.status() == ()
     with pytest.raises(ValueError, match="lacks a backend identity"):
         client.status(first, ExecutionMetadata(client.target, first.directory, backend=client.backend))
-    assert len(calls) == (1 if backend == "slurm" else 2)
+    assert len(calls) == 1
 
 @pytest.mark.parametrize("failure", ["transport", "cardinality"])
 def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
@@ -213,4 +209,48 @@ def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
         first, second = client.status(record, record)
         assert first is second
         assert first.state is RunState.UNKNOWN
-        assert first.message == "unavailable"
+        assert first.message == "Cannot query execution status: unavailable"
+
+
+@pytest.mark.parametrize("kind", ["psij", "kkrunner"])
+def test_managed_batch_preserves_independent_observation_failures(monkeypatch, kind):
+    from subprocess import CalledProcessError
+    from kkrunner.backends import backend_class
+
+    backend = backend_class(kind)
+    calls = []
+
+    def observe(identity):
+        calls.append(identity)
+        if identity == "missing":
+            raise OSError("missing")
+        if identity == "scheduler":
+            raise CalledProcessError(1, ["scheduler"])
+        if identity == "invalid":
+            raise ValueError("invalid identity")
+        return {"state": "running"}
+
+    monkeypatch.setattr(backend, "status", staticmethod(observe))
+    facts = backend.status_many(["first", "missing", "scheduler", "last"])
+    assert calls == ["first", "missing", "scheduler", "last"]
+    assert [reply["state"] for reply in facts] == ["running", "unknown", "unknown", "running"]
+    assert "missing" in facts[1]["error"]
+    assert "scheduler" in facts[2]["error"]
+    with pytest.raises(ValueError, match="invalid identity"):
+        backend.status_many(["invalid"])
+
+
+def test_direct_batch_runs_in_isolated_python(tmp_path):
+    import subprocess
+    import sys
+    from kkrunner.backends import DirectBackend
+    from kkrunner.targets.contracts import Operation
+    from kkrunner.targets.implementations.ssh.rpc import operation_command
+    from kkrunner.targets.rpc import operation_payload, operation_result
+
+    identities = ["opaque-first", "opaque-last"]
+    command = operation_command(Operation.for_backend(DirectBackend, "status_many"),
+                                python=(sys.executable, "-I", "-S"))
+    result = subprocess.run(command, input=operation_payload((identities,), {}),
+                            text=True, capture_output=True, check=True, cwd=tmp_path)
+    assert operation_result(result.stdout) == [DirectBackend.status(identity) for identity in identities]

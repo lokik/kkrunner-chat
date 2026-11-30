@@ -215,14 +215,13 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
         ))
 
-    async def invoke(operation, identity):
-        assert operation == "status"
+    def observe(identity):
         if identity == "unreachable":
             raise error
         return {"state": "running" if identity == "first" else "finished",
                 "return_code": None if identity == "first" else 0}
 
-    monkeypatch.setattr(client, "_invoke", invoke)
+    monkeypatch.setattr(client.backend.implementation, "status", staticmethod(observe))
     refreshed = manager.refresh(records)
     assert [record.state for record in refreshed] == [
         RunState.RUNNING, RunState.UNKNOWN, RunState.FINISHED,
@@ -240,8 +239,9 @@ def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monk
     record = save_snapshot(record, state=RunState.QUEUED,
                                 execution=record.execution.submitted("native"))
 
-    async def invoke(operation, identity):
-        assert operation == "status"
+    async def invoke(operation, identities):
+        assert operation == "status_many"
+        assert identities == ["native"]
         manager.update(record, ExecutionStatus(RunState.RUNNING))
         raise OSError("connection lost")
 
