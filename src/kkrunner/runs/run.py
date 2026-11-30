@@ -307,11 +307,11 @@ class Run:
         receipt = None
         pending = None
         accepted = request is None
+        record = self._record
+        observe = not accepted
         if accepted:
-            # A failed observation setup must release the claimed files without
-            # classifying an unobserved producer or notifying completion.
+            # Observation setup is not a completion attempt.
             try:
-                record = self._record
                 observe = record.is_active and self._needs_native_observation(record)
                 if observe:
                     follow_options = self._configure_observation()
@@ -319,9 +319,6 @@ class Run:
                 self._exception = exc
                 await run_blocking(self._release_observation)
                 raise
-        else:
-            record = self._record
-            observe = True
 
         async def mark_accepted():
             nonlocal accepted
@@ -330,14 +327,6 @@ class Run:
                 await on_submitted()
 
         try:
-            if request is None and not record.is_active:
-                if record.file_state == RunFileState.FAILED:
-                    self._exception = RuntimeError(record.file_message or "Run file processing failed")
-                elif record.file_state == RunFileState.POSTPROCESSED:
-                    pending = ProcessingPending("Another observer processed this Run")
-                else:
-                    self.result = await run_blocking(captured_outcome, record.files, record)
-                return
             # A previously confirmed terminal record needs no backend query.
             # Fresh execution still owns its live call and must drain it.
             if observe:
@@ -363,6 +352,17 @@ class Run:
             # Native observation commits facts before returning. Use one snapshot for
             # both the collection decision and its input, never a projected status.
             record = self._record
+            if not record.is_active:
+                if self._exception is None:
+                    self._exception = close_error
+                if record.file_state == RunFileState.FAILED:
+                    if self._exception is None:
+                        self._exception = RuntimeError(record.file_message or "Run file processing failed")
+                elif record.file_state == RunFileState.POSTPROCESSED:
+                    pending = ProcessingPending("Another observer processed this Run")
+                else:
+                    self.result = await run_blocking(captured_outcome, record.files, record)
+                return
             if not record.state.is_terminal:
                 if self._exception is None:
                     self.result = ExecutionOutcome.from_files(record.files, record)

@@ -488,6 +488,56 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     return run, manager
 
 
+@pytest.mark.parametrize("fresh", [False, True])
+@pytest.mark.parametrize("file_state", [RunFileState.DONE, RunFileState.FAILED, RunFileState.POSTPROCESSED])
+def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh, file_state):
+    import asyncio
+    from kkrunner import ExecutionSpec, ProcessingPending, FilePlan
+    from kkrunner.execution import FailurePhase
+    from kkrunner.runs import run as run_module
+
+    notified, native_calls = [], []
+    run = ExecutionClient(DirectBackend).create_run(
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), callback=notified.append,
+        process_result=lambda outcome: pytest.fail("Already finalized"),
+    )
+
+    def finalized():
+        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        fields = dict(files=capture_result_files(run.files), file_state=file_state)
+        if file_state == RunFileState.FAILED:
+            fields.update(file_failure_phase=FailurePhase.FILES, file_message="recorded failure")
+        run._set_file_state(**fields)
+
+    async def observe(*, on_submitted, **kwargs):
+        native_calls.append(True)
+        await on_submitted()
+        finalized()
+
+    async def collect(*args, **kwargs):
+        pytest.fail("Finalized files cannot be collected again")
+
+    monkeypatch.setattr(run, "_execute_native", observe)
+    monkeypatch.setattr(run_module, "collect_result_files", collect)
+    if not fresh:
+        finalized()
+
+    asyncio.run(run._finish_async(request={} if fresh else None))
+
+    assert native_calls == ([True] if fresh else [])
+    assert notified == [run.result]
+    assert run.file_state == file_state
+    if file_state == RunFileState.DONE:
+        assert run.exception is None
+        assert run.result.return_code == 0
+    elif file_state == RunFileState.FAILED:
+        assert str(run.exception) == "recorded failure"
+        assert run.result is None
+    else:
+        assert isinstance(run.exception, ProcessingPending)
+        assert run.result is None
+
+
 def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
