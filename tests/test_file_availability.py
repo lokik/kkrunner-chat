@@ -1037,6 +1037,7 @@ def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path)
     member, = (entry for entry in found.outputs if not found.is_pattern(entry))
     assert member.local_path == str(literal)
     assert member.availability_state == "available"
+    assert set(found.result_files) == {failed, member}
     assert found.availability_state == "failed"
     assert found.availability_message == failed.availability_message
 
