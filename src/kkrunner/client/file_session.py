@@ -472,14 +472,22 @@ class FileSession:
                     record_version(local, version)
                     changes[local] = ("available", None)
             else:
-                received = await transport.get_files(
-                    downloads, source_directory=root if root is not None else await self.context._resolved_remote_root(),
-                    destination_directory=self.context.local_root, digest=kind == "output",
-                )
-                if kind == "output":
+                received = {}
+                try:
+                    await transport.get_files(
+                        downloads, source_directory=root if root is not None else await self.context._resolved_remote_root(),
+                        destination_directory=self.context.local_root, published=received, digest=kind == "output",
+                    )
+                finally:
+                    # Even a failed batch may have published verified files.
+                    # Never infer success from a destination's mere existence.
                     for _, local in downloads:
-                        record_version(local, received[os.path.abspath(local)])
-                changes.update((local, ("available", None)) for _, local in downloads)
+                        version = received.get(os.path.abspath(local))
+                        if version is not None:
+                            record_version(local, version)
+                            changes[local] = ("available", None)
+                if received.keys() != {os.path.abspath(local) for _, local in downloads}:
+                    raise OSError("Incomplete result publication receipt")
 
     def _result_collection_plan(self):
         """Resolve the frozen manifest into ordered groups before any transfer."""
