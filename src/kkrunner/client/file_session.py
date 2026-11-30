@@ -384,24 +384,33 @@ class FileSession:
             else os.path.isfile(entry.local_path)
         )
 
-    def _observe_regular_results(self, entries, *, kind, mark):
-        """Observe selected concrete paths, hashing only possible local matches."""
-        policy = self.output_policy
-        transport = self.target
-        candidates = {}
+    def _observe_results(self, entries, *, kind, mark):
+        """Select concrete members once and observe the regular-file candidates."""
+        regular, directories = {}, {}
         for entry in entries:
-            local = entry.local_path
-            if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
-                    or kind == "cache" and policy == FileSyncPolicy.MISSING
-                    and _local_stat(local, regular_only=True) is not None):
-                mark(local, "skipped")
+            if entry.availability_state == "skipped" or self._published_locally(entry):
                 continue
-            candidates[entry.remote_path] = entry
+            path = entry.remote_path
+            if path in regular or path in directories:
+                continue
+            (regular if entry.kind == "file" else directories)[path] = entry
+            mark(entry.local_path, "pending")
+
+        policy = self.output_policy
+        if policy == FileSyncPolicy.NEVER or kind == "cache" and policy == FileSyncPolicy.MISSING:
+            for path, entry in tuple(regular.items()):
+                local = entry.local_path
+                skip = (not os.path.exists(local) if policy == FileSyncPolicy.NEVER
+                        else _local_stat(local, regular_only=True) is not None)
+                if skip:
+                    mark(local, "skipped")
+                    del regular[path]
 
         compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
-        return _observe_file_pairs(
-            transport, candidates, local_observe=_local_stat if compare else None,
+        observed, local_info = _observe_file_pairs(
+            self.target, regular, local_observe=_local_stat if compare else None,
         )
+        return regular.values(), directories.values(), observed, local_info
 
     def _collect_regular_files(self, candidates, observed, local_info, *,
                                      kind, mark, progress, digest_regular_files=True):
@@ -495,19 +504,8 @@ class FileSession:
 
         try:
             for kind, entries in manifest.result_entry_groups(remote=True):
-                # The committed result set contains only concrete paths.
-                candidates = {}
-                for entry in entries:
-                    if entry.availability_state == "skipped" or self._published_locally(entry):
-                        continue
-                    if entry.remote_path in candidates:
-                        continue
-                    candidates[entry.remote_path] = entry
-                    mark(entry.local_path, "pending")
-                regular = [member for member in candidates.values() if member.kind == "file"]
-                directories = [member for member in candidates.values() if member.kind == "directory"]
-                observed, local_info = self._observe_regular_results(
-                    regular, kind=kind, mark=mark,
+                regular, directories, observed, local_info = self._observe_results(
+                    entries, kind=kind, mark=mark,
                 )
                 if required and kind == "output":
                     failures = []
