@@ -23,7 +23,7 @@ def loopback_remote_snapshots(monkeypatch):
     # Exercise the actual SSH snapshot command without an external daemon.
     monkeypatch.setattr(SshTarget, "_command", _LoopbackSshTransport._command)
 
-    async def unexpected_query(self, *args, **kwargs):
+    def unexpected_query(self, *args, **kwargs):
         pytest.fail("A snapshot must not perform a separate metadata query")
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)

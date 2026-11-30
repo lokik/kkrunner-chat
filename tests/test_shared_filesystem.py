@@ -30,6 +30,9 @@ class SharedMount(LocalTarget):
         assert argv[:3] == ("mkdir", "-p", "--")
         Path(argv[3]).mkdir(parents=True, exist_ok=True)
 
+    def call(self, *args, **kwargs):
+        pytest.fail("Shared files must not be hashed remotely")
+
     async def call_async(self, *args, **kwargs):
         pytest.fail("Shared files must not be hashed remotely")
 

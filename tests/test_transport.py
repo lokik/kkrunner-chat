@@ -98,13 +98,13 @@ def test_transport_and_file_version_use_identical_digest(tmp_path):
     assert file_digest(source) == expected
     assert file_digest(source, missing_ok=True) == expected
     assert FileVersion.capture(source, require_digest=True).digest == expected
-    assert asyncio.run(query_target_files(LocalTarget(), [source], digest=True))[0]["digest"] == expected
+    assert query_target_files(LocalTarget(), [source], digest=True)[0]["digest"] == expected
 
 
 def test_transport_missing_file_is_optional_but_provenance_digest_is_strict(tmp_path):
     missing = tmp_path / "missing"
     assert file_digest(missing, missing_ok=True) is None
-    assert asyncio.run(query_target_files(LocalTarget(), [missing], digest=True))[0].get("digest") is None
+    assert query_target_files(LocalTarget(), [missing], digest=True)[0].get("digest") is None
     with pytest.raises(FileNotFoundError):
         file_digest(missing)
 
@@ -132,8 +132,8 @@ def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
             ".hidden/*.dat",
             "shown/one.dat",
         ):
-            local = await query_target_files(LocalTarget(), pattern, root=tmp_path)
-            remote = await query_target_files(_LoopbackSshTransport(), pattern, root=tmp_path)
+            local = query_target_files(LocalTarget(), pattern, root=tmp_path)
+            remote = query_target_files(_LoopbackSshTransport(), pattern, root=tmp_path)
             assert remote == local
 
     asyncio.run(check())
@@ -154,7 +154,7 @@ def test_strict_transfer_refuses_wildcard_symlink_outside_source_root(tmp_path):
     alias.symlink_to(target)
     assert expand_local_candidates(str(root / "*.dat")) == (str(alias),)
     with pytest.raises(ValueError, match="outside source root"):
-        asyncio.run(query_target_files(LocalTarget(), str(root / "*.dat"), root=root))
+        query_target_files(LocalTarget(), str(root / "*.dat"), root=root)
     assert target.read_text() == "protected"
 
 
@@ -462,7 +462,7 @@ def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
 
 @pytest.mark.parametrize("digest", [False, True])
 @pytest.mark.parametrize("status", ("ok", "missing", "error"))
-def test_ssh_file_queries_distinguish_absence_and_errors(digest, status):
+def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeypatch):
     calls = []
     path = "folder name/result.out"
     item = {"path": path, "status": status, "size": 10, "mtime_ns": 1729000000250000000, "type": "file"}
@@ -471,22 +471,24 @@ def test_ssh_file_queries_distinguish_absence_and_errors(digest, status):
     elif status == "error":
         item["error"] = {"errno": 13, "message": "permission denied"}
 
-    class ProbedTransport(SshTarget):
-        async def run(self, argv, *, cwd=None, input=None, check=True):
-            calls.append((argv, json.loads(input), check))
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"version": 1, "result": [item]}).encode(), stderr=b"")
+    def run(argv, *, input=None, check=True, capture_output=False):
+        assert capture_output
+        calls.append((argv, json.loads(input), check))
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({"version": 1, "result": [item]}).encode(), stderr=b"")
 
-    async def query():
-        return await query_target_files(ProbedTransport("example-host"), [path], digest=digest)
+    monkeypatch.setattr(subprocess, "run", run)
+
+    def query():
+        return query_target_files(_LoopbackSshTransport(), [path], digest=digest)
 
     if status == "error":
         with pytest.raises(PermissionError):
-            asyncio.run(query())
+            query()
     else:
-        assert asyncio.run(query()) == [item]
+        assert query() == [item]
     assert len(calls) == 1
     command, payload, checked = calls[0]
-    assert command[:2] == ("python3", "-c")
+    assert command[:2] == (sys.executable, "-c")
     from kkrunner.files.queries import query_files
     from kkrunner.targets.implementations.ssh.source import portable_bundle
     symbol, _ = portable_bundle(query_files)
@@ -499,13 +501,11 @@ def test_ssh_file_queries_distinguish_absence_and_errors(digest, status):
 
 def test_ssh_file_query_reports_transport_io_failure():
     class Failed(SshTarget):
-        async def start(self, argv, *, cwd=None, stdin=None):
-            return await LocalTarget().start(
-                (sys.executable, "-c", "import sys; sys.stderr.write('connection failed'); sys.exit(255)"), stdin=stdin
-            )
+        def _command(self, argv, cwd=None):
+            return (sys.executable, "-c", "import sys; sys.stderr.write('connection failed'); sys.exit(255)")
 
     with pytest.raises(OSError, match="exit status 255.*connection failed") as error:
-        asyncio.run(query_target_files(Failed("host"), "*.dat", root="/root"))
+        query_target_files(Failed("host"), "*.dat", root="/root")
     assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
 
 
@@ -661,7 +661,7 @@ def test_agent_ssh_uses_raw_portable_file_operations(tmp_path):
     os.utime(source, ns=(mtime_ns, mtime_ns))
 
     async def verify():
-        entries = await query_target_files(transport, [str(source)], digest=True)
+        entries = query_target_files(transport, [str(source)], digest=True)
         assert entries[0]["digest"] == file_digest(source)
         await file_transport.put_files(transport, [(source.name, destination.name)], source.parent, destination.parent)
 

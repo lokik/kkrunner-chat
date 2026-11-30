@@ -180,7 +180,7 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
     downloaded = []
     native_get = LoopbackFileTransfer.get_file
 
-    async def unexpected_query(*args, **kwargs):
+    def unexpected_query(*args, **kwargs):
         pytest.fail("Historical transfer must not query remote files first")
 
     async def observed_get(self, source, destination, **kwargs):
@@ -309,7 +309,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     use_test_client(manager, ExecutionClient(target=SshTarget("loopback")))
     loops = []
 
-    async def unexpected_query(*args, **kwargs):
+    def unexpected_query(*args, **kwargs):
         pytest.fail("Historical restoration must not query remote files")
 
     import os
@@ -710,7 +710,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     )
     downloaded = []
 
-    async def unexpected_query(*args, **kwargs):
+    def unexpected_query(*args, **kwargs):
         pytest.fail("Historical restoration must not query remote files")
 
     async def download(self, source, destination, **kwargs):
@@ -1256,7 +1256,7 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
         pytest.fail("An incomplete committed mapping must not contact the target")
 
     monkeypatch.setattr(SshTarget, "call_async", unexpected)
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
+    monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("Incomplete mapping must not contact target"))
     fields, error = collect_result_files(
         record.update_native(ExecutionStatus(RunState.CANCELLED)),
     )
@@ -1335,7 +1335,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     async def unexpected_io(*args, **kwargs):
         pytest.fail("Captured results must not query or transfer remote files")
 
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected_io)
+    monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("No file query needed"))
     monkeypatch.setattr(file_transport, "get_files", unexpected_io)
 
     session = None
@@ -1469,9 +1469,9 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         (local / "first-1.dat").write_text("another producer")
     (remote / "second-new.dat").write_text("unrelated later file")
 
-    async def exact_queries_only(self, sources, *, root=None, digest=False):
+    def exact_queries_only(self, sources, *, root=None, digest=False):
         assert root is None, "A retry may not expand remote patterns"
-        return await local_query_files(self, sources, digest=digest)
+        return local_query_files(self, sources, digest=digest)
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     fail_second = False
@@ -1656,9 +1656,9 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     assert not tuple(local.iterdir())
     (remote / "empty-new.dat").write_text("unrelated file")
 
-    async def exact_queries_only(self, sources, *, root=None, digest=False):
+    def exact_queries_only(self, sources, *, root=None, digest=False):
         assert root is None, "A persisted plan is not rediscovered"
-        return await local_query_files(self, sources, digest=digest)
+        return local_query_files(self, sources, digest=digest)
 
     async def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
         received = {} if results is None else results
@@ -1738,10 +1738,10 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     )
 
     digests = []
-    async def query(self, sources, *, root=None, digest=False):
+    def query(self, sources, *, root=None, digest=False):
         if digest:
             digests.extend(sources)
-        return await local_query_files(self, sources, root=root, digest=digest)
+        return local_query_files(self, sources, root=root, digest=digest)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("NEVER must not transfer output")
@@ -1989,7 +1989,7 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
             mapping=FileMapping(local, remote),
         ),
     )
-    async def unexpected_query(*args, **kwargs):
+    def unexpected_query(*args, **kwargs):
         pytest.fail("Mapping literal paths requires no remote file observation")
 
     from kkrunner.files import FileMapping
@@ -2128,7 +2128,7 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
         ),
     )
 
-    async def unexpected_query(*args, **kwargs):
+    def unexpected_query(*args, **kwargs):
         pytest.fail("Historical aliases must not query the source")
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
@@ -2276,9 +2276,9 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     (remote / "result-later.dat").write_text("not in frozen plan")
     calls = []
 
-    async def exact_queries(self, sources, *, root=None, digest=False):
+    def exact_queries(self, sources, *, root=None, digest=False):
         assert root is None
-        return await local_query_files(self, sources, digest=digest)
+        return local_query_files(self, sources, digest=digest)
 
     async def download(self, source, destination, **kwargs):
         calls.append(str(source))

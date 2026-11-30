@@ -129,15 +129,15 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     calls = []
 
     class Target(_OperationLoopbackTransport):
-        async def call_async(self, operation, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
             if operation.resolve() is not _query_files or "grouped" in kwargs:
-                return await super().call_async(operation, *args, **kwargs)
+                return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
             sources = tuple(sources)
             if root is None:
                 calls.append(sources)
-            return await super().call_async(operation, *args, **kwargs)
+            return super().call(operation, *args, **kwargs)
 
     files = FileManifest(
         outputs=(
@@ -612,13 +612,13 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
         second.write_text("x")
 
     class Observed(_OperationLoopbackTransport):
-        async def call_async(self, operation, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
             if operation.resolve() is not _query_files or "grouped" in kwargs:
-                return await super().call_async(operation, *args, **kwargs)
+                return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
             digest = kwargs.get("digest", False)
-            result = await super().call_async(operation, *args, **kwargs)
+            result = super().call(operation, *args, **kwargs)
             selected = set(sources) & paths
             if root is None and selected:
                 calls.append((selected, {path: size for path, size in digest.items() if path in paths}

@@ -42,7 +42,7 @@ def _local_stat(path, *, regular_only=False):
     return info if not regular_only or stat.S_ISREG(info.st_mode) else None
 
 
-async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_paths=()):
+def _observe_file_pairs(target, candidates, *, local_observe=None, digest_paths=()):
     """Observe concrete remote paths and optionally compare their local copies.
 
     A digest is needed only for a possible content match or independent
@@ -54,7 +54,7 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
     def observe_local():
         return {remote: local_observe(entry.local_path) for remote, entry in candidates.items()}
 
-    local_info = await run_blocking(observe_local) if local_observe is not None else {}
+    local_info = observe_local() if local_observe is not None else {}
     digest = {remote: info.st_size if stat.S_ISREG(info.st_mode) else None
               for remote, info in local_info.items() if info is not None}
     for remote in digest_paths:
@@ -63,10 +63,10 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
     selection = (True if local_observe is None and len(digest) == len(candidates)
                  else digest or False)
     observed = {item["path"]: item for item in
-                await file_transport.query_target_files(target, list(candidates), digest=selection)}
+                file_transport.query_target_files(target, list(candidates), digest=selection)}
     if local_observe is not None:
         while True:
-            comparable = await run_blocking(observe_local)
+            comparable = observe_local()
             local_info = comparable
             needed = [
                 remote for remote, info in comparable.items()
@@ -77,7 +77,7 @@ async def _observe_file_pairs(target, candidates, *, local_observe=None, digest_
             if not needed:
                 break
             observed.update((item["path"], item) for item in
-                            await file_transport.query_target_files(target, needed, digest=True))
+                            file_transport.query_target_files(target, needed, digest=True))
     return observed, local_info
 
 
@@ -182,8 +182,8 @@ class FileSession:
             discover_members, local_requests, root=None if self.is_local else self.local_root,
             reject_file_aliases=not self.is_local,
         ))) if local_requests else {}
-        remote = dict(zip(remote_requests, await self.target.call_async(
-            Operation.standalone(discover_members), list(remote_requests), root=remote_root,
+        remote = dict(zip(remote_requests, await run_blocking(
+            self.target.call, Operation.standalone(discover_members), list(remote_requests), root=remote_root,
         ))) if remote_requests else {}
 
         @cache
@@ -274,7 +274,7 @@ class FileSession:
 
         directories = [target for target, entry in plan.items() if entry.kind == "directory"]
         if directories:
-            await self.target.call_async(Operation.standalone(ensure_directories), directories, root=remote_root)
+            await run_blocking(self.target.call, Operation.standalone(ensure_directories), directories, root=remote_root)
         regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
         if not regular:
             return {}
@@ -303,8 +303,8 @@ class FileSession:
 
         candidates = await run_blocking(select_candidates) if policy == FileSyncPolicy.ALWAYS else group
 
-        observed, local_info = await _observe_file_pairs(
-            transport, candidates,
+        observed, local_info = await run_blocking(
+            _observe_file_pairs, transport, candidates,
             local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
             digest_paths=digest_targets,
         )
@@ -365,8 +365,8 @@ class FileSession:
                                       for path in (*exact, *tree_members))))
         sources = dict.fromkeys((*cache_sources, *(rooted_literal_pattern(path, remote_root)
                                                  for path in observation_paths)))
-        observations = await self.target.call_async(
-            Operation.standalone(query_files), list(sources), root=remote_root,
+        observations = await run_blocking(
+            self.target.call, Operation.standalone(query_files), list(sources), root=remote_root,
             grouped=bool(observation_paths), digest=dict.fromkeys(digest_paths) if digest_paths else False,
         )
         present = set()
@@ -409,63 +409,55 @@ class FileSession:
             else os.path.isfile(entry.local_path)
         )
 
-    async def _observe_regular_results(self, entries, *, kind, mark):
+    def _observe_regular_results(self, entries, *, kind, mark):
         """Observe selected concrete paths, hashing only possible local matches."""
         policy = self.output_policy
         transport = self.target
-        def select_candidates():
-            candidates = {}
-            for entry in entries:
-                local = entry.local_path
-                if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
-                        or kind == "cache" and policy == FileSyncPolicy.MISSING
-                        and local_file_signature(local) is not None):
-                    mark(local, "skipped")
-                    continue
-                candidates[entry.remote_path] = entry
-            return candidates
-
-        candidates = await run_blocking(select_candidates)
+        candidates = {}
+        for entry in entries:
+            local = entry.local_path
+            if (policy == FileSyncPolicy.NEVER and not os.path.exists(local)
+                    or kind == "cache" and policy == FileSyncPolicy.MISSING
+                    and local_file_signature(local) is not None):
+                mark(local, "skipped")
+                continue
+            candidates[entry.remote_path] = entry
 
         compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
-        return await _observe_file_pairs(
+        return _observe_file_pairs(
             transport, candidates, local_observe=_local_stat if compare else None,
         )
 
-    async def _collect_regular_files(self, candidates, observed, local_info, *,
+    def _collect_regular_files(self, candidates, observed, local_info, *,
                                      kind, mark, progress, digest_regular_files=True):
         """Synchronize observed regular files without interpreting declarations."""
         transport = self.target
         compare = kind == "output" or self.output_policy == FileSyncPolicy.NEVER
 
-        def compare_outputs():
-            downloads = []
-            for entry in candidates:
-                local, remote = entry.local_path, entry.remote_path
-                item = observed.get(remote)
-                if item is None:
-                    continue
-                version = None
-                if compare:
-                    local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
-                    transfer = self.output_policy.should_transfer(remote_value, local_value)
-                    # Retaining a different local copy does not publish this result.
-                    if transfer or local_value != remote_value:
-                        version = None
-                    available = transfer or version is not None
-                else:
-                    signature = (tuple(item["fingerprint"])
-                                 if item["status"] == "ok" and item["type"] == "file" else None)
-                    available = transfer = signature is not None and signature != entry.remote_baseline
-                if transfer:
-                    # Preserve the explicit destination's parent alias semantics.
-                    downloads.append((remote, local, directory_entry_path(local)))
-                else:
-                    mark(local, "available" if available else "skipped",
-                         version=version if kind == "output" else None)
-            return downloads
-
-        downloads = await run_blocking(compare_outputs)
+        downloads = []
+        for entry in candidates:
+            local, remote = entry.local_path, entry.remote_path
+            item = observed.get(remote)
+            if item is None:
+                continue
+            version = None
+            if compare:
+                local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
+                transfer = self.output_policy.should_transfer(remote_value, local_value)
+                # Retaining a different local copy does not publish this result.
+                if transfer or local_value != remote_value:
+                    version = None
+                available = transfer or version is not None
+            else:
+                signature = (tuple(item["fingerprint"])
+                             if item["status"] == "ok" and item["type"] == "file" else None)
+                available = transfer = signature is not None and signature != entry.remote_baseline
+            if transfer:
+                # Preserve the explicit destination's parent alias semantics.
+                downloads.append((remote, local, directory_entry_path(local)))
+            else:
+                mark(local, "available" if available else "skipped",
+                     version=version if kind == "output" else None)
 
         if not downloads:
             return
@@ -484,8 +476,8 @@ class FileSession:
             if not options["digest"]:
                 options["digest"] = tuple(conditions)
         try:
-            await file_transport.get_files(
-                transport, [(remote, destination) for remote, _, destination in downloads],
+            run_on_client_loop_sync(
+                file_transport.get_files, transport, [(remote, destination) for remote, _, destination in downloads],
                 source_directory=root, destination_directory=self.local_root,
                 **options,
             )
@@ -506,7 +498,7 @@ class FileSession:
         if received.keys() != {destination for _, _, destination in downloads}:
             raise OSError("Incomplete result publication receipt")
 
-    async def _collect_remote_results(self, required, *, digest_regular_files=True):
+    def _collect_remote_results(self, required, *, digest_regular_files=True):
         """Observe and transfer concrete results once per role."""
         required = required and self.output_policy != FileSyncPolicy.NEVER
         manifest = self._files
@@ -529,21 +521,17 @@ class FileSession:
         try:
             for kind, entries in self._remote_result_entries():
                 # The committed result set contains only concrete paths.
-                def select_candidates():
-                    candidates = {}
-                    for entry in entries:
-                        if entry.availability_state == "skipped" or self._published_locally(entry):
-                            continue
-                        if entry.remote_path in candidates:
-                            continue
-                        candidates[entry.remote_path] = entry
-                        mark(entry.local_path, "pending")
-                    return candidates
-
-                candidates = await run_blocking(select_candidates)
+                candidates = {}
+                for entry in entries:
+                    if entry.availability_state == "skipped" or self._published_locally(entry):
+                        continue
+                    if entry.remote_path in candidates:
+                        continue
+                    candidates[entry.remote_path] = entry
+                    mark(entry.local_path, "pending")
                 regular = [member for member in candidates.values() if member.kind == "file"]
                 directories = [member for member in candidates.values() if member.kind == "directory"]
-                observed, local_info = await self._observe_regular_results(
+                observed, local_info = self._observe_regular_results(
                     regular, kind=kind, mark=mark,
                 )
                 if required and kind == "output":
@@ -564,15 +552,13 @@ class FileSession:
                     if create and kind == "cache":
                         create = [member.local_path for member in directories
                                   if member.remote_baseline != ("directory",)]
-                    await run_blocking(ensure_directories, paths, root=self.local_root, create=create)
-                await self._collect_regular_files(
+                    ensure_directories(paths, root=self.local_root, create=create)
+                self._collect_regular_files(
                     regular, observed, local_info, kind=kind,
                     mark=mark, progress=progress, digest_regular_files=digest_regular_files,
                 )
                 if paths:
-                    existing = await run_blocking(
-                        ensure_directories, paths, root=self.local_root, create=False,
-                    )
+                    existing = ensure_directories(paths, root=self.local_root, create=False)
                     for path, present in existing.items():
                         mark(path, "available" if present else "skipped")
         finally:
@@ -636,8 +622,8 @@ class FileSession:
             elif observation_paths:
                 digest = (True if len(digest_paths) == len(observation_paths)
                           else dict.fromkeys(digest_paths) if digest_paths else False)
-                observed = await file_transport.query_target_files(
-                    self.target, observation_paths, digest=digest,
+                observed = await run_blocking(
+                    file_transport.query_target_files, self.target, observation_paths, digest=digest,
                 )
                 present = {item["path"] for item in observed
                            if item["status"] == "ok" and item["type"] == "file"}
@@ -790,9 +776,7 @@ class FileSession:
         try:
             required = status.state == RunState.FINISHED and status.return_code == 0
             if not self.files_are_local:
-                run_on_client_loop_sync(
-                    self._collect_remote_results, required, digest_regular_files=digest_regular_files,
-                )
+                self._collect_remote_results(required, digest_regular_files=digest_regular_files)
                 self._files = self._files.skip_pending_files()
             if failures := self._files.failed_files:
                 error = FileNotFoundError if self.files_are_local else OSError
