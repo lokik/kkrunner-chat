@@ -26,6 +26,11 @@ def loopback_file_transport(monkeypatch):
     This test verifies FileAccess path mapping, not the SSH process protocol.
     """
     monkeypatch.setattr(SshTarget, "query_files", LocalTarget.query_files)
+
+    async def query_groups(self, sources, *, root):
+        return await LocalTarget().query_file_groups(sources, root=root)
+
+    monkeypatch.setattr(SshTarget, "query_file_groups", query_groups)
     monkeypatch.setattr(SshTarget, "put_file", LoopbackFileTransfer.put_file)
     monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
 
@@ -1468,16 +1473,17 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
         ),
     )
     queries = []
-    async def discover(self, sources, *, root=None, digest=False):
+    async def discover(self, sources, *, root):
+        sources = tuple(sources)
         queries.extend(sources)
         if any("bad*" in path for path in sources):
             raise PermissionError("cannot expand source")
-        return await LocalTarget.query_files(self, sources, root=root, digest=digest)
+        return await LocalTarget().query_file_groups(sources, root=root)
 
     async def unexpected_transfer(*args, **kwargs):
         pytest.fail("No download may start before every pattern is resolved")
 
-    monkeypatch.setattr(SshTarget, "query_files", discover)
+    monkeypatch.setattr(SshTarget, "query_file_groups", discover)
     monkeypatch.setattr(SshTarget, "get_file", unexpected_transfer)
     monkeypatch.setattr(SshTarget, "get_files", unexpected_transfer)
     client = ExecutionClient(target=target)

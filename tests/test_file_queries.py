@@ -427,6 +427,11 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
             calls.append((tuple(sources), root, digest))
             return await super().query_files(sources, root=root, digest=digest)
 
+        async def query_file_groups(self, sources, *, root):
+            sources = tuple(sources)
+            calls.append((sources, root, False))
+            return await super().query_file_groups(sources, root=root)
+
         async def call(self, operation, *args, **kwargs):
             if operation.function is queries.directory_digest:
                 hashes.append(args[0])
@@ -447,8 +452,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
                               for cache in files.caches if cache.file.remote_path is not None}
         # Discovery freezes membership without historical cache hashing.
         assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
-            ((str(remote / "*.pot"),), str(remote), False),
-            ((str(remote / "*.cache"),), str(remote), False),
+            ((str(remote / "*.pot"), str(remote / "*.cache")), str(remote), False),
         ]
         assert not any(digest for _, _, digest in calls)
         assert not hashes
@@ -781,3 +785,37 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     assert {item["path"] for item in result if "digest" in item} == {paths[0], paths[2]}
     assert result[-1]["status"] == "missing"
     assert result[0]["digest"] == result[2]["digest"] == hashlib.sha256(b"data").hexdigest()
+
+
+
+@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+def test_grouped_query_preserves_overlapping_membership(tmp_path, factory):
+    root = tmp_path / "work[1]"
+    root.mkdir()
+    for name in ("a.dat", "b.dat", "a.txt"):
+        (root / name).write_text(name)
+    sources = ("*.dat", "a.*", "./*.dat", "missing-*", "*.dat")
+    grouped = asyncio.run(factory().query_file_groups(sources, root=root))
+    assert {source: [os.path.basename(item["path"]) for item in items]
+            for source, items in grouped.items()} == {
+        "*.dat": ["a.dat", "b.dat"], "a.*": ["a.dat", "a.txt"],
+        "./*.dat": ["a.dat", "b.dat"], "missing-*": [],
+    }
+
+
+def test_grouped_query_observes_overlapping_members_once(tmp_path, monkeypatch):
+    (tmp_path / "a.dat").touch()
+    (tmp_path / "b.dat").touch()
+    original = queries.stat_identity
+    observations = []
+
+    def observe(info):
+        observations.append(info.st_ino)
+        return original(info)
+
+    monkeypatch.setattr(queries, "stat_identity", observe)
+    groups = queries.query_files(("*.dat", "a.*", "./*.dat"),
+                                 root=tmp_path, grouped=True)
+    assert groups["*.dat"] == groups["./*.dat"]
+    assert groups["a.*"] == groups["*.dat"][:1]
+    assert len(observations) == 2

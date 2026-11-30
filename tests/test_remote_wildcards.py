@@ -631,9 +631,10 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     calls = []
 
     class Observed(_OperationLoopbackTransport):
-        async def query_files(self, sources, *, root=None, digest=False):
-            calls.append(tuple(sources))
-            return query_files(sources, root=root, digest=digest)
+        async def query_file_groups(self, sources, *, root):
+            sources = tuple(dict.fromkeys(sources))
+            calls.append(sources)
+            return await super().query_file_groups(sources, root=root)
 
     files = FileManifest(outputs=tuple(FileEntry(path, pattern, optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations)),
