@@ -111,7 +111,8 @@ class ExecutionBinding:
             "submission_key": None, **request,
             "backend_options": dict(self.backend.options), "detached": detached,
         }
-        direct = hasattr(self.backend.implementation, "stream")
+        backend = self.backend.implementation
+        direct = hasattr(backend, "stream")
         if direct:
             try:
                 if any(follow_options[key] not in (None, 0)
@@ -122,12 +123,20 @@ class ExecutionBinding:
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
         interrupted = None
-        if direct or (not submit_only and hasattr(self.backend.implementation, "submit_and_follow")):
-            completed, interrupted = wait_on_client_loop(
-                self._open_submission, request, on_output, direct=direct,
-                detached=detached, follow_options=follow_options, output_requested=output_requested,
-                submit_only=submit_only, local_io=local_io,
-            )
+        if direct or (not submit_only and hasattr(backend, "submit_and_follow")):
+            async def open_submission():
+                # Read subscription on the loop at the actual invocation boundary.
+                output = (direct and not detached) or (
+                    not submit_only and (output_requested is None or output_requested.enabled)
+                )
+                self._call = await self.target.open_call(
+                    Operation.for_backend(backend, "stream" if direct else "submit_and_follow"),
+                    request, self._output_receiver(on_output, follow_options),
+                    observe_only=not direct, output=output, local_io=local_io if direct else None,
+                )
+                return await self._call.submission()
+
+            completed, interrupted = wait_on_client_loop(open_submission)
             try:
                 facts = completed.result()
             except (SubmissionNotStarted, ObservationUnavailable):
@@ -137,7 +146,7 @@ class ExecutionBinding:
                     raise interrupted from exc
                 raise
         else:
-            facts = self.target.call(self._operation("submit"), request)
+            facts = self.target.call(Operation.for_backend(backend, "submit"), request)
         # An identity confirms acceptance even if execution has already failed.
         # Without it, only an explicit pre-execution failure proves rejection.
         token = facts.get("remote_id")
@@ -159,24 +168,6 @@ class ExecutionBinding:
         ):
             raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
         raise ObservationUnavailable("Backend returned no execution identity")
-
-    async def _open_submission(self, request, on_output, *, direct, detached, follow_options,
-                               output_requested, submit_only, local_io):
-        # Attached Direct delivers native pipes even without listeners.
-        output = (direct and not detached) or (
-            not submit_only and (output_requested is None or output_requested.enabled)
-        )
-        # Losing the live invocation or its acceptance reply does not prove rejection.
-        self._call = await self.target.open_call(
-            self._operation("stream" if direct else "submit_and_follow"),
-            request, self._output_receiver(on_output, follow_options),
-            observe_only=not direct, output=output,
-            local_io=local_io if direct else None,
-        )
-        return await self._call.submission()
-
-    def _operation(self, name):
-        return Operation.for_backend(self.backend.implementation, name)
 
     @staticmethod
     def _output_receiver(on_output, follow_options):

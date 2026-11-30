@@ -546,9 +546,10 @@ class Run:
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
             # Only disk-backed history requires a durability barrier.
+            allow_live_streams = hasattr(self.client.backend.implementation, "stream")
             request, files = prepare_submission(
                 self.client.target, files, directory, spec=self._spec,
-                allow_live_streams=hasattr(self.client.backend.implementation, "stream"),
+                allow_live_streams=allow_live_streams,
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
             )
@@ -569,7 +570,7 @@ class Run:
                     closing, handles = handles, ()
                     if closing:
                         _close_distinct(closing)
-                elif hasattr(self.client.backend.implementation, "stream"):
+                elif allow_live_streams:
                     from kkrunner.client.execution_request import local_call_io
 
                     local_io = partial(local_call_io, self._spec.file_plan, self.execution.directory)
