@@ -5,7 +5,7 @@ import os
 
 from kkrunner.files.staging import _staged_local_file, _staged_directory
 from kkrunner.files.queries import directory_entries
-from kkrunner.files.fingerprints import stat_identity, published_identity
+from kkrunner.files.fingerprints import stat_identity
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -169,7 +169,7 @@ def send_archive(directory, compression="", tree=False):
 
 @portable
 @depends_on(transfer_path, _staged_local_file, _staged_directory, archive_reader,
-            stat_identity, published_identity)
+            stat_identity)
 def receive_archive(directory, compression="", tree=False):
     """Stage files and return content identities after successful publication.
 
@@ -187,13 +187,11 @@ def receive_archive(directory, compression="", tree=False):
     directories = []
     receipts = {}
 
-    def verify_staged(name, path):
-        if stat_identity(path.stat()) != receipts[name][1]:
-            raise OSError("Staged file identity changed before publication")
+    def expected_identity(name):
+        return receipts[name][1]
 
-    def record_publication(name, before, after):
-        digest, expected = receipts[name]
-        receipts[name] = (digest, published_identity(expected, before, after))
+    def record_publication(name, fingerprint):
+        receipts[name] = (receipts[name][0], fingerprint)
 
     with ExitStack() as staged:
         root = (staged.enter_context(contextmanager(_staged_directory)(directory))
@@ -234,7 +232,7 @@ def receive_archive(directory, compression="", tree=False):
                         temporary = destination
                     else:
                         temporary = staged.enter_context(contextmanager(_staged_local_file)(
-                            destination, verify=partial(verify_staged, member.name),
+                            destination, expected_identity=partial(expected_identity, member.name),
                             published=partial(record_publication, member.name),
                         ))
                     digest = None if tree else hashlib.sha256()
