@@ -557,3 +557,32 @@ def test_final_capture_keeps_normalized_receipt_precedence(tmp_path, reverse):
     assert manifest.normalized_output_versions()[str(path)] is current
     result = snapshot_result_files(manifest, sync=False)
     assert all(entry.version is current for entry in result.outputs)
+
+
+
+def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from kkrunner.files import FileEntry, FileManifest
+
+    path = tmp_path / "out"
+    path.write_text("unchanged")
+    version = FileVersion.capture(path)
+    updated = replace(version, fingerprint=version.fingerprint._replace(
+        mtime_ns=version.fingerprint.mtime_ns + 1,
+    ))
+    assert updated == version
+    output = FileEntry(path, availability_state="available", version=version)
+    cache = FileEntry(tmp_path / "cache", availability_state="available")
+    scratch = FileEntry(tmp_path / "scratch", collect=False)
+    files = FileManifest(stdout=output, outputs=(output, scratch), caches=(cache,))
+
+    def unexpected(*args):
+        pytest.fail("Publication must not compare content identities")
+
+    monkeypatch.setattr(FileVersion, "__eq__", unexpected)
+    refreshed = files.with_output_versions((updated,))
+    assert refreshed.stdout.version is refreshed.outputs[0].version is updated
+    assert refreshed.outputs[1] is scratch
+    assert refreshed.caches[0] is cache
+    assert refreshed.with_output_versions((updated,)) is refreshed
+    assert refreshed.with_file_availabilities({str(path): ("available", None)}) is refreshed

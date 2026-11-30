@@ -521,14 +521,14 @@ class FileSession:
                             paths, root=self.context.local_root, create=False).items():
                         mark(path, "available" if present else "skipped")
         finally:
-            def publish(entry, *, output=False):
-                if entry is None or entry.local_path is None or entry.kind in ("pattern", "tree"):
+            def publish(entry, role):
+                if entry.local_path is None or entry.kind in ("pattern", "tree"):
                     return entry
                 state, message = progress.get(entry.local_path, {}).get(
                     "availability", (entry.availability_state, entry.availability_message),
                 )
                 version = entry.version
-                if output and entry.collect and entry.kind == "file":
+                if role == "output" and entry.collect and entry.kind == "file":
                     version = progress.get(os.path.abspath(entry.local_path), {}).get("version")
                 if (state, message) == (entry.availability_state, entry.availability_message) and version is entry.version:
                     return entry
@@ -536,13 +536,7 @@ class FileSession:
 
             # Preserve declaration roles and exact availability paths; only
             # collected regular outputs own the normalized content evidence.
-            self._files = replace(
-                manifest, stdout=publish(manifest.stdout, output=True),
-                stderr=publish(manifest.stderr, output=True),
-                outputs=tuple(publish(entry, output=True) if entry.collect else entry
-                              for entry in manifest.outputs),
-                caches=tuple(publish(entry) for entry in manifest.caches),
-            )
+            self._files = manifest.map_entries(publish, results_only=True)
 
     async def _capture_staged_files(self, manifest, plan, input_targets, digest_targets, digests, *,
                                     sync, digest_inputs=True):

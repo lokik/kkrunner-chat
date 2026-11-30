@@ -457,7 +457,7 @@ class FileManifest:
     def skip_pending_files(self):
         """Skip unresolved files without retracting already published files."""
         return self.map_entries(
-            lambda item: replace(item, availability_state="skipped", availability_message=None)
+            lambda item, role: replace(item, availability_state="skipped", availability_message=None)
             if item.availability_state in (None, "pending") else item,
             results_only=True,
         )
@@ -465,7 +465,7 @@ class FileManifest:
     def retry_failed_files(self):
         """Reopen failed transfers without retracting published files."""
         return self.map_entries(
-            lambda item: replace(item, availability_state="pending", availability_message=None)
+            lambda item, role: replace(item, availability_state="pending", availability_message=None)
             if item.availability_state == "failed" else item,
             results_only=True,
         )
@@ -473,7 +473,7 @@ class FileManifest:
     def fail_pending_files(self, message):
         """Mark unresolved files failed without retracting published files."""
         failed = self.map_entries(
-            lambda item: replace(item, availability_state="failed", availability_message=message)
+            lambda item, role: replace(item, availability_state="failed", availability_message=message)
             if item.availability_state in (None, "pending") else item,
             results_only=True,
         )
@@ -493,31 +493,38 @@ class FileManifest:
                        failed_declarations=(*failed.failed_declarations, *diagnostics))
 
     def map_entries(self, transform, *, results_only=False, mapping=None):
-        """Transform entries without losing their roles or cache baselines."""
-        def mapped(entry):
-            return None if entry is None else transform(entry)
+        """Transform entries by role; returning the original entry means no change."""
+        changed = mapping is not None and mapping != self.mapping
+
+        def mapped(entry, role):
+            nonlocal changed
+            if entry is None:
+                return None
+            result = transform(entry, role)
+            changed |= result is not entry
+            return result
 
         changes = dict(
-            stdout=mapped(self.stdout), stderr=mapped(self.stderr),
-            outputs=tuple(mapped(x) if not results_only or x.collect else x for x in self.outputs),
-            caches=tuple(mapped(x) for x in self.caches),
+            stdout=mapped(self.stdout, "output"), stderr=mapped(self.stderr, "output"),
+            outputs=tuple(mapped(x, "output") if not results_only or x.collect else x for x in self.outputs),
+            caches=tuple(mapped(x, "cache") for x in self.caches),
         )
         if not results_only:
-            changes.update(input=mapped(self.input), stdin=mapped(self.stdin),
-                           inputs=tuple(mapped(x) for x in self.inputs),
+            changes.update(input=mapped(self.input, "input"), stdin=mapped(self.stdin, "input"),
+                           inputs=tuple(mapped(x, "input") for x in self.inputs),
                            input_members=None if self.input_members is None else
-                           tuple(mapped(x) for x in self.input_members),
-                           failed_declarations=tuple(mapped(x) for x in self.failed_declarations))
+                           tuple(mapped(x, "input") for x in self.input_members),
+                           failed_declarations=tuple(mapped(x, "diagnostic") for x in self.failed_declarations))
         if mapping is not None:
             changes["mapping"] = mapping
-        return self if all(getattr(self, name) == value for name, value in changes.items()) else replace(self, **changes)
+        return replace(self, **changes) if changed else self
 
     def with_file_availabilities(self, changes):
         """Update concrete file paths, never unresolved declarations."""
         if not changes:
             return self
 
-        def update(entry):
+        def update(entry, role):
             if entry.kind in ("pattern", "tree") or entry.local_path not in changes:
                 return entry
             state, message = changes[entry.local_path]
@@ -627,8 +634,8 @@ class FileManifest:
         by_path = {os.path.abspath(version.path): version for version in versions}
         matched = set()
 
-        def capture(entry):
-            if entry is None or not entry.collect or entry.kind != "file":
+        def capture(entry, role):
+            if role != "output" or not entry.collect or entry.kind != "file":
                 return entry
             path = os.path.abspath(entry.local_path) if entry.local_path is not None else None
             version = by_path.get(path)
@@ -636,8 +643,7 @@ class FileManifest:
                 matched.add(path)
             return entry if version is entry.version else replace(entry, version=version)
 
-        manifest = replace(self, stdout=capture(self.stdout), stderr=capture(self.stderr),
-                           outputs=tuple(map(capture, self.outputs)))
+        manifest = self.map_entries(capture, results_only=True)
         if matched != by_path.keys():
             raise ValueError("An output version requires a concrete collected file")
         return manifest
