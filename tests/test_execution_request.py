@@ -300,7 +300,7 @@ def test_manifest_persists_primary_input_separately_from_auxiliary_inputs(tmp_pa
     assert files.input_file is None
     assert files.is_pattern(files.inputs[0])
     spec = replace(auxiliary, input_file=FileSpec("input[1]", write=True),
-                   input_files=("*.dat", "input[1]"))
+                   input_files=("*.dat", FileSpec("input[1]")))
     files = FileManifest.from_spec(spec)
     primary = str(tmp_path / "input[1]")
     assert files.input_file == primary
@@ -367,7 +367,7 @@ def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, 
 
 
 def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_path):
-    from kkrunner import ExecutionClient
+    from kkrunner import ExecutionClient, FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
     main = tmp_path / "input[1].dat"
@@ -376,7 +376,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     stale.write_text("stale output")
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
-        input_file=main, input_files=(main,), output_files=(stale,),
+        input_file=main, input_files=(FileSpec(main),), output_files=(stale,),
     )
     session = ExecutionClient().file_session(spec)
     request = asyncio.run(session.prepare_submission_async(spec=spec, allow_live_streams=True))
@@ -639,7 +639,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
         path.write_text("input")
     spec = ExecutionSpec(
         ("program",), directory=tmp_path,
-        input_files=(FileSpec("part-*.dat", optional=True), "part-a*.dat", "missing-*",
+        input_files=(FileSpec("part-*.dat", kind="pattern", optional=True), "part-a*.dat", "missing-*",
                      FileSpec("missing.dat", optional=True)),
     )
     session = ExecutionClient(target=LocalTarget()).file_session(spec)
@@ -737,7 +737,7 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
 
     path = tmp_path / "part-a.dat"
     path.touch()
-    declarations = (FileSpec("part-*.dat", optional=True), FileSpec(path, write=True))
+    declarations = (FileSpec("part-*.dat", kind="pattern", optional=True), FileSpec(path, write=True))
     if explicit_first:
         declarations = declarations[::-1]
     spec = ExecutionSpec(("program",), directory=tmp_path, input_files=declarations)
@@ -846,3 +846,70 @@ def test_target_rejects_invalid_typed_outputs(tmp_path, invalid):
     with pytest.raises(ValueError):
         normalize_request({"argv": ["true"], "directory": str(tmp_path),
                            "output_declarations": invalid})
+
+
+
+@pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
+def test_explicit_file_spec_kind_is_not_inferred_from_its_spelling(tmp_path, role):
+    from kkrunner import FileSpec
+    from kkrunner.files import FileManifest
+
+    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: (
+        FileSpec("literal[1].dat"), FileSpec("result*.dat", kind="pattern"),
+        FileSpec("tree[1]", kind="directory"), "short*.dat",
+    )})
+    entries = getattr(FileManifest.from_spec(spec), {
+        "input_files": "inputs", "output_files": "outputs", "cache_files": "caches",
+    }[role])
+    assert [entry.kind for entry in entries] == ["file", "pattern", "tree", "pattern"]
+
+
+def test_literal_working_directory_does_not_turn_plain_filename_into_glob(tmp_path):
+    from kkrunner.files import FileManifest
+
+    spec = ExecutionSpec(("true",), directory=tmp_path / "work[1]", output_files=("result.dat",))
+    output, = FileManifest.from_spec(spec).outputs
+    assert output.kind == "file"
+
+
+@pytest.mark.parametrize("role", ["input_file", "stdin", "output_file", "error_file"])
+def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
+    from kkrunner import FileSpec
+    from kkrunner.files import FileManifest
+
+    spec = ExecutionSpec(("true",), directory=tmp_path, **{role: FileSpec("*.dat", kind="pattern")})
+    with pytest.raises(ValueError, match="named file role"):
+        FileManifest.from_spec(spec)
+
+
+def test_typed_literal_output_cleanup_does_not_expand_brackets(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files.availability import prepare_target_outputs
+
+    literal, similar = tmp_path / "result[1].dat", tmp_path / "result1.dat"
+    for path in (literal, similar):
+        path.write_text("old")
+    spec = ExecutionSpec(("true",), directory=tmp_path, output_files=(FileSpec(literal),))
+    request = local_execution_request(spec)
+    assert request["output_declarations"] == [[str(literal), "file"]]
+    prepare_target_outputs(request)
+    assert not literal.exists()
+    assert similar.read_text() == "old"
+
+
+def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
+    from kkrunner import FileSpec
+    from kkrunner.files import FileManifest
+    from kkrunner.files.availability import local_manifest
+    from kkrunner.execution import ExecutionStatus, RunState
+
+    stream, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
+    stream.write_text("stream")
+    member.write_text("member")
+    spec = ExecutionSpec(("true",), directory=tmp_path, output_file=stream,
+                         output_files=(FileSpec(stream, kind="pattern"),))
+    found = local_manifest(FileManifest.from_spec(spec), ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert found.stdout.local_path == str(stream)
+    output, = found.outputs
+    assert output.local_path == str(member)
+    assert output.kind == "file"

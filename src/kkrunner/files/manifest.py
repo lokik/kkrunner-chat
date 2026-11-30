@@ -206,15 +206,18 @@ class FileManifest:
             path = file_path(value, directory, required=required)
             if path is None:
                 return None
-            kind = ("tree" if isinstance(value, FileSpec) and value.kind == "directory" and not stream
-                    else "pattern" if not (literal or stream) and has_file_magic(path) else "file")
             if isinstance(value, FileSpec):
+                if (literal or stream) and value.kind == "pattern":
+                    raise ValueError("A named file role cannot use a pattern declaration")
+                kind = "file" if stream else "tree" if value.kind == "directory" else value.kind
                 return FileEntry(local_path=path, optional=value.optional and not stream,
                                  kind=kind, collect=value.collect,
                                  write=value.write,
                                  availability_state="pending" if (result or stream) and value.collect else None)
             from io import IOBase
             writable = not isinstance(value, (str, bytes, os.PathLike))
+            kind = ("pattern" if not (literal or stream or writable)
+                    and has_file_magic(os.fspath(value)) else "file")
             if isinstance(value, IOBase):
                 writable = value.writable()
             return FileEntry(local_path=path, kind=kind, write=writable,
@@ -233,8 +236,6 @@ class FileManifest:
             path = entry.local_path
             previous = inputs.get(path)
             if previous is not None:
-                if primary is not None and path == primary.local_path and entry.kind == "pattern":
-                    entry = replace(entry, kind=primary.kind)
                 if previous.optional != entry.optional:
                     raise ValueError(f"Conflicting optionality for file {path}: the same input cannot be both required and optional")
                 if previous.kind != entry.kind:
@@ -252,7 +253,7 @@ class FileManifest:
         outputs = {}
         for value in spec.output_files:
             entry = declared_entry(value, required=True, result=True)
-            if entry is None or entry.local_path in stream_paths:
+            if entry is None or (entry.kind == "file" and entry.local_path in stream_paths):
                 continue
             path = entry.local_path
             if path in outputs:

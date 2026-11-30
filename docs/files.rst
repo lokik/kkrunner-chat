@@ -61,11 +61,16 @@ for a file elsewhere.
 
    workspace.cleanup()
 
-``FileSpec`` is an immutable declaration of a concrete pathname (or a glob
-where supported) and its filesystem policy. Resolve application templates
-and callbacks before constructing it; descriptive application metadata stays
-with the application. An optional declared file may be absent after
-successful execution.
+``FileSpec`` is an immutable typed declaration and its filesystem policy.
+``FileSpec("result[1].dat")`` names a literal file, even when its spelling
+contains glob metacharacters. Use ``FileSpec("result*.dat", kind="pattern")``
+for a wildcard, or ``kind="directory"`` for a literal directory and its
+descendants. Bare string and path declarations in the plural file fields
+remain shorthand: glob metacharacters in the supplied name select a pattern.
+Named primary input and stream roles cannot use a pattern declaration.
+Resolve application templates and callbacks before constructing a FileSpec;
+descriptive application metadata stays with the application. An optional
+declared file may be absent after successful execution.
 
 For an output created by the program but not useful as a result, declare
 ``FileSpec("unused.dos", collect=False)``. It remains a write path for
@@ -86,9 +91,9 @@ own requiredness (required if any matching output declaration is required).
 A required selected file that disappears before collection is a file failure,
 not a reason to expand the wildcard again. Optional selected files and caches
 may be skipped. Retrying a failed collection uses the same concrete paths and
-retains already published files. The availability of a wildcard declaration
-records successful discovery, not the availability of its concrete members;
-inspect the individual files for collection results.
+retains already published files. Successful wildcard discovery replaces
+the declaration with its selected concrete members; only those members
+have file availability and captured content identities.
 
 Reservations
 --------------

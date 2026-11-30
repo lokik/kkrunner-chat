@@ -138,15 +138,15 @@ def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
         ))
 
 
-@pytest.mark.parametrize("excluded", ("scratch.dat", "scratch*.dat"))
-def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded):
+@pytest.mark.parametrize("excluded,kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
+def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind):
     ignored = tmp_path / "scratch.dat"
     result = tmp_path / "result.dat"
     ignored.write_text("temporary")
     result.write_text("result")
     spec = ExecutionSpec(
         ("true",), directory=tmp_path,
-        output_files=(FileSpec(excluded, collect=False), "*.dat"),
+        output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"),
     )
     files = capture_result_files(FileManifest.from_spec(spec))
     assert {version.path for version in files.output_versions} == {result}
@@ -168,12 +168,12 @@ def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp
     assert files.availability_state == "skipped"
 
 
-@pytest.mark.parametrize("excluded", ("scratch.dat", "scratch*.dat"))
-def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded):
+@pytest.mark.parametrize("excluded,kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
+def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded, kind):
     from .test_remote import _text_run, _processed_run
 
     executor, spec, workdir, remote_root = _text_run(
-        tmp_path, declared_output_files=(FileSpec(excluded, collect=False), "*.dat"),
+        tmp_path, declared_output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"),
         code="from pathlib import Path; Path('scratch.dat').write_text('temporary'); Path('result.dat').write_text('result')",
     )
     runner = _processed_run(executor, spec)
@@ -192,7 +192,7 @@ def test_remote_output_glob_exclusion_uses_mapped_path(tmp_path):
     (workdir / "alias").symlink_to(workdir, target_is_directory=True)
     executor, spec, workdir, remote_root = _text_run(
         tmp_path, declared_output_files=(
-            FileSpec(workdir / "alias" / "scratch*.dat", collect=False),
+            FileSpec(workdir / "alias" / "scratch*.dat", kind="pattern", collect=False),
             "*.dat",
         ),
         code="from pathlib import Path; Path('scratch.dat').write_text('temporary'); Path('result.dat').write_text('result')",

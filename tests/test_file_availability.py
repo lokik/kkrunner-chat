@@ -838,7 +838,7 @@ def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_pa
     # Named streams are required regular files, regardless of optionality or
     # kind on a general FileSpec declaration.
     spec = ExecutionSpec(
-        ("true",), directory=tmp_path, output_files=(path,),
+        ("true",), directory=tmp_path, output_files=(FileSpec(path),),
         **{field: FileSpec(path, optional=True, kind="directory", write=True)},
     )
     files = FileManifest.from_spec(spec)

@@ -1,4 +1,4 @@
-"""Concrete file declarations for execution."""
+"""Typed file declarations for execution."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ class FileSpec(os.PathLike):
     """A pathname and the filesystem policy for its role in a calculation.
 
     Applications resolve templates before constructing a FileSpec.
+    The kind is explicit: file names are literal, patterns select files,
+    and directory declarations select a directory and its descendants.
     Optional files may be absent. Uncollected outputs remain reserved write
     paths but are not collected. Writable inputs may be modified in preprocessing.
     """
@@ -31,8 +33,8 @@ class FileSpec(os.PathLike):
         for name in ("optional", "collect", "write"):
             if type(getattr(self, name)) is not bool:
                 raise TypeError(f"FileSpec {name} must be a bool")
-        if self.kind not in ("file", "directory"):
-            raise ValueError("FileSpec kind must be 'file' or 'directory'")
+        if self.kind not in ("file", "pattern", "directory"):
+            raise ValueError("FileSpec kind must be 'file', 'pattern' or 'directory'")
 
     def __fspath__(self):
         return self.pathname
