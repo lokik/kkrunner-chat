@@ -116,7 +116,10 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
     except BaseException:
         # Preserve concrete progress before propagating interruption.
         if phase == RunFileState.COLLECTING and publish_progress is not None:
-            publish_progress(files=session.files, file_state=phase)
+            try:
+                publish_progress(files=session.files, file_state=phase)
+            except BaseException as exc:
+                return None, exc
         raise
 
     fields = collection_fields(record, files=session.files, file_state=phase, collection_error=error)
