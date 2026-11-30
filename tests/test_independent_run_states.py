@@ -1212,14 +1212,15 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         raise asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(FileSession, "finalize_async", interrupted)
-    original = run._persist_completion
+    original = run._set_file_state
 
-    def persist(record, **fields):
-        assert record.files.stdout.availability_state == "available"
-        assert "files" not in fields
-        return original(record, **fields)
+    def persist(file_state, **fields):
+        if file_state == RunFileState.FAILED:
+            assert run.record.files.stdout.availability_state == "available"
+            assert "files" not in fields
+        return original(file_state, **fields)
 
-    monkeypatch.setattr(run, "_persist_completion", persist)
+    monkeypatch.setattr(run, "_set_file_state", persist)
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
         (run.wait if detached else run.run)()
     assert run.state is RunState.FINISHED
