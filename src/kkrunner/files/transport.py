@@ -44,20 +44,6 @@ async def archive_compression(target):
     return target._compression_mode
 
 
-async def put_file(target, source, destination):
-    """Use the same archive receiver and staging as a multi-file upload."""
-    source = Path(source).resolve()
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    destination = PurePosixPath(destination)
-    receipts = await put_files(
-        target, [(source.name, destination.name)],
-        source_directory=source.parent, destination_directory=destination.parent,
-    )
-    digest, = receipts.values()
-    return digest
-
-
 async def get_file(target, source, destination, *, source_directory=None, expected_digest=None, overwrite=True,
                    digest=True):
     """Return the version of the published file, optionally verifying identity.
@@ -172,6 +158,12 @@ async def put_files(target, files, source_directory, destination_directory, *, d
 
 
 async def get_files(target, files, source_directory, destination_directory, *, published=None, digest=True):
+    """Publish exact files and return destination-keyed FileVersions.
+
+    If supplied, published receives each verified local publication, even
+    when a later publication fails. An invalid archive publishes nothing.
+    With digest=False, receipts contain only metadata identity.
+    """
     return await _transfer_files(target, files, source_directory, destination_directory,
                                  upload=False, published=published, digest=digest)
 
