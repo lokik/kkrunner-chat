@@ -1,7 +1,6 @@
 """Observational copies of files still being written by a producer."""
 
 from contextlib import contextmanager
-from itertools import chain
 import os
 from pathlib import Path
 from kkrunner.support.decorators import depends_on, portable
@@ -17,17 +16,24 @@ from kkrunner.files.paths import (
 def matching_file(manifest, path):
     """Find a declared concrete output, stream or cache without mutating the manifest."""
     path = os.path.abspath(os.fspath(path))
-    for entry in chain.from_iterable(entries for _, entries in manifest.outputs.result_groups()):
-        if entry.local_path is not None and os.path.abspath(entry.local_path) == path:
-            return entry
-
+    # A name containing glob syntax can only select a recorded literal file.
+    literal_only = has_file_magic(path)
+    patterns = {}
     for kind, entries in manifest.outputs.result_groups():
         for entry in entries:
-            if entry.is_pattern() and path_matches(path, os.path.abspath(entry.local_path)):
-                if kind != "output" or not manifest.output_excluded(path):
+            declared = os.path.abspath(entry.local_path)
+            if not entry.is_pattern():
+                if declared == path:
                     return entry
-                break  # Exclusion applies to every output pattern, but not caches.
-    return None
+            elif not literal_only and kind not in patterns and path_matches(path, declared):
+                patterns[kind] = entry
+
+    # Exact entries in either role win. Only then consult the protected
+    # namespace, once for all output patterns; cache patterns are exempt.
+    output = patterns.get("output")
+    if output is not None and not manifest.output_excluded(path):
+        return output
+    return patterns.get("cache")
 
 
 def snapshot_request(manifest, directory, file, destination):

@@ -566,3 +566,40 @@ def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypa
         access.snapshot_file(record, "result.dat")
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         access.resolve_result_files(record, (local / "result.dat",))
+
+
+@pytest.mark.parametrize("role", ("output", "cache"))
+def test_snapshot_literal_member_wins_over_same_spelling_pattern(tmp_path, role):
+    from kkrunner.files.snapshots import matching_file, snapshot_request
+
+    path = tmp_path / "result[1].dat"
+    expression = FileEntry(path, kind="pattern")
+    member = FileEntry(path, remote_path="/remote/literal")
+    outputs = OutputDeclarations(
+        (expression, member) if role == "output" else (expression,),
+        caches=(member,) if role == "cache" else (),
+    )
+    files = FileManifest(outputs=outputs)
+    assert matching_file(files, path) is member
+    assert snapshot_request(files, tmp_path, path, None) == (str(path), member, None)
+    with pytest.raises(ValueError, match="concrete file"):
+        snapshot_request(FileManifest(outputs=OutputDeclarations((expression,))),
+                         tmp_path, path, None)
+
+
+def test_snapshot_lookup_traverses_result_groups_once(tmp_path, monkeypatch):
+    from kkrunner.files.snapshots import matching_file
+
+    pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
+    cache = FileEntry(tmp_path / "cache*.dat", kind="pattern")
+    files = FileManifest(outputs=OutputDeclarations((pattern,), caches=(cache,)))
+    original = OutputDeclarations.result_groups
+    calls = []
+
+    def groups(self, **kwargs):
+        calls.append(self)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(OutputDeclarations, "result_groups", groups)
+    assert matching_file(files, tmp_path / "cache1.dat") is cache
+    assert len(calls) == 1
