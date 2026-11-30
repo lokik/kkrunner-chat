@@ -112,7 +112,7 @@ class RunManager:
                     mapping=mapping,
                 ),
             )
-            with self._scoped_reservation(scope, conflict_stores=(self._store_for(record),)):
+            with self._scoped_reservation(scope, conflict_stores=(record.store,)):
                 yield
 
         with self._history_edit(run) as store:
@@ -162,7 +162,7 @@ class RunManager:
                 )
             # Persist identity and stream paths before asking the backend for
             # status. A failed observation must not lose the recovered identity.
-            attached = store.update(record, lambda latest: _changed_record(
+            attached = record.update(lambda latest: _changed_record(
                 latest, execution=execution, files=latest.files.merge_result(files),
             ))
             await self._acknowledge_receipts_async(attached, submission=True, client=client)
@@ -466,7 +466,7 @@ class RunManager:
         fields, _ = await collect_result_files(
             current, ExecutionStatus.from_record(current),
             on_resolved=lambda manifest: current.update_files(files=manifest),
-            sync=self._store_for(current).durable,
+            sync=current.store.durable,
         )
         return current.update_files(**fields), True
 
