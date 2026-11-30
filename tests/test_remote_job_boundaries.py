@@ -15,7 +15,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, RunState
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation
+from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation, live_cancel
 from kkrunner.runs.base import FailurePhase
 
 
@@ -55,6 +55,7 @@ class _BackendExecution:
         self.status_calls += 1
         return self.native_status
 
+    @live_cancel
     async def cancel(self, backend_id, *, detached):
         return None
 
@@ -690,12 +691,13 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
     from kkrunner.client.backend_execution import ExecutionBinding
 
     async def scenario():
-        entered, release = asyncio.Event(), asyncio.Event()
+        from threading import Event
+        entered, release = Event(), Event()
 
         class Transport:
-            async def call_async(self, operation, token):
+            def call(self, operation, token):
                 entered.set()
-                await release.wait()
+                assert release.wait(5)
                 return {"state": "running"}
 
             async def follow(self, *args, **kwargs):
@@ -703,12 +705,14 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
 
         backend = BackendConfig("kkrunner")
         execution = ExecutionBinding(backend, Transport())
-        cancellation = asyncio.create_task(execution.cancel("existing", detached=True))
-        await entered.wait()
+        cancellation = asyncio.create_task(asyncio.to_thread(execution.cancel, "existing", detached=True))
+        assert await asyncio.to_thread(entered.wait, 5)
         job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
         assert await asyncio.to_thread(job._execute_native, follow_options=native_observation(job)) is None
         release.set()
-        assert (await cancellation).state == RunState.RUNNING
+        status, error, interrupted = await cancellation
+        assert error is interrupted is None
+        assert status.state == RunState.RUNNING
         assert _refresh(job) == job.record.observed_status()
         assert job.record.return_code == 0
 
@@ -736,13 +740,14 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
                 return {"state": "cancelled", "return_code": -15}
 
         class Transport:
-            async def call_async(self, *args):
+            def call(self, *args):
                 pytest.fail("A live Direct call owns its native process")
 
         execution = ExecutionBinding(BackendConfig("direct"), Transport())
         # macOS/opaque identities must work while their owning call lives.
         execution._call = Call()
-        result = await execution.cancel("opaque-job", detached=detached)
+        result, error, interrupted = await asyncio.to_thread(execution.cancel, "opaque-job", detached=detached)
+        assert error is interrupted is None
         if detached:
             assert calls == ["control", "outcome"]
             assert result.state == RunState.CANCELLED
@@ -769,7 +774,7 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
                 pytest.fail("Closed control channel must not be used")
 
         class Transport:
-            async def call_async(self, operation, token):
+            def call(self, operation, token):
                 calls.append(token)
                 return {"state": "cancelled"}
 
@@ -777,7 +782,9 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
         execution._call = Call()
         await execution.close()
         await execution.close()
-        assert (await execution.cancel("native-job", detached=True)).state == RunState.CANCELLED
+        status, error, interrupted = execution.cancel("native-job", detached=True)
+        assert error is interrupted is None
+        assert status.state == RunState.CANCELLED
         assert calls == ["close", "native-job"]
 
     asyncio.run(scenario())
@@ -793,19 +800,20 @@ def test_attached_cancellation_uses_native_identity(backend_name):
         calls = []
 
         class Transport:
-            async def call_async(self, operation, token):
+            def call(self, operation, token):
                 calls.append((operation.method, token))
                 return {"state": "cancelled", "return_code": -15}
 
         execution = ExecutionBinding(configured_backend(backend_name), Transport())
-        status = await execution.cancel("native", detached=True)
+        status, error, interrupted = execution.cancel("native", detached=True)
+        assert error is interrupted is None
         assert status.state == RunState.CANCELLED
         assert status.return_code == -15
         assert calls == [("cancel", "native")]
 
         execution = ExecutionBinding(configured_backend(backend_name), Transport())
         with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-            await execution.cancel(None, detached=True)
+            execution.cancel(None, detached=True)
         assert calls == [("cancel", "native")]
 
     asyncio.run(scenario())
@@ -885,6 +893,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path):
     execution = _BackendExecution()
     execution.native_status = ExecutionStatus(RunState.RUNNING)
 
+    @live_cancel
     async def cancel(backend_id, *, detached):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 

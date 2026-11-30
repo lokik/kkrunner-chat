@@ -70,10 +70,10 @@ def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
     accepted, cancelling, release = Event(), Event(), Event()
     original = run._binding.cancel
 
-    async def cancel(*args, **kwargs):
+    def cancel(*args, **kwargs):
         cancelling.set()
-        assert await asyncio.to_thread(release.wait, 5)
-        return await original(*args, **kwargs)
+        assert release.wait(5)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(run._binding, "cancel", cancel)
     with ThreadPoolExecutor(max_workers=3) as pool:

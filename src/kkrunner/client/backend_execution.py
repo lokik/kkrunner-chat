@@ -83,16 +83,6 @@ def cancel_native(backend, target, backend_id):
     return decode_job_status(facts)
 
 
-async def cancel_native_async(backend, target, backend_id):
-    """Cancel by native identity without creating an observation binding."""
-    operation = _cancellation_operation(backend, backend_id)
-    try:
-        facts = await target.call_async(operation, backend_id)
-    except NotImplementedError as exc:
-        raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
-    return decode_job_status(facts)
-
-
 async def follow_native(backend, target, backend_id, on_output, *, subscription=None, **options):
     """Observe one backend; Slurm completion is shared on the client."""
     if backend.name == "slurm":
@@ -244,11 +234,23 @@ class ExecutionBinding:
         if call is not None:
             await call.close()
 
-    async def cancel(self, backend_id, *, detached):
-        """Use the process-owning Direct call, otherwise the native identity."""
+    def cancel(self, backend_id, *, detached):
+        """Return native status, native error and any deferred caller interruption.
+
+        Only the process-owning live call requires the client loop. An
+        independent request uses the ordinary synchronous transport.
+        """
         call = self._call
         if call is None or call.observe_only:
-            return await cancel_native_async(self.backend, self.target, backend_id)
+            return cancel_native(self.backend, self.target, backend_id), None, None
+        completed, interrupted = wait_on_client_loop(
+            self._cancel_live, call, detached=detached, cancel_on_interrupt=False,
+        )
+        error = completed.exception()
+        return (completed.result() if error is None else None), error, interrupted
+
+    @staticmethod
+    async def _cancel_live(call, *, detached):
         if not detached:
             return await call.cancel()
         # A detached caller may close this invocation immediately after

@@ -2,6 +2,8 @@ from kkrunner import FilePlan
 from threading import Event
 from types import SimpleNamespace
 
+from tests._helpers import live_cancel
+
 import pytest
 
 from kkrunner.runs import DuplicateSubmissionError
@@ -42,6 +44,7 @@ class _Runner:
         assert self._done.is_set(), "The test must complete the native job before waiting"
         return self.status(backend_id), None
 
+    @live_cancel
     async def cancel(self, backend_id, *, detached):
         self.state = RunState.CANCELLED
         self._done.set()

@@ -3,6 +3,8 @@ from ._helpers import use_test_client
 
 from subprocess import CalledProcessError
 from threading import Event
+from tests._helpers import live_cancel
+
 import pytest
 
 from ._helpers import save_snapshot
@@ -63,6 +65,7 @@ class _RawRunner:
             self.failure_message = f"process exited with {return_code}"
         self._done.set()
 
+    @live_cancel
     async def cancel(self, backend_id, *, detached):
         self.state = RunState.CANCELLED
         self._done.set()
