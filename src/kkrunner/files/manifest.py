@@ -562,6 +562,21 @@ class FileManifest:
                     if entry.version is not None}
         return tuple(versions[path] for path in sorted(versions))
 
+    def normalized_output_versions(self):
+        """Index output evidence directly by absolute path, without sorting."""
+        import os
+
+        versions = {}
+        for entry in self.collected_output_entries:
+            if (version := entry.version) is not None:
+                path = os.path.abspath(version.path)
+                previous = versions.get(path)
+                # Same precedence as normalizing the sorted output_versions
+                # projection, including the last entry for identical names.
+                if previous is None or version.path >= previous.path:
+                    versions[path] = version
+        return versions
+
     def with_output_versions(self, versions):
         """Publish captured identities on the concrete outputs that own them."""
         import os

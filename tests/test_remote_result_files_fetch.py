@@ -2451,6 +2451,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     monkeypatch.setattr(file_transport, "get_files", download)
     monkeypatch.setattr(FileManifest, "with_file_availabilities", unexpected)
     monkeypatch.setattr(FileManifest, "with_output_versions", unexpected)
+    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
     # A missing optional diagnostic is normally skipped before transfer.
     # Supply the remote file so failure is injected after the first receipt.
     (remote / "err").write_text("diagnostic")
