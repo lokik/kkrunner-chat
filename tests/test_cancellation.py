@@ -466,7 +466,7 @@ def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypa
         try:
             assert entered.wait(5)
             assert run.record.state == RunState.SUBMITTING
-            assert run._native_active
+            assert run._native_scope == "open"
             with monkeypatch.context() as patch:
                 patch.setattr("kkrunner.runs.run.schedule_on_client_loop",
                               lambda *args, **kwargs: pytest.fail("Acceptance owns cancellation dispatch"))
@@ -486,7 +486,7 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
     closed = []
 
     def monitor(*args, **kwargs):
-        assert run._native_active
+        assert run._native_scope == "open"
         assert run._output_requested is not None
         raise RuntimeError("native operation failed before backend call")
 
@@ -494,14 +494,14 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
         closed.append(True)
         assert run._observer is None
         assert run._output_requested is None
-        assert run._native_active
+        assert run._native_scope == "open"
 
     monkeypatch.setattr(run, "_monitor_native", monitor)
     monkeypatch.setattr(execution, "close", close)
     with pytest.raises(RuntimeError, match="native operation failed"):
         run._execute_native(request=request, follow_options=native_observation(run))
     assert closed == [True]
-    assert not run._native_active
+    assert run._native_scope is None
     assert not execution.entered.is_set()
 
 
@@ -594,7 +594,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_cleanup_is_c
             await asyncio.wait_for(observation, 5)
         assert closed == [True]
         assert run._cancel_task is None
-        assert not run._native_active
+        assert run._native_scope is None
 
     run_on_client_loop_sync(scenario)
 
@@ -790,7 +790,7 @@ def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypa
         task = asyncio.create_task(asyncio.to_thread(job._execute_native, 
             request=request, follow_options=native_observation(job),
         ))
-        await _wait_until(lambda: job._native_active)
+        await _wait_until(lambda: job._native_scope == "open")
         assert not task.done()
         assert not execution.entered.is_set()
         # A second request observes the same pending completion without
@@ -849,7 +849,7 @@ def test_interrupted_submission_transaction_never_calls_native_backend(monkeypat
     with pytest.raises(KeyboardInterrupt):
         drive_native(job, request=request, submit_only=True)
     assert job.state == RunState.CANCELLED
-    assert not job._native_active
+    assert job._native_scope is None
     assert not execution.entered.is_set()
 
 def test_native_observation_and_notification_commit_on_caller(monkeypatch):
@@ -893,3 +893,67 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
                         follow_options=native_observation(job))
     assert events == ["accepted", "observe", "terminal", "close", "finish"]
     assert job.state == RunState.FINISHED
+
+
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only):
+    job, execution, request = _controlled_job()
+    execution.release.set()
+    events = []
+
+    async def cancel(backend_id, *, detached):
+        execution.cancel_calls += 1
+        execution.cancelled.set()
+        events.append("cancelled")
+        return ExecutionStatus(RunState.CANCELLED)
+
+    def accepted():
+        assert job.backend_id == "job-1"
+        assert job.cancel().result(timeout=5).state == RunState.CANCELLED
+        events.append("notified")
+
+    async def close():
+        assert events == ["cancelled", "notified"]
+
+    monkeypatch.setattr(execution, "cancel", cancel)
+    monkeypatch.setattr(execution, "close", close)
+    job._execute_native(request=request, on_submitted=accepted,
+                        submit_only=submit_only, follow_options=native_observation(job))
+    assert execution.cancel_calls == 1
+    assert job.state == RunState.CANCELLED
+    assert job._native_scope is None
+
+
+@pytest.mark.parametrize("publication_error", [OSError, KeyboardInterrupt])
+def test_prelaunch_wait_does_not_raise_cancellation_publication_error(publication_error):
+    from concurrent.futures import Future
+
+    job, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+    error = publication_error("cancellation publication failed")
+    future.set_exception(error)
+
+    job._begin_native_submission(future)
+    assert job.state == RunState.SUBMITTING
+    assert future.exception() is error
+    assert not execution.entered.is_set()
+
+
+def test_prelaunch_wait_propagates_its_own_interrupt(monkeypatch):
+    from concurrent.futures import Future
+    from kkrunner.runs import run as run_module
+
+    job, execution, _ = _controlled_job()
+    future = Future()
+    future.set_running_or_notify_cancel()
+
+    def interrupt(futures):
+        assert tuple(futures) == (future,)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run_module, "wait", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        job._begin_native_submission(future)
+    assert job.state == RunState.NEW
+    assert not execution.entered.is_set()
