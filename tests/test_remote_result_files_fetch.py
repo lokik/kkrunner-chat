@@ -1519,7 +1519,8 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
     files = fields["files"]
     assert isinstance(error, FileNotFoundError)
     assert files.outputs[0].availability_state == "available"
-    assert files.outputs[1].availability_state == "failed"
+    assert len(files.outputs) == 1
+    assert files.failed_declarations[0].availability_state == "failed"
 
 
 @pytest.mark.parametrize("fail_kind", ["output", "cache"])
@@ -1534,6 +1535,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     for name in ("stdout", "first.dat", "cache.dat"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
+    initial = (FileEntry(remote_path=remote / "bad-existing.dat", remote_baseline=(1, 2)),) if fail_kind == "cache" else ()
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
@@ -1543,6 +1545,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),),
             caches=(FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
                     if fail_kind == "cache" else (),
+            initial_caches=initial,
             mapping=FileMapping(local, remote),
         ),
     )
@@ -1580,6 +1583,11 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert len(queries) == 2
     assert not tuple(local.iterdir())
     assert all(entry.kind in ("pattern", "file") for entry in files.result_files)
+    assert files.failed_declarations
+    assert files.initial_caches == initial
+    assert set(initial) <= set(files.entries)
+    assert not any(entry.kind in ("pattern", "tree") for entry in files.collected_output_entries)
+    assert not any(entry.kind in ("pattern", "tree") for entry in files.caches)
 
     (remote / "bad-new.dat").write_text("new")
     failed = replace(record.update_native(status), **fields)

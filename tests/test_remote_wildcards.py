@@ -690,7 +690,8 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
             asyncio.run(session._resolve_result_patterns(True))
         assert calls == [(pattern,)]
         assert session.files.failed_files
-        assert all(entry.kind == "pattern" for entry in session.files.outputs)
+        assert not session.files.outputs
+        assert all(entry.kind == "pattern" for entry in session.files.failed_declarations)
         return
     asyncio.run(session._resolve_result_patterns(True))
     member = str(local / "part-one.dat")
