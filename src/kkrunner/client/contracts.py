@@ -10,13 +10,11 @@ class OutputSubscription:
 
     def __init__(self, enabled):
         self.enabled = enabled
-        self.enabled_late = False
         self._changed = asyncio.Event()
 
     def set(self, enabled):
         if enabled != self.enabled:
             self.enabled = enabled
-            self.enabled_late |= enabled
             self._changed.set()
 
     async def wait_for_change(self, previous):
