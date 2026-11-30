@@ -892,3 +892,18 @@ def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
         (str(tree), "directory"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
     ])
     assert groups[1] == groups[2] == [(str(member), "file")]
+
+
+def test_ensure_directories_validates_all_paths_before_selective_creation(tmp_path):
+    selected, retained, invalid = (tmp_path / name for name in ("selected", "retained", "invalid"))
+    invalid.write_bytes(b"not a directory")
+    with pytest.raises(ValueError, match="not a directory"):
+        queries.ensure_directories([selected, retained, invalid], root=tmp_path, create=[selected])
+    assert not selected.exists()
+    assert not retained.exists()
+    invalid.unlink()
+    assert queries.ensure_directories([selected, retained], root=tmp_path, create=[selected]) == {
+        selected: True, retained: False,
+    }
+    assert selected.is_dir()
+    assert not retained.exists()

@@ -601,13 +601,11 @@ class FileSession:
 
                     paths = [member.local_path for member in directories]
                     if paths:
-                        ensure_directories(paths, root=self.context.local_root, create=False)
-                        if self.context.output_files != FileSyncPolicy.NEVER:
-                            ensure_directories(
-                                [member.local_path for member in directories if kind != "cache"
-                                 or before.get(member.remote_path) != ("directory",)],
-                                root=self.context.local_root,
-                            )
+                        create = self.context.output_files != FileSyncPolicy.NEVER
+                        if create and kind == "cache":
+                            create = [member.local_path for member in directories
+                                      if before.get(member.remote_path) != ("directory",)]
+                        ensure_directories(paths, root=self.context.local_root, create=create)
                     await self._collect_regular_files(
                         [member for member in regular if member.remote_path in observed],
                         observed, local_info, kind=kind, before=before,

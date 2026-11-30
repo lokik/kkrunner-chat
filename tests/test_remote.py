@@ -1699,7 +1699,8 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
 @pytest.mark.parametrize("policy", ("always", "missing", "changed"))
 @pytest.mark.parametrize("baseline_exists", (False, True))
 @pytest.mark.parametrize("changed", [False, True])
-def test_cache_directory_uses_member_baseline(tmp_path, policy, baseline_exists, changed):
+def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, baseline_exists, changed):
+    from kkrunner.client import file_session
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.manifest import CacheEntry, FileEntry, FileManifest, FileMapping
     from kkrunner.files.fingerprints import file_fingerprint
@@ -1716,8 +1717,20 @@ def test_cache_directory_uses_member_baseline(tmp_path, policy, baseline_exists,
     if changed:
         (remote / "data").write_bytes(b"changed cache")
     files = FileManifest(caches=caches, mapping=mapping)
+    calls = []
+    ensure = file_session.ensure_directories
+
+    def observe(paths, *, root, create=True):
+        calls.append((tuple(paths), create))
+        return ensure(paths, root=root, create=create)
+
+    monkeypatch.setattr(file_session, "ensure_directories", observe)
     session = FileSession(FileContext(_OperationLoopbackTransport(), mapping), files, WorkingDirectory(str(tmp_path), str(tmp_path)))
     asyncio.run(session.finalize_async(ExecutionStatus(RunState.FINISHED, return_code=0), sync=False))
+    assert calls == [
+        ((str(local),), [] if baseline_exists else [str(local)]),
+        ((str(local),), False),
+    ]
     if baseline_exists and not changed:
         assert not local.exists()
     else:
