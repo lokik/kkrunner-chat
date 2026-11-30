@@ -96,6 +96,19 @@ def _file_pair_evidence(local, remote, info):
     return local_value, remote_value, version
 
 
+def map_submission(target, files, directory, mapping):
+    """Resolve the submission namespace before reserving or staging it."""
+    if target.is_local:
+        return directory, files
+    if directory.remote is not None or files.mapping is not None:
+        raise ValueError("Submission mapping is already committed")
+    mapping = mapping.resolve(target)
+    if not file_transport.requires_file_transfer(target, shared_filesystem=mapping.shared_filesystem):
+        files = replace(files, input_sync=FileSyncPolicy.NEVER.value, output_sync=FileSyncPolicy.NEVER.value)
+    files, directory = mapping.map_footprint(files, directory)
+    return directory, files
+
+
 class FileSession:
     """Work with the mapped files of one staging or collection operation."""
 
@@ -607,21 +620,6 @@ class FileSession:
         if not target.is_local and files.mapping is None and files.result_files:
             raise ValueError("Remote result collection requires a committed file mapping")
         return cls(target, files)
-
-    def map_submission(self, directory, mapping):
-        """Resolve the submission namespace before reserving or staging it."""
-        if not self.is_local:
-            if directory.remote is not None or self._files.mapping is not None:
-                raise ValueError("Submission mapping is already committed")
-            mapping = mapping.resolve(self.target)
-            transfer = file_transport.requires_file_transfer(
-                self.target, shared_filesystem=mapping.shared_filesystem,
-            )
-            files = self._files if transfer else replace(
-                self._files, input_sync=FileSyncPolicy.NEVER.value, output_sync=FileSyncPolicy.NEVER.value,
-            )
-            self._files, directory = mapping.map_footprint(files, directory)
-        return directory, self._files
 
     def prepare_submission(self, directory, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
         """Return the native request and captured inputs, without mutating the session."""

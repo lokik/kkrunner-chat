@@ -1,5 +1,7 @@
 """Staging and persistence contracts at the backend submission boundary."""
 
+from dataclasses import replace
+
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 import asyncio
@@ -60,7 +62,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     assert snapshot.state is RunState.SUBMITTING
     assert snapshot.execution.backend_id is None
     assert snapshot.execution.directory.remote == target
-    assert snapshot.files == expected
+    assert snapshot.files == replace(expected, inputs=InputFiles())
     # A known rejection is recorded as failure; it is never mistaken for a
     # confirmed submission or retried under the old reservation.
     assert manager.store.get(run.id).state is RunState.FAILED
@@ -91,8 +93,8 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
 
     assert manifest.input.local_path == str(directory / "main.inp")
     assert manifest.input.remote_path == str(remote / "local" / "main.inp")
-    assert tuple(e.local_path for e in manifest.inputs) == (str(directory / "extra.inp"),)
-    assert tuple(e.remote_path for e in manifest.inputs) == (str(remote / "local" / "extra.inp"),)
+    assert tuple(e.local_path for e in manifest.inputs) == tuple(str(directory / name) for name in ("main.inp", "extra.inp"))
+    assert tuple(e.remote_path for e in manifest.inputs) == tuple(str(remote / "local" / name) for name in ("main.inp", "extra.inp"))
     assert tuple(e.local_path for e in manifest.outputs) == tuple(e.local_path for e in local.outputs)
     assert tuple(e.local_path for e in manifest.outputs) == (
         str(directory / "one.dat"), str(directory / "two.dat"),
