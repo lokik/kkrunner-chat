@@ -8,7 +8,7 @@ import subprocess
 from uuid import uuid4
 
 from kkrunner.backends.contracts import Backend, SubmissionNotStarted
-from kkrunner.backends.support.messages import normalize_request, status_reply, validate_status_ids
+from kkrunner.backends.support.messages import validate_request, status_reply, validate_status_ids
 from kkrunner.backends.support.process import mpi_launcher_arguments
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload
 from kkrunner.execution import RunState
@@ -50,8 +50,8 @@ def _submission(request, options, name):
         "sbatch", cluster, "--parsable", "--open-mode=append",
         "--chdir=" + request["directory"],
         "--input=" + filename(stdin),
-        "--output=" + filename(request["output_file"]),
-        "--error=" + filename(request["error_file"]),
+        "--output=" + filename(request.get("output_file")),
+        "--error=" + filename(request.get("error_file")),
         "--job-name=" + name,
     )
     count = mpi.get("process_count") if mpi is not None else 1
@@ -80,7 +80,7 @@ class SlurmBackend(Backend):
     def submit(request):
         try:
             options = SlurmBackend.validate_options(**dict(request.get("backend_options") or {}))
-            request = normalize_request(request)
+            validate_request(request)
             name = scheduler.submission_marker(request.get("submission_key") or uuid4().hex)
             args, script = _submission(request, options, name)
             prepare_outputs(request)

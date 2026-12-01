@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Tuple
 
+from kkrunner.support.decorators import portable
+
 
 class MpiNotFoundWarning(UserWarning):
     """MPI autodetection allowed execution to fall back to the serial command."""
@@ -124,12 +126,14 @@ class ExecutionStatus:
         return self.output_pending is False and (self.state.is_terminal or self.file_error is not None)
 
 
+@portable
 def validate_command(argv):
     """Validate a normalized command sequence without copying it."""
     if not isinstance(argv, (list, tuple)) or any(not isinstance(arg, str) for arg in argv):
         raise TypeError("Execution commands must be lists or tuples of strings")
 
 
+@portable
 def validate_mpi_options(required=False, autodetect=False, launcher=(), process_count=None, warning=True):
     """Validate the same MPI semantics in a declaration and a native request."""
     for name, value in (("required", required), ("autodetect", autodetect), ("warning", warning)):

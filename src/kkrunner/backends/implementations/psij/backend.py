@@ -14,7 +14,7 @@ from kkrunner.backends.support.messages import (
     ExecutionRequest,
     StatusReply,
     SubmissionReply,
-    normalize_request,
+    validate_request,
     status_reply,
 )
 from kkrunner.remote.handles import decode_handle, encode_handle
@@ -105,7 +105,7 @@ class PsijBackend(Backend):
     def submit(request: ExecutionRequest) -> SubmissionReply:
         try:
             options = PsijBackend.validate_options(**dict(request.get("backend_options") or {}))
-            request = normalize_request(request)
+            validate_request(request)
             psij, executor = _create_executor(options)
             argv, stdin, mpi = scheduler_payload(request)
             resources = launcher = None
@@ -123,8 +123,8 @@ class PsijBackend(Backend):
                 arguments=argv[1:],
                 directory=request["directory"],
                 stdin_path=stdin,
-                stdout_path=request["output_file"],
-                stderr_path=request["error_file"],
+                stdout_path=request.get("output_file"),
+                stderr_path=request.get("error_file"),
                 resources=resources,
                 launcher=launcher,
             )

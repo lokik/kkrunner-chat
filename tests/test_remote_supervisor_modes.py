@@ -1052,7 +1052,7 @@ asyncio.run(SupervisedBackend.stream(
 ))
 """
     request = dict(argv=[sys.executable, "-c", command], directory=str(tmp_path),
-                   detached=detached, submission_key="client-kill", output_file="stdout")
+                   detached=detached, submission_key="client-kill", output_file=str(tmp_path / "stdout"))
     client = subprocess.Popen([sys.executable, "-c", launcher, json.dumps(request)])
     identity = None
 

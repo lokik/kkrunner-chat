@@ -30,7 +30,7 @@ from kkrunner.backends.support.messages import (
     RecoveryReply,
     StatusReply,
     SubmissionReply,
-    normalize_request,
+    validate_request,
     status_reply,
 )
 from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
@@ -237,8 +237,8 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     # reply after Popen.
     try:
         SupervisedBackend.validate_options(**dict(request.get("backend_options") or {}))
-        request = normalize_request(request)
-        if not request["detached"] and initial_follower is None:
+        validate_request(request)
+        if not request.get("detached", True) and initial_follower is None:
             raise ValueError("Attached supervisor requires an initial observer")
         argv, use_stdin, warning = prepare_mpi(request)
         if warning is not None:
@@ -246,8 +246,8 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         directory = Path(request["directory"])
         directory.mkdir(parents=True, exist_ok=True)
 
-        output_path = request["output_file"]
-        error_path = request["error_file"]
+        output_path = request.get("output_file")
+        error_path = request.get("error_file")
         channels = select_stream_paths(
             {"out": output_path, "err": error_path}, include_unnamed=True,
         )
@@ -263,9 +263,9 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     worker_spec = {
         "argv": argv,
         "directory": os.fspath(directory),
-        "stdin": request["stdin"] if use_stdin else None,
+        "stdin": request.get("stdin") if use_stdin else None,
         "channels": channels,
-        "detached": request["detached"],
+        "detached": request.get("detached", True),
         "submission_key": submission_key,
     }
     if initial_follower is not None:

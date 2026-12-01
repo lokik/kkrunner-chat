@@ -62,7 +62,6 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     assert "staging" not in request
     assert "local_root" not in request
     assert "client_sync" not in request
-    assert request["input_file"] == str(remote_directory / "run.inp")
     assert request["stdin"] == str(remote_directory / "run.inp")
     assert request["output_file"] == str(remote_directory / "run.out")
     assert request["output_declarations"] == []

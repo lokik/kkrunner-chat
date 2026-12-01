@@ -75,10 +75,9 @@ def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatc
 
 def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
     from kkrunner.backends.implementations.slurm.backend import _submission
-    from kkrunner.backends.support.messages import normalize_request
 
-    request = normalize_request(local_execution_request(ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "import sys; sys.exit(7)"),directory=tmp_path)))
+    request = local_execution_request(ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "import sys; sys.exit(7)"),directory=tmp_path))
     _, script = _submission(request, {"cluster": None}, "kkrunner:test")
     assert subprocess.run(["/bin/sh"], input=script, text=True).returncode == 7
 
@@ -86,13 +85,12 @@ def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
 @pytest.mark.parametrize("launcher", [None, ("mpirun",), ("srun",)])
 def test_slurm_mpi_reserves_tasks_and_selects_launcher(monkeypatch, tmp_path, launcher):
     from kkrunner.backends.implementations.slurm.backend import _submission
-    from kkrunner.backends.support.messages import normalize_request
 
-    request = normalize_request(local_execution_request(ExecutionSpec.from_declarations(
+    request = local_execution_request(ExecutionSpec.from_declarations(
         ("program", "argument"),directory=tmp_path, stdin="input",
         mpi_argv=("mpi-program", "input"),
         mpi=MpiSpec(required=True, autodetect=launcher is None, process_count=4, launcher=launcher or ()),
-        mpi_uses_stdin=False)))
+        mpi_uses_stdin=False))
     args, script = _submission(request, {"cluster": None}, "kkrunner:test")
     assert "--ntasks=4" in args
     assert "--input=/dev/null" in args

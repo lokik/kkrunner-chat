@@ -6,7 +6,6 @@ paths and opaque handles, never client file manifests or live I/O objects.
 
 from __future__ import annotations
 
-import os
 from typing import List, Optional, TypedDict
 
 from kkrunner.execution import RunState, validate_command, validate_mpi_options
@@ -39,7 +38,6 @@ class ExecutionRequest(_CommandRequest, total=False):
     mpi_uses_stdin: bool
     mpi: MpiOptions
     stdin: Optional[str]
-    input_file: Optional[str]
     output_file: Optional[str]
     error_file: Optional[str]
     protected_files: List[str]
@@ -86,67 +84,52 @@ class SubmissionReply(StatusReply):
 RecoveryReply = Optional[RecoveryReceipt]
 
 
-def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
-    """Validate target-only values and resolve paths relative to its directory.
+@portable
+@depends_on(validate_command, validate_mpi_options)
+def validate_request(request):
+    """Check prepared target values without changing their meaning or copying them."""
+    import os
 
-    This is a JSON request throughout, never a client ExecutionSpec. Validation
-    and normalization do not create directories or modify any target files.
-    """
     if "launch" in request or "staging" in request:
         raise ValueError("Target requests accept MPI options, not client staging configuration")
-    result = dict(request)
-    directory = request["directory"]
-    if not isinstance(directory, str) or not directory:
-        raise ValueError("Execution directory must be a nonempty string")
-    directory = os.path.abspath(os.path.expanduser(directory))
-    result["directory"] = directory
 
+    def path(value):
+        if not isinstance(value, str) or not value:
+            raise ValueError("Target file paths must be nonempty strings")
+        if not os.path.isabs(value) or os.path.normpath(value) != value:
+            raise ValueError("Target file paths must be canonical absolute paths")
+
+    path(request["directory"])
     def command(value):
         validate_command(value)
         if not value or not value[0]:
             raise ValueError("Execution commands must not be empty")
-        return value if isinstance(value, list) else list(value)
 
-    result["argv"] = command(request["argv"])
-    result["mpi_argv"] = None if request.get("mpi_argv") is None else command(request["mpi_argv"])
-    mpi = request.get("mpi", {})
-    validate_mpi_options(**mpi)
-    result["mpi"] = (dict(mpi, launcher=list(mpi["launcher"]))
-                     if isinstance(mpi.get("launcher"), tuple) else mpi)
-    for name, default in (("mpi_uses_stdin", True), ("detached", True)):
-        value = request.get(name, default)
-        if type(value) is not bool:
+    command(request["argv"])
+    if request.get("mpi_argv") is not None:
+        command(request["mpi_argv"])
+    validate_mpi_options(**request.get("mpi", {}))
+    for name in ("mpi_uses_stdin", "detached"):
+        if name in request and type(request[name]) is not bool:
             raise TypeError(f"{name} must be bool")
-        result[name] = value
-
-    def path(value, *, required=False):
-        if value is None and not required:
-            return None
-        if not isinstance(value, str) or not value:
-            raise ValueError("Target file paths must be nonempty strings")
-        return os.path.abspath(os.path.join(directory, value))
-
-    for name in ("input_file", "stdin", "output_file", "error_file"):
-        result[name] = path(request.get(name))
+    for name in ("stdin", "output_file", "error_file"):
+        value = request.get(name)
+        if value is not None:
+            path(value)
     for name in ("protected_files", "protected_patterns"):
         values = request.get(name, ())
         if not isinstance(values, (list, tuple)):
             raise TypeError(f"{name} must be a list of target paths")
-        result[name] = list(dict.fromkeys(path(value, required=True) for value in values))
-    if "output_files" in request or "output_directories" in request:
-        raise ValueError("Target requests require typed output_declarations")
+        for value in values:
+            path(value)
     declarations = request.get("output_declarations", ())
     if not isinstance(declarations, (list, tuple)):
         raise TypeError("output_declarations must be a list of path/kind pairs")
-    outputs = {}
     for item in declarations:
         if (not isinstance(item, (list, tuple)) or len(item) != 2
                 or item[1] not in ("file", "directory", "pattern", "tree")):
             raise ValueError("Invalid output declaration kind or pair")
-        outputs[path(item[0], required=True), item[1]] = None
-    result["output_declarations"] = [list(item) for item in outputs]
-    return result
-
+        path(item[0])
 
 @portable
 def status_reply(

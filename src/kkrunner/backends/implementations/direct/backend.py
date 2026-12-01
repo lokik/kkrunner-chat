@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kkrunner.backends.contracts import Backend
-from kkrunner.backends.support.messages import collect_statuses, process_exit_reply, status_reply
+from kkrunner.backends.support.messages import collect_statuses, process_exit_reply, status_reply, validate_request
 from kkrunner.backends.support.process import collect_piped_process, finish_owned_task, prepare_mpi, start_piped_process, stop_process_group
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import deliver_output, open_new_output
@@ -144,7 +144,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
+    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, validate_request, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -188,6 +188,7 @@ class DirectBackend(Backend):
 
         try:
             # Resolve the selected command on its execution host before touching outputs.
+            validate_request(request)
             argv, use_stdin, mpi_warning = prepare_mpi(request)
             if not use_stdin:
                 stdin = None

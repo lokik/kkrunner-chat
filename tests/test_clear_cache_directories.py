@@ -12,8 +12,8 @@ from kkrunner.runs.records import RunStore
 
 def request(root, directory, *, input_file=None):
     return {
-        "directory": str(root), "input_file": None if input_file is None else str(input_file),
-        "stdin": None, "protected_files": [], "output_file": None,
+        "directory": str(root),
+        "stdin": None, "protected_files": [] if input_file is None else [str(input_file)], "output_file": None,
         "error_file": None, "protected_patterns": [],
         "output_declarations": [[str(directory), "tree"]],
     }
