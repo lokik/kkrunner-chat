@@ -129,10 +129,15 @@ def durable_unlink(path, *, missing_ok=False):
     return True
 
 
-def sync_file_data(path):
-    """Synchronize contents of one existing file."""
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+def sync_file_data(path, fingerprint):
+    """Synchronize the verified regular-file version, not a replacement name."""
+    from kkrunner.files.fingerprints import stat_identity
+    from kkrunner.files.paths import open_regular_file
+
+    stream, info = open_regular_file(path, observed_mode=fingerprint.mode)
+    with stream:
+        if stat_identity(info) != fingerprint:
+            raise OSError(f"File changed before synchronization: {path}")
+        os.fsync(stream.fileno())
+        if stat_identity(os.stat(path)) != fingerprint:
+            raise OSError(f"File changed during synchronization: {path}")

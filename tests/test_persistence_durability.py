@@ -152,7 +152,7 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
         processing_required=True,
     )
     events = []
-    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: events.append(("sync", Path(path).name)))
+    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path, fingerprint: events.append(("sync", Path(path).name)))
     reserved = manager.reserve(record)
     # Assert the observable persisted state, not the internal method used
     # to publish it. Reserving a pathname must not flush its contents.
@@ -177,7 +177,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     store.save(record)
     record = save_snapshot(record, state=RunState.RUNNING)
     events = []
-    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: events.append(("sync", Path(path).name)))
+    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path, fingerprint: events.append(("sync", Path(path).name)))
     real_update = store.update
 
     def tracked_update(current, updater):
@@ -283,7 +283,7 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     output = tmp_path / "output.txt"
     source.write_text("input")
     synced = []
-    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path: synced.append(Path(path)))
+    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path, fingerprint: synced.append(Path(path)))
     manager = {
         "untracked": False,
         "memory": RunManager(MemoryRunStore()),
@@ -347,10 +347,10 @@ def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch)
         path.write_text(path.name)
     events = []
     monkeypatch.setattr(run_files_module, "sync_file_data",
-                        lambda path: events.append(("file", Path(path))))
+                        lambda path, fingerprint: events.append(("file", Path(path))))
     monkeypatch.setattr(run_files_module, "fsync_directory",
                         lambda path: events.append(("directory", Path(path))))
-    names = tuple(map(str, paths)) + (str(paths[0]),)
+    names = dict.fromkeys((*map(str, paths), str(paths[0])))
     versions = snapshot_paths(names, sync=True)
     assert {version.path for version in versions.values()} == set(paths)
     assert events == ([("file", path) for path in sorted(paths)] +
@@ -361,7 +361,47 @@ def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch)
 
     monkeypatch.setattr(run_files_module, "fsync_directory", fail)
     with pytest.raises(OSError, match="directory sync failed"):
-        snapshot_paths(names, sync=True)
+        snapshot_paths(dict.fromkeys(names), sync=True)
+
+
+@pytest.mark.parametrize("when", ["before", "during", "fifo"])
+def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when):
+    from kkrunner.files import FileVersion
+    from kkrunner.files.availability import snapshot_paths
+
+    path = tmp_path / "output"
+    path.write_bytes(b"published")
+    previous = FileVersion.capture(path, require_digest=True)
+    replacement = tmp_path / "replacement"
+    if when == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO unavailable")
+        os.mkfifo(replacement)
+    else:
+        replacement.write_bytes(b"published")
+    real_sync = run_files_module.sync_file_data
+    real_fsync = os.fsync
+    synced = []
+
+    def synchronize(path, fingerprint):
+        assert fingerprint == previous.fingerprint
+        if when in ("before", "fifo"):
+            replacement.replace(path)
+        real_sync(path, fingerprint)
+
+    def fsync(fd):
+        synced.append(fd)
+        real_fsync(fd)
+        if when == "during":
+            replacement.replace(path)
+
+    monkeypatch.setattr(run_files_module, "sync_file_data", synchronize)
+    monkeypatch.setattr(os, "fsync", fsync)
+    versions = {str(path): previous}
+    with pytest.raises((OSError, ValueError), match="changed|regular file"):
+        snapshot_paths(versions, sync=True)
+    assert versions[str(path)] is previous
+    assert len(synced) == (1 if when == "during" else 0)
 
 
 def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypatch):

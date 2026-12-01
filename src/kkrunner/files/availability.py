@@ -363,9 +363,6 @@ def snapshot_paths(versions, *, sync, digest_regular_files=True):
     """Replace the selected paths' previous versions with verified versions in place."""
     directories = set()
     for path in sorted(versions):
-        if sync:
-            sync_file_data(path)
-            directories.add(os.path.dirname(path))
         version = versions[path]
         if version is None:
             version = FileVersion.capture(path, digest=digest_regular_files,
@@ -380,6 +377,9 @@ def snapshot_paths(versions, *, sync, digest_regular_files=True):
         elif digest_regular_files or not version.is_current():
             # A metadata-only receipt must never acquire a new content identity.
             raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+        if sync:
+            sync_file_data(path, version.fingerprint)
+            directories.add(os.path.dirname(path))
         versions[path] = version
     for directory in sorted(directories):
         fsync_directory(directory)
