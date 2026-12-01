@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from kkrunner.execution import FailurePhase, RunState
-from kkrunner.support.durability import durable_mkdir, durable_unlink, durable_write_json
+from kkrunner.support.durability import durable_unlink, durable_write_json
 
 _RECEIPT = re.compile(r"[0-9a-f]{32}\Z")
 
@@ -46,7 +46,6 @@ def publish_submission(run_id, remote_id):
     path = _submission_ticket(run_id)
     if not isinstance(remote_id, str) or not remote_id:
         raise ValueError("Invalid submission identity")
-    durable_mkdir(path.parent)
     durable_write_json(path, {"remote_id": remote_id})
 
 
@@ -84,9 +83,6 @@ def publish_state(receipt_id, facts):
     """The worker alone replaces its state; the final snapshot is the receipt."""
     _validate_state(facts)
     path = _path(receipt_id)
-    # An existing snapshot was published only after directory preparation.
-    if not path.is_file():
-        durable_mkdir(path.parent)
     durable_write_json(path, facts, separators=(",", ":"))
 
 

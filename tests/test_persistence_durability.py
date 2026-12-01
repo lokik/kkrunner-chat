@@ -21,8 +21,11 @@ from kkrunner.runs.records import RunStore
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="strong directory fsync semantics are currently POSIX-only")
 
 
-def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing", [False, True])
+def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(tmp_path, monkeypatch, existing):
     path = tmp_path / "state.json"
+    if existing:
+        path.write_text("old")
     from threading import get_ident
 
     owner_thread = get_ident()
@@ -44,8 +47,15 @@ def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(
     monkeypatch.setattr(durability.os, "fsync", tracked_fsync)
     monkeypatch.setattr(durability.os, "replace", tracked_replace)
     durability.durable_write_json(path, {"state": "running"})
-    assert events == [("fsync", "file"), ("replace", "state.json"), ("fsync", "directory")]
+    preparation = [] if existing else [("fsync", "directory")]
+    assert events == preparation + [("fsync", "file"), ("replace", "state.json"), ("fsync", "directory")]
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_durable_write_creates_missing_parent_directories(tmp_path):
+    path = tmp_path / "state" / "receipts" / "state.json"
+    durability.durable_write_json(path, {"state": "running"})
+    assert path.read_text() == '{"state": "running"}'
 
 
 def test_durable_write_replaces_existing_snapshot(tmp_path):
@@ -376,8 +386,9 @@ def test_durable_write_does_not_clean_consumed_temporary_name_on_barrier_failure
             assert self.exists(), "publication already consumed this name"
         return unlink(self, *args, **kwargs)
 
-    def fail_directory(_directory):
-        raise OSError("directory barrier failed")
+    def fail_directory(directory):
+        if directory == path.parent:
+            raise OSError("directory barrier failed")
 
     monkeypatch.setattr(Path, "unlink", remove)
     monkeypatch.setattr(durability, "fsync_directory", fail_directory)
