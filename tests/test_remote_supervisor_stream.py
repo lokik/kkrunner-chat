@@ -669,28 +669,32 @@ class _FakeFollowerWriter:
         self.transport.buffered += len(data)
 
 
-def test_live_only_channel_is_delivered_during_named_channel_replay(tmp_path, _socket_path):
+@pytest.mark.parametrize("named", ["out", "err"])
+def test_live_only_channel_is_delivered_during_named_channel_replay(tmp_path, _socket_path, named):
     async def run():
-        path = tmp_path / "out"
-        streams = _streams(path, None)
+        live = "err" if named == "out" else "out"
+        paths = {kind: tmp_path / kind if kind == named else None
+                 for kind in ("out", "err")}
+        streams = _streams(paths["out"], paths["err"])
         await streams.start(_socket_path())
         try:
-            await streams.publish("out", b"previous stdout")
-            out, err = io.BytesIO(), io.BytesIO()
+            await streams.publish(named, b"previous named output")
+            sinks = {kind: io.BytesIO() for kind in paths}
             task = asyncio.create_task(follow_socket(
-                streams.socket_path, {"out": 0, "err": 0}, out, err,
-                paths={"out": path, "err": None},
+                streams.socket_path, dict.fromkeys(paths, 0), sinks["out"], sinks["err"],
+                paths=paths,
             ))
             await asyncio.wait_for(_wait_registered(streams), 2)
-            await streams.publish("err", b"live stderr")
+            await streams.publish(live, b"live output")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             assert (await asyncio.wait_for(task, 2))["state"] == "finished"
-            assert out.getvalue() == b"previous stdout"
-            assert err.getvalue() == b"live stderr"
+            assert sinks[named].getvalue() == b"previous named output"
+            assert sinks[live].getvalue() == b"live output"
         finally:
             await streams.finish()
 
     asyncio.run(run())
+
 
 
 @pytest.mark.parametrize("already_full", (False, True))

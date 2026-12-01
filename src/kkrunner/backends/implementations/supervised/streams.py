@@ -236,6 +236,8 @@ class SupervisorStreams:
                         raise ValueError("Unknown supervisor control command")
                     follower.wake.set()
 
+            # Only named streams have file cursors.
+            paths = {kind: self.channels[kind] for kind in follower.offsets}
             disconnect_watch = asyncio.create_task(read_control())
 
             def on_disconnect(task):
@@ -258,7 +260,7 @@ class SupervisorStreams:
                     # sources are stable until this batch is sent.
                     copied = False
                     for kind, data in read_output_chunks(
-                        self.channels, follower.offsets, self._spools, max_sizes=self._sizes, chunk_size=_CHUNK,
+                        paths, follower.offsets, self._spools, max_sizes=self._sizes, chunk_size=_CHUNK,
                     ):
                         writer.write(encode_frame(kind, data, offset=follower.offsets[kind]))
                         copied = True
