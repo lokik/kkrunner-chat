@@ -1,5 +1,7 @@
 """Execution status projection and observable client postprocessing."""
 
+from kkrunner.files import FileManifest, FileMapping
+
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
@@ -61,6 +63,7 @@ def _record(tmp_path, monkeypatch, executor, state=RunState.RUNNING):
         target=executor.target,
         backend=executor.backend,
         remote_directory="/remote/job" if not executor.target.is_local else None,
+        files=FileManifest(mapping=None if executor.target.is_local else FileMapping(tmp_path, "/remote/job")),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     ))

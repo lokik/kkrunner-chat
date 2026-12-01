@@ -258,7 +258,8 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/remote",
         target=client.target, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending"))),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending")),
+                           mapping=FileMapping(tmp_path, "/remote")),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("launch-failed"))

@@ -43,6 +43,7 @@ def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
 @pytest.mark.parametrize("backend_name", ("direct", "psij", "slurm", "kkrunner"))
 def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id, backend_name):
     from kkrunner.backends.config import BackendConfig
+    from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
     target = LocalTarget() if backend_name == "direct" else SshTarget("cluster")
@@ -65,8 +66,10 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     cache = FileEntry(remote_path="/remote/cache")
     baselines = ((cache.remote_path, (1, 2, 3, 4, 5, 6)),)
     record = replace(record, files=FileManifest(
-        inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),),
+        inputs_materialized=True, inputs=(FileEntry(path, None if target.is_local else "/work/input.dat",
+                                                    version=FileVersion.capture(path)),),
         outputs=OutputFiles(caches=(cache,), cache_baselines=baselines),
+        mapping=None if target.is_local else FileMapping(tmp_path, "/work"),
     ))
     saved = store.save(record)
     data = saved.to_dict()

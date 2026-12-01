@@ -1,3 +1,5 @@
+from kkrunner.files import FileManifest
+from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run, configured_command
@@ -125,7 +127,8 @@ def test_unavailable_submission_recovery_does_not_construct_client(tmp_path, mon
     config = BackendConfig(backend, {"executor_name": "pbs"} if backend == "psij" else {})
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=SshTarget("unreachable"),
+        directory=tmp_path, target=SshTarget("unreachable"), remote_directory="/work",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
         backend=config, submission_key=None,
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
@@ -203,6 +206,7 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, remote_directory="/work",
             target=SshTarget(host), backend=BackendConfig(SupervisedBackend.name),
+            files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
         ))
         return record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
                                     backend_id=host + "-job")

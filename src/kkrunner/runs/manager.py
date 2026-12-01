@@ -133,7 +133,7 @@ class RunManager:
 
     @contextmanager
     def preprocessing_reservation(self, plan):
-        """Reserve save-only preprocessing paths; the writer owns file durability."""
+        """Reserve input reads, explicit writes and named output streams for save-only preparation."""
         with self._scoped_reservation(FileReservation.from_plan(plan)):
             yield
 
@@ -191,6 +191,8 @@ class RunManager:
 
     def conflicts(self, record, *, all_details=False):
         """Inspect observed reservations; a reservation transaction makes the atomic decision."""
+        if isinstance(record, RunRecord):
+            record.validate_file_namespace()
         stores = self._reservation_stores(record.store if isinstance(record, RunRecord) else None)
         with _RESERVATION_LOCK:
             temporary = tuple(_TEMPORARY_RESERVATIONS.values())
@@ -210,6 +212,7 @@ class RunManager:
 
         if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
             raise ValueError("Only a new run can be reserved; use attach()")
+        record.validate_file_namespace()
         # New records are written through this manager's store even when
         # the caller's snapshot is bound to an equivalent store instance.
         with self._reservation_transaction() as check:

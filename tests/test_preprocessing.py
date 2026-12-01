@@ -470,7 +470,7 @@ def test_save_only_reservation_does_not_synchronize_files(tmp_path, monkeypatch)
         directory=tmp_path,
         input_file=FileSpec("input[1]", write=True),
         output_file="stdout[1].log",
-        output_files=("*.aux",),
+        output_files=(FileSpec("*.aux", kind="pattern", write=True),),
     ),
     )
     monkeypatch.setattr(availability, "sync_file_data",

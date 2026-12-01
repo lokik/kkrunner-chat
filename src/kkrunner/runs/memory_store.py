@@ -53,6 +53,7 @@ class MemoryRunStore:
     def save(self, record: RunRecord):
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
+        record.validate_file_namespace()
         with self._lock:
             if record.id in self._records:
                 raise ValueError(f"Run id {record.id!r} already exists")
