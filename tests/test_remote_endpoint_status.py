@@ -186,7 +186,9 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
     assert calls == [{first.execution.backend_id, second.execution.backend_id}]
 
 
-@pytest.mark.parametrize("merged,changed", [(True, False), (False, False), (False, True)])
+@pytest.mark.parametrize("merged,changed", [
+    (True, None), (False, None), (False, "before"), (False, "during_open"),
+])
 def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_path, monkeypatch, merged, changed):
     from dataclasses import replace
     from kkrunner.files.manifest import FileEntry, OutputFiles
@@ -207,8 +209,21 @@ def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_pa
         files=FileManifest(outputs=OutputFiles(stdout=stdout, stderr=stderr,
                                                captured_at=original.updated_at, materialized=True)),
     )
-    if changed:
+    if changed == "before":
         err.write_bytes(b"changed stderr")
+    elif changed == "during_open":
+        from kkrunner.runs import observation
+
+        original_open = observation.open_regular_file
+
+        def replace_before_open(path, **options):
+            if path == str(err):
+                replacement = err.with_suffix(".replacement")
+                replacement.write_bytes(b"stderr")
+                replacement.replace(err)
+            return original_open(path, **options)
+
+        monkeypatch.setattr(observation, "open_regular_file", replace_before_open)
     received = []
     monkeypatch.setattr(type(record.execution.target), "call",
                         lambda *args, **kwargs: pytest.fail("Historical replay must not contact the target"))
