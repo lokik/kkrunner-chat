@@ -2869,7 +2869,7 @@ def test_history_restores_only_captured_literal_directories(tmp_path, monkeypatc
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    tree = local / "tree[1]"
+    tree = local / "implicit" / "tree[1]"
     empty = tree / "empty"
     skipped = tree / "skipped"
     occupied = local / "occupied"
@@ -2895,7 +2895,12 @@ def test_history_restores_only_captured_literal_directories(tmp_path, monkeypatc
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected)
     monkeypatch.setattr(file_transport, "get_files", unexpected)
+    from pathlib import Path
+    from kkrunner.client import file_access
+    synced = []
+    monkeypatch.setattr(file_access, "fsync_directory", lambda path: synced.append(Path(path)))
     restored = manager.retrieve_result_files(record)
+    assert synced == ([empty, tree, tree.parent, local] if captured else [])
     assert tree.is_dir() == captured
     assert empty.is_dir() == captured
     assert not skipped.exists()

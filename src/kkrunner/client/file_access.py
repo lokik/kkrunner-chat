@@ -11,7 +11,7 @@ from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
-from kkrunner.support.durability import sync_file_data, fsync_directory
+from kkrunner.support.durability import directory_barrier_paths, sync_file_data, fsync_directory
 
 
 def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
@@ -54,21 +54,22 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
 
 
 def download_result_files(target, transfers, *, source_directory, destination_directory,
-                          overwrite, mark, digest=True, best_effort=False, sync=False):
+                          overwrite, mark, digest=True, best_effort=False, sync=False, directories=()):
     """Publish transport-verified receipts, including interrupted batches."""
-    if not transfers:
+    if not transfers and not (sync and directories):
         return
     received = {}
     expected_digests = {path: expected for path, (_, expected, _) in transfers.items()
                         if expected is not None}
-    error = batch_error = None
+    error = batch_error = directory_error = None
     try:
-        transport.get_files(
-            target, [(remote, path) for path, (remote, _, _) in transfers.items()],
-            source_directory=source_directory, destination_directory=destination_directory,
-            results=received, digest=digest, overwrite=overwrite,
-            expected_digests=expected_digests, best_effort=best_effort,
-        )
+        if transfers:
+            transport.get_files(
+                target, [(remote, path) for path, (remote, _, _) in transfers.items()],
+                source_directory=source_directory, destination_directory=destination_directory,
+                results=received, digest=digest, overwrite=overwrite,
+                expected_digests=expected_digests, best_effort=best_effort,
+            )
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:
             raise
@@ -78,7 +79,8 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             # The batch has published its completed receipts. Synchronize their
             # verified identities, then each affected parent, before reporting
             # availability. A failed barrier affects only its own receipts.
-            parents = {}
+            parents = dict.fromkeys(parent for directory in directories
+                                    for parent in directory_barrier_paths(directory, destination_directory))
             for destination, receipt in received.items():
                 if not isinstance(receipt, FileVersion):
                     continue
@@ -89,15 +91,25 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                 except (OSError, ValueError) as exc:
                     received[destination] = str(exc)
                 else:
-                    parents.setdefault(os.path.dirname(destination), None)
-            for parent in parents:
+                    parents.update(dict.fromkeys(directory_barrier_paths(
+                        os.path.dirname(destination), destination_directory)))
+            for parent in sorted(parents, key=lambda path: (-len(Path(path).parts), path)):
                 try:
                     fsync_directory(parent)
                 except OSError as exc:
                     parents[parent] = str(exc)
             for destination, receipt in received.items():
-                if isinstance(receipt, FileVersion) and (failure := parents[os.path.dirname(destination)]) is not None:
-                    received[destination] = failure
+                if isinstance(receipt, FileVersion):
+                    failure = next((parents[parent] for parent in directory_barrier_paths(
+                        os.path.dirname(destination), destination_directory) if parents[parent] is not None), None)
+                    if failure is not None:
+                        received[destination] = failure
+            # A directory is itself captured membership, not a file receipt.
+            # Keep the original membership and report an unconfirmed barrier
+            # after publishing independently successful regular files.
+            directory_error = next((parents[parent] for directory in directories
+                                    for parent in directory_barrier_paths(directory, destination_directory)
+                                    if parents[parent] is not None), None)
         for destination, (_, _, aliases) in transfers.items():
             if destination not in received and batch_error is None:
                 continue
@@ -116,6 +128,8 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                         error = exc
     if error is not None and not best_effort:
         raise error
+    if directory_error is not None:
+        raise OSError(directory_error)
 
 
 def snapshot_file(run, file, *, destination=None):

@@ -38,6 +38,23 @@ def fsync_directory(directory):
         os.close(descriptor)
 
 
+def directory_barrier_paths(directory, root=None):
+    """Include the ancestor chain within an established durability boundary.
+
+    With no boundary, or a lexical name outside it, only the immediate
+    directory is known to belong to the requested publication.
+    """
+    path = Path(directory).absolute()
+    yield os.fspath(path)
+    if root is not None:
+        root = Path(root).absolute()
+        if path.is_relative_to(root):
+            for parent in path.parents:
+                if not parent.is_relative_to(root):
+                    break
+                yield os.fspath(parent)
+
+
 def durable_mkdir(path):
     """Ensure a private state directory exists and durably publish its path.
 
