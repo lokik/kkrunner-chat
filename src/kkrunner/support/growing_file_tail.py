@@ -311,7 +311,10 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
         # finally block also retires a supplied completion coroutine on error.
         validate_offsets(paths, offsets)
         paths = select_stream_paths(paths)
-        if waiting is None and control is None:
+        if control is None and (not native_pending() or not output or not paths):
+            if waiting is not None:
+                completion = await waiting
+                waiting = None
             drained = output
             if output and paths:
                 drained = await read()
