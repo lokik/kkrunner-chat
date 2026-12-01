@@ -7,11 +7,12 @@ operation, because the caller may have lost the submit reply and job identity.
 
 from __future__ import annotations
 
+import warnings
 from typing import (
     Awaitable, ClassVar, Optional, Protocol,
 )
 
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
 class SubmissionNotStarted(RuntimeError):
@@ -41,6 +42,13 @@ def decode_job_status(reply):
     return status
 
 
+def decode_status_batch(identities, replies):
+    """Validate and decode a native status reply for each requested identity."""
+    if not isinstance(replies, (list, tuple)) or len(replies) != len(identities):
+        raise ValueError("Backend status batch cardinality mismatch")
+    return tuple(map(decode_job_status, replies))
+
+
 class UnsupportedCapability(NotImplementedError):
     """The selected backend/job cannot provide the requested guarantee."""
 
@@ -52,6 +60,35 @@ class ObservationUnavailable(OSError):
         super().__init__(message)
         # A submission reply may establish identity even if its status is invalid.
         self.backend_id = backend_id
+
+
+def confirm_submission(facts):
+    """Classify a native acceptance independently of the transport lifetime."""
+    # An identity confirms acceptance even if execution has already failed.
+    # Without it, only an explicit pre-execution failure proves rejection.
+    if not isinstance(facts, dict):
+        raise ObservationUnavailable("Invalid backend submission reply")
+    token = facts.get("remote_id")
+    if token is not None and (not isinstance(token, str) or not token):
+        raise ObservationUnavailable("Backend returned an invalid execution identity")
+    try:
+        status = decode_job_status(facts)
+    except (TypeError, ValueError) as exc:
+        if token:
+            raise ObservationUnavailable(str(exc), backend_id=token) from exc
+        raise
+    if token:
+        if facts.get("mpi_warning") is not None:
+            try:
+                warnings.warn(facts["mpi_warning"], MpiNotFoundWarning, stacklevel=2)
+            except Exception as exc:
+                raise ObservationUnavailable(str(exc), backend_id=token) from exc
+        return token, status
+    if status.state == RunState.FAILED and status.failure_phase in (
+        FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
+    ):
+        raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
+    raise ObservationUnavailable("Backend returned no execution identity")
 
 
 class ByteSink(Protocol):
@@ -134,4 +171,5 @@ __all__ = [
     "Backend", "ByteSink", "AsyncByteSink", "ControlReader",
     "ObservationUnavailable",
     "UnsupportedCapability", "SubmissionNotStarted", "decode_job_status",
+    "decode_status_batch", "confirm_submission",
 ]

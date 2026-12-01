@@ -227,7 +227,7 @@ def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
 
 @pytest.mark.parametrize("offset", [0, 7, None])
 def test_client_cursor_commits_only_after_receiver_accepts_chunk(offset):
-    from kkrunner.client.backend_execution import output_receiver
+    from kkrunner.client.output import output_receiver
     from kkrunner.targets.calls import OutputSink
 
     options = dict(stdout_offset=offset, stderr_offset=13)

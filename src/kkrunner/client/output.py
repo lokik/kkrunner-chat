@@ -111,3 +111,14 @@ class OutputObservers:
                     # Warnings configured as errors must not turn a listener
                     # failure into a producer or transport failure.
                     logging.getLogger(__name__).warning("%s", message)
+
+
+def output_receiver(on_output, follow_options):
+    """Advance the shared byte cursor only after accepting the chunk."""
+    def receive(data, kind):
+        key = f"std{kind}_offset"
+        offset = follow_options[key]
+        on_output(data, kind)
+        if offset is not None:
+            follow_options[key] = offset + len(data)
+    return receive

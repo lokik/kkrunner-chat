@@ -12,10 +12,9 @@ from contextlib import contextmanager
 from subprocess import SubprocessError
 from time import monotonic
 
-from kkrunner.backends.contracts import decode_job_status
+from kkrunner.backends.contracts import decode_job_status, decode_status_batch
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend, decode_slurm_handle
-from kkrunner.backends.support.messages import status_reply
-from kkrunner.client.backend_execution import _unavailable_status_reply, _validate_status_replies
+from kkrunner.backends.support.messages import status_query_error, status_reply
 from kkrunner.execution import RunState
 from kkrunner.support.growing_file_tail import controlled_named_files
 from kkrunner.targets.contracts import Operation
@@ -76,12 +75,12 @@ class _Waiters:
                     try:
                         replies = await self.target.call_async(Operation.for_backend(SlurmBackend, "status"), ids)
                     except (OSError, SubprocessError) as exc:
-                        reply = _unavailable_status_reply(exc)
+                        reply = status_reply(RunState.UNKNOWN, error=status_query_error(exc))
                         replies = dict.fromkeys(ids, reply)
                         observed = dict.fromkeys(ids, decode_job_status(reply))
                     else:
-                        replies = dict(zip(ids, _validate_status_replies(ids, replies)))
-                        observed = {key: decode_job_status(reply) for key, reply in replies.items()}
+                        observed = dict(zip(ids, decode_status_batch(ids, replies)))
+                        replies = dict(zip(ids, replies))
                 except Exception as exc:
                     # Invalid replies fail the whole observation; transport
                     # errors have already become UNKNOWN in the shared query.
