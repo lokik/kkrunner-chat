@@ -420,10 +420,10 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             from kkrunner.client.file_session import map_submission, prepare_submission
 
-            directory = self.execution.directory
-            files = self.files
             if manager is not None:
-                directory, files = map_submission(self.execution.target, files, directory, mapping)
+                directory, files = map_submission(
+                    record.execution.target, record.files, record.execution.directory, mapping,
+                )
                 record = self._record
                 if record.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before reservation")
@@ -449,9 +449,12 @@ class Run:
                 value for value in (self._spec.file_plan.output_file, self._spec.file_plan.error_file)
                 if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
             )
-            if manager is None and not self.execution.target.is_local and directory.remote is None:
+            record = self._record
+            if manager is None and not record.execution.target.is_local and record.execution.directory.remote is None:
                 try:
-                    directory, files = map_submission(self.execution.target, files, directory, mapping)
+                    directory, files = map_submission(
+                        record.execution.target, record.files, record.execution.directory, mapping,
+                    )
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
                 # Publish the resolved namespace together, even if staging fails.
@@ -462,13 +465,14 @@ class Run:
                     )
                 if self.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before staging")
-            # Only disk-backed history requires a durability barrier.
-            allow_live_streams = not self.execution.backend.implementation.independent_outcome
+            # Stage exclusively from the adopted namespace, not the proposal.
+            record = self._record
+            execution = record.execution
             request, files = prepare_submission(
-                self.execution.target, files, directory, spec=self._spec,
-                allow_live_streams=allow_live_streams,
-                sync=self._record.durable,
-                digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
+                execution.target, record.files, execution.directory, spec=self._spec,
+                allow_live_streams=not execution.backend.implementation.independent_outcome,
+                sync=record.durable,
+                digest_inputs=record.requires_file_digests or validate_inputs is not None,
             )
             self._set_file_state(RunFileState.PREPROCESSING, files=files)
 
