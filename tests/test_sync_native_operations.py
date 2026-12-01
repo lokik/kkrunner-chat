@@ -84,9 +84,9 @@ def test_live_binding_close_preserves_native_error_and_deferred_interrupt(monkey
 
     def wait(*args, **kwargs):
         assert kwargs["cancel_on_interrupt"] is False
-        completed, interrupted = original_wait(*args, **kwargs)
-        assert interrupted is None
-        return completed, interrupt
+        value, native_error, interrupted = original_wait(*args, **kwargs)
+        assert value is None and native_error is error and interrupted is None
+        return value, native_error, interrupt
 
     monkeypatch.setattr(backend_execution, "wait_on_client_loop", wait)
     assert binding.close() == (error, interrupt)
