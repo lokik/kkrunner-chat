@@ -82,18 +82,13 @@ def test_explicit_history_edits_require_ownership_and_forget_does_not_preread(
     assert owner.acquire(blocking=False)
     try:
         with pytest.raises(RuntimeError, match="A live client owns"):
-            manager.mark_failed(record.id)
-        with pytest.raises(RuntimeError, match="A live client owns"):
             manager.forget(record.id, force=True)
         assert reads == []
     finally:
         owner.release()
 
-    failed = manager.mark_failed(record.id)
-    assert failed.file_state == RunFileState.FAILED
-    assert reads == [record.id]
-    assert manager.forget(record.id, force=True) == failed
-    assert reads == [record.id]
+    assert manager.forget(record.id, force=True) == record
+    assert reads == []
     assert owner.acquire(blocking=False)
     owner.release()
 

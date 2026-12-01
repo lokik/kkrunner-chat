@@ -453,15 +453,6 @@ class RunManager:
             current[key] = record
         return keys, current
 
-    def mark_failed(self, run, *, message=None):
-        """Explicitly override an unowned record, without asserting process termination."""
-        with self._try_file_ownership(run, required=True) as (record, _):
-            if not record.is_active:
-                return record
-            return record.update_files(file_state=RunFileState.FAILED,
-                                       file_failure_phase=record.file_failure_phase,
-                                       file_message=message)
-
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""
         store, owner = claim_file_ownership(run, self.store)
