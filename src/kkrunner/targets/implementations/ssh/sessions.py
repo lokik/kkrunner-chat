@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import json
 import subprocess
 import threading
 import time
@@ -19,7 +18,7 @@ from contextlib import suppress
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
-from ...rpc import operation_payload, operation_reply_value
+from ...rpc import RemoteOperationError, decode_operation_reply, operation_payload, operation_reply_value
 from .source import operation_bundle
 
 
@@ -74,11 +73,9 @@ class _Session:
         if not line:
             raise ConnectionError("Remote Python session closed: " + self.error_text())
         try:
-            reply = json.loads(line)
-        except (ValueError, UnicodeError) as exc:
+            reply = decode_operation_reply(line)
+        except RemoteOperationError as exc:
             raise ConnectionError("Invalid remote Python session response") from exc
-        if not isinstance(reply, dict) or reply.get("version") != 1:
-            raise ConnectionError("Invalid remote Python session response")
         self.loaded.update(name for name, _ in missing)
         return reply
 
