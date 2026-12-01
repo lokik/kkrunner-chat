@@ -4,7 +4,6 @@ from ._helpers import mapped_file_session, save_snapshot
 from kkrunner.execution import ExecutionStatus
 """Reservations protect files and identities before any backend side effects."""
 
-import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -196,14 +195,15 @@ def test_reactivation_checks_the_manifest_it_will_publish(tmp_path, monkeypatch,
         check(candidate, stores)
 
     monkeypatch.setattr(manager, "_check_conflicts", observe)
-    with manager._history_edit(historical) as current:
+    with manager._try_file_ownership(historical, required=True) as (current, owned):
+        assert owned
         with pytest.raises(DuplicateSubmissionError) as error:
-            asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new))
+            manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new)
         assert error.value.conflicts == (active,)
         assert store.get(current.id) == current
         assert checked[-1].files == new
         manager.mark_failed(active)
-        published = asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new))
+        published = manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new)
     assert published == checked[-1] == store.get(historical.id)
     assert published.files == new
 
@@ -235,8 +235,9 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
 
     observe(primary)
     observe(owner)
-    with manager._history_edit(historical) as current:
-        published = asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING))
+    with manager._try_file_ownership(historical, required=True) as (current, owned):
+        assert owned
+        published = manager._reactivate_file_reservation(current, RunFileState.COLLECTING)
     assert acquired == [owner]
     assert published.store is owner
 
