@@ -472,8 +472,6 @@ class RunManager:
     def reconcile_acknowledgements(self, run):
         """Retry receipt ACKs for one selected run; return whether its outcome was removed."""
         record = resolve_record(run, self.store)
-        if not record.execution.available:
-            return False
         return run_files.acknowledge_receipts(
             record, submission=True, result=True, client_for=self.client_for,
         )

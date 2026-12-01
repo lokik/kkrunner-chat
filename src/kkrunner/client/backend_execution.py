@@ -49,6 +49,14 @@ def query_native_status(backend, target, identities):
     return _validate_status_replies(identities, replies)
 
 
+def receipt_identity(execution, operation):
+    """Return the saved identity for a supported acknowledgement operation."""
+    backend = execution.backend
+    if not backend.available or not hasattr(backend.implementation, operation):
+        return None
+    return execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
+
+
 def require_submission_recovery(backend, submission_key):
     """Check recovery prerequisites without constructing a client or contacting a target."""
     if not hasattr(backend.implementation, "recover"):

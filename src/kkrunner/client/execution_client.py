@@ -7,7 +7,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.client.backend_execution import (
     cancel_native, query_native_status,
-    require_submission_recovery,
+    receipt_identity, require_submission_recovery,
 )
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
@@ -164,24 +164,20 @@ class ExecutionClient:
                 or execution.backend != self.backend):
             raise ValueError("Run belongs to a different transport or backend")
 
-    def _can_acknowledge(self, execution, operation, identity):
-        if not hasattr(self.backend.implementation, operation):
-            return False
+    def _acknowledge(self, execution, operation):
         self._validate_execution(execution)
-        return identity is not None
-
-    def _acknowledge(self, execution, operation, identity):
-        if not self._can_acknowledge(execution, operation, identity):
+        identity = receipt_identity(execution, operation)
+        if identity is None:
             return False
         return self.target.call(Operation.for_backend(self.backend.implementation, operation), identity)
 
     def acknowledge_submission(self, execution):
         """Release the receipt identified by the original execution metadata."""
-        return self._acknowledge(execution, "acknowledge_submission", execution.submission_key)
+        return self._acknowledge(execution, "acknowledge_submission")
 
     def acknowledge(self, execution):
         """Release a delivered receipt for an accepted native execution."""
-        return self._acknowledge(execution, "acknowledge", execution.backend_id)
+        return self._acknowledge(execution, "acknowledge")
 
     def status(self, *executions):
         """Query each distinct native job once, returning facts in caller order."""
