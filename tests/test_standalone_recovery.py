@@ -328,6 +328,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     (completed,) = manager.refresh((pending,))
     assert completed.state == RunState.FINISHED
     assert completed.files.captured_at is not None
+    assert completed.files.stdout.version.is_current()
     output.write_text("changed")
     assert not completed.files.stdout.version.is_current()
 
@@ -409,6 +410,7 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
 
     from kkrunner.client.backend_execution import ExecutionBinding
     monkeypatch.setattr(ExecutionBinding, "__init__", unexpected_job)
+    monkeypatch.setattr(ExecutionClient, "status", unexpected_job)
     completed = manager.collect_files(failed)
     assert completed.return_code == 0
     assert completed.file_state == RunFileState.DONE
