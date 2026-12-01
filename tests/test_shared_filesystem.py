@@ -46,6 +46,12 @@ class SharedMount(LocalTarget):
 
 
 def test_shared_filesystem_staging_and_finalization(tmp_path):
+    from dataclasses import replace
+    from kkrunner import RunManager
+    from kkrunner.files import FileEntry
+    from kkrunner.runs.conflicts import submission_conflicts
+    from kkrunner.targets import SshTarget
+
     local = tmp_path / "local"
     local.mkdir()
     remote = tmp_path / "remote"
@@ -53,7 +59,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (local / "in").write_text("input")
     (local / "tree").mkdir()
     (local / "tree" / "data").write_text("data")
-    mapping = FileMapping(local_root=local, remote_root=remote, shared_filesystem=True)
+    mapping = FileMapping(local_root=local, remote_root=remote, shared_filesystem=True, filesystem_id="shared")
     spec = ExecutionSpec(
         ("true", str(local / "in")),
         file_plan=FilePlan(
@@ -63,7 +69,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         error_file=local / "stderr",
         input_files=(FileSpec(local / "tree", kind="directory"),),
         output_files=(local / "*.dat", FileSpec(local / "outdir", kind="directory")),
-        cache_files=(local / "cache",),
+        cache_files=(local / "cache-*",),
         mapping=mapping,
         input_sync="always",
         output_sync="always",
@@ -84,18 +90,44 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "stdout").write_text("out")
     (remote / "stderr").write_text("err")
     (remote / "result.dat").write_text("artifact")
-    (remote / "cache").write_text("cache")
+    (remote / "alias.dat").symlink_to("result.dat")
+    (remote / "cache-one").write_text("cache")
     (remote / "outdir").mkdir()
     (remote / "outdir" / "result").write_text("directory")
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert files.shared_filesystem
     assert files.outputs.first_failed_file is None
     assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
-        "stdout", "stderr", "result.dat", "result",
+        "stdout", "stderr", "result.dat", "alias.dat", "result",
     }
     assert any(cache.availability_state == "available" for cache in files.outputs.caches)
     assert all(version.is_current() for version in (*files.inputs.versions, *files.outputs.versions_by_path().values()))
     assert FileManifest.from_dict(asdict(files)).mapping == files.mapping
+
+    # Discovery on the local mount must retain the target names of newly
+    # selected members, just as staging does. A peer can use another mount.
+    manager = RunManager()
+    record = manager.new_record(
+        directory=local, remote_directory=str(remote), target=SshTarget("cluster"), files=files,
+        processing_required=True,
+    )
+    collecting = replace(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING,
+                         files=staged_files)
+    ready = replace(record, state=RunState.FINISHED, file_state=RunFileState.READY)
+    for name in ("result.dat", "alias.dat", "outdir/result", "cache-one"):
+        member, = [entry for entry in (*files.outputs.entries, *files.outputs.caches)
+                   if entry.local_path == str(local / name)]
+        assert member.remote_path == str(remote / name)
+        writer = manager.new_record(
+            directory=tmp_path / "peer", remote_directory=str(remote), target=SshTarget("peer"),
+            files=FileManifest(
+                outputs=OutputFiles((FileEntry(remote_path=remote / name),)),
+                mapping=FileMapping(tmp_path / "peer", remote, filesystem_id="shared"),
+            ),
+        )
+        for protected in (collecting, ready):
+            assert submission_conflicts(protected, writer)
+            assert submission_conflicts(writer, protected)
 
 
 @pytest.mark.parametrize("shared", [False, True])

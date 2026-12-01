@@ -83,6 +83,11 @@ def relative_local_path(path, resolved_root):
         ) from exc
 
 
+def mapped_member_path(path, local_root, remote_root):
+    """Project a selected local member name without following symbolic links."""
+    return str(PurePosixPath(remote_root).joinpath(*Path(path).relative_to(local_root).parts))
+
+
 def discovered_paths(declaration, path, *, remote=False, map_other=None):
     """Map a discovered name using its declared tree roots or workspace mapping."""
     path = os.fspath(path)

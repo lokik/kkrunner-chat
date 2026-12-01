@@ -23,7 +23,7 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
     InputFiles,
 )
-from kkrunner.files.paths import discovered_paths, rooted_literal_pattern
+from kkrunner.files.paths import discovered_paths, mapped_member_path, rooted_literal_pattern
 from kkrunner.files.availability import observe_members
 from kkrunner.files.queries import ensure_directories
 from kkrunner.files.fingerprints import FileFingerprint
@@ -173,13 +173,9 @@ def _resolve_inputs(endpoint, manifest):
     observe_members(local, root=local_root, reject_file_aliases=not is_local)
     observe_members(remote, target=endpoint, root=remote_root)
 
-    @cache
-    def map_target(path):
-        return str(PurePosixPath(remote_root).joinpath(
-            *Path(path).relative_to(local_root).parts,
-        ))
-
-    map_other = None if is_local else map_target
+    map_other = None if is_local else cache(partial(
+        mapped_member_path, local_root=local_root, remote_root=remote_root,
+    ))
 
     plan = {}
     input_targets = set()
