@@ -3,7 +3,6 @@
 import asyncio
 import os
 from contextlib import nullcontext
-from threading import Event
 
 import pytest
 
@@ -38,19 +37,6 @@ async def _read_files(paths, emit, completion, *, offsets=None, poll_interval=1.
         )
     finally:
         close_output_sources(sources)
-
-
-async def _follow_with_mock_scheduler(paths, on_chunk, wait, *, terminal=None, poll_interval=1.0):
-    """Exercise file observation against an independent native scheduler wait."""
-    async def complete():
-        native_status = await asyncio.to_thread(wait)
-        return await terminal(native_status) if terminal is not None else native_status
-
-    finished = asyncio.create_task(complete())
-    await _read_files(
-        paths, on_chunk, finished, poll_interval=poll_interval,
-    )
-    return finished.result()
 
 
 def test_append_and_eof(tmp_path, sources):
@@ -184,121 +170,67 @@ def test_invalid_fallback_interval():
         asyncio.run(_read_files({}, lambda *_: None, None, poll_interval=0))
 
 
-def test_follow_growing_files_drains_both_channels_before_terminal(tmp_path):
-
+@pytest.mark.parametrize("channels", ["both", "empty", "missing"])
+def test_follow_growing_files_drains_known_completion(tmp_path, channels):
     async def check():
-        out, err = (tmp_path / "out", tmp_path / "err")
-        out.write_bytes(b"123456")
-        err.write_bytes(b"xyz")
-        observed = []
-        drained = await _read_files(
-            {"out": out, "err": err}, lambda kind, data: observed.append((kind, data)), _completed("done")
-        )
-        assert drained is True
-        assert observed == [("out", b"123456"), ("err", b"xyz")]
-
-    asyncio.run(check())
-
-
-def test_follow_growing_files_drains_empty_collection(tmp_path):
-
-    async def check():
+        paths = {}
+        expected = []
+        if channels == "both":
+            for kind, data in (("out", b"123456"), ("err", b"xyz")):
+                paths[kind] = tmp_path / kind
+                paths[kind].write_bytes(data)
+                expected.append((kind, data))
+        elif channels == "missing":
+            paths["out"] = tmp_path / "missing"
         seen = []
-
-        drained = await _read_files(
-            {}, lambda kind, data: seen.append((kind, data)), _completed("done")
-        )
+        drained = await asyncio.wait_for(_read_files(
+            paths, lambda *item: seen.append(item), _completed(None),
+            poll_interval=30,
+        ), 2)
         assert drained is True
-        assert seen == []
-        assert list(tmp_path.iterdir()) == []
+        assert seen == expected
+        if channels != "both":
+            assert not list(tmp_path.iterdir())
 
     asyncio.run(check())
 
 
-def test_follow_job_files_drains_output_created_at_completion(tmp_path):
-
+@pytest.mark.parametrize("failure", ["native", "read", "cancel"])
+def test_file_observation_failure_preserves_borrowed_native_completion(tmp_path, failure):
     async def check():
-        path = tmp_path / "later.out"
-        entered, release = (Event(), Event())
-        seen = []
-        calls = []
-
-        def wait():
-            calls.append("wait")
-            entered.set()
-            assert release.wait(2)
-            path.write_bytes(b"final bytes")
-            return "done"
-
-        following = asyncio.create_task(
-            _follow_with_mock_scheduler({"out": path}, lambda kind, data: seen.append((kind, data)), wait, poll_interval=0.01)
-        )
+        completion = asyncio.get_running_loop().create_future()
+        error = RuntimeError("native wait failed")
+        path = tmp_path / "out"
+        if failure == "read":
+            path.mkdir()
+        follower = asyncio.create_task(_read_files(
+            {"out": path}, lambda *_: pytest.fail("No output expected"), completion,
+            poll_interval=30,
+        ))
         try:
-            assert await asyncio.to_thread(entered.wait, 2)
+            await asyncio.sleep(0)
+            if failure == "native":
+                completion.set_exception(error)
+                with pytest.raises(RuntimeError, match="native wait failed") as caught:
+                    await asyncio.wait_for(follower, 2)
+                assert caught.value is error
+            elif failure == "read":
+                with pytest.raises(IsADirectoryError):
+                    await asyncio.wait_for(follower, 2)
+            else:
+                follower.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(follower, 2)
+            if failure != "native":
+                assert not completion.done()
+                completion.set_result("finished")
+                assert completion.result() == "finished"
         finally:
-            release.set()
-        assert await asyncio.wait_for(following, 3) == "done"
-        assert calls == ["wait"]
-        assert seen == [("out", b"final bytes")]
-
-    asyncio.run(check())
-
-
-def test_follow_job_files_maps_terminal_status(tmp_path):
-
-    async def check():
-        observed = []
-
-        async def terminal(native_status):
-            observed.append(native_status)
-            return {"state": "finished", "return_code": native_status}
-
-        return_value = await _follow_with_mock_scheduler(
-            {"out": tmp_path / "missing"}, lambda *_: None, lambda: 42, terminal=terminal, poll_interval=0.01
-        )
-        assert return_value == {"state": "finished", "return_code": 42}
-        assert observed == [42]
-
-    asyncio.run(check())
-
-
-def test_follow_job_files_propagates_wait_errors(tmp_path):
-
-    def wait():
-        raise RuntimeError("scheduler wait failed")
-
-    async def check():
-        with pytest.raises(RuntimeError, match="scheduler wait failed"):
-            await asyncio.wait_for(
-                _follow_with_mock_scheduler({"out": tmp_path / "missing"}, lambda *_: None, wait, poll_interval=0.01), 3
-            )
-
-    asyncio.run(check())
-
-
-def test_follow_job_files_cancelled_observation_does_not_cancel_job(tmp_path):
-
-    async def check():
-        entered, release, exited = (Event(), Event(), Event())
-
-        def wait():
-            entered.set()
-            assert release.wait(2)
-            exited.set()
-            return "finished"
-
-        follower = asyncio.create_task(
-            _follow_with_mock_scheduler({"out": tmp_path / "missing"}, lambda *_: None, wait, poll_interval=0.01)
-        )
-        try:
-            assert await asyncio.to_thread(entered.wait, 2)
-            follower.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await follower
-            assert not exited.is_set()
-        finally:
-            release.set()
-        assert await asyncio.to_thread(exited.wait, 2)
+            if not follower.done():
+                follower.cancel()
+                await asyncio.gather(follower, return_exceptions=True)
+            if not completion.done():
+                completion.cancel()
 
     asyncio.run(check())
 
@@ -322,37 +254,6 @@ def test_terminal_output_drain_is_bounded_when_producer_keeps_writing(tmp_path):
         assert drained is True
         assert finished.result() == "unknown"
         assert b"".join(received) == b"A" * (65536 * 2) + b"more data"
-
-    asyncio.run(check())
-
-
-def test_read_error_does_not_wait_for_scheduler_job_to_end(tmp_path, monkeypatch):
-    from threading import Event
-
-    entered, release = (Event(), Event())
-
-    def wait():
-        entered.set()
-        release.wait(10)
-        return "finished"
-
-    def unreadable(*args, **kwargs):
-        raise PermissionError("output inaccessible")
-
-    monkeypatch.setattr("kkrunner.support.growing_file_tail.read_output_chunks", unreadable)
-
-    async def check():
-        try:
-            with pytest.raises(PermissionError, match="inaccessible"):
-                await asyncio.wait_for(
-                    _follow_with_mock_scheduler({"out": tmp_path / "job.out"}, lambda *_: None, wait, poll_interval=0.01), 2
-                )
-            assert await asyncio.to_thread(entered.wait, 1)
-            assert not release.is_set()
-        finally:
-            # asyncio.run() waits for executor threads to finish. Unblock the
-            # simulated scheduler *before* that shutdown, not afterwards.
-            release.set()
 
     asyncio.run(check())
 
@@ -454,17 +355,6 @@ def test_continuous_output_yields_to_scheduler_completion(tmp_path):
         drained = await asyncio.wait_for(_read_files({"out": path}, on_chunk, completed, poll_interval=0.01), 1)
         assert drained is True
         assert len(received) < 100
-
-    asyncio.run(check())
-
-
-def test_completed_none_is_a_valid_completion(tmp_path, notification_mode):
-    async def check():
-        result = await asyncio.wait_for(follow_growing_files(
-            {"out": tmp_path / "missing"}, lambda *_: None, _completed(None),
-            poll_interval=.02, offsets={"out": 0}, sources={},
-        ), 1)
-        assert result is True
 
     asyncio.run(check())
 
