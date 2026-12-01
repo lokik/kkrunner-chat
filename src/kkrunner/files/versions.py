@@ -37,7 +37,7 @@ def directory_state(path) -> FileState:
 
 def current_input_file(files):
     """Return the original primary input only while its captured identity is current."""
-    if not files.inputs_materialized or (primary := files.input) is None:
+    if files.input_declarations is not None or (primary := files.input) is None:
         return None
     path = primary.local_path
     if primary.kind == "directory":
@@ -45,14 +45,14 @@ def current_input_file(files):
             directory_state(entry.local_path) is FileState.CURRENT
             if entry.kind == "directory" else
             entry.version is not None and entry.version.is_current(entry.local_path)
-            for entry in files.inputs
+            for entry in files.input_members
             if entry.local_path is not None
             and (entry.local_path != path or entry.kind != "directory")
             and (entry.availability_state == "available" or entry.version is not None)
             and Path(entry.local_path).is_relative_to(path)
         )
     else:
-        version = next((entry.version for entry in files.inputs
+        version = next((entry.version for entry in files.input_members
                         if entry.local_path == path and entry.version is not None), None)
         current = version is not None and version.is_current(path)
     return path if current else None

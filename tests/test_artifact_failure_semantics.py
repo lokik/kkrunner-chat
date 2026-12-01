@@ -1,3 +1,4 @@
+from tests._helpers import selected_outputs
 """Execution outcome and file availability are independent persisted facts."""
 
 from kkrunner.runs.records import RunRecord
@@ -32,8 +33,7 @@ def _record(tmp_path, *, local=False):
             outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "run.out"),
                              remote_path=None if local else "/remote/run.out",
                              availability_state="pending")),
-            mapping=None if local else FileMapping(str(tmp_path), "/remote"),
-        ),
+            mapping=None if local else FileMapping(str(tmp_path), "/remote")),
         metadata={"test": {"task": "DOS"}},
         processing_required=False,
     ))
@@ -114,7 +114,7 @@ def test_retry_failed_download_keeps_available_members_and_native_outcome(tmp_pa
     failed = save_snapshot(record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
         file_message="interrupted transfer",
-        files=record.files.with_outputs(record.files.outputs.freeze()),
+        files=record.files.with_outputs(selected_outputs(record.files.outputs)),
         execution=record.execution.submitted("existing-backend"),
     )
 
@@ -165,7 +165,7 @@ def test_collection_captures_diagnostics_without_changing_native_outcome(tmp_pat
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend, processing_required=processing,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(path), availability_state="pending"),), stdout_index=0))))
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(path), availability_state="pending"),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.RUNNING,
                            execution=record.execution.submitted("native-job"))
     status = ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome")
@@ -273,10 +273,9 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
         str(tmp_path), "/work", shared_filesystem=mode == "shared",
     )
     files = FileManifest(
-        outputs=OutputFiles((FileEntry(str(tmp_path / "stdout"), availability_state="failed",
+        outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "stdout"), availability_state="failed",
                          availability_message="output unavailable"),), stdout_index=0),
-        mapping=mapping,
-    )
+        mapping=mapping)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory=None if mode == "local" else "/work",
         target=target, files=files,

@@ -1,7 +1,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 from kkrunner.files import OutputFiles
 import asyncio
 import sys
@@ -13,7 +12,6 @@ from ._helpers import mapped_file_session, native_run, save_snapshot
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.targets import LocalTarget
-from kkrunner.client.execution_request import target_request
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest
@@ -24,14 +22,12 @@ from kkrunner.runs.records import RunStore
 
 
 def _local_spec(tmp_path, code="print('ok')"):
-    return ExecutionSpec(
+    return ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c", code),
-        file_plan=FilePlan(
         input_file=None,
         output_file=(tmp_path / "out.txt").open("w+b"),
         error_file=(tmp_path / "err.txt").open("w+b"),
         directory=str(tmp_path),
-    ),
     )
 
 
@@ -103,8 +99,8 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     raw = _UnknownExecution()
     processed = []
     client = execution_configuration(DirectBackend)
-    spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory="."))
-    runner = native_run(raw, mapped_file_session(client, spec.file_plan), client=client, spec=spec,
+    spec = ExecutionSpec.from_declarations(argv=("unused",),directory=".")
+    runner = native_run(raw, mapped_file_session(client, spec), client=client, spec=spec,
                  process_result=lambda outcome: processed.append(outcome))
     outcome = runner.run()
     assert outcome.return_code is None
@@ -120,7 +116,7 @@ def test_file_availability_failure_does_not_change_finished_state(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "out")),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "out")),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
@@ -187,23 +183,21 @@ def test_remote_session_requires_named_primary_streams(tmp_path, value):
     from kkrunner.targets import SshTarget
 
     client = execution_configuration(DirectBackend, target=SshTarget("example.org"))
-    spec = ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), input_file=value))
+    spec = ExecutionSpec.from_declarations(argv=("prog",),directory=str(tmp_path), input_file=value)
     with pytest.raises(ValueError, match="Remote execution requires named files"):
-        mapped_file_session(client, spec.file_plan)
+        mapped_file_session(client, spec)
     with pytest.raises(ValueError, match="named file"):
-        local_execution_request(ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), stdin=value)))
+        local_execution_request(ExecutionSpec.from_declarations(argv=("prog",),directory=str(tmp_path), stdin=value))
 
 
 def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
     from kkrunner import ExecutionSpec
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("serial", "input.inp"),
         mpi_argv=("parallel", "input.inp"),
         mpi_uses_stdin=False,
-        mpi=MpiSpec(required=True, autodetect=True, process_count=2),
-        file_plan=FilePlan(input_file="input.inp", directory=str(tmp_path)),
-    )
+        mpi=MpiSpec(required=True, autodetect=True, process_count=2),input_file="input.inp", directory=str(tmp_path))
     request = local_execution_request(spec)
     assert request["argv"] == ["serial", "input.inp"]
     assert request["mpi_argv"] == ["parallel", "input.inp"]
@@ -217,13 +211,12 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
     from kkrunner.targets import SshTarget
 
     directory, files = map_submission(
-        SshTarget("cluster"), FileManifest.from_plan(spec.file_plan, directory=directory.local),
+        SshTarget("cluster"), spec.files,
         directory, mapping,
     )
-    transformed = target_request(
-        spec, directory, files,
-        selected_entries=(FileEntry(tmp_path / "input.inp", "/remote/job/input.inp"),),
-    )
+    transformed = spec.to_request(directory, files, selected={
+        "/remote/job/input.inp": FileEntry(tmp_path / "input.inp", "/remote/job/input.inp"),
+    })
     assert transformed["argv"] == ["serial", "/remote/job/input.inp"]
     assert transformed["mpi_argv"] == ["parallel", "/remote/job/input.inp"]
     assert transformed["mpi"] == request["mpi"]
@@ -233,5 +226,5 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
 
 def test_execution_spec_requires_command_but_allows_empty_argv(tmp_path):
     with pytest.raises(ValueError, match="requires a command"):
-        ExecutionSpec(argv=None, file_plan=FilePlan(directory=tmp_path))
-    assert local_execution_request(ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path)))["argv"] == []
+        ExecutionSpec.from_declarations(argv=None,directory=tmp_path)
+    assert local_execution_request(ExecutionSpec.from_declarations(argv=(),directory=tmp_path))["argv"] == []

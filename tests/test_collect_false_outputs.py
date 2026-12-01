@@ -2,7 +2,6 @@
 from tests._helpers import ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 from ._helpers import file_fixture
 from ._helpers import discover_and_collect
 
@@ -18,20 +17,19 @@ from ._helpers import local_execution_request
 from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.files.snapshots import matching_file
-from kkrunner.runs.conflicts import FileReference, _manifest_accesses
-from kkrunner.files.availability import capture_result_files
+from kkrunner.runs.conflicts import FileReference, FileReservation
+from kkrunner.runs.records import RunRecord
+from tests._helpers import capture_output_fixture
 
 
 def spec_for(tmp_path):
-    return ExecutionSpec(
+    return ExecutionSpec.from_declarations(
         ["python", "-c", "print('ok')"],
-        file_plan=FilePlan(
         directory=tmp_path,
         output_files=(
             FileSpec("unused.dos", collect=False),
             FileSpec("result.dat", optional=True),
         ),
-    ),
     )
 
 
@@ -50,17 +48,17 @@ def test_file_spec_collect_is_part_of_identity_and_validated():
 
 def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     spec = spec_for(tmp_path)
-    files = FileManifest.from_plan(spec.file_plan)
+    files = spec.files
     unused = str(tmp_path / "unused.dos")
     result = str(tmp_path / "result.dat")
-    assert ordinary_outputs(files.outputs)[0].local_path == unused
-    assert ordinary_outputs(files.outputs)[0].collect is False
-    assert ordinary_outputs(files.outputs)[0].availability_state is None
+    assert files.outputs.uncollected[0].local_path == unused
+    assert files.outputs.uncollected[0].collect is False
+    assert files.outputs.uncollected[0].availability_state is None
     assert tuple(entry.local_path for entry in files.outputs.collected()) == (result,)
     assert matching_file(files, unused) is None
     assert matching_file(files, result) is not None
 
-    reads, writes = _manifest_accesses(files, WorkingDirectory(tmp_path), remote=False)
+    reads, writes = FileReservation.from_record(RunRecord.new(directory=tmp_path, files=files)).local
     assert FileReference(unused) in writes
     assert FileReference(result) in writes
     assert not reads
@@ -78,22 +76,22 @@ def test_uncollected_file_is_cleared_normally_before_launch(tmp_path):
 
 
 def test_uncollected_file_is_never_required_or_captured(tmp_path):
-    files = FileManifest.from_plan(spec_for(tmp_path).file_plan)
+    files = spec_for(tmp_path).files
     unused = tmp_path / "unused.dos"
     unused.write_text("not a result")
     # A missing ordinary optional output must not be treated as required.
     files = discover_result_files(files, require_outputs=True)
-    assert ordinary_outputs(files.outputs)[0].availability_state is None
-    assert ordinary_outputs(files.outputs)[1].availability_state == "skipped"
-    captured = capture_result_files(files)
+    assert files.outputs.uncollected[0].availability_state is None
+    assert ordinary_outputs(files.outputs)[0].availability_state == "skipped"
+    captured = capture_output_fixture(files)
     assert captured.outputs.captured_at is not None
     assert all(Path(_path) != unused for _path, version in captured.outputs.versions_by_path().items())
     assert not captured.outputs.versions_by_path()
-    assert ordinary_outputs(captured.outputs)[0].availability_state is None
+    assert captured.outputs.uncollected[0].availability_state is None
 
 
 def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
-    files = FileManifest.from_plan(spec_for(tmp_path).file_plan)
+    files = spec_for(tmp_path).files
     remote_root = tmp_path / "remote"
     remote_root.mkdir()
     for name in ("unused.dos", "result.dat"):
@@ -105,35 +103,30 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     from .transfer_helpers import LoopbackFileTransfer
 
     mapping = FileMapping(tmp_path, remote_root)
-    files = replace(files, mapping=mapping, outputs=replace(files.outputs, entries=tuple(
+    files = replace(files, mapping=mapping, outputs=replace(files.outputs, declarations=tuple(
         replace(entry, remote_path=str(remote_root / Path(entry.local_path).name))
         for entry in ordinary_outputs(files.outputs)
-    )))
+    ), uncollected=tuple(replace(entry, remote_path=str(remote_root / Path(entry.local_path).name))
+                         for entry in files.outputs.uncollected)))
     session = file_fixture(
         LoopbackFileTransfer(),
         files)
     final = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert not (tmp_path / "unused.dos").exists()
     assert (tmp_path / "result.dat").read_text() == "result.dat"
-    assert ordinary_outputs(final.outputs)[0].availability_state is None
+    assert final.outputs.uncollected[0].availability_state is None
 
 
 def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
     with pytest.raises(ValueError, match="collect=False"):
-        FileManifest.from_plan(ExecutionSpec(
-            ["python"],
-            file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", collect=False),)),
-        ).file_plan)
+        ExecutionSpec.from_declarations(
+            ["python"],directory=tmp_path, input_files=(FileSpec("input", collect=False),)).files
     with pytest.raises(ValueError, match="collect=False"):
-        FileManifest.from_plan(ExecutionSpec(
-            ["python"],
-            file_plan=FilePlan(directory=tmp_path, cache_files=(FileSpec("cache", collect=False),)),
-        ).file_plan)
+        ExecutionSpec.from_declarations(
+            ["python"],directory=tmp_path, cache_files=(FileSpec("cache", collect=False),)).files
     with pytest.raises(ValueError, match="collect=False"):
-        FileManifest.from_plan(ExecutionSpec(
-            ["python"],
-            file_plan=FilePlan(directory=tmp_path, output_file=FileSpec("stdout", collect=False)),
-        ).file_plan)
+        ExecutionSpec.from_declarations(
+            ["python"],directory=tmp_path, output_file=FileSpec("stdout", collect=False)).files
 
 
 @pytest.mark.parametrize("excluded, kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
@@ -144,8 +137,8 @@ def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind, r
     ignored.write_text("temporary")
     if result_exists:
         result.write_text("result")
-    plan = FilePlan(directory=tmp_path, output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"))
-    files = capture_result_files(FileManifest.from_plan(plan))
+    plan = FileManifest.from_declarations(directory=tmp_path, output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"))
+    files = capture_output_fixture(plan)
     assert files.outputs.first_failed_file is None
     assert {Path(_path) for _path, version in files.outputs.versions_by_path().items()} == ({result} if result_exists else set())
     assert ignored not in {Path(entry.local_path) for _, entries in files.outputs.result_groups() for entry in entries}
@@ -195,21 +188,19 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     (local / "cache.dat").write_text("old cache")
     (local / "protected").mkdir()
     (local / "protected" / "inside.dat").write_text("directory input")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
          "from pathlib import Path; "
          "assert Path('input.dat').read_text() == 'input'; "
          "assert Path('protected/inside.dat').read_text() == 'directory input'; "
          "Path('cache.dat').write_text('new cache'); "
          "Path('result.dat').write_text('result')"),
-        file_plan=FilePlan(
         directory=local,
         input_files=("input.dat", FileSpec("protected", kind="directory")),
         cache_files=("cache.dat",),
         output_files=("**/*.dat", "input*.dat"),
         mapping=FileMapping(local_root=local, remote_root=target),
         output_sync="always",
-    ),
     )
     client = _executor() if remote else execution_configuration()
     run = configured_run(client, spec, tracked=False)
@@ -231,15 +222,13 @@ def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
     (tmp_path / "cache-alias.dat").symlink_to(cache)
     result = tmp_path / "result.dat"
     result.write_text("result")
-    files = capture_result_files(FileManifest.from_plan(ExecutionSpec(
+    files = capture_output_fixture(ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         input_files=("input.dat",),
         cache_files=("cache.dat",),
         output_files=("*.dat",),
-    ),
-    ).file_plan))
+    ).files)
     assert {Path(_path) for _path, version in files.outputs.versions_by_path().items()} == {result}
     assert matching_file(files, tmp_path / "input-alias.dat") is None
     assert matching_file(files, tmp_path / "cache-alias.dat") is None

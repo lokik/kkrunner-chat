@@ -2,7 +2,6 @@
 
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 
 import asyncio
 import os
@@ -28,11 +27,9 @@ def test_local_stream_targets_are_independent(tmp_path, store_stdout, store_stde
     stderr_path = tmp_path / "stderr.txt"
     stdout = stdout_path.open("wb") if store_stdout else None
     stderr = stderr_path.open("wb") if store_stderr else None
-    run = _run(ExecutionSpec(
+    run = _run(ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
-              "import sys; print('from stdout'); print('from stderr', file=sys.stderr)"),
-        file_plan=FilePlan(input_file=None, output_file=stdout, error_file=stderr, directory=str(tmp_path)),
-    ))
+              "import sys; print('from stdout'); print('from stderr', file=sys.stderr)"),input_file=None, output_file=stdout, error_file=stderr, directory=str(tmp_path)))
     observed = {"out": [], "err": []}
     run.add_output_listener(lambda data, kind: observed[kind].append(data))
     assert run.run().return_code == 0
@@ -59,10 +56,8 @@ def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
         return killpg(pid, sig)
 
     monkeypatch.setattr(os, "killpg", observe)
-    run = _run(ExecutionSpec(
-        argv=(sys.executable, "-c", "import time; time.sleep(30)"),
-        file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=None),
-    ))
+    run = _run(ExecutionSpec.from_declarations(
+        argv=(sys.executable, "-c", "import time; time.sleep(30)"),directory=str(tmp_path), input_file=None, output_file=None))
     import asyncio
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -112,16 +107,14 @@ def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, mon
         raise RuntimeError("output receiver failed")
 
     monkeypatch.setattr(OutputSink, "write", failing_write)
-    run = _run(ExecutionSpec(
+    run = _run(ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
               "from pathlib import Path; import time\n"
               "print('ready', flush=True)\n"
               "deadline = time.monotonic() + 5\n"
               "while not Path('release').exists() and time.monotonic() < deadline: time.sleep(.01)\n"
               "assert Path('release').exists()\n"
-              "print('completed', flush=True)"),
-        file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=str(output)),
-    ))
+              "print('completed', flush=True)"),directory=str(tmp_path), input_file=None, output_file=str(output)))
     run.add_output_listener(lambda *_: None)
     assert run.run().return_code == 0
     assert run.state is RunState.FINISHED
@@ -131,10 +124,8 @@ def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, mon
 
 
 def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
-    spec = ExecutionSpec(
-        argv=(sys.executable, "-c", "print('ok')"),
-        file_plan=FilePlan(directory=str(tmp_path), output_files=("missing.output",)),
-    )
+    spec = ExecutionSpec.from_declarations(
+        argv=(sys.executable, "-c", "print('ok')"),directory=str(tmp_path), output_files=("missing.output",))
     run = _run(spec)
     with pytest.raises(FileNotFoundError, match="Required output file is missing"):
         run.run()
@@ -148,32 +139,28 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
 
 
 def test_local_direct_spec_retains_declared_paths_during_execution(tmp_path):
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c", "print('ready', flush=True)"),
-        file_plan=FilePlan(
         directory=str(tmp_path),
         output_file=str(tmp_path / "stdout.txt"),
         error_file=str(tmp_path / "stderr.txt"),
-    ),
     )
     run = _run(spec)
     assert run.spec is spec
     assert run.run().return_code == 0
     assert run.spec is spec
-    assert run.spec.file_plan.output_file == str(tmp_path / "stdout.txt")
-    assert run.spec.file_plan.error_file == str(tmp_path / "stderr.txt")
+    assert run.record.files.outputs.stdout.local_path == str(tmp_path / "stdout.txt")
+    assert run.record.files.outputs.stderr.local_path == str(tmp_path / "stderr.txt")
     assert (tmp_path / "stdout.txt").read_text() == "ready\n"
 
 
 def test_local_direct_mpi_resolution_does_not_replace_declaration(tmp_path):
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("unused-serial",),
         mpi_argv=(sys.executable, "-c", "print('from MPI')"),
         mpi=MpiSpec(required=True, launcher=(
             sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])",
-        )),
-        file_plan=FilePlan(directory=str(tmp_path), output_file=str(tmp_path / "output.txt")),
-    )
+        )),directory=str(tmp_path), output_file=str(tmp_path / "output.txt"))
     run = _run(spec)
     assert run.spec is spec
     assert run.run().return_code == 0
@@ -187,10 +174,8 @@ def test_named_direct_output_preserves_previous_hardlinked_artifact(tmp_path):
     alias = tmp_path / "alias"
     path.write_bytes(b"old output")
     os.link(path, alias)
-    run = _run(ExecutionSpec(
-        (sys.executable, "-c", "print('new output')"),
-        file_plan=FilePlan(directory=tmp_path, output_file=path),
-    ))
+    run = _run(ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('new output')"),directory=tmp_path, output_file=path))
     assert run.run().return_code == 0
     assert path.read_bytes() == b"new output\n"
     assert alias.read_bytes() == b"old output"

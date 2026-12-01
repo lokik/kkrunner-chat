@@ -3,7 +3,6 @@
 from kkrunner.runs.records import RunRecord
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner import FilePlan
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +30,7 @@ def _run(tmp_path, monkeypatch, *, manager=None, acknowledgements=None, record=N
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
     acknowledgements = [] if acknowledgements is None else acknowledgements
     if record is None:
-        files = FileManifest.from_plan(FilePlan(directory=tmp_path, output_file=output_file))
+        files = FileManifest.from_declarations(directory=tmp_path, output_file=output_file)
         record = manager.store.save(RunRecord.new(
             store=manager.store, directory=tmp_path, backend=BackendConfig(SupervisedBackend.name),
             files=files, detached=True,

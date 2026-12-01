@@ -193,6 +193,21 @@ class DirectBackend(Backend):
             mpi_warning = prepared["warning"]
             if not prepared["use_stdin"]:
                 stdin = None
+            outputs = dict(files or {})
+            paths = {"out": request.get("output_file"), "err": request.get("error_file")}
+            if detached:
+                for kind, stream in outputs.items():
+                    try:
+                        if paths[kind] is None:
+                            raise ValueError("Unnamed output")
+                        os.fstat(stream.fileno())
+                    except (AttributeError, OSError, ValueError, TypeError) as exc:
+                        raise ValueError("Detached output requires a named file with a file descriptor") from exc
+                if stdin is not None:
+                    try:
+                        os.fstat(stdin if isinstance(stdin, int) else stdin.fileno())
+                    except (AttributeError, OSError, ValueError, TypeError) as exc:
+                        raise ValueError("Detached stdin requires a file descriptor") from exc
             prepare_target_outputs(request)
             stopping = None
             tasks = []
@@ -202,15 +217,11 @@ class DirectBackend(Backend):
                     launch_resources.enter_context(open(stdin_path, "rb")) if stdin_path else asyncio.subprocess.DEVNULL
                 )
                 forwarded_input = None
-                if hasattr(input_stream, "read"):
+                if not detached and hasattr(input_stream, "read"):
                     try:
                         input_stream.fileno()
                     except (AttributeError, OSError, ValueError):
-                        if detached:
-                            raise ValueError("Detached stdin requires a file descriptor")
                         forwarded_input, input_stream = input_stream, asyncio.subprocess.PIPE
-                outputs = dict(files or {})
-                paths = {"out": request.get("output_file"), "err": request.get("error_file")}
                 # An explicit borrowed handle already materializes its named
                 # path. Reuse it for the other role rather than replacing its inode.
                 opened = {path: outputs[kind] for kind, path in paths.items()

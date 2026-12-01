@@ -11,7 +11,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
 from kkrunner.files.availability import prepare_target_outputs
-from kkrunner.files.queries import query_files
+from kkrunner.files.queries import discover_members, query_files
 from kkrunner.support.decorators import portable
 
 
@@ -40,7 +40,7 @@ def test_portable_file_query_matches_native_batch(tmp_path):
     assert file_digest(missing, missing_ok=True) is None
     with pytest.raises(FileNotFoundError):
         file_digest(missing)
-    kwargs = {"root": str(tmp_path), "digest": True}
+    kwargs = {"digest": True}
     native = query_files(paths, **kwargs)
     assert native[0]["digest"] == file_digest(target)
     assert native[1]["status"] == "missing"
@@ -51,14 +51,14 @@ def test_portable_file_query_matches_native_batch(tmp_path):
     assert operation_result(isolated) == native
 
 
-def test_portable_file_query_rejects_escaping_symlink(tmp_path):
+def test_portable_discovery_rejects_escaping_symlink(tmp_path):
     root = tmp_path / "root"
     root.mkdir()
     (root / "outside").symlink_to(tmp_path / "elsewhere")
     (tmp_path / "elsewhere").write_text("secret")
-    payload = json.dumps({"args": [["outside"]], "kwargs": {"root": str(root)}})
+    payload = json.dumps({"args": [[["outside", "file"]]], "kwargs": {"root": str(root)}})
     result = subprocess.run(
-        (sys.executable, "-I", "-c", _operation_script(query_files)),
+        (sys.executable, "-I", "-c", _operation_script(discover_members)),
         input=payload, text=True, capture_output=True,
     )
     assert result.returncode == 0

@@ -10,7 +10,7 @@ No separate agent endpoint or persistent agent service is required.
 .. code-block:: python
 
    from pathlib import Path
-   from kkrunner import ExecutionSpec, FilePlan, RunManager, RunStore
+   from kkrunner import ExecutionSpec, RunManager, RunStore
    from kkrunner.backends import SupervisedBackend
    from kkrunner import Run
    from kkrunner import FileMapping
@@ -20,12 +20,10 @@ No separate agent endpoint or persistent agent service is required.
    directory.mkdir(exist_ok=True)
    manager = RunManager(RunStore(directory / "runs"))
    target = SshTarget("user@cluster")
-   spec = ExecutionSpec(
+   spec = ExecutionSpec.from_declarations(
        ["python3", "-c", "print(42)"],
-       file_plan=FilePlan(
-           directory=directory, output_file="stdout.txt",
-           mapping=FileMapping(local_root=directory, remote_root="/absolute/remote/work"),
-       ),
+       directory=directory, output_file="stdout.txt",
+       mapping=FileMapping(local_root=directory, remote_root="/absolute/remote/work"),
    )
    run = Run.create(spec, backend=SupervisedBackend, target=target, tracked=manager)
    run.run()
@@ -53,11 +51,11 @@ connection:
        remote_root="/absolute/remote/work",
        filesystem_id="cluster-home",
    )
-   # Pass mapping=mapping when constructing FilePlan.
+   # Pass mapping=mapping when constructing ExecutionSpec.
 
 A consistent ``FileMapping.filesystem_id`` declares that aliases or shared mounts name the
 same target filesystem, independently of backend and SSH options. Workspace
-mapping belongs to each run's ``FilePlan.mapping``. The target directory and complete
+mapping belongs to each run's ``ExecutionSpec.mapping``. The target directory and complete
 file footprint are resolved before reservation; uploads, output opening and
 submission start after reservation. Declare every read, write and cache;
 undeclared executable side effects cannot be protected by file reservations.

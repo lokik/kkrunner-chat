@@ -3,7 +3,6 @@
 from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner import FilePlan
 from ._helpers import attached_file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
@@ -14,6 +13,7 @@ import os
 import stat
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -22,13 +22,15 @@ from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget
 
 from .test_transport import _LoopbackSshTransport
-from .transfer_helpers import local_query_files
 
 
 def _matching_paths(target, sources, root):
-    items = query_target_files(target, sources, root=root)
-    return tuple(sorted(item["path"] for item in items
-                        if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode)))
+    from kkrunner.targets.contracts import Operation
+
+    sources = (sources,) if isinstance(sources, str) else sources
+    groups = target.call(Operation.standalone(queries.discover_members),
+                         [(source, "pattern") for source in sources], root=str(root))
+    return tuple(sorted({path for group in groups for path, _ in group}))
 
 
 def test_directory_members_covers_dotfiles_and_empty_directories(tmp_path):
@@ -332,8 +334,7 @@ def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
 
 
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO, errno.ENOTDIR])
-@pytest.mark.parametrize("confined", [False, True])
-def test_batch_keeps_errors_separate_from_missing(tmp_path, monkeypatch, error_number, confined):
+def test_batch_keeps_errors_separate_from_missing(tmp_path, monkeypatch, error_number):
     original = os.stat
     bad = str(tmp_path / "bad")
 
@@ -343,7 +344,7 @@ def test_batch_keeps_errors_separate_from_missing(tmp_path, monkeypatch, error_n
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(queries.os, "stat", failing_stat)
-    results = queries.query_files([bad, str(tmp_path / "missing")], root=tmp_path if confined else None)
+    results = queries.query_files([bad, str(tmp_path / "missing")])
     assert results[0]["status"] == "error"
     assert results[0]["error"]["errno"] == error_number
     assert results[1]["status"] == "missing"
@@ -396,13 +397,19 @@ def test_ssh_combines_globs_and_metadata_in_one_request(tmp_path):
             calls.append(tuple(argv))
             return super()._command(argv, cwd)
 
-    items = query_target_files(Observed(), ["*.dat", "*.txt"], root=tmp_path)
-    assert len(items) == 3
-    assert all(item["fingerprint"].mtime_ns == os.stat(item["path"]).st_mtime_ns for item in items)
+    from kkrunner.targets.contracts import Operation
+
+    groups, evidence = Observed().call(Operation.standalone(queries.discover_members),
+                                      [("*.dat", "pattern"), ("*.txt", "pattern")],
+                                      root=str(tmp_path), digest={})
+    assert {path for group in groups for path, _ in group} == set(evidence)
+    assert len(evidence) == 3
+    assert all(tuple(signature) == queries.stat_identity(os.stat(path))
+               for path, (signature, digest) in evidence.items() if digest is None)
     assert len(calls) == 1
     assert calls[0][1] == "-c"
     from kkrunner.targets.implementations.ssh.source import portable_bundle
-    symbol, _ = portable_bundle(queries.query_files)
+    symbol, _ = portable_bundle(queries.discover_members)
     assert f"def {symbol}(" in calls[0][2]
 
 
@@ -490,31 +497,28 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.query_files:
-                calls.append((tuple(args[0]), kwargs["root"]))
-                assert kwargs["additional_sources"] == []
-                assert kwargs["digest"] is False
+            if operation.resolve() is queries.discover_members:
+                calls.append((tuple(map(tuple, args[0])), kwargs["root"]))
+                assert kwargs["digest"] == {}
             return super().call(operation, *args, **kwargs)
 
     client = execution_configuration(target=Observed())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("unused",),
-        file_plan=FilePlan(
         directory=local,
         cache_files=("*.pot", "*.cache", "exact", "missing"),
         mapping=FileMapping(local_root=local, remote_root=remote),
         input_sync="never",
-    ),
     )
-    staging_directory, files = mapped_file_session(client, spec.file_plan)
+    staging_directory, files = mapped_file_session(client, spec)
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
     _, staged_files = file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec)
-    caches = {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
-              if entry.remote_baseline is not None}
+    caches = dict(staged_files.outputs.cache_baselines)
     assert calls == [
-        ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
+        (tuple((str(remote / name), kind) for name, kind in
+               (("*.pot", "pattern"), ("*.cache", "pattern"), ("exact", "file"), ("missing", "file"))),
          str(remote)),
     ]
     assert caches == {
@@ -546,24 +550,22 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.query_files and "additional_sources" not in kwargs:
+            if operation.resolve() is queries.query_files:
                 calls.append((tuple(args[0]), kwargs.get("root"), kwargs.get("digest", False)))
             elif operation.resolve() is queries.discover_members:
                 calls.append((tuple(args[0]), kwargs["root"], False))
             return super().call(operation, *args, **kwargs)
 
     client = execution_configuration(target=Observed())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("unused",),
-        file_plan=FilePlan(
         directory=local,
         cache_files=("*.pot", "*.cache", "exact", "missing", FileSpec("tree", kind="directory")),
         mapping=FileMapping(local_root=local, remote_root=remote),
         input_sync="never",
         output_sync="never",
-    ),
     )
-    staging_directory, session = mapped_file_session(client, spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     calls.clear()
@@ -602,7 +604,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not queries.query_files or "additional_sources" in kwargs:
+            if operation.resolve() is not queries.query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
@@ -610,17 +612,15 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
             calls.append((tuple(sources), root, digest))
             return super().call(operation, *args, **kwargs)
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("unused",),
-        file_plan=FilePlan(
         directory=local,
         cache_files=("exact", "*.cache", FileSpec("tree", kind="directory")),
         mapping=FileMapping(local_root=local, remote_root=remote),
         input_sync="never",
         output_sync="missing",
-    ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=Observed()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=Observed()), spec)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     if replace_remote_tree:
@@ -645,7 +645,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_rooted_query_treats_root_as_literal_directory(tmp_path, factory):
+def test_discovery_treats_root_as_literal_directory(tmp_path, factory):
     import glob
 
     root = tmp_path / "work[1]"
@@ -694,7 +694,7 @@ def test_local_stat_observes_regular_files_and_propagates_io_errors(tmp_path, mo
     assert error.value.errno == errno.EACCES
 
 
-def test_rooted_query_expands_each_normalized_pattern_once(tmp_path, monkeypatch):
+def test_discovery_expands_each_normalized_pattern_once(tmp_path, monkeypatch):
     import glob
 
     for name in ("one.dat", "two.dat", "other.txt"):
@@ -707,11 +707,12 @@ def test_rooted_query_expands_each_normalized_pattern_once(tmp_path, monkeypatch
         return original(pattern, **kwargs)
 
     monkeypatch.setattr(glob, "glob", observe)
-    items = queries.query_files(
-        ["two.dat", "*.dat", str(tmp_path / "*.dat"), "./*.dat", "one.*", "*.txt", "one.dat"],
+    groups = queries.discover_members(
+        [(path, "pattern") for path in ("two.dat", "*.dat", str(tmp_path / "*.dat"),
+                                        "./*.dat", "one.*", "*.txt", "one.dat")],
         root=tmp_path,
     )
-    assert [item["path"] for item in items] == [
+    assert list(dict.fromkeys(path for group in groups for path, _ in group)) == [
         str(tmp_path / name) for name in ("two.dat", "one.dat", "other.txt")
     ]
     assert len(expansions) == 3
@@ -733,23 +734,6 @@ def test_exact_query_preserves_distinct_lexical_names_in_first_seen_order(tmp_pa
     assert entries[0]["digest"] == entries[2]["digest"]
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_path, factory):
-    for name in ("a.dat", "b.dat", "c.txt"):
-        (tmp_path / name).write_text(name)
-    sources = ["b.dat", "missing", "*.dat", tmp_path / "b.dat",
-               tmp_path / "*.dat", "a.dat", "missing", "c.txt"]
-    items = query_target_files(factory(), sources, root=tmp_path, digest=True)
-    assert [(item["path"], item["status"]) for item in items] == [
-        (str(tmp_path / name), status)
-        for name, status in (("b.dat", "ok"), ("missing", "missing"),
-                             ("a.dat", "ok"), ("c.txt", "ok"))
-    ]
-    assert [item["digest"] for item in items if item["status"] == "ok"] == [
-        hashlib.sha256(name.encode()).hexdigest() for name in ("b.dat", "a.dat", "c.txt")
-    ]
-
-
 def test_remote_input_versions_capture_only_regular_members(tmp_path):
     from kkrunner import ExecutionSpec
 
@@ -769,10 +753,9 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = execution_configuration(target=Observed())
-    staging_directory, session = mapped_file_session(client, ExecutionSpec(
-        ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote),
-                                        input_sync="never"),
-    ).file_plan)
+    staging_directory, session = mapped_file_session(client, ExecutionSpec.from_declarations(
+        ("unused",),directory=tmp_path, mapping=FileMapping(tmp_path, remote),
+                                        input_sync="never"))
     paths = {
         str(remote / name): (str(tmp_path / name), kind)
         for name, kind in (("first", "directory"), ("first/data", "file"), ("input.dat", "file"),
@@ -781,7 +764,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
     calls.clear()
-    captured = file_session_module._materialize_inputs(session.target,
+    captured = file_session_module._stage_inputs(session.target,
         session.files, plan, set(plan), sync=False,
     )
     assert [operation for operation, _ in calls] == [queries.query_files]
@@ -809,8 +792,8 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
         pattern = "alias*.dat"
 
     # Generic rooted discovery still permits aliases inside the root.
-    items = queries.query_files(pattern, root=root)
-    assert len(items) == 1 and stat.S_ISREG(items[0]["fingerprint"][2])
+    members, = queries.discover_members([(pattern, "pattern")], root=root)
+    assert len(members) == 1 and members[0][1] == "file"
 
     with pytest.raises(ValueError, match="symbolic-link alias"):
         queries.discover_members([(pattern, "pattern")], root=root, reject_file_aliases=True)
@@ -820,8 +803,7 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-@pytest.mark.parametrize("rooted", [False, True])
-def test_query_accepts_single_pass_sources(tmp_path, factory, rooted):
+def test_query_accepts_single_pass_sources(tmp_path, factory):
     first, second = tmp_path / "first.dat", tmp_path / "second.dat"
     first.write_text("first")
     second.write_text("second")
@@ -831,7 +813,7 @@ def test_query_accepts_single_pass_sources(tmp_path, factory, rooted):
         yield second
         yield first
 
-    items = query_target_files(factory(), sources(), root=tmp_path if rooted else None)
+    items = query_target_files(factory(), sources())
     assert [item["path"] for item in items] == [str(first), str(second)]
     assert all(item["status"] == "ok" for item in items)
 
@@ -881,28 +863,33 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
 
 
 
-@pytest.mark.parametrize("factory, observe", [
-    (LocalTarget, query_target_files),
-    (_LoopbackSshTransport, query_target_files),
-    (LocalTarget, local_query_files),
-])
-def test_additional_query_sources_preserve_primary_membership(tmp_path, factory, observe):
+@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+def test_discovery_evidence_uses_same_membership_for_tree_pattern_and_literal(tmp_path, factory):
+    from kkrunner.targets.contracts import Operation
+
     root = tmp_path / "work[1]"
-    root.mkdir()
-    for name in ("a.dat", "b.dat", "a.txt"):
-        (root / name).write_text(name)
-    observed = observe(
-        factory(), ["*.dat", "./*.dat", "missing-*", "*.dat"], root=root,
-        additional_sources=(root / name for name in ("a.*", "*.dat", "absent.txt")),
-    )
-    assert [(os.path.basename(item["path"]), item["matched"], item["status"])
-            for item in observed] == [
-        ("a.dat", True, "ok"), ("b.dat", True, "ok"),
-        ("a.txt", False, "ok"), ("absent.txt", False, "missing"),
+    tree = root / "cache"
+    (tree / "empty").mkdir(parents=True)
+    file = tree / "literal[1].dat"
+    file.write_text("data")
+    (tree / ".hidden").touch()
+    requests = [("cache", "tree"), ("cache/*.dat", "pattern"),
+                ("cache/literal[1].dat", "file"), ("missing", "file")]
+    groups, evidence = factory().call(Operation.standalone(queries.discover_members),
+                                      requests, root=str(root), digest={str(file): None})
+    assert [list(map(tuple, group)) for group in groups] == [
+        [(str(tree), "directory"), (str(tree / ".hidden"), "file"),
+         (str(tree / "empty"), "directory"), (str(file), "file")],
+        [(str(file), "file")], [(str(file), "file")], [],
     ]
+    assert set(evidence) == {str(tree), str(tree / ".hidden"), str(tree / "empty"), str(file)}
+    assert tuple(evidence[str(tree)][0]) == ("directory",)
+    assert tuple(evidence[str(file)][0]) == queries.stat_identity(file.stat())
+    assert evidence[str(file)][1] == hashlib.sha256(b"data").hexdigest()
+    assert all(digest is None for path, (_, digest) in evidence.items() if path != str(file))
 
 
-def test_additional_query_observes_overlapping_members_once(tmp_path, monkeypatch):
+def test_discovery_evidence_does_not_repeat_tree_member_observations(tmp_path, monkeypatch):
     (tmp_path / "a.dat").touch()
     (tmp_path / "b.dat").touch()
     original = queries.stat_identity
@@ -913,13 +900,12 @@ def test_additional_query_observes_overlapping_members_once(tmp_path, monkeypatc
         return original(info)
 
     monkeypatch.setattr(queries, "stat_identity", observe)
-    observed = queries.query_files(("*.dat", "./*.dat"), root=tmp_path,
-                                   additional_sources=("a.*", "*.dat"))
-    assert [(os.path.basename(item["path"]), item["matched"]) for item in observed] == [
-        ("a.dat", True), ("b.dat", True),
-    ]
-    assert len(observations) == 2
-
+    groups, evidence = queries.discover_members(
+        [(str(tmp_path), "tree"), ("*.dat", "pattern"), ("a.dat", "file")],
+        root=tmp_path, digest={},
+    )
+    assert len(evidence) == 3 and len(observations) == 2
+    assert groups[-1] == [(str(tmp_path / "a.dat"), "file")]
 
 
 def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
@@ -1048,6 +1034,22 @@ def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatc
                     or (kind == "directory" and name == "dir"))
         assert groups[path, kind] == ([(path, kind)] if expected else [])
     assert calls == (list(names[2:]) if directory_first else list(names))
+
+
+@pytest.mark.parametrize("directory_first", [False, True])
+def test_discovery_evidence_uses_followed_file_identity(tmp_path, directory_first):
+    source = tmp_path / "source"
+    source.write_text("data")
+    alias = tmp_path / "alias"
+    alias.symlink_to(source)
+    kinds = ("directory", "file") if directory_first else ("file", "directory")
+    groups, evidence = queries.discover_members(
+        [(str(alias), kind) for kind in kinds], root=tmp_path, digest={str(alias): None},
+    )
+    assert groups[kinds.index("file")] == [(str(alias), "file")]
+    assert not groups[kinds.index("directory")]
+    assert tuple(evidence[str(alias)][0]) == queries.stat_identity(source.stat())
+    assert evidence[str(alias)][1] == hashlib.sha256(b"data").hexdigest()
 
 
 def test_ensure_directories_validates_all_paths_before_selective_creation(tmp_path):

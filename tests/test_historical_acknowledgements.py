@@ -5,7 +5,6 @@ from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run, configured_command
 from kkrunner.client.backend_execution import recover_submission, acknowledge_native
 
-from kkrunner import FilePlan
 
 from ._helpers import save_snapshot
 
@@ -220,7 +219,7 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     argv = (sys.executable, "-c", "pass")
     if explicit_run:
-        run = configured_run(client, ExecutionSpec(argv, file_plan=FilePlan(directory=tmp_path)), tracked=manager if tracked else False)
+        run = configured_run(client, ExecutionSpec.from_declarations(argv,directory=tmp_path), tracked=manager if tracked else False)
         result = run.run()
         with pytest.raises(RuntimeError, match="observation already completed"):
             run.wait()

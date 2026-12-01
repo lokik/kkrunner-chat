@@ -1,11 +1,10 @@
+from tests._helpers import selected_outputs
 from tests._helpers import named_outputs
 from tests._helpers import execution_configuration
 
 from ._helpers import attached_file_fixture, discover_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
-from kkrunner import FilePlan
-
 import pytest
 
 from kkrunner import RunFileState
@@ -23,9 +22,8 @@ class _Transport:
 
 def test_independent_staging_declarations_share_target(tmp_path):
     target = SshTarget("cluster")
-    from kkrunner import FilePlan
-    first = FilePlan(mapping=FileMapping(tmp_path, "/scratch/one"), input_sync="always")
-    second = FilePlan(mapping=FileMapping(tmp_path, "/scratch/two"), input_sync="missing")
+    first = ExecutionSpec.from_declarations(("true",),mapping=FileMapping(tmp_path, "/scratch/one"), input_sync="always")
+    second = ExecutionSpec.from_declarations(("true",),mapping=FileMapping(tmp_path, "/scratch/two"), input_sync="missing")
     a = first.mapping.canonicalized(target).resolve(target)
     b = second.mapping.canonicalized(target).resolve(target)
     assert a.local_root == b.local_root == str(tmp_path.resolve())
@@ -62,8 +60,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path):
             FileEntry(str(local / "local-only-cache.dat")),
             FileEntry(remote_path=remote / "remote-only.dat", remote_baseline=(5, 7)),
         ), stdout=entry("stdout.txt")),
-        mapping=FileMapping(str(local), str(remote)),
-    )
+        mapping=FileMapping(str(local), str(remote)))
     endpoint = execution_configuration(target=SshTarget("cluster"))
     run = RunRecord(
         id="20261013-test-manifest",
@@ -160,8 +157,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
         execution=ExecutionMetadata(endpoint.target, WorkingDirectory(str(local), str(remote)), "remote-id"),
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
-            outputs=named_outputs(stdout=FileEntry(str(stdout), str(remote / "stdout.txt")), stderr=FileEntry(str(stderr), str(remote / "stderr.txt"))),
-        ),
+            outputs=named_outputs(stdout=FileEntry(str(stdout), str(remote / "stdout.txt")), stderr=FileEntry(str(stderr), str(remote / "stderr.txt")))),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
@@ -200,7 +196,7 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     directory.mkdir()
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
-    files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
+    files = FileManifest(input_declarations=(FileEntry(directory, kind="directory"),))
     original = FileMapping.map_local
     calls = []
 
@@ -227,16 +223,14 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
 
     directory = tmp_path / "work"
     directory.mkdir()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("unused",),
-        file_plan=FilePlan(
         directory=directory,
         output_file="stdout.txt",
         output_files=("result-*.dat",),
         mapping=FileMapping(local_root=tmp_path / "unrelated", remote_root="/remote"),
-    ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
@@ -317,7 +311,7 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     from kkrunner.execution import ExecutionStatus, RunState
 
     target = SshTarget("cluster")
-    files = FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "out", "/remote/out"),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out", "/remote/out"),), stdout_index=0))
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         attached_file_fixture(target, files)
     from dataclasses import replace
@@ -326,7 +320,7 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     session = attached_file_fixture(target, files)
     assert not hasattr(session, "working_directory")
     # An exact declaration needs no pattern discovery or working directory.
-    assert discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0)) == files.with_outputs(files.outputs.freeze())
+    assert discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0)) == files.with_outputs(selected_outputs(files.outputs))
 
 
 def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
@@ -374,10 +368,9 @@ def test_submission_commits_mapping_and_policies_together(tmp_path):
     client = execution_configuration(target=SshTarget("cluster"))
     mapping = FileMapping(tmp_path, "/remote")
     (_, first), (_, second) = (
-        mapped_file_session(client, FilePlan(
+        mapped_file_session(client, ExecutionSpec.from_declarations(("true",),
             directory=tmp_path, mapping=mapping,
-            input_sync=policy, output_sync=policy,
-        )) for policy in ("missing", "never")
+            input_sync=policy, output_sync=policy)) for policy in ("missing", "never")
     )
     a = first.files
     b = second.files
@@ -387,15 +380,14 @@ def test_submission_commits_mapping_and_policies_together(tmp_path):
 
 
 def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
-    from kkrunner import FilePlan, FileSpec
+    from kkrunner import FileSpec
 
     mapping = FileMapping(tmp_path, "/remote")
-    plan = FilePlan(
+    plan = ExecutionSpec.from_declarations(("true",),
         mapping=mapping, directory=tmp_path, input_file="main.inp", stdin="stdin",
         input_files="extra.inp", output_file="stdout", error_file="stderr",
         output_files=(FileSpec("result*.dat", kind="pattern"),),
-        cache_files="cache", input_sync="missing", output_sync="always",
-    )
+        cache_files="cache", input_sync="missing", output_sync="always")
     client = execution_configuration(target=SshTarget("cluster"))
     directory, session = mapped_file_session(client, plan)
     files = session.files

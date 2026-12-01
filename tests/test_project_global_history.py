@@ -32,10 +32,10 @@ def test_projects_share_history_and_conflicts_and_delete_only_their_terminal_run
         assert manager.store is store
     path = tmp_path / "shared.out"
     first_record = RunRecord.new(store=manager.store, project_id=first.id, directory=tmp_path / "work",
-        files=FileManifest(outputs=OutputFiles((FileEntry(path),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}}, processing_required=True)
     second_record = RunRecord.new(store=manager.store, project_id=second.id, directory=tmp_path / "work",
-        files=FileManifest(inputs=(FileEntry(path),)), metadata={"test": {"task": "DOS"}}, processing_required=True)
+        files=FileManifest(input_declarations=(FileEntry(path),)), metadata={"test": {"task": "DOS"}}, processing_required=True)
     active = reserve_submitting(manager, first_record)
     if unknown:
         active = active.update_native(ExecutionStatus(RunState.UNKNOWN))

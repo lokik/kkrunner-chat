@@ -110,13 +110,13 @@ class PsijBackend(Backend):
             argv, stdin, mpi = scheduler_payload(request)
             resources = launcher = None
             if mpi is not None:
-                if mpi["launcher"]:
+                if mpi.get("launcher"):
                     # This builds a future compute-node command. The submission host's
                     # PATH/filesystem cannot establish whether that payload exists.
-                    argv = [*mpi_launcher_arguments(mpi["launcher"], mpi["process_count"]), *argv]
+                    argv = [*mpi_launcher_arguments(mpi.get("launcher"), mpi.get("process_count")), *argv]
                 else:
-                    if mpi["process_count"] is not None:
-                        resources = psij.ResourceSpecV1(process_count=mpi["process_count"])
+                    if mpi.get("process_count") is not None:
+                        resources = psij.ResourceSpecV1(process_count=mpi.get("process_count"))
                     launcher = "mpirun"
             job_spec = psij.JobSpec(
                 executable=argv[0],

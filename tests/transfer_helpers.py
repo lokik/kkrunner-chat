@@ -77,6 +77,5 @@ class LoopbackFileTransfer(LocalTarget):
         return download_files(self, files, source_directory, destination_directory, **kwargs)
 
 
-def local_query_files(target, sources, *, root=None, digest=False, additional_sources=None):
-    return query_target_files(LocalTarget(), sources, root=root, digest=digest,
-                              additional_sources=additional_sources)
+def local_query_files(target, sources, *, digest=False):
+    return query_target_files(LocalTarget(), sources, digest=digest)

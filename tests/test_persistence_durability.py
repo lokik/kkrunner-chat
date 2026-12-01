@@ -3,7 +3,6 @@ from tests._helpers import reserve_submitting
 from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 from kkrunner.files import OutputFiles
 import os
 import stat
@@ -167,7 +166,7 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     record = RunRecord.new(store=manager.store,
         directory=tmp_path,
         target=LocalTarget(),
-        files=FileManifest(inputs=(FileEntry(local_path=str(input_file)),)),
+        files=FileManifest(input_declarations=(FileEntry(local_path=str(input_file)),)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
@@ -190,7 +189,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     manager = RunManager(store)
     record = RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output_file)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output_file)),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
@@ -282,10 +281,8 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
         "disk": RunManager(RunStore(tmp_path / "runs")),
     }[tracked]
     run = configured_run(execution_configuration(), 
-        ExecutionSpec(
-            (sys.executable, "-c", "print('output')"),
-            file_plan=FilePlan(directory=tmp_path, input_files=(source,), output_file=output),
-        ),
+        ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "print('output')"),directory=tmp_path, input_files=(source,), output_file=output),
         tracked=manager,
     )
     assert run.run().return_code == 0

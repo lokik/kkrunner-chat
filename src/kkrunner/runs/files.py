@@ -57,11 +57,10 @@ def _historical_files(files, *, include_outputs=True):
     paths, versions = {}, {}
     result_paths, retry, directories = set(), set(), {}
 
-    for entry in files.inputs:
+    for entry in files.input_members:
         if (version := entry.version) is not None:
             paths.setdefault(entry.local_path, (entry.remote_path, False))
-            if files.inputs_materialized:
-                versions.setdefault(entry.local_path, version)
+            versions.setdefault(entry.local_path, version)
     if not captured and not paths:
         paths.update((entry.local_path, (entry.remote_path, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)

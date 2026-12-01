@@ -4,7 +4,6 @@ from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run, configured_command
 
-from kkrunner import FilePlan
 import sys
 
 import pytest
@@ -78,7 +77,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
             run.wait()
 
     run = Run.create(
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
         tracked=manager if tracked else False,
         process_result=None if kind == "raw" else process,
         callback=completed,
@@ -128,8 +127,7 @@ while not Path("resume").exists():
 print(42)
 """
     job = Run.create(
-        ExecutionSpec([sys.executable, "-c", command],
-                      file_plan=FilePlan(directory=tmp_path, output_file="out")),
+        ExecutionSpec.from_declarations([sys.executable, "-c", command],directory=tmp_path, output_file="out"),
         backend=SupervisedBackend, tracked=manager, output_listener=lambda text, kind: received.append((text, kind)),
     )
     job.submit()
@@ -170,7 +168,7 @@ def test_create_with_default_configuration():
 @pytest.mark.parametrize("backend", [None, "psij"])
 def test_remote_target_and_backend_are_independent(tmp_path, backend):
     options = {} if backend is None else {"backend": backend}
-    spec = ExecutionSpec("program", file_plan=FilePlan(directory=tmp_path))
+    spec = ExecutionSpec.from_declarations("program",directory=tmp_path)
     run = Run.create(spec, target="user@cluster", **options)
     try:
         assert run.record.execution.target == SshTarget("user@cluster")
@@ -205,7 +203,7 @@ def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
     default = RunManager.get_default()
     assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
     manager = RunManager(MemoryRunStore())
-    spec = ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path))
+    spec = ExecutionSpec.from_declarations([sys.executable, "-c", "pass"],directory=tmp_path)
     for tracked, expected in ((True, default), (manager, manager)):
         run = Run.create(spec, tracked=tracked)
         if tracked is True:
@@ -228,10 +226,8 @@ def test_project_binding_and_version_one_serialization(tmp_path):
     manager = RunManager(project_repository=projects)
     client = execution_configuration()
     run = configured_run(client, 
-        ExecutionSpec(
-            [sys.executable, "-c", "print(42)"],
-            file_plan=FilePlan(directory=tmp_path, output_file="project.out"),
-        ),
+        ExecutionSpec.from_declarations(
+            [sys.executable, "-c", "print(42)"],directory=tmp_path, output_file="project.out"),
         tracked=manager, project_id=project.id,
     )
     assert run.record.project_id == project.id
@@ -246,7 +242,7 @@ def test_project_binding_and_version_one_serialization(tmp_path):
 def test_factory_output_listener(tmp_path):
     received = []
     run = Run.create(
-        ExecutionSpec([sys.executable, "-c", "print(42)"], file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations([sys.executable, "-c", "print(42)"],directory=tmp_path),
         output_listener=lambda text, kind: received.append((text, kind)),
     )
     assert run.run().return_code == 0
@@ -272,15 +268,13 @@ def test_untracked_record_metadata_does_not_require_tracking():
 def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
     (tmp_path / "main.inp").write_text("primary")
     (tmp_path / "aux.dat").write_text("auxiliary")
-    run = configured_run(execution_configuration(), ExecutionSpec(
+    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(
         [sys.executable, "-c", "pass"],
-        file_plan=FilePlan(
         directory=tmp_path,
         input_file=primary,
         input_files=("aux.dat",),
         output_file="stdout.log",
         error_file="stderr.log",
-    ),
     ))
     outcome = run.run()
     assert outcome.files is run.record.files
@@ -306,7 +300,7 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
         return outcome
 
     run = configured_run(execution_configuration(), 
-        ExecutionSpec((sys.executable, "-c", "print('caller')"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "print('caller')"),directory=tmp_path),
         process_result=process, output_listener=output,
     )
     accepted = []
@@ -343,10 +337,8 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Run, "_observe_native", observe)
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(
-            (sys.executable, "-c", "print(42)"),
-            file_plan=FilePlan(directory=tmp_path, output_file="out"),
-        ),
+        ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "print(42)"),directory=tmp_path, output_file="out"),
     )
     async def unexpected_call(*args, **kwargs):
         pytest.fail("Standalone submission must not open a live FOLLOW call")
@@ -366,7 +358,7 @@ def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
     from kkrunner.backends.contracts import UnsupportedCapability
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "print(42)"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"),directory=tmp_path),
     )
     with pytest.raises(UnsupportedCapability, match="requires run"):
         run.submit()
@@ -398,10 +390,8 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
     for submit_only in (False, True):
         directory = tmp_path / str(submit_only)
         directory.mkdir()
-        spec = ExecutionSpec(
-            (sys.executable, "-c", "print(42)"),
-            file_plan=FilePlan(directory=directory, output_file="out", error_file="err"),
-        )
+        spec = ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "print(42)"),directory=directory, output_file="out", error_file="err")
         run = configured_run(client, spec, detached=True,
                                 output_listener=lambda text, kind: seen.append(text))
         if submit_only:
@@ -428,10 +418,8 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     client = execution_configuration(SupervisedBackend)
     parser = (lambda outcome: "parsed") if processed else None
     run = configured_run(client, 
-        ExecutionSpec(
-            (sys.executable, "-c", "print(42)"),
-            file_plan=FilePlan(directory=tmp_path, output_file="out"),
-        ),
+        ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "print(42)"),directory=tmp_path, output_file="out"),
         tracked=manager, process_result=parser,
     )
     run.submit()
@@ -472,10 +460,8 @@ def test_tracked_receipts_use_caller_thread(tmp_path, monkeypatch):
     client = execution_configuration(SupervisedBackend)
     manager = RunManager(MemoryRunStore())
     run = configured_run(client, 
-        ExecutionSpec(
-            (sys.executable, "-c", "print(42)"),
-            file_plan=FilePlan(directory=tmp_path, output_file="out"),
-        ),
+        ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "print(42)"),directory=tmp_path, output_file="out"),
         tracked=manager,
     )
     target_type = type(client.target)
@@ -521,14 +507,12 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     backend = SupervisedBackend if stale_submission else DirectBackend
     client = execution_configuration(backend)
     manager = RunManager(MemoryRunStore())
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "print('new')"),
-        file_plan=FilePlan(directory=tmp_path, output_file="out"),
-    )
+    spec = ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('new')"),directory=tmp_path, output_file="out")
     (tmp_path / "out").write_text("previous result\n")
     old = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
-        files=FileManifest.from_plan(spec.file_plan), submission_key="old-submission",
+        files=spec.files, submission_key="old-submission",
     ))
     if not stale_submission:
         old = save_snapshot(
@@ -578,7 +562,7 @@ def test_untracked_preflight_failure_remains_a_client_file_failure(tmp_path):
     def preprocess():
         raise ValueError("invalid input")
 
-    run = Run.create(ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+    run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
                      preprocess=preprocess)
     with pytest.raises(ValueError, match="invalid input"):
         run.run()
@@ -596,7 +580,7 @@ def test_failed_native_launch_preserves_backend_diagnostic(tmp_path, tracked):
     from kkrunner.backends.contracts import SubmissionNotStarted
 
     manager = RunManager(MemoryRunStore()) if tracked else False
-    run = Run.create(ExecutionSpec((str(tmp_path / "missing-program"),), file_plan=FilePlan(directory=tmp_path)),
+    run = Run.create(ExecutionSpec.from_declarations((str(tmp_path / "missing-program"),),directory=tmp_path),
                      tracked=manager)
     with pytest.raises(SubmissionNotStarted):
         run.run()
@@ -627,7 +611,7 @@ def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monk
     monkeypatch.setattr(PsijBackend, "submit", staticmethod(submit))
     monkeypatch.setattr(PsijBackend, "status", staticmethod(status))
     run = configured_run(execution_configuration(PsijBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
     )
     try:
         run.submit()
@@ -649,10 +633,8 @@ def test_submission_publishes_identity_without_changing_prepared_manifest(tmp_pa
     (tmp_path / "input").write_text("prepared input")
     manager = RunManager(MemoryRunStore())
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(
-            (sys.executable, "-c", "print(42)"),
-            file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input"),), output_file="out"),
-        ),
+        ExecutionSpec.from_declarations(
+            (sys.executable, "-c", "print(42)"),directory=tmp_path, input_files=(FileSpec("input"),), output_file="out"),
         tracked=manager,
     )
     staged = []
@@ -687,7 +669,7 @@ def test_untracked_custom_target_needs_no_persistent_representation(tmp_path, me
 
     target = CustomTarget()
     client = execution_configuration(target=target)
-    spec = ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path))
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path)
     run = configured_run(client, spec)
     assert run.record.execution.target is target
     assert run.record.store is None
@@ -726,10 +708,8 @@ print("live-after", file=sys.stderr, flush=True)
         ):
             (tmp_path / "resume").touch()
 
-    spec = ExecutionSpec(
-        (sys.executable, "-c", command),
-        file_plan=FilePlan(directory=tmp_path, output_file="out"),
-    )
+    spec = ExecutionSpec.from_declarations(
+        (sys.executable, "-c", command),directory=tmp_path, output_file="out")
     run = configured_run(execution_configuration(SupervisedBackend), 
         spec, detached=True, output_listener=listener,
     )
@@ -768,7 +748,7 @@ def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
     record = store.save(RunRecord.new(directory=tmp_path))
     spec = ExecutionSpec((sys.executable, "-c", "raise SystemExit(99)"))
     run = Run(record=record, spec=spec,
-              submission_mapping=spec.file_plan.mapping.canonicalized(record.execution.target))
+              submission_mapping=spec.mapping.canonicalized(record.execution.target))
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         run.run()
     assert store.get(record.id) == record

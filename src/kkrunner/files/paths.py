@@ -2,7 +2,6 @@
 
 import glob
 import os
-import posixpath
 import re
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
@@ -135,26 +134,6 @@ def quote_pattern_root(path, root):
     if path.startswith(prefix):
         return glob.escape(prefix) + path[len(prefix):]
     return path
-
-
-def rooted_literal_pattern(path, root):
-    """Quote a concrete target name for a rooted query, leaving the root literal."""
-    if not posixpath.isabs(path):
-        return glob.escape(path)
-    return posixpath.join(root, glob.escape(posixpath.relpath(path, root)))
-
-
-def expand_local_candidates(path):
-    """Enumerate path candidates; preserve exact names even when absent.
-
-    No root validation or symlink resolution happens here. The operation
-    consuming the paths is responsible for enforcing its own safety policy.
-    """
-    path = os.fspath(path)
-    if has_file_magic(path):
-        return tuple(sorted(glob.glob(path, recursive=True)))
-    return (path,)
-
 
 
 def path_matches(path, pattern, *, include_hidden=False, prefix=False):

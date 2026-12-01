@@ -1,4 +1,4 @@
-from kkrunner import ExecutionSpec, FilePlan, Run, RunState, RunStore
+from kkrunner import ExecutionSpec, Run, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.runs.manager import RunManager
 
@@ -11,7 +11,7 @@ def test_submitting_record_contains_submission_key_before_backend_submit(tmp_pat
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     run = Run.create(
-        ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path, output_file="case.out")),
+        ExecutionSpec.from_declarations(("unused",),directory=tmp_path, output_file="case.out"),
         backend=SupervisedBackend, tracked=manager, process_result=lambda outcome: outcome,
         metadata={"test": {"task": "DOS", "dataset": "case"}},
     )
@@ -56,7 +56,7 @@ def test_concurrent_client_processes_reserve_outputs_atomically(tmp_path, monkey
     script = """
 import sys, time
 from pathlib import Path
-from kkrunner import ExecutionSpec, FilePlan, Run, RunStore
+from kkrunner import ExecutionSpec, Run, RunStore
 from kkrunner.backends import SupervisedBackend
 
 from kkrunner.runs import DuplicateSubmissionError
@@ -66,16 +66,14 @@ root, name, output = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 overlap = sys.argv[4] == "True"
 manager = RunManager(RunStore(root / "runs"))
 run = Run.create(
-    ExecutionSpec(
+    ExecutionSpec.from_declarations(
         (sys.executable, "-u", "-c",
          "import sys, time; from pathlib import Path\\n"
          "deadline = time.monotonic() + 60\\n"
          "while not Path(sys.argv[1]).exists():\\n"
          "    if time.monotonic() >= deadline: raise TimeoutError('not released')\\n"
          "    time.sleep(.05)\\n"
-         "print(sys.argv[2])", str(root / "release"), name),
-        file_plan=FilePlan(directory=root / "work", output_file=root / "work" / output),
-    ),
+         "print(sys.argv[2])", str(root / "release"), name),directory=root / "work", output_file=root / "work" / output),
     backend=SupervisedBackend, tracked=manager, detached=True,
     metadata={"test": {"task": "SCF" if overlap and name == "two" else "DOS", "dataset": "case"}},
 )
@@ -138,8 +136,7 @@ else:
     if overlap:
         # A completed calculation must release its namespace for a new job.
         manager = RunManager(store)
-        retry = Run.create(ExecutionSpec((sys.executable, "-c", "print(42)"),
-                           file_plan=FilePlan(directory=tmp_path / "work", output_file="one.out")),
+        retry = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"),directory=tmp_path / "work", output_file="one.out"),
                            backend=SupervisedBackend, tracked=manager)
         assert retry.run().return_code == 0
         assert (tmp_path / "work" / "one.out").read_text().strip() == "42"

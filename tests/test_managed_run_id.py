@@ -2,7 +2,6 @@
 
 from tests._helpers import execution_configuration
 
-from kkrunner import FilePlan
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
@@ -12,12 +11,10 @@ from tests._helpers import native_run, prepare_native_submission, drive_native
 
 def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
     client = execution_configuration(SupervisedBackend, target=SshTarget("cluster"))
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("true",),
-        file_plan=FilePlan(
         directory=str(tmp_path),
         mapping=FileMapping(local_root=tmp_path, remote_root="/scratch/work"),
-    ),
     )
     job = native_run(client=client, spec=spec, submission_key="kkrunner-run-id", detached=True)
     requests = []

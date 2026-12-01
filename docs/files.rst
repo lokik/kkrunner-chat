@@ -1,13 +1,13 @@
 Declare the files a run uses
 ==============================
 
-A file manifest lists the files a run may read, create or modify. KKRunner
-builds it from :class:`~kkrunner.files.FilePlan` and uses it
+A :class:`~kkrunner.files.FileManifest` lists the files a run may read, create or modify. KKRunner
+constructs it from declarations and uses it
 for transfers, output checks, captured file versions and managed-run
 reservations. Declare all files the program uses; these declarations do not
 restrict the process's filesystem access.
 
-File paths are relative to ``FilePlan.directory``. Use a plain filename
+File paths are relative to the directory passed to ``FileManifest.from_declarations`` or ``ExecutionSpec.from_declarations``. Use a plain filename
 such as ``"stdout.txt"`` for a file in that directory, or an absolute path
 for a file elsewhere.
 
@@ -31,13 +31,13 @@ for a file elsewhere.
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import FilePlan, FileSpec
+   from kkrunner import FileSpec
    from kkrunner.files import FileManifest
 
    workspace = tempfile.TemporaryDirectory()
    directory = Path(workspace.name)
    (directory / "input.txt").write_text("input")
-   plan = FilePlan(
+   manifest = FileManifest.from_declarations(
        directory=directory,
        input_file="input.txt",
        stdin="input.txt",
@@ -45,15 +45,14 @@ for a file elsewhere.
        output_files=(FileSpec("optional.log", optional=True),),
        cache_files=("cache.bin",),
    )
-   manifest = FileManifest.from_plan(plan)
    print(Path(manifest.input.local_path).name)
-   print(len(manifest.inputs), len(manifest.outputs), len(manifest.caches))
-   print(manifest.outputs[0].optional)
+   print(len(manifest.inputs), len(manifest.outputs.entries), len(manifest.outputs.caches))
+   print(manifest.outputs.entries[1].optional)
 
 .. testoutput::
 
    input.txt
-   1 1 1
+   1 2 1
    True
 
 .. testcleanup::
@@ -155,7 +154,7 @@ Transfers and captured contents
 ---------------------------------
 
 :class:`~kkrunner.files.FileMapping` provides the local/remote roots.
-:class:`~kkrunner.files.FilePlan` selects input and output transfer policies. ``changed`` transfers differing contents; ``always`` transfers every
+:class:`~kkrunner.files.FileManifest` owns input and output transfer policies. ``changed`` transfers differing contents; ``always`` transfers every
 existing source; ``missing`` fills only missing destinations; ``never`` disables
 that transfer direction. Missing required inputs remain errors. STDOUT and STDERR
 are synchronized as ordinary result files after completion; live observation

@@ -3,7 +3,6 @@
 from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner import FilePlan
 from concurrent.futures import ThreadPoolExecutor
 import sys
 from threading import Event
@@ -15,7 +14,7 @@ from kkrunner.backends.contracts import SubmissionNotStarted
 
 def test_run_retains_submission_failure(tmp_path, monkeypatch):
     run = configured_run(execution_configuration(), 
-        ExecutionSpec(["program"], file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(["program"],directory=tmp_path),
     )
     failure = SubmissionNotStarted("submission rejected")
 
@@ -41,7 +40,7 @@ def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
         assert release.wait(5)
         raise failure
 
-    spec = ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path))
+    spec = ExecutionSpec.from_declarations([sys.executable, "-c", "pass"],directory=tmp_path)
     run = configured_run(execution_configuration(), spec, callback=callback)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -78,10 +77,8 @@ def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, mo
 
     monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
     monkeypatch.setattr(file_session_module, "collect_results", finalize)
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "pass"),
-        file_plan=FilePlan(directory=tmp_path, output_file="out"),
-    )
+    spec = ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "pass"),directory=tmp_path, output_file="out")
     run = configured_run(execution_configuration(DirectBackend), spec)
     assert operations == []
     path = tmp_path / "out"

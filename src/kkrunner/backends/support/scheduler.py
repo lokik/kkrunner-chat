@@ -25,7 +25,7 @@ def scheduler_status(state, code=None, message=None):
 def scheduler_payload(request):
     """Select the compute-node payload, stdin and active MPI configuration."""
     mpi = request["mpi"]
-    if request["mpi_argv"] is not None and (mpi["required"] or mpi["autodetect"] or mpi["launcher"]):
+    if request["mpi_argv"] is not None and (mpi.get("required") or mpi.get("autodetect") or mpi.get("launcher")):
         return request["mpi_argv"], request["stdin"] if request["mpi_uses_stdin"] else None, mpi
     return request["argv"], request["stdin"], None
 

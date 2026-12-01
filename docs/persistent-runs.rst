@@ -80,7 +80,7 @@ its missing result processor. The command is not submitted again:
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import ExecutionSpec, FilePlan, ProcessingPending, RunManager, RunStore
+   from kkrunner import ExecutionSpec, ProcessingPending, RunManager, RunStore
    from kkrunner.backends import SupervisedBackend
    from kkrunner import Run
 
@@ -88,9 +88,9 @@ its missing result processor. The command is not submitted again:
    directory = Path(workspace.name)
    manager = RunManager(RunStore(directory / "runs"))
    run = Run.create(
-       ExecutionSpec(
+       ExecutionSpec.from_declarations(
            [sys.executable, "-c", "print(43)"],
-           file_plan=FilePlan(directory=directory, output_file="stdout.txt"),
+           directory=directory, output_file="stdout.txt",
        ), backend=SupervisedBackend, tracked=manager,
        processing_required=True,
    )

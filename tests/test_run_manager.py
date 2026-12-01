@@ -3,7 +3,6 @@ from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
-from kkrunner import FilePlan
 
 from subprocess import CalledProcessError
 
@@ -11,7 +10,7 @@ import pytest
 
 from ._helpers import save_snapshot
 
-from kkrunner.files.availability import capture_result_files
+from tests._helpers import capture_output_fixture
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 from kkrunner.execution import ExecutionStatus
@@ -35,7 +34,7 @@ def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
     record = RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True)
     record = manager.store.save(replace(
         record, state=RunState.CANCELLED, file_state=file_state,
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
         file_failure_phase=(FailurePhase.POSTPROCESSING
                             if file_state == RunFileState.FAILED else None),
     ))
@@ -258,7 +257,7 @@ def test_local_refresh_resolves_history_once_on_caller_thread(tmp_path, monkeypa
     elif source != "empty":
         ready = store.save(replace(
             record, state=RunState.FINISHED, return_code=0,
-            file_state=RunFileState.READY, files=capture_result_files(record.files),
+            file_state=RunFileState.READY, files=capture_output_fixture(record.files),
         ))
         failed = ready.update_files(file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING)
         current = failed.update_files(file_state=RunFileState.POSTPROCESSING)
@@ -322,7 +321,7 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         state=RunState.FINISHED,
         file_state=RunFileState.POSTPROCESSING,
         return_code=0,
-        files=capture_result_files(stale.files),
+        files=capture_output_fixture(stale.files),
     )
     get = manager.store.get
     reads = []
@@ -454,7 +453,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
     record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
     ready = save_snapshot(
         record, state=RunState.FINISHED, file_state=phase,
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
     cancelled = ready.update_native(ExecutionStatus(RunState.CANCELLED))
     assert cancelled.file_state == phase
@@ -522,7 +521,7 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     ))
     stale = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     stale = stale.update_files(file_state=RunFileState.WAITING)
-    captured = capture_result_files(stale.files)
+    captured = capture_output_fixture(stale.files)
     calls = []
 
     def status(target, operation, identities):
@@ -571,7 +570,7 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
         RunState.FINISHED, output_pending=phase == RunFileState.WAITING,
     ))
     if phase == RunFileState.DONE:
-        record = record.update_files(files=capture_result_files(record.files), file_state=phase)
+        record = record.update_files(files=capture_output_fixture(record.files), file_state=phase)
     assert record.file_state == phase
     assert record.return_code is None
 

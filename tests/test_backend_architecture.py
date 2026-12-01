@@ -3,7 +3,6 @@
 from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
-from kkrunner import FilePlan
 import asyncio
 import json
 import os
@@ -64,8 +63,7 @@ def test_process_backend_selection_is_explicit(tmp_path, monkeypatch, tracked, b
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     manager = RunManager(MemoryRunStore()) if tracked else False
-    spec = ExecutionSpec((sys.executable, "-c", "print('ok')"),
-                         file_plan=FilePlan(directory=tmp_path, output_file="stdout"))
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "print('ok')"),directory=tmp_path, output_file="stdout")
     run = Run.create(spec, tracked=manager, backend=backend)
     expected = DirectBackend if backend is None else SupervisedBackend
     assert run.record.execution.backend == BackendConfig(expected.name)
@@ -84,14 +82,12 @@ def test_same_ssh_endpoint_runs_selected_backend(tmp_path, monkeypatch, backend)
     local.mkdir()
 
     client = execution_configuration(backend, target=LoopbackSshTransport())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
-        file_plan=FilePlan(
         directory=str(local),
         output_file="stdout",
         error_file="stderr",
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
-    ),
     )
     run = configured_run(client, spec, tracked=False)
     assert run.run().return_code == 0

@@ -3,7 +3,6 @@
 from tests._helpers import execution_configuration, configured_run, cancel_execution
 from kkrunner.client.backend_execution import status_executions
 
-from kkrunner import FilePlan
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
@@ -97,10 +96,8 @@ def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, mo
     from kkrunner.backends import DirectBackend
 
     client = execution_configuration(DirectBackend)
-    runs = [configured_run(client, ExecutionSpec(
-        (sys.executable, "-c", "print('done')"),
-        file_plan=FilePlan(directory=tmp_path, output_file=f"{n}.out"),
-    )) for n in range(3)]
+    runs = [configured_run(client, ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('done')"),directory=tmp_path, output_file=f"{n}.out")) for n in range(3)]
     loops = []
 
     target_type = type(client.target)
@@ -154,8 +151,7 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     path.write_text("result")
     remote = str(path)
     record = SimpleNamespace(execution=execution, files=FileManifest(
-        outputs=OutputFiles((FileEntry(remote_path=remote),)),
-    ))
+        outputs=OutputFiles(declarations=(FileEntry(remote_path=remote),))))
     caller = get_ident()
     timeouts = []
 

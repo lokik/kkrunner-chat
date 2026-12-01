@@ -154,23 +154,20 @@ conflict protection without disk history.
 Execution intent and staging
 ----------------------------
 
-``ExecutionSpec.mpi`` is a :class:`~kkrunner.execution.MpiSpec`. FilePlan defines the file declarations, mapping and independent transfer
-policies. ExecutionSpec owns a FilePlan and adds the command and MPI options.
+``ExecutionSpec.mpi`` is a :class:`~kkrunner.execution.MpiSpec`. FileManifest owns the file declarations and independent transfer policies. ExecutionSpec owns the configured mapping, working directory, command, live resources and MPI options.
 For example:
 
 .. code-block:: python
 
-   from kkrunner import ExecutionSpec, FileMapping, FilePlan
+   from kkrunner import ExecutionSpec, FileMapping
    from kkrunner.execution import MpiSpec
 
-   spec = ExecutionSpec(
+   spec = ExecutionSpec.from_declarations(
        ["serial-program"],
        mpi_argv=["mpi-program"],
        mpi=MpiSpec.from_value(4),
-       file_plan=FilePlan(
-           directory="/home/user/work/run",
-           mapping=FileMapping(local_root="/home/user/work", remote_root="/scratch/runs"),
-       ),
+       directory="/home/user/work/run",
+       mapping=FileMapping(local_root="/home/user/work", remote_root="/scratch/runs"),
    )
 
 The client projects this declaration to an ``ExecutionRequest`` with target

@@ -3,7 +3,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 import json
 from dataclasses import replace
 from threading import Event, Thread
@@ -55,7 +54,7 @@ def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
     manager = manager_at(tmp_path)
     processed = []
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations([sys.executable, "-c", "pass"],directory=tmp_path),
         tracked=manager, process_result=lambda outcome: processed.append(outcome) or 42,
     )
     run.submit()
@@ -103,7 +102,7 @@ def test_cancel_and_failed_submit_do_not_deadlock(monkeypatch):
 )
 def test_local_publication_conflict_is_independent_of_backend(tmp_path, transport, backend):
     manager = manager_at(tmp_path)
-    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "same.out")),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "same.out")),), stdout_index=0))
     first = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
     second = RunRecord.new(store=manager.store,
         directory=tmp_path,
@@ -117,10 +116,10 @@ def test_local_publication_conflict_is_independent_of_backend(tmp_path, transpor
 
 def test_stdin_is_part_of_read_manifest(tmp_path):
     manager = manager_at(tmp_path)
-    spec = ExecutionSpec(["reader"], file_plan=FilePlan(stdin=tmp_path / "data", directory=tmp_path))
-    reader = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    spec = ExecutionSpec.from_declarations(["reader"],stdin=tmp_path / "data", directory=tmp_path)
+    reader = RunRecord.new(store=manager.store, directory=tmp_path, files=spec.files)
     writer = RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "data")),)))
+        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "data")),)))
     )
     assert submission_conflicts(reader, writer)
 
@@ -131,13 +130,11 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
     local = tmp_path / "local"
     local.mkdir()
     output = (local / "stdout").open("wb")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ["unused"],
-        file_plan=FilePlan(
         directory=local,
         output_file=output,
         mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
-    ),
     )
     run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()), spec, tracked=False)
 
@@ -163,10 +160,8 @@ def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkey
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(Run, "_submit_native", submit)
-    spec = ExecutionSpec(
-        [sys.executable, "-c", "print('written')"],
-        file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "same-output"),
-    )
+    spec = ExecutionSpec.from_declarations(
+        [sys.executable, "-c", "print('written')"],directory=tmp_path, output_file=tmp_path / "same-output")
     first = configured_run(client, spec, tracked=manager, run_id=dated_id("same-id"))
     second = configured_run(client, spec, tracked=manager, run_id=dated_id("same-id"))
     first.submit()

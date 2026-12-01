@@ -24,25 +24,21 @@ class LocalTarget(Target):
         if self.kind != "local":
             raise ValueError("LocalTarget.kind must be 'local'")
 
-    async def open_call(self, operation, argument, on_output, *, local_io=None,
+    async def open_call(self, operation, argument, on_output, *,
                         submitting=True, observe_only=False, output=True, **options):
         from ...calls import Call, OutputSink
 
         function = operation.resolve()
         control = asyncio.StreamReader()
-        files, stdin = (None, None) if local_io is None else local_io
 
         async def invoke(started, receive):
-            io = {} if files is None else {"files": files, "stdin": stdin}
             if submitting:
-                io["started"] = started
-            else:
-                io.update(options, output=output)
-            if not output:
-                io["output"] = False
+                options["started"] = started
+            if not submitting or not output:
+                options["output"] = output
             return await function(
                 argument, stdout=OutputSink(receive, "out"),
-                stderr=OutputSink(receive, "err"), control=control, **io,
+                stderr=OutputSink(receive, "err"), control=control, **options,
             )
 
         async def send(command):

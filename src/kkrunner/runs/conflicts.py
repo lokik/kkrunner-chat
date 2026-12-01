@@ -11,7 +11,7 @@ from uuid import uuid4
 from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
 from kkrunner.files.paths import FileReference, file_references, local_path_identities, local_references, reference_projector
-from kkrunner.files.manifest import FileManifest, FileSyncPolicy
+from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 
 
@@ -32,14 +32,13 @@ class FileReservation:
         return not any(self.local) and not any(self.target)
 
     @classmethod
-    def from_plan(cls, plan):
-        root = plan.mapping.local_root
+    def from_declarations(cls, files, *, local_root=None):
+        root = local_root
         if root is not None:
             root = os.path.abspath(os.path.expanduser(root))
-        files = FileManifest.from_plan(plan)
         project = reference_projector(None, files, remote=False, local_root=root)
         streams = (entry for entry in (files.outputs.stdout, files.outputs.stderr) if entry is not None)
-        writable = (entry for entry in chain(files.inputs, files.outputs.entries, files.outputs.caches)
+        writable = (entry for entry in chain(files.inputs, files.outputs.entries, files.outputs.caches, files.outputs.uncollected)
                     if entry.write)
         return cls(local=(frozenset(map(project, files.inputs)),
                           frozenset(map(project, chain(streams, writable)))))
@@ -78,9 +77,9 @@ def _accesses(files, directory, *, phase, include_target):
         # Keep cache names and captured members in the same local result
         # selection used by collection, including their shared target names.
         selected = chain(
-            (entry for entry in files.inputs
+            (entry for entry in files.input_members
              if entry.local_path is not None and (
-                 files.inputs_materialized and entry.version is not None
+                 entry.version is not None
                  or entry.kind == "directory" and entry.availability_state == "available"
              )),
             (entry for role, entries in outputs.result_groups() for entry in entries
@@ -100,7 +99,7 @@ def _accesses(files, directory, *, phase, include_target):
             group(files.inputs, read, both if upload else read),
             group(outputs.caches, both if produce else read, both),
             ((entry, none if separate and not entry.collect else write if produce else read, write)
-             for entry in outputs.entries),
+             for entry in chain(outputs.entries, outputs.uncollected)),
         )
 
     local = (set(), set())

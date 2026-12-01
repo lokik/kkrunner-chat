@@ -7,7 +7,6 @@ from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner.files import OutputFiles
-from kkrunner import FilePlan
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 
@@ -16,7 +15,7 @@ import pytest
 
 from ._helpers import save_snapshot
 
-from kkrunner.files.availability import capture_result_files
+from tests._helpers import capture_output_fixture
 from kkrunner import ProcessingPending, RunFileState
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunState, RunStore
@@ -34,7 +33,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record,
@@ -44,7 +43,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
         file_failure_phase=FailurePhase.POSTPROCESSING,
         file_message="original parser error",
         execution=record.execution.submitted("native"),
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
     with pytest.raises(TypeError, match="callable result processor"):
         manager.retry_postprocessing(failed, processor)
@@ -69,14 +68,14 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing
     output.write_text("saved data")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
         processing_required=True,
     ))
     failed = save_snapshot(
         record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
         execution=record.execution.submitted("existing-backend"),
         file_failure_phase=FailurePhase.POSTPROCESSING,
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
 
     def process(outcome):
@@ -126,17 +125,16 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, input_change
     source = tmp_path / "original.inp"
     output.write_bytes(b"captured result")
     source.write_bytes(b"original input")
-    files = FileManifest(
-        input_path=source, inputs_materialized=True,
-        inputs=(FileEntry(source, version=FileVersion.capture(source)),),
-        outputs=named_outputs(stdout=FileEntry(output)),
-    )
+    files = FileManifest(input_declarations=None,
+        input_path=source,
+        input_members=(FileEntry(source, version=FileVersion.capture(source)),),
+        outputs=named_outputs(stdout=FileEntry(output)))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=files, processing_required=True,
     ))
     record = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.READY, files=capture_result_files(files),
+        file_state=RunFileState.READY, files=capture_output_fixture(files),
         execution=record.execution.submitted("existing-backend"),
     )
     if route == "retry":
@@ -194,7 +192,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     other = RunManager(memory, conflict_stores=(disk,))
     output = tmp_path / "result.out"
     output.write_text("saved result")
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
+    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest, processing_required=True))
     failed = save_snapshot(
         record,
@@ -203,7 +201,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING,
         execution=record.execution.submitted("original"),
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
 
     validating, release = Event(), Event()
@@ -219,8 +217,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
 
     def reserve_other():
         unrelated = RunRecord.new(store=other.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles((FileEntry(str(tmp_path / "unrelated.out")),), stdout_index=0),
-        ))
+            outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "unrelated.out")),), stdout_index=0)))
         assert reserve_submitting(other, unrelated).state == RunState.SUBMITTING
         competing = RunRecord.new(store=other.store, directory=tmp_path, files=manifest)
         with pytest.raises(DuplicateSubmissionError):
@@ -254,12 +251,10 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     output = original_root / "part-one.dat"
     output.write_text("answer")
     manifest = FileManifest(
-        outputs=OutputFiles((
+        outputs=OutputFiles(declarations=(
             FileEntry(output, "/work/part-one.dat", "available"),
         )),
-        mapping=FileMapping(original_root, "/work", shared_filesystem=shared),
-
-    )
+        mapping=FileMapping(original_root, "/work", shared_filesystem=shared))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=original_root, remote_directory="/work", target=target,
         processing_required=True, files=manifest,
@@ -270,7 +265,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING,
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
     assert tuple(failed.files.outputs.versions_by_path().values())[0].path == output
 
@@ -280,9 +275,8 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     remote_writer = RunRecord.new(store=peer.store,
         directory=other_root, remote_directory="/work", target=target,
         files=FileManifest(
-            outputs=OutputFiles((FileEntry(other_root / output.name, "/work/part-one.dat"),)),
-            mapping=FileMapping(other_root, "/work", shared_filesystem=shared),
-        ),
+            outputs=OutputFiles(declarations=(FileEntry(other_root / output.name, "/work/part-one.dat"),)),
+            mapping=FileMapping(other_root, "/work", shared_filesystem=shared)),
     )
     if not shared:
         reserve_submitting(peer, remote_writer)
@@ -292,12 +286,10 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         assert current.file_state == RunFileState.POSTPROCESSING
         assert FileReference("/work/part-one.dat") in referenced_paths(current)
         reader = RunRecord.new(store=peer.store, directory=original_root, files=FileManifest(
-            inputs=(FileEntry(output),),
-        ))
+            input_declarations=(FileEntry(output),)))
         reserve_submitting(peer, reader)
         writer = RunRecord.new(store=peer.store, directory=original_root, files=FileManifest(
-            outputs=OutputFiles((FileEntry(output),)),
-        ))
+            outputs=OutputFiles(declarations=(FileEntry(output),))))
         with pytest.raises(DuplicateSubmissionError):
             reserve_submitting(peer, writer)
         if shared:
@@ -306,8 +298,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         # A local wildcard declaration no longer reserves files that were
         # never collected for this run.
         reserve_submitting(peer, RunRecord.new(store=peer.store, directory=original_root, files=FileManifest(
-            outputs=OutputFiles((FileEntry(original_root / "part-later.dat"),)),
-        )))
+            outputs=OutputFiles(declarations=(FileEntry(original_root / "part-later.dat"),)))))
         return output.read_text()
 
     assert manager.retry_postprocessing(failed, process) == "answer"
@@ -322,11 +313,11 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
     output.write_text("result")
     record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
     ))
     ready = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.READY, files=capture_result_files(record.files),
+        file_state=RunFileState.READY, files=capture_output_fixture(record.files),
     )
     get = store.get
     reads = []
@@ -376,7 +367,7 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         raise error
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("true",),directory=tmp_path),
         tracked=manager, process_result=fail,
     )
     operations = [run.run]
@@ -426,11 +417,11 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
     ))
     ready = save_snapshot(
         record, state=RunState.FINISHED, return_code=0, file_state=file_state,
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
 
     def forbid(*args, **kwargs):
@@ -452,12 +443,12 @@ def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, mo
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
-        file_message="original error", files=capture_result_files(record.files),
+        file_message="original error", files=capture_output_fixture(record.files),
     )
     write = records.durable_write_json
     failure = error_type("claim publication uncertain")
@@ -505,14 +496,13 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
     source, output, auxiliary, stderr = (tmp_path / name for name in ("run.inp", "run.out", "aux.dat", "run.err"))
     for path in (source, output, auxiliary, stderr):
         path.write_text("original")
-    files = FileManifest(
-        input_path=source, inputs_materialized=True,
-        inputs=(FileEntry(source, version=FileVersion.capture(source)),),
-        outputs=named_outputs((FileEntry(auxiliary),), stdout=FileEntry(output), stderr=FileEntry(stderr)),
-    )
+    files = FileManifest(input_declarations=None,
+        input_path=source,
+        input_members=(FileEntry(source, version=FileVersion.capture(source)),),
+        outputs=named_outputs((FileEntry(auxiliary),), stdout=FileEntry(output), stderr=FileEntry(stderr)))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                           return_code=0, files=capture_result_files(files),
+                           return_code=0, files=capture_output_fixture(files),
                            execution=record.execution.submitted("native"))
     auxiliary.unlink()
     if change == "restored_input":
@@ -549,10 +539,8 @@ def test_captured_file_read_does_not_require_a_run_record(tmp_path):
 
     stdout = tmp_path / "imported.out"
     stdout.write_text("external result")
-    files = FileManifest(outputs=OutputFiles(
-        entries=(FileEntry(stdout, version=FileVersion.capture(stdout)),), stdout_index=0,
-        materialized=True, captured_at="imported",
-    ))
+    files = FileManifest(outputs=OutputFiles(declarations=None,
+        members=(FileEntry(stdout, version=FileVersion.capture(stdout)),), stdout_index=0, captured_at="imported"))
 
     assert read_captured_files(files, lambda input_file: stdout.read_text(),
                                primary_only=True) == "external result"

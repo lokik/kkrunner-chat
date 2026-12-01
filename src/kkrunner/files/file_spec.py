@@ -41,3 +41,8 @@ class FileSpec(os.PathLike):
 
     def __str__(self):
         return self.pathname
+
+
+def sequence(value):
+    """Treat one path or argument as one item."""
+    return (value,) if isinstance(value, (str, bytes, os.PathLike)) else value

@@ -13,31 +13,30 @@ def run(
     """Run a command and wait for completion."""
     import sys
 
-    from kkrunner.files.plan import FilePlan
     from kkrunner.runs.base import ExecutionSpec
     from kkrunner.runs.run import Run
 
-    plan = FilePlan(
-        directory=directory, input_file=input_file, output_file=output_file,
+    spec = ExecutionSpec.from_declarations(
+        argv, directory=directory, input_file=input_file, output_file=output_file,
         stdin=stdin, error_file=error_file, input_files=input_files,
         output_files=output_files, cache_files=cache_files,
         mapping=mapping, input_sync=input_sync, output_sync=output_sync,
+        mpi_argv=mpi_argv, mpi=mpi, mpi_uses_stdin=mpi_uses_stdin,
     )
-    spec = ExecutionSpec(argv, file_plan=plan, mpi_argv=mpi_argv,
-                         mpi=mpi, mpi_uses_stdin=mpi_uses_stdin)
     run = Run.create(
         spec, backend=backend, target=target, tracked=tracked, detached=detached,
         project_id=project_id, process_result=process_result, output_listener=output_listener,
     )
+    del spec
     # Managed jobs and detached Direct do not implicitly subscribe to
     # files. Only a native attached Direct session has console streams.
     if (output_listener is None and run.record.execution.backend.name == "direct"
-            and not run.detached and (plan.output_file is None or plan.error_file is None)):
+            and not run.detached and (output_file is None or error_file is None)):
         def console_output(text, kind):
-            if kind == "out" and plan.output_file is None:
+            if kind == "out" and output_file is None:
                 sys.stdout.write(text)
                 sys.stdout.flush()
-            elif kind == "err" and plan.error_file is None:
+            elif kind == "err" and error_file is None:
                 sys.stderr.write(text)
                 sys.stderr.flush()
 

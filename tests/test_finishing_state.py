@@ -5,7 +5,6 @@ from kkrunner.files import FileManifest, FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 from kkrunner.files import OutputFiles
 
 import sys
@@ -15,7 +14,7 @@ import pytest
 
 from ._helpers import save_snapshot
 
-from kkrunner.files.availability import capture_result_files
+from tests._helpers import capture_output_fixture
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
@@ -76,7 +75,7 @@ def test_refresh_preserves_native_outcome_and_selects_file_progress(
 
 def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp_path, monkeypatch):
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=str(tmp_path)), tracked=False,
     )
 
     def fail_run(*, on_submitted=None, **kwargs):
@@ -113,13 +112,11 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
     client = execution_configuration(backend)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     run = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c",
                        "from pathlib import Path; import time, sys\n"
                        "while not Path('start').exists(): time.sleep(.01)\n"
-                       "print('ready', flush=True); sys.exit(7)"),
-            file_plan=FilePlan(directory=tmp_path, output_file="stdout"),
-        ),
+                       "print('ready', flush=True); sys.exit(7)"),directory=tmp_path, output_file="stdout"),
         tracked=manager if tracked else False, detached=False, output_listener=listener,
     )
     from concurrent.futures import ThreadPoolExecutor
@@ -155,7 +152,7 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     from kkrunner.backends import DirectBackend
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=False,
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path), tracked=False,
     )
     job = run
     run._record_native(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),

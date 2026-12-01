@@ -150,18 +150,12 @@ def get_files(target, files, source_directory, destination_directory, *, results
                                  overwrite=overwrite, expected_digests=expected_digests, best_effort=best_effort)
 
 
-def query_target_files(target, sources, *, root=None, digest=False, additional_sources=None):
-    """Observe files through the same operation on either target."""
-    options = {}
+def query_target_files(target, sources, *, digest=False):
+    """Observe concrete files through the same operation on either target."""
     if not target.is_local:
         sources = [os.fsdecode(path) for path in _sources(sources)]
-        root = None if root is None else os.fsdecode(root)
-        if additional_sources is not None:
-            additional_sources = [os.fsdecode(path) for path in _sources(additional_sources)]
-    if additional_sources is not None:
-        options["additional_sources"] = additional_sources
     return checked_files(target.call(
-        Operation.standalone(query_files), sources, root=root, digest=digest, **options,
+        Operation.standalone(query_files), sources, digest=digest,
     ))
 
 

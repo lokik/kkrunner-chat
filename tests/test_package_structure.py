@@ -44,7 +44,7 @@ def test_root_exports_common_execution_entry_points():
         "RunState", "RunFileState",
         "FileSpec",
         "ProcessingPending",
-        "Run", "run", "FilePlan", "FileMapping", "MpiSpec",
+        "Run", "run", "FileManifest", "FileMapping", "MpiSpec",
         "Target", "LocalTarget", "SshTarget", "DirectBackend", "SupervisedBackend",
         "PsijBackend", "SlurmBackend", "ProjectRepository",
     }
@@ -161,14 +161,14 @@ assert remote.record.execution.target == SshTarget("cluster")
 
 
 def test_execution_specs_can_share_a_file_plan():
-    from kkrunner import ExecutionSpec, FilePlan, FileMapping
+    from kkrunner import ExecutionSpec, FileMapping, FileManifest
 
-    plan = FilePlan(input_files="input.dat")
-    first = ExecutionSpec(("serial",), file_plan=plan)
-    second = ExecutionSpec(("parallel",), file_plan=plan, mpi=4)
-    assert first.file_plan == second.file_plan == plan
-    with pytest.raises(TypeError, match="file_plan"):
-        ExecutionSpec(("program",), file_plan={})
+    plan = FileManifest.from_declarations(input_files="input.dat")
+    first = ExecutionSpec(("serial",), files=plan)
+    second = ExecutionSpec(("parallel",), files=plan, mpi=4)
+    assert first.files is second.files is plan
+    with pytest.raises(TypeError, match="files"):
+        ExecutionSpec(("program",), files={})
     with pytest.raises(TypeError, match="mapping"):
-        FilePlan(mapping={"local_root": "/local"})
+        ExecutionSpec.from_declarations(("true",),mapping={"local_root": "/local"})
     assert FileMapping().local_root is None

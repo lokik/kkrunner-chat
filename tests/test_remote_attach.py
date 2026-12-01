@@ -2,7 +2,6 @@ from tests._helpers import named_outputs
 from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
-from kkrunner import FilePlan
 from kkrunner.files import OutputFiles
 from tests._helpers import native_run
 from dataclasses import replace
@@ -82,13 +81,12 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
     cache = workdir / "cache.dat"
     cache.write_text("before")
     first_executor = _executor()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(
             sys.executable,
             "-c",
             "import pathlib,time\nrelease=pathlib.Path('release')\nprint('ready', flush=True)\nwhile not release.exists():\n    time.sleep(0.01)\npathlib.Path('generated.dat').write_text('generated')\npathlib.Path('cache.dat').write_text('after')\nprint('done')\n",
         ),
-        file_plan=FilePlan(
         input_file=input_file,
         output_file=output_file,
         directory=str(workdir),
@@ -97,7 +95,6 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
         output_files=(output_file, generated),
         cache_files=(cache,),
         mapping=_launch(local_root, remote_root),
-    ),
     )
     original = configured_run(first_executor, 
         spec, tracked=False, detached=True, process_result=lambda outcome: outcome,
@@ -151,9 +148,8 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
     input_file.seek(0)
     output_file = (workdir / "run.out").open("wb")
     first_executor = _executor()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c", "print('finished')"),
-        file_plan=FilePlan(
         input_file=input_file,
         output_file=output_file,
         directory=str(workdir),
@@ -161,7 +157,6 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
         input_files=(input_file,),
         output_files=(output_file,),
         mapping=_launch(local_root, remote_root),
-    ),
     )
     original = configured_run(first_executor, spec, tracked=False, detached=True)
     original.submit()
