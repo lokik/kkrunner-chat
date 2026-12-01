@@ -259,28 +259,30 @@ def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
-@pytest.mark.parametrize("delivery_failure", [False, True])
-def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code, delivery_failure):
+@pytest.mark.parametrize("interruption", ["cancel", "delivery_failure", "retire"])
+def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code, interruption):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
 
     async def check():
         entered, release, cancel_read = asyncio.Event(), asyncio.Event(), asyncio.Event()
-        native_exit = asyncio.get_running_loop().create_future()
-        original = backend.start_piped_process
+        confirmed = asyncio.Event()
+        original = backend.collect_piped_process
 
-        async def launch(*args, **kwargs):
-            process, exited = await original(*args, **kwargs)
-            native_exit.set_result(exited)
-            return process, exited
+        async def collect(*args, on_exit, **kwargs):
+            def observed(facts):
+                on_exit(facts)
+                confirmed.set()
 
-        monkeypatch.setattr(backend, "start_piped_process", launch)
+            return await original(*args, on_exit=observed, **kwargs)
+
+        monkeypatch.setattr(backend, "collect_piped_process", collect)
 
         class Sink(BytesIO):
             async def write(self, data):
                 entered.set()
                 await release.wait()
-                if delivery_failure:
+                if interruption == "delivery_failure":
                     raise OSError("receiver unavailable")
                 return super().write(data)
 
@@ -299,18 +301,25 @@ def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, 
             stdout=sink, stderr=BytesIO(), control=control,
         ))
         try:
-            exited = await asyncio.wait_for(native_exit, 5)
             await asyncio.wait_for(entered.wait(), 5)
-            await asyncio.wait_for(asyncio.shield(exited), 5)
-            control.feed_data(b"cancel\n")
-            await asyncio.wait_for(cancel_read.wait(), 5)
-            release.set()
+            await asyncio.wait_for(confirmed.wait(), 5)
+            if interruption == "retire":
+                task.cancel()
+            else:
+                control.feed_data(b"cancel\n")
+                await asyncio.wait_for(cancel_read.wait(), 5)
+                release.set()
             facts = await asyncio.wait_for(task, 5)
             assert facts["state"] == ("finished" if exit_code == 0 else "failed")
             assert facts["return_code"] == exit_code
-            assert sink.getvalue() == (b"" if delivery_failure else b"output\n")
-            assert facts.get("output_error") == ("receiver unavailable" if delivery_failure else None)
-            assert "file_error" not in facts
+            assert sink.getvalue() == (b"output\n" if interruption == "cancel" else b"")
+            if interruption == "retire":
+                assert facts["file_error"]
+                assert facts["output_error"]
+                assert not facts.get("output_pending")
+            else:
+                assert "file_error" not in facts
+                assert facts.get("output_error") == ("receiver unavailable" if interruption == "delivery_failure" else None)
             assert (tmp_path / "out").read_bytes() == b"output\n"
         finally:
             release.set()

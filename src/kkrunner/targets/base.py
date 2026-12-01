@@ -61,12 +61,20 @@ class Target:
         )
         try:
             facts = await call.wait(subscription, completion=completion)
-        except BaseException:
+        except BaseException as exc:
             try:
-                await call.close()
+                retired = await call.close()
             except (Exception, asyncio.CancelledError):
                 import logging
                 logging.getLogger(__name__).warning("Observation cleanup failed", exc_info=True)
+            else:
+                if isinstance(exc, (Exception, asyncio.CancelledError)) and retired is not None:
+                    from kkrunner.backends.contracts import decode_job_status
+                    if decode_job_status(retired).state.is_terminal:
+                        if not isinstance(exc, asyncio.CancelledError):
+                            import logging
+                            logging.getLogger(__name__).warning("Observation failed before native receipt: %s", exc)
+                        return retired
             raise
         try:
             await call.close()

@@ -246,7 +246,7 @@ class DirectBackend(Backend):
 
                 def native_exit(result):
                     nonlocal facts
-                    facts = result
+                    facts = result if detached else dict(result, output_pending=True)
 
                 async def wait_native():
                     code = await wait_detached_process(child)
@@ -376,9 +376,16 @@ class DirectBackend(Backend):
             if output_error is not None:
                 facts = dict(facts, output_error=output_error)
             return outcome(facts)
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             if facts is not None:
-                return outcome(dict(facts, output_error=output_error or facts.get("output_error") or str(exc)))
+                message = str(exc) or "Output observation interrupted"
+                if facts.get("output_pending"):
+                    # The attached pipe owner retired without confirming all
+                    # producer bytes. Preserve the exit, not a successful publication.
+                    facts = dict(facts, output_pending=False, file_error=message)
+                return outcome(dict(facts, output_error=output_error or facts.get("output_error") or message))
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             if identity is not None and detached:
                 return outcome(status_reply("unknown", error=str(exc)))
             return outcome(status_reply("failed", failure_phase="launch" if identity is None else "execution", error=str(exc)))

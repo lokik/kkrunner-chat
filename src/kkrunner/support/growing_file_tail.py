@@ -304,68 +304,79 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
         return waiting is not None and not waiting.done()
 
     try:
-        # Validate before reading or waiting for the native operation. The
-        # finally block also retires a supplied completion coroutine on error.
-        validate_offsets(paths, offsets)
-        paths = select_stream_paths(paths)
-        if control is None and (not native_pending() or not output or not paths):
-            if waiting is not None:
-                completion = await waiting
-                waiting = None
-            drained = output
-            if output and paths:
-                drained = await read()
-            return reply(completion)
-        if output:
-            start()
-        while native_pending() or tail is not None:
-            if control is not None and controls is None:
-                controls = asyncio.create_task(control.readline())
-            tasks = [task for task in (waiting if native_pending() else None, controls, tail)
-                     if task is not None]
-            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-            if waiting in done:
-                waiting.result()  # A failed native wait is not a reader error.
-            if tail in done:
-                retire_tail()
-            if controls in done:
-                line = controls.result()
-                controls = None
-                if not line:
-                    if native_pending() or tail is not None:
-                        raise ConnectionError("File observation disconnected")
-                    continue
-                command = line.strip()
-                if command == b"cancel" and cancel is not None:
-                    if native_pending():
-                        cancel()
-                elif command.startswith(b"complete ") and completion is None:
-                    import json
-                    if waiting.done():
-                        raise ValueError("Duplicate observation completion")
-                    waiting.set_result(json.loads(command[9:]))
-                elif command == b"follow":
-                    if tail is None and not drained:
-                        start()
-                elif command == b"unfollow":
-                    drained = False
-                    if tail is not None:
-                        stop.set_result(None)
-                        # Complete the current write and retire the reader
-                        # before servicing the next command.
-                        await asyncio.wait((tail,))
-                        retire_tail()
-                else:
-                    raise ValueError("Unknown observation control command")
-        return reply(completion if waiting is None else await waiting)
-    finally:
-        tasks = [task for task in (waiting, controls, tail) if task is not None]
-        for task in tasks:
-            if not task.done():
-                task.cancel()
         try:
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
+            # Validate before reading or waiting for the native operation. The
+            # finally block also retires a supplied completion coroutine on error.
+            validate_offsets(paths, offsets)
+            paths = select_stream_paths(paths)
+            if control is None and (not native_pending() or not output or not paths):
+                if waiting is not None:
+                    completion = await waiting
+                    waiting = None
+                drained = output
+                if output and paths:
+                    drained = await read()
+                return reply(completion)
+            if output:
+                start()
+            while native_pending() or tail is not None:
+                if control is not None and controls is None:
+                    controls = asyncio.create_task(control.readline())
+                tasks = [task for task in (waiting if native_pending() else None, controls, tail)
+                         if task is not None]
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if waiting in done:
+                    waiting.result()  # A failed native wait is not a reader error.
+                if tail in done:
+                    retire_tail()
+                if controls in done:
+                    line = controls.result()
+                    controls = None
+                    if not line:
+                        if native_pending() or tail is not None:
+                            raise ConnectionError("File observation disconnected")
+                        continue
+                    command = line.strip()
+                    if command == b"cancel" and cancel is not None:
+                        if native_pending():
+                            cancel()
+                    elif command.startswith(b"complete ") and completion is None:
+                        import json
+                        if waiting.done():
+                            raise ValueError("Duplicate observation completion")
+                        waiting.set_result(json.loads(command[9:]))
+                    elif command == b"follow":
+                        if tail is None and not drained:
+                            start()
+                    elif command == b"unfollow":
+                        drained = False
+                        if tail is not None:
+                            stop.set_result(None)
+                            # Complete the current write and retire the reader
+                            # before servicing the next command.
+                            await asyncio.wait((tail,))
+                            retire_tail()
+                    else:
+                        raise ValueError("Unknown observation control command")
+            return reply(completion if waiting is None else await waiting)
         finally:
-            close_output_sources(sources)
-
+            tasks = [task for task in (waiting, controls, tail) if task is not None]
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            try:
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                close_output_sources(sources)
+    except (OSError, asyncio.CancelledError) as exc:
+        # A disconnected reader or interrupted cleanup is not a new native
+        # outcome. Keep known terminal facts, including publication status.
+        facts = completion if waiting is None else (
+            waiting.result() if waiting.done() and not waiting.cancelled()
+            and waiting.exception() is None else None
+        )
+        if isinstance(facts, dict) and facts.get("state") in ("finished", "failed", "cancelled"):
+            output_error = output_error or str(exc) or "Output observation interrupted"
+            return reply(facts)
+        raise

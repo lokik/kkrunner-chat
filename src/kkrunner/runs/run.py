@@ -743,10 +743,20 @@ class Run:
         call = self._call
         if call is None:
             return None, None
-        _, error, interrupted = wait_on_client_loop(
+        facts, error, interrupted = wait_on_client_loop(
             call.close, cancel_on_interrupt=False,
         )
         self._call = None
+        record = self.record
+        if (facts is not None and record.execution.backend_id is not None
+                and (record.native_observation_pending or record.return_code is None)):
+            try:
+                status = decode_job_status(facts)
+            except (TypeError, ValueError) as exc:
+                return error or exc, interrupted
+            if status.state.is_terminal:
+                publication_interrupt = self._record_received(status, before=record)
+                interrupted = interrupted or publication_interrupt
         return error, interrupted
 
     def _cancel_native(self, record):
