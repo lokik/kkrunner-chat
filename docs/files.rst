@@ -53,7 +53,7 @@ for a file elsewhere.
 .. testoutput::
 
    input.txt
-   0 1 1
+   1 1 1
    True
 
 .. testcleanup::

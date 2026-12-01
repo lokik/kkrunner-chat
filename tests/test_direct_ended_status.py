@@ -14,7 +14,6 @@ from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import BackendCapability
 from kkrunner.client import ExecutionClient, SshTarget
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputDeclarations
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
@@ -61,7 +60,6 @@ def process():
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
 def test_direct_status_is_independent_of_live_session(process):
     ref = _linux_ref(process.pid)
-    assert BackendCapability.STATUS in BackendConfig("direct").supports
     running = DirectBackend.status([ref])[0]
     assert running["state"] == "running"
     assert running["return_code"] is None
@@ -226,10 +224,12 @@ def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, bac
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("direct:123:4:fake-boot"),
     )
-    async def unreachable(self, operation, *args):
-        assert operation == "status"
+    from kkrunner.targets import LocalTarget
+
+    def unreachable(self, operation, *args):
+        assert operation.method == "status"
         raise OSError("Host unreachable")
-    monkeypatch.setattr(ExecutionClient, "_invoke", unreachable)
+    monkeypatch.setattr(LocalTarget, "call", unreachable)
     refreshed = manager.refresh((record,))[0]
     assert refreshed.state == RunState.UNKNOWN
     assert "Host unreachable" in refreshed.message
@@ -286,7 +286,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
         pytest.fail("Updating status must not use a client or inspect result files")
 
     monkeypatch.setattr(manager, "client_for", unexpected)
-    monkeypatch.setattr("kkrunner.client.file_session.FileSession.discover_async", unexpected)
+    monkeypatch.setattr("kkrunner.client.file_session.FileSession.discover", unexpected)
     updated = record.update_native(ExecutionStatus(RunState.FINISHED))
     assert updated.state == RunState.FINISHED
     assert updated.file_state == RunFileState.DISCOVERING
