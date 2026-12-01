@@ -61,14 +61,12 @@ class RunManager:
     def _store_for(self, record):
         return store_for(record, self.store)
 
-    def _reservation_stores(self, *additional, record=None):
-        # Deduplicate namespaces in a common lock order. When updating a
-        # record, lock its actual store instance, not another object's RLock.
-        stores = {} if self.store is None else {self.store.lock_key: self.store}
-        for store in (*self.conflict_stores, *additional):
-            stores.setdefault(store.lock_key, store)
-        if isinstance(record, RunRecord) and record.store is not None:
-            stores[record.store.lock_key] = record.store
+    def _reservation_stores(self, owner=None):
+        # Prefer the actual owner when equivalent store instances share a key.
+        stores = {}
+        for store in (owner, self.store, *self.conflict_stores):
+            if store is not None:
+                stores.setdefault(store.lock_key, store)
         return tuple(stores[key] for key in sorted(stores))
 
     def file_reference_records(self):
@@ -89,7 +87,7 @@ class RunManager:
                 target=(frozenset(map(FileReference, sources)), frozenset()),
                 namespace=filesystem_namespace(record),
             )
-            return self._scoped_reservation(scope, conflict_stores=(record.store,))
+            return self._scoped_reservation(scope, owner=record.store)
 
         with self._try_file_ownership(run, required=True) as (record, _):
             return run_files.retrieve_result_files(record, reserve=reserve)
@@ -159,12 +157,12 @@ class RunManager:
             yield
 
     @contextmanager
-    def _scoped_reservation(self, reservation, *, conflict_stores=()):
+    def _scoped_reservation(self, reservation, *, owner=None):
         """Register a process-local filesystem operation until its scope exits."""
         if reservation.empty:
             yield reservation
             return
-        stores = self._reservation_stores(*conflict_stores)
+        stores = self._reservation_stores(owner)
         try:
             with self._reservation_locks(stores) as locks:
                 self._check_conflicts(reservation, stores, locks)
@@ -185,8 +183,8 @@ class RunManager:
 
     def _conflict_candidates(self, record, stores, temporary):
         key = record.key
-        if isinstance(record, RunRecord) and record.store is None and self.store is not None:
-            key = (self.store.lock_key, record.id)
+        if key[0] is None and self.store is not None:
+            key = (self.store.lock_key, key[1])
         for other in chain(chain.from_iterable(store.runs(active=True) for store in stores), temporary):
             if other.key != key:
                 yield other
@@ -206,7 +204,7 @@ class RunManager:
 
     def conflicts(self, record, *, all_details=False):
         """Inspect observed reservations; a reservation transaction makes the atomic decision."""
-        stores = self._reservation_stores(record=record)
+        stores = self._reservation_stores(record.store if isinstance(record, RunRecord) else None)
         with _RESERVATION_LOCK:
             temporary = tuple(_TEMPORARY_RESERVATIONS.values())
         conflicts = conflicting_runs(
@@ -264,7 +262,7 @@ class RunManager:
             scope = FileReservation(
                 local=(frozenset(), reservation_references(entries, None, remote=False)),
             )
-            conflict_stores = ()
+            owner = None
         else:
             execution = remote_of.execution
             if not requires_file_transfer(execution.target, shared_filesystem=remote_of.files.shared_filesystem):
@@ -278,9 +276,8 @@ class RunManager:
                 target=(frozenset(), reservation_references(entries, execution.directory.remote, remote=True)),
                 namespace=filesystem_namespace(remote_of),
             )
-            store = self._store_for(remote_of)
-            conflict_stores = () if store is None else (store,)
-        with self._scoped_reservation(scope, conflict_stores=conflict_stores):
+            owner = self._store_for(remote_of)
+        with self._scoped_reservation(scope, owner=owner):
             yield
 
     def _claim_client_files(self, record, *, required=True, busy_error=None):
@@ -371,7 +368,7 @@ class RunManager:
 
     def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
-        stores = self._reservation_stores(record=record)
+        stores = self._reservation_stores(record.store)
 
         with self._reservation_locks(stores) as locks:
             def update(latest):
