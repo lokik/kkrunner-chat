@@ -278,7 +278,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
 
     monkeypatch.setattr(store, "update", observe)
     restored = manager.retrieve_result_files(record)
-    assert writes == [record.id]
+    assert writes == [record.id, record.id]
     assert main.read_bytes() == b"main output"
     assert not auxiliary.exists()
     assert restored.files.outputs.stdout.availability_state == "available"
@@ -2735,7 +2735,7 @@ def test_history_restores_only_captured_literal_directories(tmp_path, monkeypatc
     assert restored.files.outputs == manifest.outputs
 
 
-@pytest.mark.parametrize("failure", ["file", "directory"])
+@pytest.mark.parametrize("failure", ["file", "directory", "interrupted_commit"])
 @pytest.mark.parametrize("changed", [False, True])
 def test_retry_historical_publication_without_replacing_existing_file(tmp_path, monkeypatch, failure, changed):
     from kkrunner import RunStore
@@ -2768,10 +2768,27 @@ def test_retry_historical_publication_without_replacing_existing_file(tmp_path, 
     def fail(*args):
         raise OSError("publication barrier failed")
 
-    monkeypatch.setattr(file_access, name, fail)
-    failed = manager.retrieve_result_files(record)
+    if failure == "interrupted_commit":
+        # Model loss of the process after the file exists but before its
+        # availability is committed. A fresh reader must see the checkpoint.
+        update = manager.store.update
+
+        def interrupted(candidate, updater):
+            if path.exists():
+                raise KeyboardInterrupt
+            return update(candidate, updater)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager.store, "update", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                manager.retrieve_result_files(record)
+        failed = manager.store.get(record.id)
+        assert failed.files.outputs.entries[0].availability_state == "pending"
+    else:
+        monkeypatch.setattr(file_access, name, fail)
+        failed = manager.retrieve_result_files(record)
+        assert failed.files.outputs.entries[0].availability_state == "failed"
     assert path.read_text() == "original"
-    assert failed.files.outputs.entries[0].availability_state == "failed"
     if changed:
         path.write_text("different")
     before = path.stat()
@@ -2788,7 +2805,8 @@ def test_retry_historical_publication_without_replacing_existing_file(tmp_path, 
     assert retried.files.outputs.entries[0].availability_state == ("failed" if changed else "available")
 
 
-def test_retry_historical_empty_directory_barrier(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_retry_historical_empty_directory_barrier(tmp_path, monkeypatch, interrupted):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
     from kkrunner.client import file_access
@@ -2814,12 +2832,25 @@ def test_retry_historical_empty_directory_barrier(tmp_path, monkeypatch):
     def fail(path):
         raise OSError("directory publication barrier failed")
 
-    monkeypatch.setattr(file_access, "fsync_directory", fail)
-    with pytest.raises(OSError, match="directory publication barrier failed"):
-        manager.retrieve_result_files(record)
+    if interrupted:
+        update = manager.store.update
+
+        def interrupt(candidate, updater):
+            if empty.exists():
+                raise KeyboardInterrupt
+            return update(candidate, updater)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager.store, "update", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                manager.retrieve_result_files(record)
+    else:
+        monkeypatch.setattr(file_access, "fsync_directory", fail)
+        with pytest.raises(OSError, match="directory publication barrier failed"):
+            manager.retrieve_result_files(record)
     failed = manager.store.get(record.id)
     assert empty.is_dir()
-    assert failed.files.outputs.entries[0].availability_state == "failed"
+    assert failed.files.outputs.entries[0].availability_state == ("pending" if interrupted else "failed")
     before = empty.stat()
     monkeypatch.setattr(file_access, "fsync_directory", original)
 

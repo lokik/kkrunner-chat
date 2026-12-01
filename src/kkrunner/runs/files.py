@@ -126,12 +126,12 @@ def retrieve_result_files(record, *, reserve):
     include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
                        and record.file_failure_phase != FailurePhase.DISCOVERY)
     missing, versions, result_paths = _historical_files(record.files, include_outputs=include_outputs)
-    # Retry only previously failed captured files which already exist and
-    # have a recorded content identity. Ordinary existing files are untouched.
+    # Retry interrupted or failed captured files with recorded content
+    # identity. Ordinary existing files are untouched.
     captured = record.files.outputs.captured_at is not None and include_outputs
     existing = {entry.local_path: versions[entry.local_path]
                 for entry in record.files.outputs.collected()
-                if entry.kind == "file" and entry.availability_state == "failed"
+                if entry.kind == "file" and entry.availability_state in ("pending", "failed")
                 and entry.local_path in versions and entry.local_path not in missing
                 and versions[entry.local_path].digest is not None} if captured else {}
     result_paths.update(existing)
@@ -139,7 +139,7 @@ def retrieve_result_files(record, *, reserve):
     directories = dict.fromkeys(
         entry.local_path for entry in record.files.outputs.collected()
         if entry.kind == "directory" and entry.local_path is not None
-        and (entry.availability_state == "failed" or
+        and (entry.availability_state in ("pending", "failed") or
              entry.availability_state == "available" and directory_state(entry.local_path) is FileState.MISSING)
     ) if captured else {}
     result_paths.update(directories)
@@ -174,6 +174,15 @@ def retrieve_result_files(record, *, reserve):
         namespace=filesystem_namespace(record),
     )
     with reserve(reservation, owner=record.store):
+        if captured and record.durable:
+            # Commit the selected restoration intent before creating anything.
+            # A crash after publication must not make an existing name look
+            # like a completed restoration on the next attempt.
+            pending = {path: {"availability": ("pending", None)}
+                       for path in result_paths if path not in errors
+                       and (path in directories or path in existing or
+                            path in versions and versions[path].digest is not None)}
+            record = _update_file_availabilities(record, pending)
         try:
             # Restore only recorded literal directories; never walk the target.
             restored = []
