@@ -29,39 +29,44 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
         return query_files(paths, digest=digest)
 
     monkeypatch.setattr(transport, "query_target_files", observe)
-    session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote), output_sync=policy))
     from dataclasses import replace
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files.manifest import OutputFiles
+    from .test_remote import _OperationLoopbackTransport
 
     directory = FileEntry(local / "dir", remote / "dir", kind="directory")
+    (remote / "dir").mkdir()
     published = FileEntry(local / "done", remote / "done", availability_state="available")
     (local / "done").write_text("published")
     skipped = FileEntry(local / "skipped", remote / "skipped", availability_state="skipped")
-    changes = {}
-    def mark(path, state, message=None):
-        changes[path] = (state, message)
-
-    regular, directories, observed, local_info = file_session_module._observe_results(session.target,
-        [entries[0], directory, published, skipped, entries[1],
-         replace(entries[0], optional=True)], policy=policy, kind=role, mark=mark,
+    members = (entries[0], directory, published, skipped, entries[1],
+               replace(entries[0], optional=True))
+    files = FileManifest(
+        mapping=FileMapping(local, remote), output_sync=policy,
+        outputs=OutputFiles(members) if role == "output" else OutputFiles(caches=members),
     )
-
+    result, error = file_session_module.collect_results(
+        _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
+        sync=False,
+    )
+    assert error is None
     paths = ([present] if policy == FileSyncPolicy.NEVER else
              [absent] if role == "cache" and policy == FileSyncPolicy.MISSING else
              [present, absent])
     compare = (role == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
-    digest = {present: 4} if compare else False
-    assert calls == [(paths, digest)]
-    assert list(observed) == paths
-    assert list(regular) == [entry for entry in entries if entry.remote_path in paths]
-    assert list(directories) == [directory]
-    assert ("digest" in observed.get(present, {})) == compare
-    assert bool(local_info) == compare
-    assert changes == {
-        **{entry.local_path: ("pending" if entry.remote_path in paths else "skipped", None)
-           for entry in entries},
-        directory.local_path: ("pending", None),
-    }
+    assert calls == [(paths, {present: 4} if compare else False)]
+    selected = result.outputs.entries if role == "output" else result.outputs.caches
+    assert [entry.availability_state for entry in selected] == [
+        "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available",
+        "skipped" if policy == FileSyncPolicy.NEVER else "available",
+        "available", "skipped",
+        "skipped" if policy == FileSyncPolicy.NEVER else "available",
+        "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available",
+    ]
+    assert (local / "done").read_text() == "published"
+    assert not (local / "skipped").exists()
+    assert (local / "absent").exists() == (policy != FileSyncPolicy.NEVER)
+    assert (local / "dir").exists() == (policy != FileSyncPolicy.NEVER)
 
 
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
