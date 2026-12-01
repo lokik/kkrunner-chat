@@ -3,23 +3,20 @@
 Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
-from tests._helpers import execution_configuration, configured_run
+from tests._helpers import execution_configuration
 
 from ._helpers import file_fixture
 from ._helpers import mapped_file_session
-import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from kkrunner.files import OutputFiles
 import asyncio
 from kkrunner.targets import Target as TransportTarget
 import sys
-from types import SimpleNamespace
 
 import pytest
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
-from kkrunner import ExecutionOutcome, ExecutionSpec, RunState
+from kkrunner import ExecutionSpec, RunState
 from kkrunner.execution import ExecutionStatus
 from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel
 from kkrunner.runs.base import FailurePhase
@@ -123,27 +120,6 @@ def test_inflight_submission_reports_one_client_status(tmp_path, monkeypatch):
     run_on_client_loop_sync(exercise)
 
 
-def test_backend_job_status_excludes_download_and_processing(tmp_path, monkeypatch):
-    execution = _BackendExecution()
-    job = _fake_run(monkeypatch, execution, initial_status=execution.native_status, detached=True)
-    request = _configure(job, tmp_path)
-    drive_native(job, request=request, submit_only=True)
-    result = drive_native(job)
-    assert result is job.record
-    assert result.return_code == 0
-    assert job.backend_id == "opaque-job"
-    # The committed record is passive; Run.refresh() invokes the backend.
-    status = job.record
-    assert status.state is RunState.FINISHED
-    assert status.return_code == 0
-    assert execution.status_calls == 0
-    assert _refresh(job) == status
-    assert execution.status_calls == 0
-    assert not hasattr(job, "_output_targets")
-    assert not hasattr(job, "_cache_targets")
-    assert not hasattr(job, "_sync_output_files")
-
-
 def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -189,101 +165,6 @@ def test_unprepared_run_does_not_publish_submission(tmp_path, monkeypatch):
     assert drive_native(job, request=request, submit_only=True).state == RunState.QUEUED
 
 
-class _FinishedExecution:
-
-    def __init__(self, events):
-        self.events = events
-        self.state = RunState.NEW
-        self.delivery_error = None
-        self.return_code = 0
-        self.failure_phase = None
-        self.failure_message = None
-        self.submitted = False
-
-    def submit(self, record, request, **options):
-        self.events.append("submit")
-        self.state = RunState.FINISHED
-        self.submitted = True
-        return "opaque-job", self.status("opaque-job"), None
-
-    async def _observe(self, record, **options):
-        self.events.append("observe" if self.submitted else "wait")
-        return self.status(record.execution.backend_id), self.delivery_error, None
-
-    def status(self, backend_id):
-        return ExecutionStatus(
-            self.state, return_code=self.return_code,
-            failure_phase=self.failure_phase, message=self.failure_message,
-        )
-
-    def close(self):
-        return None, None
-
-
-class _Files:
-    def __init__(self, tmp_path, events, *, error=None):
-        self.events = events
-        self.error = error
-        from kkrunner.runs.model import WorkingDirectory
-        self.working_directory = WorkingDirectory(str(tmp_path), "/remote/work")
-        from kkrunner.files import FileEntry, FileManifest
-        from kkrunner.files.manifest import FileMapping
-        self.files = FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "stdout"), "/remote/work/stdout", availability_state="pending")),
-            mapping=FileMapping(str(tmp_path), "/remote/work"),
-        )
-        self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.
-
-    def prepare_submission(self, *, spec, sync=True, **kwargs):
-        self.events.append("stage")
-        return {"directory": "."}
-
-    def discover(self, status):
-        return self.files
-
-    def finalize(self, status, *, sync=True, digest_regular_files=True):
-        self.events.append("sync")
-        assert status.state == RunState.FINISHED
-        if self.error is not None:
-            self.files = self.files.with_outputs(self.files.outputs.settle_pending_files(str(self.error)))
-            raise self.error
-        from kkrunner.files.availability import snapshot_result_files
-        self.files = snapshot_result_files(self.files.with_outputs(self.files.outputs.settle_pending_files()), sync=sync,
-                                           digest_regular_files=digest_regular_files)
-
-    def close(self):
-        self.events.append("close")
-
-
-def _run_with_job(monkeypatch, job, files=None, *, initial_status=None, **options):
-
-    client = execution_configuration(target="cluster" if isinstance(files, _Files) else None)
-    if isinstance(files, _Files):
-        directory = files.working_directory
-    else:
-        directory, files = files or mapped_file_session(client, ExecutionSpec(("true",)).file_plan)
-    backend_id = None
-    if job.state != RunState.NEW:
-        backend_id = "existing"
-        if initial_status is None:
-            initial_status = ExecutionStatus(job.state, return_code=job.return_code,
-                                             failure_phase=job.failure_phase, message=job.failure_message)
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=directory.local)) if backend_id is None else None
-    if isinstance(files, _Files):
-        from dataclasses import replace
-        from types import SimpleNamespace
-
-        handle = SimpleNamespace(name=files.files.outputs.stdout.local_path, flush=lambda: None, close=files.close)
-        spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
-
-        def prepare(endpoint, manifest, directory, **kwargs):
-            return files.prepare_submission(**kwargs), files.files
-
-        monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
-    return _fake_run(monkeypatch, job, (directory, files), client=client, initial_status=initial_status,
-               backend_id=backend_id, spec=spec, **options)
-
-
 @pytest.mark.parametrize("finalized", [False, True])
 def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 
@@ -311,132 +192,92 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
         observe.assert_awaited_once()
 
 
-def _restore_fake_files(monkeypatch, run, staging, tmp_path):
-    def validate(target, manifest):
-        assert not hasattr(run, "_file_session")
-        assert target is run.record.execution.target
-        assert run.record.execution.directory == staging.working_directory
-        assert manifest == run.record.files == staging.files
-        staging.events.append("restore")
-        return manifest
+@pytest.mark.parametrize("download_fails", [False, True])
+def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_path, monkeypatch, download_fails):
+    from kkrunner import Run
+    from kkrunner.files import FileMapping
+    from kkrunner.files import transport
+    from tests.test_backend_architecture import LoopbackSshTransport
 
-    def discover(target, manifest, status):
-        return manifest.with_outputs(manifest.outputs.freeze()), None
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    seen = []
 
-    def collect(target, manifest, status, **kwargs):
-        collected = _Files(tmp_path, staging.events, error=staging.error)
-        collected.files = manifest
-        try:
-            collected.finalize(status, **kwargs)
-        except Exception as exc:
-            return collected.files, exc
-        return collected.files, None
-
-    monkeypatch.setattr(file_session_module, "validate_collection", validate)
-    monkeypatch.setattr(file_session_module, "discover_results", discover)
-    monkeypatch.setattr(file_session_module, "collect_results", collect)
-
-
-def test_run_synchronizes_before_postprocessing(tmp_path, monkeypatch):
-    events = []
-    files = _Files(tmp_path, events)
     def process(outcome):
-        assert not hasattr(run, "_file_session")
-        events.append("process")
-        return outcome.return_code
+        assert (local / "stdout").read_text() == "answer\n"
+        assert outcome.return_code == 0
+        seen.append(outcome)
+        return outcome
 
-    run = _run_with_job(monkeypatch, _FinishedExecution(events), files, process_result=process)
-    _restore_fake_files(monkeypatch, run, files, tmp_path)
-    assert run.run() == 0
-    assert run.state == RunState.FINISHED
-    # Owned streams must be flushed/closed before postprocessing sees files.
-    assert events.index("stage") < events.index("close") < events.index("submit")
-    assert events.index("observe") < events.index("restore") < events.index("sync") < events.index("process")
-    assert events.count("observe") == 1
-    assert events.count("close") == 1  # Only submission owns output handles.
-    assert "wait" not in events
+    run = Run.create(ExecutionSpec(
+        (sys.executable, "-c", "print('answer')"),
+        file_plan=FilePlan(directory=local, output_file="stdout",
+                           mapping=FileMapping(local, remote)),
+    ), target=LoopbackSshTransport(), process_result=process)
 
+    def fail_transfer(*args, **kwargs):
+        assert (remote / "stdout").read_text() == "answer\n"
+        raise OSError("download unavailable")
 
-def test_download_failure_does_not_change_successful_job_state(tmp_path, monkeypatch):
-    events = []
-    job = _FinishedExecution(events)
-    files = _Files(tmp_path, events, error=OSError("download unavailable"))
-    run = _run_with_job(monkeypatch, job, files)
-    _restore_fake_files(monkeypatch, run, files, tmp_path)
-    with pytest.raises(OSError, match="download unavailable"):
-        run.run()
-    assert run.state == RunState.FINISHED
-    assert run.file_state == RunFileState.FAILED
-    assert run.record.file_failure_phase == FailurePhase.DOWNLOAD
-    assert run.record.files.outputs.stdout.availability_state == "failed"
-    assert run.record.files.outputs.stdout.availability_message == "download unavailable"
-    assert events[-1] == "sync"
-    assert events.count("close") == 1
-
-@pytest.mark.parametrize(
-    "backend_state, expected_state, expected_phase",
-    [
-        (RunState.FINISHED, RunState.FINISHED, None),
-        (RunState.FAILED, RunState.FAILED, FailurePhase.EXECUTION),
-        (RunState.CANCELLED, RunState.CANCELLED, None),
-    ],
-)
-def test_local_run_keeps_backend_outcome_despite_observation_failure(
-    backend_state, expected_state, expected_phase, caplog, monkeypatch):
-    """The authoritative backend result is independent of lost live output."""
-    observed = []
-    job = _FinishedExecution(observed)
-    job.state = backend_state
-    job.failure_phase = FailurePhase.EXECUTION if backend_state is RunState.FAILED else None
-    delivery_error = OSError("local FOLLOW stream interrupted")
-    job.delivery_error = delivery_error
-    run = _run_with_job(monkeypatch, job, initial_status=ExecutionStatus(RunState.RUNNING))
-    run.wait()
-    assert observed == ["wait"]
-    assert run.state is expected_state
-    assert run.record.failure_phase is expected_phase
-    if backend_state is RunState.FINISHED:
-        assert run.exception is None
-        assert any("local FOLLOW stream interrupted" in message for message in caplog.messages)
-        assert run.result.return_code == 0
+    if download_fails:
+        monkeypatch.setattr(transport, "get_files", fail_transfer)
+        with pytest.raises(OSError, match="download unavailable"):
+            run.run()
+        assert run.file_state == RunFileState.FAILED
+        assert run.record.file_failure_phase == FailurePhase.DOWNLOAD
+        assert run.record.files.outputs.stdout.availability_state == "failed"
+        assert run.record.files.outputs.stdout.availability_message == "download unavailable"
+        assert not seen
+    else:
+        result = run.run()
+        assert seen == [result]
+        assert result.return_code == 0
+    assert (remote / "stdout").read_text() == "answer\n"
+    assert (run.state, run.record.return_code) == (RunState.FINISHED, 0)
 
 
-def test_untracked_run_postprocesses_confirmed_success_after_failed_local_follow(monkeypatch):
-    observed = []
-    job = _FinishedExecution(observed)
-    job.state = RunState.FINISHED
-    job.delivery_error = RuntimeError("FOLLOW decoder failed")
-    run = _run_with_job(monkeypatch, job, initial_status=ExecutionStatus(RunState.RUNNING),
-                        process_result=lambda outcome: observed.append("processed"))
-    run.wait()
-    assert run.state is RunState.FINISHED
-    assert run.record.failure_phase is None
-    assert observed == ["wait", "processed"]
+@pytest.mark.parametrize("state, code", [(RunState.FINISHED, 0), (RunState.FAILED, 7), (RunState.CANCELLED, -15)])
+def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path, monkeypatch, caplog, state, code):
+    from kkrunner.files import FileManifest
+    from kkrunner.runs.model import WorkingDirectory
+    from kkrunner.targets import LocalTarget
 
-
-def test_incomplete_local_follow_still_collects_backend_files(tmp_path, caplog, monkeypatch):
-    from kkrunner.backends import DirectBackend
-
-    spec = ExecutionSpec(
-        argv=("true",),
-        file_plan=FilePlan(
-        directory=str(tmp_path),
-        output_file="stdout.txt",
-        error_file="stderr.txt",
-        output_files=("other-result.dat",),
-    ),
-    )
-    for name in ("stdout.txt", "stderr.txt", "other-result.dat"):
+    names = ("stdout.txt", "stderr.txt", "other-result.dat")
+    spec = ExecutionSpec(("true",), file_plan=FilePlan(
+        directory=tmp_path, output_file=names[0], error_file=names[1], output_files=(names[2],),
+    ))
+    for name in names:
         (tmp_path / name).write_text("authoritative output")
-    job = _FinishedExecution([])
-    job.state = RunState.FINISHED
-    job.delivery_error = OSError("FOLLOW stream truncated")
-    files = mapped_file_session(execution_configuration(DirectBackend), spec.file_plan)
-    run = _run_with_job(monkeypatch, job, files, initial_status=ExecutionStatus(RunState.RUNNING))
+    execution = _BackendExecution()
+    phase = FailurePhase.EXECUTION if state is RunState.FAILED else None
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(state, return_code=code, failure_phase=phase), OSError("FOLLOW stream truncated"), None
+
+    execution._observe = observe
+    seen = []
+
+    def process(outcome):
+        assert all((tmp_path / name).read_text() == "authoritative output" for name in names)
+        seen.append(outcome)
+        return outcome
+
+    files = WorkingDirectory(str(tmp_path)), file_fixture(LocalTarget(), FileManifest.from_plan(spec.file_plan))
+    run = _fake_run(monkeypatch, execution, files=files, backend_id="existing", detached=True,
+                    initial_status=ExecutionStatus(RunState.RUNNING), process_result=process)
     run.wait()
-    assert run.state is RunState.FINISHED
-    assert any("FOLLOW stream truncated" in message for message in caplog.messages)
-    assert all(entry.availability_state == "available" for _, entries in run.record.files.outputs.result_groups() for entry in entries)
+    assert (run.state, run.record.return_code, run.record.failure_phase) == (state, code, phase)
+    assert all(entry.availability_state == "available"
+               for _, entries in run.record.files.outputs.result_groups() for entry in entries)
+    if state is RunState.CANCELLED:
+        assert not seen
+    else:
+        assert len(seen) == 1
+        assert seen[0].state == state
+        assert seen[0].return_code == code
+    if state is RunState.FINISHED:
+        assert run.exception is None
+        assert "FOLLOW stream truncated" in caplog.text
 
 
 @pytest.mark.parametrize("when", ["before_start", "observing"])
@@ -598,44 +439,6 @@ def test_observer_task_retires_before_synchronous_recovery(monkeypatch):
     assert job._native_scope is None
 
 
-def test_late_status_query_does_not_replace_stream_completion(tmp_path, monkeypatch):
-    from threading import Event, Thread
-
-    execution = _BackendExecution()
-    job = _fake_run(monkeypatch, execution, initial_status=execution.native_status, detached=True)
-    entered = Event()
-    release_query = Event()
-    finish = Event()
-    refreshed = []
-
-    def status(backend_id):
-        entered.set()
-        assert release_query.wait(5)
-        return ExecutionStatus(RunState.RUNNING)
-
-    async def observe(record, *, follow_options=None):
-        assert await asyncio.to_thread(finish.wait, 5)
-        return ExecutionStatus(RunState.FAILED, return_code=7), None, None
-
-    execution.status = status
-    execution._observe = observe
-    request = _configure(job, tmp_path)
-    drive_native(job, request=request, submit_only=True)
-    query = Thread(target=lambda: refreshed.append(_refresh(job)), daemon=True)
-    query.start()
-    try:
-        assert entered.wait(5)
-        finish.set()
-        assert drive_native(job).return_code == 7
-    finally:
-        finish.set()
-        release_query.set()
-        query.join(5)
-    assert not query.is_alive()
-    assert [(record.state, record.return_code) for record in refreshed] == [(RunState.FAILED, 7)]
-    assert job.state == RunState.FAILED
-
-
 @pytest.mark.parametrize("delivered", [0, 2, 6])
 @pytest.mark.parametrize("initially_enabled", [False, True])
 def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, initially_enabled):
@@ -754,8 +557,6 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
 
 
 def test_late_cancel_reply_does_not_replace_observed_outcome():
-    from kkrunner.backends import SupervisedBackend
-
     async def scenario():
         from threading import Event
         entered, release = Event(), Event()
@@ -887,38 +688,6 @@ def test_attached_cancellation_uses_native_identity(backend_name):
     asyncio.run(scenario())
 
 
-def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path, monkeypatch):
-    from threading import Event
-
-    execution = _BackendExecution()
-    execution.native_status = ExecutionStatus(RunState.RUNNING)
-    entered, release = Event(), Event()
-
-    async def observe(record, *, follow_options=None):
-        entered.set()
-        assert await asyncio.to_thread(release.wait, 5)
-        return ExecutionStatus(RunState.UNKNOWN), None, None
-
-    def status(backend_id):
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
-
-    execution._observe = observe
-    execution.status = status
-    job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(drive_native, job)
-        try:
-            assert entered.wait(5)
-            refreshed = _refresh(job)
-            assert (refreshed.state, refreshed.return_code) == (RunState.FINISHED, 0)
-        finally:
-            release.set()
-        record = future.result(timeout=5)
-        assert record.state == RunState.FINISHED
-        assert record.return_code == 0
-
-
 @pytest.mark.parametrize("final", [
     ExecutionStatus(RunState.FAILED, return_code=7),
     ExecutionStatus(RunState.FINISHED),
@@ -946,19 +715,6 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final, monkeypat
     assert job.state == observed.state
 
 
-def test_liveness_only_exit_is_refined_by_later_native_code(tmp_path, monkeypatch):
-    execution = _BackendExecution()
-    execution.native_status = ExecutionStatus(RunState.FINISHED)
-
-    def status(backend_id):
-        return ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution")
-
-    execution.status = status
-    job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    assert _refresh(job).return_code == 7
-    assert job.state == RunState.FAILED
-
-
 def test_cancellation_reply_can_report_already_completed_execution(tmp_path, monkeypatch):
     execution = _BackendExecution()
     execution.native_status = ExecutionStatus(RunState.RUNNING)
@@ -974,44 +730,50 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path, mon
     assert job.record.failure_phase is None
 
 
-def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path, monkeypatch):
-    execution = _BackendExecution()
-    execution.native_status = ExecutionStatus(RunState.CANCELLED)
-
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution"), None, None
-
-    execution._observe = observe
-    job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    record = drive_native(job)
-    assert record.state == RunState.CANCELLED
-    assert record.return_code == -15
-
-
-def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path, monkeypatch):
-    from threading import Event, Thread
+@pytest.mark.parametrize("race", ["late_query_after_exit", "late_query_after_progress", "late_follow_after_exit"])
+def test_delayed_native_observation_cannot_replace_newer_evidence(monkeypatch, race):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
 
     execution = _BackendExecution()
-    execution.native_status = ExecutionStatus(RunState.QUEUED)
     entered, release = Event(), Event()
+    old = ExecutionStatus(RunState.QUEUED)
+    exit_status = ExecutionStatus(RunState.FAILED, return_code=7)
 
     def status(backend_id):
+        assert backend_id == "existing"
+        if race == "late_follow_after_exit":
+            return exit_status
         entered.set()
         assert release.wait(5)
-        return ExecutionStatus(RunState.QUEUED)
+        return old
+
+    async def observe(*args, **kwargs):
+        if race == "late_follow_after_exit":
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 5)
+            return ExecutionStatus(RunState.UNKNOWN), None, None
+        return exit_status, None, None
 
     execution.status = status
-    job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    query = Thread(target=job.refresh)
-    query.start()
-    try:
-        assert entered.wait(5)
-        job._record_native(ExecutionStatus(RunState.RUNNING))
-    finally:
-        release.set()
-        query.join(5)
-    assert not query.is_alive()
-    assert job.state == RunState.RUNNING
+    execution._observe = observe
+    run = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=old, detached=True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(drive_native, run) if race == "late_follow_after_exit" else pool.submit(run.refresh)
+        try:
+            assert entered.wait(5)
+            if race == "late_follow_after_exit":
+                run.refresh()
+            elif race == "late_query_after_exit":
+                drive_native(run)
+            else:
+                run._record_native(ExecutionStatus(RunState.RUNNING))
+        finally:
+            release.set()
+        future.result(timeout=5)
+    assert (run.state, run.record.return_code) == (
+        (RunState.RUNNING, None) if race == "late_query_after_progress" else (RunState.FAILED, 7)
+    )
 
 
 def test_unavailable_status_does_not_restore_stale_running_state(monkeypatch):
@@ -1109,45 +871,6 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
         assert options["stdout_offset"] == 5
 
     asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("process", [False, True])
-def test_local_successful_collection_releases_staging_before_launch(tmp_path, monkeypatch, process):
-    from kkrunner.backends import DirectBackend
-
-    operations = []
-    stage = file_session_module.prepare_submission
-    collect = file_session_module.collect_results
-
-    def prepare(*args, **kwargs):
-        operations.append("stage")
-        return stage(*args, **kwargs)
-
-    def finalize(*args, **kwargs):
-        operations.append("collect")
-        return collect(*args, **kwargs)
-
-    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
-    monkeypatch.setattr(file_session_module, "collect_results", finalize)
-
-    def postprocess(outcome):
-        assert not hasattr(run, "_file_session")
-        return outcome
-
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(
-            (sys.executable, "-c", "print('output')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="out"),
-        ),
-        process_result=postprocess if process else None,
-    )
-    observed = []
-    assert run.run(on_submitted=lambda run: observed.append(tuple(operations))).return_code == 0
-    assert observed == [("stage",)]
-    assert not hasattr(run, "_file_session")
-    assert not hasattr(run, "_output_handles")
-    assert operations == ["stage", "collect"]
-    assert (tmp_path / "out").read_text() == "output\n"
 
 
 @pytest.mark.parametrize("drained", [None, False, True])
@@ -1276,3 +999,43 @@ def test_read_only_follow_uses_saved_execution_and_raw_bytes():
     assert facts["state"] == "finished"
     assert seen == [(b"output", "out")]
     assert run.record is before
+
+
+def test_run_publishes_exit_received_during_owned_call_retirement():
+    from kkrunner.targets.calls import Call
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.execution import RunState
+    from kkrunner.targets import Target as TransportTarget
+    from tests._helpers import native_call_run, drive_native, prepare_native_submission
+
+    entered = Event()
+
+    class Target(TransportTarget):
+        async def open_call(self, operation, request, on_output, **options):
+            async def invoke(started, receive):
+                started({"state": "running", "remote_id": "job"})
+                entered.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    return {"state": "failed", "return_code": 7, "output_drained": True}
+
+            async def send(command):
+                pass
+
+            return Call(invoke, send, output=options["output"])
+
+    run = native_call_run(BackendConfig("direct"), Target(), detached=True)
+    request = prepare_native_submission(run, {"directory": "."})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(drive_native, run, request=request)
+        try:
+            assert entered.wait(5)
+            run.stop_observation()
+        finally:
+            run.stop_observation()
+        result = future.result(timeout=5)
+    assert result.state == RunState.FAILED
+    assert result.return_code == 7

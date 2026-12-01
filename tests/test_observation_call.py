@@ -332,41 +332,6 @@ def test_plain_wait_creates_no_control_tasks(monkeypatch):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
-def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
-    from kkrunner.client.output import OutputObservers
-
-    async def exercise():
-        terminal = asyncio.get_running_loop().create_future()
-        call = Call(lambda *_: terminal, AsyncMock(), output=False)
-        facts = {"state": "finished"}
-        if outcome == "finished":
-            terminal.set_result(facts)
-        elif outcome == "failed":
-            terminal.set_exception(RuntimeError("native failure"))
-        else:
-            terminal.cancel()
-
-        def unexpected(coroutine, *args, **kwargs):
-            coroutine.close()
-            pytest.fail("Completed invocation needs no control task")
-
-        monkeypatch.setattr(asyncio, "create_task", unexpected)
-        completion = AsyncMock()
-        subscription = OutputObservers(lambda *_: None)
-        if outcome == "finished":
-            assert await call.wait(subscription, completion=completion) is facts
-        elif outcome == "failed":
-            with pytest.raises(RuntimeError, match="native failure"):
-                await call.wait(subscription, completion=completion)
-        else:
-            with pytest.raises(asyncio.CancelledError):
-                await call.wait(subscription, completion=completion)
-        completion.assert_not_awaited()
-
-    asyncio.run(exercise())
-
-
 def test_completion_without_subscription_creates_only_completion_forwarder():
     async def exercise():
         terminal = asyncio.get_running_loop().create_future()
@@ -391,7 +356,9 @@ def test_completion_without_subscription_creates_only_completion_forwarder():
 
 @pytest.mark.parametrize("transport", ["local", "ssh"])
 @pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
-def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monkeypatch):
+def test_completed_invocation_needs_no_control_tasks_or_cleanup_wait(transport, outcome, monkeypatch):
+    from kkrunner.client.output import OutputObservers
+
     async def exercise():
         closed = []
 
@@ -413,8 +380,19 @@ def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monk
             pytest.fail("A completed invocation requires no asynchronous cleanup wait")
 
         with monkeypatch.context() as patch:
-            for name in ("wait", "wait_for", "gather", "shield"):
+            for name in ("wait", "wait_for", "gather", "shield", "create_task"):
                 patch.setattr(asyncio, name, unexpected)
+            completion = AsyncMock()
+            subscription = OutputObservers(lambda *_: None)
+            if outcome == "failed":
+                with pytest.raises(RuntimeError, match="native failure"):
+                    await call.wait(subscription, completion=completion)
+            elif outcome == "cancelled":
+                with pytest.raises(asyncio.CancelledError):
+                    await call.wait(subscription, completion=completion)
+            else:
+                assert await call.wait(subscription, completion=completion) == {"state": "finished"}
+            completion.assert_not_awaited()
             await call.close()
             await call.close()
         assert len(closed) == int(transport == "ssh")
@@ -428,7 +406,6 @@ def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monk
             assert await call.wait() == {"state": "finished"}
 
     asyncio.run(exercise())
-
 
 
 @pytest.mark.parametrize("terminal", [False, True])
@@ -508,6 +485,54 @@ def test_interrupted_follow_keeps_only_confirmed_exit(terminal):
         else:
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 2)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("outcome", ["finished", "failed", "pending"])
+@pytest.mark.parametrize("forward", [False, True])
+def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
+    async def exercise():
+        release, forwarding, retired = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        facts = {"state": "finished", "return_code": 0}
+        failure = OSError("native failure")
+
+        async def invoke(_, receive):
+            await release.wait()
+            waiter.cancel()
+            if outcome == "pending":
+                await asyncio.Future()
+            if outcome == "failed":
+                raise failure
+            return facts
+
+        async def completion():
+            forwarding.set()
+            try:
+                await asyncio.Future()
+            finally:
+                retired.set()
+
+        call = Call(invoke, None, submitting=False)
+        waiter = asyncio.create_task(call.wait(completion=completion if forward else None))
+        try:
+            if forward:
+                await forwarding.wait()
+            else:
+                await asyncio.sleep(0)
+            release.set()
+            if outcome == "pending":
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+            elif outcome == "failed":
+                with pytest.raises(OSError) as caught:
+                    await waiter
+                assert caught.value is failure
+            else:
+                assert await waiter is facts
+            assert not forward or retired.is_set()
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
