@@ -79,12 +79,11 @@ def expand_file_patterns(sources, *, root=None):
 
 @portable
 @depends_on(_sources, file_digest, _file_kind, stat_identity, expand_file_patterns)
-def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, additional_sources=None):
-    """Return JSON-safe metadata, including root-constrained wildcard matches.
+def query_files(sources, *, root=None, digest=False, additional_sources=None):
+    """Return one JSON-safe observation per distinct path, in first-seen order.
 
-    Rooted callers may reject regular-file aliases using the same resolved
-    path as the containment check. SSH can execute this function and its
-    dependencies on a target without kkrunner.
+    Rooted queries include confined wildcard matches. SSH can execute this
+    function and its dependencies on a target without kkrunner.
 
     A digest mapping selects concrete paths to hash: None means unconditional,
     an integer means only when the observed file size matches that value.
@@ -98,8 +97,6 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
 
     sources = _sources(sources)
 
-    if reject_file_aliases and root is None:
-        raise ValueError("Rejecting file aliases requires a source root")
     if additional_sources is not None and root is None:
         raise ValueError("Additional file sources require a source root")
     if root is None:
@@ -116,11 +113,9 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
             for path in expanded[os.fsdecode(source)]:
                 paths.setdefault(path, False)
 
-    observations = {}
-    results = []
+    results = {}
     for path in paths:
-        if path in observations:
-            results.append(observations[path].copy())
+        if path in results:
             continue
         try:
             info = os.stat(path)
@@ -131,8 +126,6 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
                 except ValueError as exc:
                     raise ValueError(f"Expanded file {resolved} is outside source root {root}") from exc
             kind = _file_kind(info.st_mode)
-            if reject_file_aliases and kind == "file" and os.fspath(resolved) != path:
-                raise ValueError(f"Wildcard input contains a symbolic-link alias: {path}")
             item = {"path": path, "status": "ok", "size": info.st_size,
                     "mtime_ns": info.st_mtime_ns, "type": kind,
                     "fingerprint": list(stat_identity(info))}
@@ -150,9 +143,8 @@ def query_files(sources, *, root=None, digest=False, reject_file_aliases=False, 
             item = {"path": path, "status": "error", "error": {"errno": exc.errno, "message": str(exc)}}
         if additional_sources is not None:
             item["matched"] = paths[path]
-        observations[path] = item
-        results.append(item)
-    return results
+        results[path] = item
+    return list(results.values())
 
 
 @portable
