@@ -621,7 +621,7 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
         inputs=InputFiles((FileEntry(path, version=version),)),
     ))
     stored = store.save(record)
-    restored = store.get(stored.id).files.inputs[0].version
+    restored = store.get(stored.id).files.inputs.entries[0].version
     assert restored == version
     assert isinstance(restored.fingerprint, FileFingerprint)
     assert restored.fingerprint == version.fingerprint
