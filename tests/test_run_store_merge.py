@@ -100,9 +100,9 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
         published = owned.update_files(files=captured, file_state=RunFileState.DONE)
         assert published.return_code == 7
         assert published.files == captured
-        assert published.files.input_versions[0].fingerprint == baseline.fingerprint
-        assert published.files.input_versions[0].digest == baseline.digest
-    assert store.get(record.id).files.input_versions[0].fingerprint == baseline.fingerprint
+        assert published.files.inputs.versions[0].fingerprint == baseline.fingerprint
+        assert published.files.inputs.versions[0].digest == baseline.digest
+    assert store.get(record.id).files.inputs.versions[0].fingerprint == baseline.fingerprint
 
 
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
@@ -120,10 +120,10 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     running = save_snapshot(original, state=RunState.RUNNING)
     completed = manager.complete(running, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.files.captured_at is not None
-    assert len(completed.files.output_versions) == 1
+    assert len(completed.files.outputs.versions_by_path()) == 1
     late = running.update_native(ExecutionStatus(RunState.RUNNING))
     assert late.files == completed.files
-    assert late.files.output_versions == completed.files.output_versions
+    assert late.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
     assert manager.store.get(running.id).files == completed.files
 
 
@@ -701,7 +701,7 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     assert failed.updated_at == stamps[0]
     assert len(stamps) == 1
     assert failed.files.stdout.availability_state == "failed"
-    assert failed.files.output_versions == completed.files.output_versions
+    assert failed.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
     assert failed.finished_at == completed.finished_at
     assert failed.state == completed.state
     assert failed.file_state == completed.file_state

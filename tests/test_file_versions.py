@@ -278,7 +278,7 @@ def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch
         with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
             snapshot_result_files(files, sync=False)
         assert files.captured_at is None
-        assert files.output_versions == (version,)
+        assert tuple(files.outputs.versions_by_path().values()) == (version,)
     else:
         def unexpected_digest(path):
             pytest.fail("Unchanged published file should not be hashed again")
@@ -286,7 +286,7 @@ def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch
         monkeypatch.setattr(versions, "file_digest", unexpected_digest)
         captured = snapshot_result_files(files, sync=False)
         assert captured.captured_at is not None
-        assert captured.output_versions[0] is version
+        assert tuple(captured.outputs.versions_by_path().values())[0] is version
 
 
 def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, monkeypatch):
@@ -305,9 +305,9 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     for name in (source, source.name, sub / ".." / source.name, "~/input.dat"):
-        assert files.input_version(name) is first
-    assert files.input_version(alias) is None
-    assert files.input_version(tmp_path / "missing.dat") is None
+        assert files.inputs.version(name) is first
+    assert files.inputs.version(alias) is None
+    assert files.inputs.version(tmp_path / "missing.dat") is None
 
 
 @pytest.mark.parametrize("failure", ["none", "transfer", "capture"])
@@ -344,7 +344,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     else:
         completed = snapshot_result_files(files, sync=False)
         assert completed.captured_at is not None
-        assert completed.output_versions == (version,)
+        assert tuple(completed.outputs.versions_by_path().values()) == (version,)
         assert completed.caches == tuple(replace(entry, remote_baseline=None) for entry in files.caches)
         assert not any(entry.remote_baseline is not None for entry in completed.caches)
         assert [(entry.local_path, entry.remote_path) for entry in completed.namespace_entries()] == [
@@ -380,8 +380,8 @@ def test_metadata_only_publication_is_verified_without_hashing(tmp_path, monkeyp
             snapshot_result_files(files, sync=False, digest_regular_files=False)
     else:
         captured = snapshot_result_files(files, sync=False, digest_regular_files=False)
-        assert captured.output_versions[0] is version
-        assert captured.output_versions[0].is_current()
+        assert tuple(captured.outputs.versions_by_path().values())[0] is version
+        assert tuple(captured.outputs.versions_by_path().values())[0].is_current()
     assert files.captured_at is None
 
 
@@ -393,8 +393,8 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     version = FileVersion.capture(path)
     entry = FileEntry(path, version=version)
     files = FileManifest(inputs=InputFiles((entry,)), stdin_path=path)
-    assert files.input_versions == (version,)
-    assert files.input_version(path) is version
+    assert files.inputs.versions == (version,)
+    assert files.inputs.version(path) is version
     with pytest.raises(ValueError, match="concrete local file"):
         FileEntry(tmp_path / "other", version=version)
     with pytest.raises(ValueError, match="concrete local file"):
@@ -416,9 +416,9 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     files = FileManifest(outputs=OutputDeclarations(stdout=entry, stderr=entry))
     captured = files.publish_results(versions={str(path): version})
     assert captured.stdout.version is captured.stderr.version is version
-    assert captured.output_versions == (version,)
-    assert files.output_versions == ()
-    assert captured.publish_results(versions={}).output_versions == ()
+    assert tuple(captured.outputs.versions_by_path().values()) == (version,)
+    assert tuple(files.outputs.versions_by_path().values()) == ()
+    assert tuple(captured.publish_results(versions={}).outputs.versions_by_path().values()) == ()
     with pytest.raises(ValueError, match="concrete collected file"):
         FileManifest().publish_results(versions={str(path): version})
     with pytest.raises(TypeError):
@@ -445,7 +445,6 @@ def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("Final capture must reuse the entry's publication evidence")
 
-    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
     monkeypatch.setattr(versions, "file_digest", unexpected)
     captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
     assert captured.captured_at is not None
@@ -491,7 +490,7 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     assert FileOperations().capture_version(spelling).digest == version.digest
     assert entry.local_path == str(path)
     assert files.input is files.stdin is entry
-    assert files.input_version(spelling) is version
+    assert files.inputs.version(spelling) is version
     # Ordinary symbolic aliases remain distinct lexical identities.
     assert FileEntry("alias").local_path == str(tmp_path / "alias")
 
@@ -548,7 +547,7 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     assert published.publish_results(versions={}).stdout.version is None
 
 
-def test_file_state_reads_final_literal_versions_without_sorted_projection(tmp_path, monkeypatch):
+def test_file_state_reads_final_literal_versions(tmp_path):
     from kkrunner.files import FileEntry, FileManifest, OutputFiles
 
     path = tmp_path / "out"
@@ -561,10 +560,6 @@ def test_file_state_reads_final_literal_versions_without_sorted_projection(tmp_p
         captured_at="2026-11-30T12:00:00+00:00",
     ))
 
-    def unexpected(self):
-        pytest.fail("Verification must not construct the sorted public version projection")
-
-    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
     assert files.state is FileState.CURRENT
     path.write_text("different")
     assert files.state is FileState.OVERWRITTEN

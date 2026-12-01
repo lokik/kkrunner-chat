@@ -255,7 +255,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     assert fields["file_state"] is RunFileState.DONE
     final = fields["files"]
     assert final.captured_at is None
-    assert not final.output_versions
+    assert not final.outputs.versions_by_path()
     assert not final.caches
     assert all(entry.availability_state == "skipped" for entry in final.result_files)
     assert (local / "result.dat").read_text() == "not produced by this run"

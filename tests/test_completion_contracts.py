@@ -453,7 +453,7 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change)
     manifest = capture_result_files(FileManifest(outputs=OutputDeclarations((FileEntry(directory, kind="tree"),))))
     assert manifest.captured_at is not None
     assert manifest.state is FileState.CURRENT
-    assert manifest.output_versions == ()
+    assert tuple(manifest.outputs.versions_by_path().values()) == ()
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True, files=manifest,
     ))
@@ -1206,7 +1206,7 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
     assert pending.files.captured_at is None
     completed = manager.complete(pending, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.file_state == RunFileState.DONE
-    assert completed.files.output_versions[0].is_current()
+    assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
     assert manager.complete(completed, ExecutionStatus(RunState.FINISHED, return_code=0)) == completed
 
 

@@ -256,8 +256,12 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
 
     directory = WorkingDirectory(str(tmp_path))
     mapping = FileMapping(directory.local, "/remote/job")
-    files, directory = mapping.map_footprint(
-        FileManifest.from_plan(spec.file_plan, directory=directory.local), directory,
+    from kkrunner.client.file_session import map_submission
+    from kkrunner.targets import SshTarget
+
+    directory, files = map_submission(
+        SshTarget("cluster"), FileManifest.from_plan(spec.file_plan, directory=directory.local),
+        directory, mapping,
     )
     transformed = target_request(
         spec, directory, files,

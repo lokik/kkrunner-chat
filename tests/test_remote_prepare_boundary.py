@@ -5,7 +5,7 @@ from dataclasses import replace
 from ._helpers import file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
-from kkrunner.files import InputFiles
+from kkrunner.files import InputFiles, OutputFiles
 from kkrunner import FilePlan
 import asyncio
 
@@ -261,14 +261,14 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     run = client.create_run(spec, tracked=manager)
     calls = []
     reserved_directories = []
-    original = FileMapping.map_footprint
+    original = file_session_module.map_submission
 
-    def mapped(self, manifest, directory):
-        result = original(self, manifest, directory)
+    def mapped(target, manifest, directory, mapping):
+        result = original(target, manifest, directory, mapping)
         calls.append(result)
         return result
 
-    monkeypatch.setattr(FileMapping, "map_footprint", mapped)
+    monkeypatch.setattr(file_session_module, "map_submission", mapped)
 
     def preprocess():
         reserved_directories.append(manager.store.get(run.id).execution.directory)
@@ -279,7 +279,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         record = manager.store.get(run.id)
         assert record.execution.directory == reserved_directories[0] == run.execution.directory
         assert record.execution.directory.remote == str(target)
-        mapped_manifest, mapped_directory = calls[0]
+        mapped_directory, mapped_manifest = calls[0]
         assert record.execution.directory == mapped_directory
         assert record.files.inputs == run.files.inputs
         assert isinstance(record.files.inputs, InputFiles)
@@ -338,14 +338,14 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
 
     monkeypatch.setattr(FileMapping, "map_local", observed)
     directory = WorkingDirectory(str(tmp_path))
-    mapped, _ = mapping.map_footprint(local, directory)
+    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping)
     assert mapped.input is mapped.stdin is mapped.inputs[0]
     assert mapped.input.remote_path == "/remote/first"
     assert calls == [str(alias), str(tmp_path)]
 
     alias.unlink()
     alias.symlink_to(second)
-    mapped, _ = mapping.map_footprint(local, directory)
+    _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping)
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
     assert calls == [str(alias), str(tmp_path), str(alias), str(tmp_path)]
 
@@ -498,3 +498,18 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
                         ("mkdir", "-p", "--", "/home/user")]
     assert target.home_directory() == "/home/user"
     assert len(commands) == 2
+
+
+@pytest.mark.parametrize("files", [
+    FileManifest(inputs=InputFiles()),
+    FileManifest(outputs=OutputFiles()),
+])
+def test_submission_cannot_remap_materialized_files(tmp_path, files, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("A materialized collection must not resolve a new namespace")
+
+    monkeypatch.setattr(FileMapping, "resolve", unexpected)
+    with pytest.raises(ValueError, match="unmaterialized declarations"):
+        file_session_module.map_submission(
+            SshTarget("cluster"), files, WorkingDirectory(tmp_path), FileMapping(tmp_path),
+        )

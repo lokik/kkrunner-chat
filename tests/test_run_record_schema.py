@@ -74,7 +74,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert data["files"]["outputs"]["caches"][0]["remote_baseline"] == cache.remote_baseline
     assert set(data["files"]["inputs"]) == {"entries"}
     assert data["files"]["inputs"]["entries"][0]["version"]["path"] == str(path)
-    assert data["files"]["inputs"]["entries"][0]["version"]["digest"] == record.files.input_versions[0].digest
+    assert data["files"]["inputs"]["entries"][0]["version"]["digest"] == record.files.inputs.versions[0].digest
     assert RunRecord.from_dict(json.loads(json.dumps(data))) == record
     with pytest.raises(TypeError, match="ExecutionMetadata"):
         replace(record, execution=data["execution"])

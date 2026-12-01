@@ -284,14 +284,14 @@ def test_file_operations_follow_record_owner(tmp_path):
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     recovered = a.retrieve_result_files(record)
     assert recovered.store is memory
-    assert recovered.files.input_version(path).is_current()
+    assert recovered.files.inputs.version(path).is_current()
     selected = a.retrieve_result_files(dated_id("same"))
     assert selected.store is disk
-    assert selected.files.input_version(path) is None
+    assert selected.files.inputs == ()
     # File helpers must not retain an independently configured default store.
     recovered = RunManager().retrieve_result_files(record)
     assert recovered.store is memory
-    assert recovered.files.input_version(path).is_current()
+    assert recovered.files.inputs.version(path).is_current()
 
 
 

@@ -177,7 +177,7 @@ def captured_outcome(files, status):
 
     outcome = ExecutionOutcome.from_files(files, status)
     if outcome.input_file is not None:
-        path = os.path.abspath(outcome.input_file)
+        path = outcome.input_file
         primary = files.input
         if primary is not None and primary.kind in ("tree", "directory"):
             from pathlib import Path
@@ -195,11 +195,11 @@ def captured_outcome(files, status):
                 if (entry.local_path != path or entry.kind != "directory")
                 and (entry.availability_state == "available" or entry.version is not None)
             )
-        elif not isinstance(files.inputs, InputFiles) and files.captured_at is None:
-            current = os.path.isfile(path)
-        else:
-            version = files.input_version(path)
+        elif isinstance(files.inputs, InputFiles):
+            version = files.inputs.version(path)
             current = version is not None and version.is_current()
+        else:
+            current = files.captured_at is None and os.path.isfile(path)
         if not current:
             outcome.input_file = None
     if files.stdout is None or files.stdout.version is None:

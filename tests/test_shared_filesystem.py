@@ -75,8 +75,8 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert request["input_file"] == str(remote / "in")
     assert request["output_file"] == str(remote / "stdout")
     assert request["argv"][-1] == str(remote / "in")
-    assert session.files.input_version(local / "in").is_current()
-    assert session.files.input_version(local / "tree" / "data").is_current()
+    assert session.files.inputs.version(local / "in").is_current()
+    assert session.files.inputs.version(local / "tree" / "data").is_current()
     assert not (local / "stdout").exists()
 
     (remote / "stdout").write_text("out")
@@ -88,11 +88,11 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert files.shared_filesystem
     assert not files.failed_files
-    assert {version.path.name for version in files.output_versions} == {
+    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
         "stdout", "stderr", "result.dat", "result",
     }
     assert any(cache.availability_state == "available" for cache in files.caches)
-    assert all(version.is_current() for version in (*files.input_versions, *files.output_versions))
+    assert all(version.is_current() for version in (*files.inputs.versions, *files.outputs.versions_by_path().values()))
     assert FileManifest.from_dict(asdict(files)).mapping == files.mapping
 
 
@@ -224,7 +224,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     finished = manager.refresh((record,))[0]
     assert finished.state == RunState.FINISHED
     assert finished.files.shared_filesystem
-    assert finished.files.output_versions[0].is_current()
+    assert tuple(finished.files.outputs.versions_by_path().values())[0].is_current()
     assert FileAccess(client.target).snapshot_file(finished, output) == b"shared result"
 
     # No separate copy is available if a shared result is later deleted.
@@ -304,8 +304,8 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
     )
     staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    assert tuple(version.path for version in staged_files.input_versions) == (original,)
-    assert staged_files.input_versions[0].is_current()
+    assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
+    assert staged_files.inputs.versions[0].is_current()
     assert synced == [str(original)]
     assert later.exists()
 

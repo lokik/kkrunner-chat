@@ -346,7 +346,7 @@ def test_capture_discovery_failure_does_not_freeze_partial_manifest(tmp_path):
     captured = capture_result_files(files)
     assert captured.failed_files
     assert captured.captured_at is None
-    assert not captured.output_versions
+    assert not captured.outputs.versions_by_path()
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
@@ -369,7 +369,7 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
     )
     assert record.file_state == RunFileState.READY
     assert record.files.captured_at is not None
-    assert not record.files.output_versions
+    assert not record.files.outputs.versions_by_path()
     if cancelled:
         with pytest.raises(ValueError, match="Cancelled calculations cannot be postprocessed"):
             manager.retry_postprocessing(record, lambda _: pytest.fail("Cancelled run was processed"))
@@ -496,7 +496,7 @@ def test_normal_completion_does_not_import_local_files(tmp_path, monkeypatch, tr
     assert result.return_code == 0
     assert run.file_state == RunFileState.DONE
     assert run.files.captured_at is not None
-    assert len(run.files.output_versions) == 1
+    assert len(run.files.outputs.versions_by_path()) == 1
     assert (tmp_path / "out").read_text() == "output\n"
     if tracked:
         assert manager.store.get(run.id).files == run.files
@@ -517,8 +517,8 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
                         lambda *a, **k: pytest.fail("collection must not import"))
     completed = manager.collect_files(record)
     assert completed.file_state == RunFileState.DONE
-    assert len(completed.files.output_versions) == 1
-    assert completed.files.output_versions[0].is_current()
+    assert len(completed.files.outputs.versions_by_path()) == 1
+    assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
 
 
 @pytest.mark.parametrize("tracked", [False, True])
@@ -558,8 +558,8 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     assert not hasattr(run, "_file_session")
     assert (tmp_path / "out").read_text() == "output\n"
     assert run.spec is spec
-    assert (run.files.output_versions[0].digest is not None) == tracked
-    assert run.files.output_versions[0].is_current()
+    assert (tuple(run.files.outputs.versions_by_path().values())[0].digest is not None) == tracked
+    assert tuple(run.files.outputs.versions_by_path().values())[0].is_current()
 
 
 def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
@@ -607,7 +607,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     assert not hasattr(run, "_file_session")
     completed = first.store.get(run.id)
     assert completed.file_state == RunFileState.DONE
-    assert {str(version.path) for version in completed.files.output_versions} == {original}
+    assert {str(version.path) for version in completed.files.outputs.versions_by_path().values()} == {original}
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -680,7 +680,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     completed = manager.collect_files(current)
     assert completed.file_state == RunFileState.DONE
     assert completed.files.stdout.availability_state == "available"
-    assert completed.files.output_versions[0].is_current()
+    assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
 
 
 @pytest.mark.parametrize("tracked", [False, True])
@@ -1141,20 +1141,20 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     )
 
     def validate(files):
-        assert files.input_version(source).digest is not None
+        assert files.inputs.version(source).digest is not None
 
     result = run.run(validate_inputs=validate if mode == "validator" else None)
     assert result.return_code == 0
     assert result.input_file == str(source)
     assert result.output_file == str(output)
     assert run.files.captured_at is not None
-    assert run.files.input_version(source).is_current()
-    assert run.files.output_versions[0].is_current()
+    assert run.files.inputs.version(source).is_current()
+    assert tuple(run.files.outputs.versions_by_path().values())[0].is_current()
     expected = {"raw": [], "tracked": ["input.dat", "out"],
                 "processor": [], "validator": ["input.dat"]}[mode]
     assert hashed == expected
-    assert (run.files.input_version(source).digest is not None) == (mode in ("tracked", "validator"))
-    assert (run.files.output_versions[0].digest is not None) == (mode == "tracked")
+    assert (run.files.inputs.version(source).digest is not None) == (mode in ("tracked", "validator"))
+    assert (tuple(run.files.outputs.versions_by_path().values())[0].digest is not None) == (mode == "tracked")
 
 
 @pytest.mark.parametrize("validate", [False, True])
@@ -1182,12 +1182,12 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
     )
 
     def validator(files):
-        assert files.input_version(tree / "data").digest == original(tree / "data")
+        assert files.inputs.version(tree / "data").digest == original(tree / "data")
 
     assert run.run(validate_inputs=validator if validate else None).return_code == 0
     assert len(calls) == int(validate)
-    assert run.files.input_version(tree) is None
-    version = run.files.input_version(tree / "data")
+    assert run.files.inputs.version(tree) is None
+    version = run.files.inputs.version(tree / "data")
     assert version.is_current()
     assert version.digest == (original(tree / "data") if validate else None)
 

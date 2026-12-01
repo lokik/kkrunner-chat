@@ -334,8 +334,8 @@ def test_captured_pattern_members_are_literal_names(tmp_path):
     unrelated = tmp_path / "result1.dat"
     unrelated.write_text("unrelated")
     captured = capture_result_files(discovered)
-    assert tuple(version.path for version in captured.output_versions) == (literal,)
-    assert captured.output_versions[0].is_current()
+    assert tuple(version.path for version in captured.outputs.versions_by_path().values()) == (literal,)
+    assert tuple(captured.outputs.versions_by_path().values())[0].is_current()
 
 
 
@@ -352,7 +352,7 @@ def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
         entry = FileEntry(path, availability_state="available",
                           kind=kind)
         files = FileManifest(outputs=OutputDeclarations((entry,)))
-        assert len(capture_result_files(files).output_versions) == (0 if kind == "directory" else 1)
+        assert len(capture_result_files(files).outputs.versions_by_path()) == (0 if kind == "directory" else 1)
         if kind == "directory":
             path.rmdir()
         else:
@@ -384,7 +384,7 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     )
     staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert tuple(version.path for version in staged_files.input_versions) == (literal,)
+    assert tuple(version.path for version in staged_files.inputs.versions) == (literal,)
 
 
 def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, monkeypatch):
@@ -410,7 +410,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
     )
     staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    assert tuple(version.path for version in staged_files.input_versions) == (original,)
+    assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
     assert synced == [str(original)]
     assert later.exists()
 
@@ -482,8 +482,8 @@ def test_capture_named_stream_does_not_expand_its_name(tmp_path):
     captured = capture_result_files(files)
     assert captured.stdout.availability_state == "available"
     assert isinstance(captured.outputs, OutputFiles) and not captured.outputs.entries
-    assert tuple(version.path for version in captured.output_versions) == (source,)
-    assert captured.output_versions[0].is_current()
+    assert tuple(version.path for version in captured.outputs.versions_by_path().values()) == (source,)
+    assert tuple(captured.outputs.versions_by_path().values())[0].is_current()
 
 
 def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
@@ -496,7 +496,7 @@ def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source, stdin=source))
     staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    assert tuple(version.path for version in staged_files.input_versions) == (source,)
+    assert tuple(version.path for version in staged_files.inputs.versions) == (source,)
 
 
 
@@ -575,7 +575,7 @@ def test_capture_named_stream_with_literal_glob_characters(tmp_path):
         manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(stream), availability_state=availability)))
         captured = capture_result_files(manifest)
         assert captured.stdout.availability_state == "available"
-        assert tuple(version.path for version in captured.output_versions) == (stream,)
+        assert tuple(version.path for version in captured.outputs.versions_by_path().values()) == (stream,)
 
 
 def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
@@ -808,8 +808,8 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
 
     )
     captured = snapshot_result_files(manifest, sync=False)
-    assert tuple(version.path for version in captured.output_versions) == (result, stream)
-    assert all(version.is_current() for version in captured.output_versions)
+    assert {version.path for version in captured.outputs.versions_by_path().values()} == {result, stream}
+    assert all(version.is_current() for version in captured.outputs.versions_by_path().values())
 
 
 def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations(tmp_path):
@@ -917,7 +917,7 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     assert discovered.caches[0].availability_state == "available"
     assert discover_local_files(discovered) is discovered
     captured = snapshot_result_files(discovered, sync=False)
-    assert {version.path for version in captured.output_versions} == {stream, output}
+    assert {version.path for version in captured.outputs.versions_by_path().values()} == {stream, output}
     assert captured.outputs[1] == files.outputs[1]
 
 
@@ -966,7 +966,10 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
                                  FileEntry(remote_path=remote / "remote-only", remote_baseline=(30, 40))), stdout=entry("stdout"), stderr=entry("stderr")),)
     mapping = FileMapping(local, remote)
     from kkrunner.runs.model import WorkingDirectory
-    mapped, _ = mapping.map_footprint(files, WorkingDirectory(str(local)))
+    from kkrunner.client.file_session import map_submission
+    from kkrunner.targets import SshTarget
+
+    _, mapped = map_submission(SshTarget("cluster"), files, WorkingDirectory(str(local)), mapping)
     assert tuple(item.remote_path for item in mapped.namespace_entries()) == tuple(
         item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
         for item in files.namespace_entries()
@@ -1038,7 +1041,7 @@ def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_pa
     assert error is None
     assert len(saved) == 1
     assert fields["file_state"] == RunFileState.DONE
-    assert {version.path for version in fields["files"].output_versions} == {first}
+    assert {version.path for version in fields["files"].outputs.versions_by_path().values()} == {first}
 
 
 def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path):

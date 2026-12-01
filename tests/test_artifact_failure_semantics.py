@@ -72,7 +72,7 @@ def test_successful_run_captures_available_files(tmp_path):
     assert saved.return_code == 0
     assert saved.files.availability_state == FileAvailabilityState.AVAILABLE.value
     assert saved.files.captured_at is not None
-    assert len(saved.files.output_versions) == 1
+    assert len(saved.files.outputs.versions_by_path()) == 1
 
 
 def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
@@ -144,8 +144,8 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     assert complete.state is RunState.FINISHED
     assert complete.files.failed_files == ()
     assert complete.files.captured_at is not None
-    assert len(complete.files.output_versions) == 1
-    assert all(version.is_current() for version in complete.files.output_versions)
+    assert len(complete.files.outputs.versions_by_path()) == 1
+    assert all(version.is_current() for version in complete.files.outputs.versions_by_path().values())
 
 
 def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypatch):
@@ -220,7 +220,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     assert saved.failure_phase is phase
     assert saved.return_code == code
     assert saved.files.captured_at is not None
-    assert len(saved.files.output_versions) == 1
+    assert len(saved.files.outputs.versions_by_path()) == 1
 
 
 @pytest.mark.parametrize("state, code, phase", [
@@ -279,7 +279,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     assert saved.failure_phase == FailurePhase.LAUNCH
     assert saved.files.stdout.availability_state == "skipped"
     assert saved.files.captured_at is None
-    assert not saved.files.output_versions
+    assert not saved.files.outputs.versions_by_path()
     assert output.read_text() == "old output"
     output.unlink()
     from kkrunner.runs import files as run_files

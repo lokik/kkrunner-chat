@@ -49,7 +49,7 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     # A new match after discovery must not enter the frozen result set.
     stale.write_text("older run")
     captured = capture_result_files(manifest)
-    assert tuple(str(version.path) for version in captured.output_versions) == (str(current),)
+    assert tuple(str(version.path) for version in captured.outputs.versions_by_path().values()) == (str(current),)
     assert captured.outputs[0].availability_state == "skipped"
     assert captured.outputs[1].availability_state == "available"
 
@@ -63,7 +63,7 @@ def test_capture_still_discovers_pending_local_outputs(tmp_path):
     captured = capture_result_files(FileManifest(outputs=OutputDeclarations((
         FileEntry(local_path=str(output), availability_state="pending"),
     ))))
-    assert tuple(str(version.path) for version in captured.output_versions) == (str(output),)
+    assert tuple(str(version.path) for version in captured.outputs.versions_by_path().values()) == (str(output),)
     assert captured.outputs[0].availability_state == "available"
 
 
@@ -100,18 +100,18 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         _, before = file_session_module.prepare_submission(staging.target, staging.files, directory, spec=spec, allow_live_streams=True)
         part_files = attached_file_fixture(staging.target, before)
         assert source.read_text() == "launch input"
-        assert before.input_version(source).digest == file_digest(source)
-    assert before.input_version(tau / "mesh").is_current()
-    assert not before.output_versions
+        assert before.inputs.version(source).digest == file_digest(source)
+    assert before.inputs.version(tau / "mesh").is_current()
+    assert not before.outputs.versions_by_path()
 
     source.write_text("different input")
     (tau / "mesh").write_text("different mesh")
     output.write_text("run output")
     cache.write_text("new cache")
     result = discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert result.input_versions == before.input_versions
-    assert all(version.state() is FileState.OVERWRITTEN for version in result.input_versions)
-    assert result.output_versions[0].is_current()
+    assert result.inputs.versions == before.inputs.versions
+    assert all(version.state() is FileState.OVERWRITTEN for version in result.inputs.versions)
+    assert tuple(result.outputs.versions_by_path().values())[0].is_current()
     assert result.caches[0].availability_state == "available"
     assert cache.read_text() == "new cache"
 
@@ -133,7 +133,7 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
 
     assert manager.retrieve_result_files(record) == record
     assert store.get(record.id) == record
-    assert record.files.output_versions[0].state() is FileState.MISSING
+    assert tuple(record.files.outputs.versions_by_path().values())[0].state() is FileState.MISSING
 
 
 def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):

@@ -1045,7 +1045,7 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
     assert not (local / "input-later.dat").exists()
     assert (local / "input-two.dat").read_text() == "another local input"
     assert (local / "output.dat").read_text() == "diagnostic"
-    assert restored.files.input_versions == (version,)
+    assert restored.files.inputs.versions == (version,)
     assert restored.files.outputs[0].availability_state == "available"
 
 
@@ -1150,7 +1150,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
     assert output.read_text() == "another producer"
     assert restored.files.stdout.availability_state == "failed"
     assert "exist" in restored.files.stdout.availability_message.lower()
-    assert restored.files.output_versions == (version,)
+    assert tuple(restored.files.outputs.versions_by_path().values()) == (version,)
 
 
 @pytest.mark.parametrize("state", [RunState.CANCELLED, RunState.FINISHED])
@@ -1221,7 +1221,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert (local / "stderr").read_text() == "stderr"
     assert finished.files.stdout.availability_state == "available"
     assert (local / "stdout").read_text() == "stdout"
-    assert {v.path.name for v in finished.files.output_versions} == {"stdout", "stderr"}
+    assert {v.path.name for v in finished.files.outputs.versions_by_path().values()} == {"stdout", "stderr"}
 
 
 def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypatch):
@@ -1248,7 +1248,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     assert error is None
     assert (local / "stdout").read_text() == "result"
     assert files.stdout.availability_state == "available"
-    assert files.output_versions[0].is_current()
+    assert tuple(files.outputs.versions_by_path().values())[0].is_current()
 
 
 def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypatch):
@@ -1367,7 +1367,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     assert finalized == files
     assert output.read_text() == "original result"
     assert not (local / "new.dat").exists()
-    assert files.output_versions[0].is_current()
+    assert tuple(files.outputs.versions_by_path().values())[0].is_current()
     assert finalized.stdout.availability_state == "failed"
     assert finalized.stdout.availability_message == "original failure"
 
@@ -1475,7 +1475,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     assert second.availability_state == "failed"
     assert second.version is None
     if kind == "output":
-        assert partial.output_versions == (first.version,)
+        assert tuple(partial.outputs.versions_by_path().values()) == (first.version,)
     if remove_source:
         (remote / "first-1.dat").unlink()
     if rewrite:
@@ -1494,8 +1494,8 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         assert isinstance(error, OSError)
         assert "Published output changed before capture" in str(error)
         assert completed.captured_at is None
-        first = next(version for version in completed.output_versions if version.path.name == "first-1.dat")
-        assert first.digest == partial.output_versions[0].digest
+        first = next(version for version in completed.outputs.versions_by_path().values() if version.path.name == "first-1.dat")
+        assert first.digest == tuple(partial.outputs.versions_by_path().values())[0].digest
         assert not first.is_current()
         # A second retry must still reject the changed bytes.
         fields, error = collect_result_files(
@@ -1511,7 +1511,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     assert (local / "second-1.dat").read_text() == "second-1.dat"
     assert not (local / "second-new.dat").exists()
     if kind == "output":
-        assert {version.path.name for version in completed.output_versions} == {"first-1.dat", "second-1.dat"}
+        assert {version.path.name for version in completed.outputs.versions_by_path().values()} == {"first-1.dat", "second-1.dat"}
 
 
 def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, monkeypatch):
@@ -1679,7 +1679,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     monkeypatch.setattr(file_transport, "get_files", download)
     finished = manager.collect_files(pending)
     assert finished.state == RunState.FINISHED
-    assert {version.path.name for version in finished.files.output_versions} == {
+    assert {version.path.name for version in finished.files.outputs.versions_by_path().values()} == {
         "stdout", "first.dat", "second.dat",
     }
     assert not (local / "empty-new.dat").exists()
@@ -1725,7 +1725,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     captured = snapshot_result_files(observed.files)
     assert captured.outputs.entries == frozen.outputs.entries
     assert captured.captured_at is not None
-    assert captured.output_versions == ()
+    assert tuple(captured.outputs.versions_by_path().values()) == ()
 
 
 def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monkeypatch):
@@ -1766,7 +1766,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     files = fields["files"]
     assert error is None
     assert digests == [str(remote / "present.dat")]
-    assert {version.path.name for version in files.output_versions} == {"present.dat"}
+    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {"present.dat"}
     assert {entry.local_path: entry.availability_state for entry in files.result_files} == {
         str(local / "present.dat"): "available",
         str(local / "absent.dat"): "skipped",
@@ -1812,8 +1812,8 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     restored = manager.retrieve_result_files(record)
     assert original.read_text() == "original"
     assert (local / "result1.dat").read_text() == "keep local"
-    assert restored.files.input_versions == manifest.input_versions
-    assert restored.files.output_versions == manifest.output_versions
+    assert restored.files.inputs == manifest.inputs
+    assert restored.files.outputs.versions_by_path() == manifest.outputs.versions_by_path()
 
 
 def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkeypatch):
@@ -1849,7 +1849,7 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
 
     monkeypatch.setattr(FileManifest, "result_files", property(unexpected))
     restored = manager.retrieve_result_files(record)
-    assert restored.files.output_versions == manifest.output_versions
+    assert restored.files.outputs.versions_by_path() == manifest.outputs.versions_by_path()
     assert len(restored.files.outputs) == 2
     outputs = {entry.local_path: entry for entry in restored.files.outputs}
     assert outputs[str(paths[0])].availability_state == "available"
@@ -2229,11 +2229,6 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
         if captured else OutputDeclarations((result_entry, FileEntry(pending))),
     )
 
-    def unexpected(self):
-        pytest.fail("Historical existence checks must not construct version projections")
-
-    monkeypatch.setattr(FileManifest, "input_versions", property(unexpected))
-    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
     expected = [str(source)]
     if include_outputs:
         expected.append(str(result))
@@ -2416,7 +2411,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     assert session.files.outputs[0].availability_state == (
         "available" if published else "skipped" if optional else "failed"
     )
-    assert session.files.output_versions == tuple(versions.values())
+    assert session.files.outputs.versions_by_path() == versions
     assert not (local / "result-later.dat").exists()
 
 
@@ -2493,9 +2488,6 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
                 self, source, destination, digest=digest,
             )
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Collection must publish availability and version together")
-
     monkeypatch.setattr(file_transport, "get_files", download)
     publish = FileManifest.publish_results
     publications = []
@@ -2507,7 +2499,6 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
         return publish(self, availability=availability, versions=versions, captured_at=captured_at)
 
     monkeypatch.setattr(FileManifest, "publish_results", observe_publication)
-    monkeypatch.setattr(FileManifest, "output_versions", property(unexpected))
     # A missing optional diagnostic is normally skipped before transfer.
     # Supply the remote file so failure is injected after the first receipt.
     (remote / "err").write_text("diagnostic")
