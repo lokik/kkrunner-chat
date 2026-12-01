@@ -87,6 +87,38 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
     assert {kind for kind, _ in observed} == {"out", "err"}
 
 
+@pytest.mark.parametrize("target", [LocalTarget(), LoopbackSshTransport()])
+@pytest.mark.parametrize("output", [False, True])
+def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, output):
+    async def check():
+        received = []
+        request = {
+            "argv": [sys.executable, "-c",
+                     "import sys; print('out'); print('err', file=sys.stderr)"],
+            "directory": str(tmp_path),
+            "output_file": str(tmp_path / "out"),
+            "error_file": str(tmp_path / "err"),
+            "detached": False,
+        }
+        call = await target.open_call(
+            Operation.for_backend(DirectBackend, "stream"), request,
+            lambda data, kind: received.append((kind, data)), output=output,
+        )
+        try:
+            assert (await asyncio.wait_for(call.submission(), 5))["state"] == "running"
+            facts = await asyncio.wait_for(call.wait(), 5)
+            assert facts["state"] == "finished"
+            assert facts["return_code"] == 0
+        finally:
+            await call.close()
+        assert (tmp_path / "out").read_bytes() == b"out\n"
+        assert (tmp_path / "err").read_bytes() == b"err\n"
+        assert b"".join(data for kind, data in received if kind == "out") == (b"out\n" if output else b"")
+        assert b"".join(data for kind, data in received if kind == "err") == (b"err\n" if output else b"")
+
+    asyncio.run(check())
+
+
 def test_direct_ssh_persistence_is_separate_from_job_mechanism(tmp_path):
     spec = ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=str(tmp_path)))
     backend = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
