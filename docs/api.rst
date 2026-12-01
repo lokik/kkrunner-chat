@@ -101,7 +101,9 @@ Clients and targets
    :toctree: _generated
 
    ExecutionClient
-   FileAccess
+   snapshot_file
+   inspect_remote_files
+   delete_remote_files
 
 .. currentmodule:: kkrunner.targets
 

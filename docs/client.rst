@@ -81,7 +81,7 @@ process. Direct detached writes its named files independently; the same
 portable backend tails those files for local and SSH calls only when a
 listener requests output, including during an already running execution. After
 staging, transfer selections and cache baselines come from the manifest rather
-than independently maintained lists. Snapshots use FileAccess; historical retrieval uses RunManager. Neither
+than independently maintained lists. Snapshots use snapshot_file; historical retrieval uses RunManager. Neither
 requires observing the execution backend.
 
 ``Run.state`` exposes committed native facts without I/O.

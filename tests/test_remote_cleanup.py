@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import FileAccess
+from kkrunner.client import inspect_remote_files, delete_remote_files
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup
@@ -111,7 +111,6 @@ def test_file_access_cleanup_rejects_paths_not_in_manifest(tmp_path, backend_nam
     path.write_text("result")
     rogue.write_text("important")
     transport = LoopbackSshTransport()
-    access = FileAccess(transport)
     record = SimpleNamespace(
         execution=SimpleNamespace(
             target=transport,
@@ -121,10 +120,10 @@ def test_file_access_cleanup_rejects_paths_not_in_manifest(tmp_path, backend_nam
         files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=str(path)),))),
     )
     with pytest.raises(ValueError, match="declared remote manifest"):
-        access.inspect_remote_files(record, (str(rogue),))
-    preview = access.inspect_remote_files(record, (str(path),))
+        inspect_remote_files(record, (str(rogue),))
+    preview = inspect_remote_files(record, (str(path),))
     assert preview[0]["status"] == "ok"
-    results = access.delete_remote_files(record, {str(path): _identity(preview[0])})
+    results = delete_remote_files(record, {str(path): _identity(preview[0])})
     assert results[0]["status"] == "deleted"
     assert not path.exists()
     assert rogue.exists()
@@ -146,10 +145,10 @@ def test_manifest_file_in_nested_or_external_tau_directory_is_deletable(tmp_path
     unlisted = taudir / "other-run.tau"
     unlisted.write_text("do not delete")
 
-    access = FileAccess(LoopbackSshTransport())
+    transport = LoopbackSshTransport()
     record = SimpleNamespace(
         execution=SimpleNamespace(
-            target=access.target,
+            target=transport,
             directory=WorkingDirectory(str(tmp_path), str(workdir)),
             backend=BackendConfig(),
         ),
@@ -159,13 +158,13 @@ def test_manifest_file_in_nested_or_external_tau_directory_is_deletable(tmp_path
         ))),
     )
     selected = (str(nested), str(taufile))
-    preview = access.inspect_remote_files(record, selected)
+    preview = inspect_remote_files(record, selected)
     assert {item["path"] for item in preview} == set(selected)
     assert all(item["status"] == "ok" for item in preview)
     with pytest.raises(ValueError, match="declared remote manifest"):
-        access.inspect_remote_files(record, (str(unlisted),))
+        inspect_remote_files(record, (str(unlisted),))
 
-    deleted = access.delete_remote_files(
+    deleted = delete_remote_files(
         record, {item["path"]: _identity(item) for item in preview},
     )
     assert all(item["status"] == "deleted" for item in deleted)
@@ -250,22 +249,22 @@ def test_ssh_endpoint_deletes_recorded_directory_recursively(tmp_path):
     (taudir / "nested" / "one.tau").write_text("tau")
     other = taupath / "other-project.tau"
     other.write_text("keep")
-    access = FileAccess(LoopbackSshTransport())
+    transport = LoopbackSshTransport()
     record = SimpleNamespace(
         execution=SimpleNamespace(
-            target=access.target,
+            target=transport,
             directory=WorkingDirectory(str(local), str(work)),
             backend=BackendConfig(),
         ),
         files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=str(taudir), kind="directory"),))),
     )
-    preview = access.inspect_remote_files(record, (str(taudir),))
+    preview = inspect_remote_files(record, (str(taudir),))
     assert preview[0]["kind"] == "directory"
     assert preview[0]["contents"]
     expected = {str(taudir): {key: preview[0][key] for key in (
         "kind", "mtime_ns", "size", "device", "inode", "contents",
     )}}
-    results = access.delete_remote_files(record, expected)
+    results = delete_remote_files(record, expected)
     assert results[0]["status"] == "deleted"
     assert not taudir.exists() and other.exists()
 
@@ -313,7 +312,6 @@ def test_endpoint_requires_declared_kind_not_actual_filesystem_type(tmp_path):
     declared_directory = root / "listed-directory"
     declared_directory.write_text("file instead of expected directory")
     transport = LoopbackSshTransport()
-    access = FileAccess(transport)
     record = SimpleNamespace(
         execution=SimpleNamespace(
             target=transport,
@@ -325,7 +323,7 @@ def test_endpoint_requires_declared_kind_not_actual_filesystem_type(tmp_path):
             FileEntry(remote_path=str(declared_directory), kind="directory"),
         ))),
     )
-    replies = access.inspect_remote_files(
+    replies = inspect_remote_files(
         record, (str(declared_file), str(declared_directory)),
     )
     assert all(item["status"] == "skipped" for item in replies)
@@ -363,7 +361,6 @@ def test_endpoint_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch
     symbolic = "~/result.out"
     absolute = str(path)
     transport = LoopbackSshTransport()
-    access = FileAccess(transport)
 
     async def no_home_query(self):
         raise AssertionError("Cleanup must resolve its path inside the target operation")
@@ -376,10 +373,10 @@ def test_endpoint_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch
             FileEntry(remote_path=absolute, kind="directory"),
         ))),
     )
-    preview = access.inspect_remote_files(record, (symbolic, absolute))
+    preview = inspect_remote_files(record, (symbolic, absolute))
     assert [item["path"] for item in preview] == [symbolic, absolute]
     assert [item["status"] for item in preview] == ["ok", "skipped"]
-    deleted = access.delete_remote_files(record, {symbolic: _identity(preview[0])})
+    deleted = delete_remote_files(record, {symbolic: _identity(preview[0])})
     assert deleted[0]["path"] == symbolic
     assert deleted[0]["status"] == "deleted"
     assert not path.exists()
@@ -391,12 +388,11 @@ def test_endpoint_cleanup_does_not_normalize_away_parent_traversal(tmp_path):
     (tmp_path / "nested").mkdir()
     declared = str(tmp_path / "nested" / ".." / "result.out")
     transport = LoopbackSshTransport()
-    access = FileAccess(transport)
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
         files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=declared),))),
     )
-    preview = access.inspect_remote_files(record, (declared,))
+    preview = inspect_remote_files(record, (declared,))
     assert preview[0]["status"] == "skipped"
     assert "Parent traversal" in preview[0]["message"]
     assert path.read_text() == "keep"
@@ -425,7 +421,6 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
     pattern.write_text("not a discovered member")
     member.write_text("actual result")
     transport = LoopbackSshTransport()
-    access = FileAccess(transport)
     declaration = FileEntry(local / pattern.name, pattern, kind="pattern")
     concrete = FileEntry(local / member.name, member)
     record = SimpleNamespace(
@@ -437,14 +432,14 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
         files=FileManifest(outputs=OutputDeclarations((declaration, concrete))),
     )
     with pytest.raises(ValueError, match="declared remote manifest"):
-        access.inspect_remote_files(record, (str(pattern),))
+        inspect_remote_files(record, (str(pattern),))
     with pytest.raises(ValueError, match="declared remote manifest"):
-        access.delete_remote_files(record, {str(pattern): {
+        delete_remote_files(record, {str(pattern): {
             "kind": "file", "mtime_ns": 0, "size": 0, "device": 0, "inode": 0, "contents": [],
         }})
-    review = access.inspect_remote_files(record, (str(member),))
+    review = inspect_remote_files(record, (str(member),))
     assert review[0]["status"] == "ok"
-    assert access.delete_remote_files(record, {str(member): _identity(review[0])})[0]["status"] == "deleted"
+    assert delete_remote_files(record, {str(member): _identity(review[0])})[0]["status"] == "deleted"
     assert pattern.read_text() == "not a discovered member"
     assert not member.exists()
 
@@ -457,12 +452,11 @@ def test_empty_remote_cleanup_does_not_contact_target(monkeypatch):
             raise ConnectionError("offline")
 
     transport = Offline("unreachable")
-    access = FileAccess(transport)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Empty cleanup needs no event loop"))
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=FileManifest())
-    assert access.inspect_remote_files(record, iter(())) == ()
-    assert access.delete_remote_files(record, {}) == ()
+    assert inspect_remote_files(record, iter(())) == ()
+    assert delete_remote_files(record, {}) == ()
 
 
 def test_remote_cleanup_checks_kinds_of_selected_paths_only(tmp_path):
@@ -470,7 +464,6 @@ def test_remote_cleanup_checks_kinds_of_selected_paths_only(tmp_path):
     path.write_text("result")
     unrelated = str(tmp_path / "unrelated")
     transport = LoopbackSshTransport()
-    access = FileAccess(transport)
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
         files=FileManifest(outputs=OutputDeclarations((
@@ -479,11 +472,11 @@ def test_remote_cleanup_checks_kinds_of_selected_paths_only(tmp_path):
             FileEntry(remote_path=unrelated, kind="directory"),
         ))),
     )
-    preview = access.inspect_remote_files(record, (str(path),))
+    preview = inspect_remote_files(record, (str(path),))
     assert preview[0]["status"] == "ok"
     with pytest.raises(ValueError, match="Contradictory declared kinds"):
-        access.inspect_remote_files(record, (unrelated,))
-    assert access.delete_remote_files(record, {str(path): _identity(preview[0])})[0]["status"] == "deleted"
+        inspect_remote_files(record, (unrelated,))
+    assert delete_remote_files(record, {str(path): _identity(preview[0])})[0]["status"] == "deleted"
     assert not path.exists()
 
 def test_remote_cleanup_rejects_missing_remote_identity(tmp_path, monkeypatch):
@@ -495,7 +488,7 @@ def test_remote_cleanup_rejects_missing_remote_identity(tmp_path, monkeypatch):
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Invalid cleanup needs no event loop"))
     with pytest.raises(ValueError, match="declared remote manifest"):
-        FileAccess(transport).inspect_remote_files(record, (None,))
+        inspect_remote_files(record, (None,))
 
 
 def test_directory_cleanup_checks_nested_changes_before_removal(tmp_path):
@@ -576,7 +569,6 @@ def test_directory_cleanup_rejects_incomplete_tree_and_preserves_link_identity(t
 
 def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
     transport = LoopbackSshTransport()
-    access = FileAccess(transport)
     stream = tmp_path / "stdout[1].log"
     scratch = tmp_path / "scratch.dat"
     cache = tmp_path / "remote-cache.dat"
@@ -587,12 +579,12 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
     )
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
     paths = tuple(map(str, (stream, scratch, cache)))
-    review = access.inspect_remote_files(record, paths)
+    review = inspect_remote_files(record, paths)
     assert tuple(item["path"] for item in review) == paths
     assert all(item["status"] == "ok" for item in review)
     with pytest.raises(ValueError, match="distinct"):
-        access.inspect_remote_files(record, (paths[0], paths[0]))
-    assert all(item["status"] == "deleted" for item in access.delete_remote_files(
+        inspect_remote_files(record, (paths[0], paths[0]))
+    assert all(item["status"] == "deleted" for item in delete_remote_files(
         record, {item["path"]: _identity(item) for item in review},
     ))
     assert not any(path.exists() for path in (stream, scratch, cache))
@@ -618,9 +610,8 @@ def test_remote_cleanup_uses_synchronous_transport_timeout(tmp_path, monkeypatch
     monkeypatch.setattr(LoopbackSshTransport, "call", call)
     monkeypatch.setattr(client_loop, "_client_loop",
                         lambda: pytest.fail("Cleanup must not start the client loop"))
-    access = FileAccess(transport)
-    preview, = access.inspect_remote_files(record, (str(path),))
-    deleted, = access.delete_remote_files(record, {str(path): _identity(preview)})
+    preview, = inspect_remote_files(record, (str(path),))
+    deleted, = delete_remote_files(record, {str(path): _identity(preview)})
     assert deleted["status"] == "deleted"
     assert timeouts == [15, 45]
 
@@ -633,8 +624,7 @@ def test_remote_delete_timeout_does_not_invent_result_or_retry(tmp_path, monkeyp
         execution=SimpleNamespace(target=transport),
         files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=str(path)),))),
     )
-    access = FileAccess(transport)
-    preview, = access.inspect_remote_files(record, (str(path),))
+    preview, = inspect_remote_files(record, (str(path),))
     original = transport.call
     calls = []
 
@@ -645,6 +635,6 @@ def test_remote_delete_timeout_does_not_invent_result_or_retry(tmp_path, monkeyp
 
     monkeypatch.setattr(LoopbackSshTransport, "call", lost_reply)
     with pytest.raises(TimeoutError, match="Reply lost"):
-        access.delete_remote_files(record, {str(path): _identity(preview)})
+        delete_remote_files(record, {str(path): _identity(preview)})
     assert calls == [45]
     assert not path.exists()

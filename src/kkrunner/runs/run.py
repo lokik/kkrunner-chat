@@ -200,8 +200,8 @@ class Run:
             return self._record
 
     def snapshot_file(self, file, *, destination=None):
-        from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.execution.target).snapshot_file(self, file, destination=destination)
+        from kkrunner.client.file_access import snapshot_file
+        return snapshot_file(self.record, file, destination=destination)
 
     def _needs_native_observation(self, record):
         if not record.state.is_terminal or record.file_state in (RunFileState.NEW, RunFileState.WAITING):
