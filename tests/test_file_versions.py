@@ -404,7 +404,8 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
 
 
 
-def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path):
+@pytest.mark.parametrize("last_state", ["available", "skipped"])
+def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
 
@@ -414,15 +415,19 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path):
     stale = FileVersion.capture(alias, require_digest=True)
     path.write_text("published")
     current = FileVersion.capture(path, require_digest=True)
+    unused = tmp_path / "skipped"
+    unused.write_text("not selected")
+    unused_version = FileVersion.capture(unused, require_digest=True)
     entries = (FileEntry(alias, availability_state="available", version=stale),
-               FileEntry(path, availability_state="available", version=current))
+               FileEntry(path, availability_state=last_state, version=current),
+               FileEntry(unused, availability_state="skipped", version=unused_version))
     assert stale.path == current.path == path
     assert entries[0].local_path == entries[1].local_path == str(path)
     manifest = FileManifest(outputs=OutputFiles(entries))
-    assert manifest.outputs.versions_by_path() == {str(path): current}
-    assert manifest.outputs.versions_by_path()[str(path)] is current
     result = snapshot_result_files(manifest, sync=False)
-    assert all(entry.version is current for entry in result.outputs)
+    assert result.outputs[0].version is result.outputs[1].version is current
+    assert result.outputs[2].version is None
+    assert manifest.outputs[2].version is unused_version
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):

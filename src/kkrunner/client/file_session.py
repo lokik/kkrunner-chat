@@ -387,8 +387,8 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
         from kkrunner.files.availability import snapshot_paths
 
         versions = snapshot_paths(
-            {entry.local_path for target, entry in plan.items()
-             if target in input_targets and entry.kind == "file"},
+            dict.fromkeys(entry.local_path for target, entry in plan.items()
+                          if target in input_targets and entry.kind == "file"),
             sync=sync, digest_regular_files=digest_inputs,
         )
         selected = ((entry, versions.get(entry.local_path))
