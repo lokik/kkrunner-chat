@@ -20,8 +20,7 @@ from contextlib import suppress
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
 from ...rpc import operation_reply_value
-from .source import portable_bundle
-from .helpers import ssh_function
+from .source import operation_bundle
 
 
 class _Session:
@@ -126,8 +125,7 @@ class SshSessionPool:
         )
 
     def _invoke(self, operation, args, kwargs, token):
-        function = ssh_function(operation)
-        symbol, definitions = portable_bundle(function)
+        symbol, definitions = operation_bundle(operation)
         session = None
         reusable = False
         try:

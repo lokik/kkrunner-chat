@@ -15,7 +15,7 @@ from hashlib import sha256
 
 def _function_node(fn, *, name):
     """Extract source, erasing client-side decorators and annotations."""
-    source = textwrap.dedent(getattr(fn, "__source__", None) or inspect.getsource(fn))
+    source = textwrap.dedent(inspect.getsource(fn))
     node = ast.parse(source).body[0]
     # Client-side decorators have no meaning on the target. Tests reject
     # unsupported ones, avoiding the need to validate on every operation.
@@ -29,6 +29,28 @@ def _function_node(fn, *, name):
     return node
 
 
+def _symbol(module, qualname):
+    return "_kkrunner_" + sha256(f"{module}.{qualname}".encode("utf8")).hexdigest()[:24]
+
+
+def operation_bundle(operation):
+    """Compile the selected operation, importing an installed backend only remotely."""
+    function = operation.resolve()
+    if operation.backend is None or getattr(function, "__kkrunner_portable__", False):
+        return portable_bundle(function)
+    backend, method = operation.backend, operation.method
+    module, name = backend.__module__, backend.__name__
+    if not all(part.isidentifier() for part in module.split(".")):
+        raise ValueError("Backend module is not importable")
+    symbol = _symbol(module, f"{name}.{method}")
+    source = (
+        f"def {symbol}(*args, **kwargs):\n"
+        f"    from {module} import {name}\n"
+        f"    return {name}.{method}(*args, **kwargs)\n"
+    )
+    return symbol, ((symbol, source),)
+
+
 @lru_cache(maxsize=None)
 def portable_bundle(function):
     """Compile a portable function and its dependencies into stable globals.
@@ -37,10 +59,6 @@ def portable_bundle(function):
     The caller must discard its sessions after reloading portable code.
     Returns (entrypoint, ((name, source), ...)), in dependency order.
     """
-
-    def symbol(fn):
-        identity = f"{fn.__module__}.{fn.__qualname__}"
-        return "_kkrunner_" + sha256(identity.encode("utf8")).hexdigest()[:24]
 
     compiled = {}
     visiting = set()
@@ -60,7 +78,7 @@ def portable_bundle(function):
                 raise TypeError(f"Duplicate remote dependency name: {dependency.__name__}")
             bindings[dependency.__name__] = visit(dependency)
 
-        name = symbol(fn)
+        name = _symbol(fn.__module__, fn.__qualname__)
         if name in emitted:
             raise TypeError(f"Conflicting remote dependency identity: {fn.__module__}.{fn.__qualname__}")
         emitted.add(name)
