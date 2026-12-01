@@ -584,6 +584,7 @@ def test_live_output_isolates_failed_followers_and_waits_only_for_owner(failure,
         streams = _streams()
         healthy = _FakeFollowerWriter()
         wire = encode_frame("out", b"payload", offset=0)
+        waits = []
 
         class Other(_FakeFollowerWriter):
             def write(self, data):
@@ -592,6 +593,7 @@ def test_live_output_isolates_failed_followers_and_waits_only_for_owner(failure,
                 super().write(data)
 
             async def drain(self):
+                waits.append(True)
                 assert failure == "owner_wait"
                 assert healthy.frames == [wire]
 
@@ -609,6 +611,7 @@ def test_live_output_isolates_failed_followers_and_waits_only_for_owner(failure,
         assert not healthy.transport.aborted
         assert other.frames == ([] if failure in ("broken", "before_write") else [wire])
         assert other.transport.aborted is (failure != "owner_wait")
+        assert waits == ([True] if failure == "owner_wait" else [])
         assert not streams.stop_requested.done()
 
     asyncio.run(check())
