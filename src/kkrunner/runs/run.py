@@ -255,10 +255,6 @@ class Run:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
-    def snapshot_file(self, file, *, destination=None):
-        from kkrunner.client.file_access import snapshot_file
-        return snapshot_file(self.record, file, destination=destination)
-
     def _configure_observation(self, *, starting=False):
         record = self._record
         stdout, stderr = record.files.stream_paths(remote=not record.execution.target.is_local)
