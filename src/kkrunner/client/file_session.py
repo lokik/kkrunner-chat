@@ -480,7 +480,10 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
 
 def validate_collection(target, files):
     """Use only the committed namespace when collecting recorded files."""
-    if not target.is_local and files.mapping is None and files.result_files:
+    if not target.is_local and files.mapping is None and (
+            files.failed_declarations or any(
+                True for _, entries in files.outputs.result_groups() for _ in entries
+            )):
         raise ValueError("Remote result collection requires a committed file mapping")
     return _validated_manifest(files)
 

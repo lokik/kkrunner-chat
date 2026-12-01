@@ -138,3 +138,28 @@ def test_collection_and_capture_require_materialized_outputs(tmp_path, monkeypat
     with pytest.raises(ValueError, match="materialized output membership"):
         snapshot_result_files(files, sync=False)
     assert session.files is files
+
+
+@pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
+def test_collection_mapping_validation_uses_result_membership(tmp_path, monkeypatch, kind):
+    from kkrunner.client.file_session import validate_collection
+    from kkrunner.targets import SshTarget
+
+    entry = FileEntry(tmp_path / "result", collect=kind != "uncollected")
+    files = FileManifest(
+        outputs=OutputDeclarations(
+            (entry,) if kind in ("output", "uncollected") else (),
+            caches=(entry,) if kind == "cache" else (FileEntry(remote_path="/remote/cache"),) if kind == "remote_only" else (),
+        ),
+        failed_declarations=(FileEntry(tmp_path / "*.dat", kind="pattern", availability_state="failed"),) if kind == "failed" else (),
+    )
+
+    def unexpected(self):
+        pytest.fail("Mapping validation must not construct the result file projection")
+
+    monkeypatch.setattr(FileManifest, "result_files", property(unexpected))
+    if kind in ("output", "cache", "failed"):
+        with pytest.raises(ValueError, match="requires a committed file mapping"):
+            validate_collection(SshTarget("cluster"), files)
+    else:
+        assert validate_collection(SshTarget("cluster"), files) is files
