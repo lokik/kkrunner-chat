@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration
+
 from kkrunner.files import InputFiles, OutputFiles, OutputDeclarations
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
 from ._helpers import use_test_native
@@ -13,7 +15,7 @@ from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
 from kkrunner.files.manifest import FileMapping
-from kkrunner.client import ExecutionClient, SshTarget, LocalTarget
+from kkrunner.client import SshTarget, LocalTarget
 from kkrunner.runs.processing import collect_result_files
 from kkrunner.client.file_access import download_result_files, plan_result_downloads
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
@@ -313,7 +315,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     store = RunStore(tmp_path / "runs")
     record = store.save(record)
     manager = RunManager(store)
-    use_test_native(monkeypatch, ExecutionClient(target=SshTarget("loopback")))
+    use_test_native(monkeypatch, execution_configuration(target=SshTarget("loopback")))
     from threading import get_ident
     caller = get_ident()
     transfers = []
@@ -383,7 +385,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     remote.mkdir()
     source = remote / "result.out"
     source.write_text("wrong version" if concurrent == "mismatch" else "historical")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=work, remote_directory=remote,
@@ -490,7 +492,7 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
         (remote / name).write_text(name)
     pattern = local / "part-*.dat"
     remote_pattern = remote / pattern.name
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     if project_scoped:
         from kkrunner.projects.repository import ProjectRepository
 
@@ -548,7 +550,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     remote = tmp_path / "remote"
     remote.mkdir()
     (remote / path.name).write_text("historical")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
@@ -608,7 +610,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path, m
     # The historic mapping refers to actual/, but the alias has moved.
     (local / "alias").symlink_to(local / "changed", target_is_directory=True)
     (remote / "actual" / "result.dat").write_text("historical")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
@@ -651,7 +653,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
         destination.symlink_to(local / "missing")
     else:
         destination.write_text("current")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     from kkrunner import RunStore
     from kkrunner.runs.manager import RunManager
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -694,7 +696,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     (local / "part-directory.dat").mkdir()
     (remote / "part-result.dat").write_text("result")
     (remote / "exact.out").write_text("exact")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
@@ -757,7 +759,7 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
     )
     missing.unlink()
     (remote / missing.name).write_text(remote_content)
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
@@ -841,7 +843,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
 
     if existing:
         (local / "scratch.dat").write_text("local scratch")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     pattern = str(local / "*.dat")
@@ -886,7 +888,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
     source.unlink()
     if remote_exists:
         (remote / source.name).write_text("original input")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
@@ -925,7 +927,7 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
     remote.mkdir()
     output = local / "output.dat"
     (remote / output.name).write_text("result")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
@@ -999,7 +1001,7 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
         (remote / name).write_text(name)
     (remote / "protected").mkdir()
     (remote / "protected" / "inside.dat").write_text("input")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     def entry(name, **kwargs):
         return FileEntry(str(local / name), str(remote / name), **kwargs)
     run = RunRecord(
@@ -1187,7 +1189,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
         return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
@@ -1202,7 +1204,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
                                 execution=record.execution.submitted("native-job"))
     status = ExecutionStatus(state)
     observe = Mock(return_value=(status,))
-    monkeypatch.setattr(client, "status", observe)
+    monkeypatch.setattr(client, "status", observe, raising=False)
     if operation == "complete":
         updated = manager.complete(record, status)
         observe.assert_not_called()
@@ -1241,7 +1243,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     remote.mkdir()
     (remote / "stdout").write_text("result")
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=client.target,
         backend=BackendConfig("unavailable-test-backend"),
@@ -1297,7 +1299,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     local.mkdir()
     remote.mkdir()
     target = SshTarget("loopback")
-    client = ExecutionClient(target=target)
+    client = execution_configuration(target=target)
     pattern = local / "*.dat"
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
@@ -1345,7 +1347,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     # Historical availability can fail after a successful provenance capture.
     files = files.with_outputs(files.outputs.publish_results(availability={str(local / "stdout"): ("failed", "original failure")}))
     target = SshTarget("loopback")
-    client = ExecutionClient(target=target)
+    client = execution_configuration(target=target)
     record = RunManager(RunStore(tmp_path / "runs")).new_record(
         directory=local, remote_directory=remote, target=target, files=files,
     )
@@ -1391,7 +1393,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     for name in ("first.cache", "second.cache"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
-    client = ExecutionClient(target=target)
+    client = execution_configuration(target=target)
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
@@ -1445,7 +1447,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     for name in ("first-1.dat", "second-1.dat"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
-    client = ExecutionClient(target=target)
+    client = execution_configuration(target=target)
     patterns = ("*-1.dat",) if same_batch else ("first-*.dat", "second-*.dat")
     declarations = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern", availability_state="pending")
                          for pattern in patterns)
@@ -1631,7 +1633,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     for name in ("stdout", "first.dat", "second.dat"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
-    client = ExecutionClient(target=target)
+    client = execution_configuration(target=target)
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
@@ -1650,7 +1652,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
                                 execution=record.execution.submitted("native-job"))
     monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (
         ExecutionStatus(RunState.FINISHED),
-    )))
+    )), raising=False)
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
     def fail_first(self, source, destination, **kwargs):
@@ -2706,7 +2708,7 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
         path.unlink()
         entries.append(FileEntry(str(path), str(source), version=version))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -2763,7 +2765,7 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
     version = FileVersion.capture(path, require_digest=True)
     path.unlink()
     source.write_text("historical")
-    client = ExecutionClient(target=SshTarget("loopback"))
+    client = execution_configuration(target=SshTarget("loopback"))
     record = manager.store.save(manager.new_record(
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
         files=FileManifest(

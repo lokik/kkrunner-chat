@@ -1,5 +1,7 @@
 """SSH/Python session reuse without an actual SSH server."""
 
+from tests._helpers import restored_configuration
+
 import asyncio
 import os
 import sys
@@ -344,14 +346,14 @@ def test_pool_removed_after_failed_session_start(loopback, monkeypatch):
 
 def test_independent_clients_share_target_sessions(monkeypatch):
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.targets import SshTarget
 
     monkeypatch.setattr(SshTarget, "_command", staticmethod(LoopbackTransport._command))
     target = SshTarget("loopback-client-cache", python_command=(sys.executable,))
     equivalent = SshTarget("loopback-client-cache", python_command=(sys.executable,))
-    first = ExecutionClient.from_config(target, BackendConfig("direct"))
-    second = ExecutionClient.from_config(equivalent, BackendConfig("kkrunner"))
+    first = restored_configuration(target, BackendConfig("direct"))
+    second = restored_configuration(equivalent, BackendConfig("kkrunner"))
 
     async def pid(client):
         return await client.target.call_async(Operation.standalone(_remote_pid))
@@ -360,7 +362,7 @@ def test_independent_clients_share_target_sessions(monkeypatch):
         initial = asyncio.run(pid(first))
         assert asyncio.run(pid(second)) == initial
         del first
-        third = ExecutionClient.from_config(equivalent, BackendConfig("direct"))
+        third = restored_configuration(equivalent, BackendConfig("direct"))
         assert asyncio.run(pid(third)) == initial
         target.close()
         # Explicit target shutdown retires the shared worker.

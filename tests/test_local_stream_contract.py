@@ -1,5 +1,7 @@
 """Direct local streams, cancellation and immutable declarations."""
 
+from tests._helpers import execution_configuration, configured_run
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts, prepare_native_submission, drive_native
@@ -13,13 +15,13 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import DirectBackend
-from kkrunner.client import ExecutionClient
+
 from kkrunner.targets.calls import OutputSink
 from kkrunner.execution import FailurePhase, MpiSpec
 
 
 def _run(spec):
-    return ExecutionClient(DirectBackend).create_run(spec, tracked=False)
+    return configured_run(execution_configuration(DirectBackend), spec, tracked=False)
 
 
 @pytest.mark.parametrize("store_stdout, store_stderr", ((True, True), (True, False), (False, True), (False, False)))
@@ -130,14 +132,14 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
         argv=(sys.executable, "-c", "print('ok')"),
         file_plan=FilePlan(directory=str(tmp_path), output_files=("missing.output",)),
     )
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     part_job, part_files = create_native_run_parts(client, spec)
     request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.execution.directory, spec=spec)
     prepare_native_submission(part_job, request)
     assert drive_native(part_job, request=request).return_code == 0
     assert part_job.state is RunState.FINISHED
 
-    run = client.create_run(spec, tracked=False)
+    run = configured_run(client, spec, tracked=False)
     with pytest.raises(FileNotFoundError, match="Required output file is missing"):
         run.run()
     from kkrunner import RunFileState

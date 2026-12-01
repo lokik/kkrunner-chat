@@ -1,5 +1,7 @@
 """Application output streams belong to the active submission, not file sessions."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
@@ -14,7 +16,7 @@ from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient
+
 from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
 
 
@@ -43,7 +45,7 @@ def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acqu
         ("true",),
         file_plan=FilePlan(directory=tmp_path, output_file=stdout, error_file=stderr),
     )
-    run = ExecutionClient(backend).create_run(spec)
+    run = configured_run(execution_configuration(backend), spec)
     assert stdout.close_calls == stderr.close_calls == 0
 
     def submit(*args, **kwargs):
@@ -73,7 +75,7 @@ def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkey
         ("true",),
         file_plan=FilePlan(directory=tmp_path, output_file=first, error_file=stderr),
     )
-    run = ExecutionClient(SupervisedBackend).create_run(spec)
+    run = configured_run(execution_configuration(SupervisedBackend), spec)
 
     def submit(*args, **kwargs):
         return "job-1", ExecutionStatus(RunState.RUNNING), None
@@ -91,7 +93,7 @@ def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkey
 
 
 def _managed_job():
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     return native_run(client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
 
@@ -101,7 +103,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
         ("true",),
         file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
     )
-    staging_directory, files = mapped_file_session(ExecutionClient(), spec.file_plan)
+    staging_directory, files = mapped_file_session(execution_configuration(), spec.file_plan)
     file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec, allow_live_streams=True)
     job = _managed_job()
 
@@ -201,8 +203,8 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     error = OSError("cannot close output")
     output = _TrackedOutput(str(tmp_path / "out.txt"), error=error)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
-    client = ExecutionClient(SupervisedBackend)
-    run = client.create_run(spec)
+    client = execution_configuration(SupervisedBackend)
+    run = configured_run(client, spec)
     job = run
 
     def submit(*args, **kwargs):
@@ -234,7 +236,7 @@ def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeyp
         ("true",),
         file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
     )
-    run = ExecutionClient(backend).create_run(spec)
+    run = configured_run(execution_configuration(backend), spec)
 
     def fail(spec):
         raise OSError("flush failed")
@@ -288,7 +290,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     path = tmp_path / "out"
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
-    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
     session = attached_file_fixture(session.target, staged_files)
     path.write_text("result")
@@ -312,7 +314,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     target = SshTarget("cluster") if remote else None
     error = OSError("close failed")
     output = _TrackedOutput(str(tmp_path / "out"), error=error)
-    run = ExecutionClient(SupervisedBackend, target=target).create_run(
+    run = configured_run(execution_configuration(SupervisedBackend, target=target), 
         ExecutionSpec(
             ("true",),
             file_plan=FilePlan(

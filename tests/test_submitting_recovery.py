@@ -1,10 +1,13 @@
+from tests._helpers import execution_configuration
+from kkrunner.client.backend_execution import recover_submission
+
 import pytest
 from kkrunner.files import OutputDeclarations
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.contracts import UnsupportedCapability
-from kkrunner.client import ExecutionClient
+
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.execution import ExecutionStatus
@@ -13,9 +16,9 @@ from kkrunner.runs.manager import RunManager
 from ._helpers import use_test_native
 
 
-class _RecoveringExecutor(ExecutionClient):
+class _RecoveringExecutor:
     def __init__(self, recovered):
-        super().__init__(SupervisedBackend)
+        self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
         self.recovered = recovered
         self.recovery_calls = []
 
@@ -46,7 +49,7 @@ def _record(manager, client, tmp_path):
 
 
 def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = _record(manager, client, tmp_path)
 
@@ -59,14 +62,14 @@ def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(type(client.target), "call", no_receipt)
-    recovery = client.recover_submission(record.execution)
+    recovery = recover_submission(record.execution)
     assert recovery is None
 
 
 @pytest.mark.parametrize("reply", [{}, {"remote_id": ""}, {"remote_id": True},
                                   {"remote_id": 42}, [], "invalid"])
 def test_malformed_receipt_does_not_confirm_submission(tmp_path, monkeypatch, reply):
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     record = _record(RunManager(), client, tmp_path)
 
     def recover(*args, **kwargs):
@@ -74,11 +77,11 @@ def test_malformed_receipt_does_not_confirm_submission(tmp_path, monkeypatch, re
 
     monkeypatch.setattr(type(client.target), "call", recover)
     with pytest.raises(RuntimeError, match="no valid remote_id"):
-        client.recover_submission(record.execution)
+        recover_submission(record.execution)
 
 
 def test_unsupported_recovery_uses_existing_capability_error(tmp_path, monkeypatch):
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     record = _record(RunManager(), client, tmp_path)
 
     def recover(*args, **kwargs):
@@ -86,7 +89,7 @@ def test_unsupported_recovery_uses_existing_capability_error(tmp_path, monkeypat
 
     monkeypatch.setattr(type(client.target), "call", recover)
     with pytest.raises(UnsupportedCapability, match="scheduler cannot recover"):
-        client.recover_submission(record.execution)
+        recover_submission(record.execution)
 
 
 @pytest.mark.parametrize(
@@ -152,7 +155,7 @@ def test_recovered_identity_survives_failed_status_query(tmp_path, monkeypatch):
         assert saved.execution.backend_id == "late-job"
         raise ConnectionError("status unavailable")
 
-    monkeypatch.setattr(client, "status", fail_status)
+    monkeypatch.setattr(client, "status", fail_status, raising=False)
     with pytest.raises(ConnectionError, match="status unavailable"):
         manager.refresh((reserved,))
     saved = manager.store.get(reserved.id)
@@ -168,7 +171,7 @@ def test_recovered_identity_survives_failed_status_query(tmp_path, monkeypatch):
     (SupervisedBackend, None, "No saved submission key"),
 ])
 def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, backend, key, message):
-    client = ExecutionClient(backend)
+    client = execution_configuration(backend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     record = manager.reserve(manager.new_record(
@@ -181,7 +184,7 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
 
     monkeypatch.setattr(type(client.target), "call", unexpected)
     with pytest.raises(UnsupportedCapability, match=message):
-        client.recover_submission(record.execution)
+        recover_submission(record.execution)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.UNKNOWN
     assert recovered.message == message
@@ -211,9 +214,9 @@ def test_invalid_recovered_status_preserves_identity_before_ack(tmp_path, monkey
     def unexpected(*args):
         pytest.fail("A malformed status must not trigger another backend query")
 
-    monkeypatch.setattr(client, "recover_submission", recover)
-    monkeypatch.setattr(client, "acknowledge_submission", acknowledge)
-    monkeypatch.setattr(client, "status", unexpected)
+    monkeypatch.setattr(client, "recover_submission", recover, raising=False)
+    monkeypatch.setattr(client, "acknowledge_submission", acknowledge, raising=False)
+    monkeypatch.setattr(client, "status", unexpected, raising=False)
     with pytest.raises(error):
         manager.refresh((record,))
     saved = manager.store.get(record.id)
@@ -230,7 +233,7 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs.model import WorkingDirectory
 
-    client = ExecutionClient(SlurmBackend, target=SshTarget("cluster"), backend_options={"cluster": "test"})
+    client = execution_configuration(SlurmBackend, target=SshTarget("cluster"), backend_options={"cluster": "test"})
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     files = FileManifest(
@@ -269,8 +272,8 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
         return (ExecutionStatus(RunState.QUEUED),)
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    monkeypatch.setattr(client, "acknowledge_submission", lambda execution: True)
-    monkeypatch.setattr(client, "status", status)
+    monkeypatch.setattr(client, "acknowledge_submission", lambda execution: True, raising=False)
+    monkeypatch.setattr(client, "status", status, raising=False)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.QUEUED
     assert recovered.execution.backend_id == "native-job"
@@ -322,7 +325,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
     from kkrunner.files import FileMapping
     from kkrunner.files.availability import snapshot_result_files
 
-    client = ExecutionClient(SupervisedBackend, target=SshTarget("cluster"))
+    client = execution_configuration(SupervisedBackend, target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     output = tmp_path / "out"

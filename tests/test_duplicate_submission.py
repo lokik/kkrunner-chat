@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from threading import Event
 from types import SimpleNamespace
@@ -7,7 +9,7 @@ from tests._helpers import live_cancel, inject_native_operations
 import pytest
 
 from kkrunner.runs import DuplicateSubmissionError
-from kkrunner.client import ExecutionClient
+
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
@@ -58,9 +60,9 @@ class _Runner:
         self.state = RunState.FINISHED
         self._done.set()
 
-class _Executor(ExecutionClient):
+class _Executor:
     def __init__(self):
-        super().__init__(SupervisedBackend)
+        self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
         self.runners = []
 
     def acknowledge_submission(self, execution):
@@ -70,7 +72,7 @@ class _Executor(ExecutionClient):
         pass
 
     def create_run(self, spec, **kwargs):
-        run = super().create_run(spec, **kwargs)
+        run = configured_run(self, spec, **kwargs)
         runner = _Runner()
         runner.spec = spec
         self.runners.append(runner)
@@ -291,13 +293,13 @@ import sys, time
 from pathlib import Path
 from kkrunner import ExecutionSpec, FilePlan, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.client import ExecutionClient
+
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.runs.manager import RunManager
 
 root, name, output = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 manager = RunManager(RunStore(root / "runs"))
-run = ExecutionClient(SupervisedBackend).create_run(
+run = configured_run(execution_configuration(SupervisedBackend), 
     ExecutionSpec(
         (sys.executable, "-u", "-c",
          "import sys, time; from pathlib import Path\\n"

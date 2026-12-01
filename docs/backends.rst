@@ -26,11 +26,9 @@ The backend identifiers are ``direct``, ``kkrunner`` (the
 supervised-process implementation), ``slurm`` and ``psij``. The choice of backend
 is separate from whether the application stores a persistent run record.
 
-Location and execution mode are independent. ``ExecutionClient(BackendClass)``
-and ``ExecutionClient(BackendClass, target=transport)`` select an immutable
-``BackendConfig``; both also accept a backend name or a configuration.
-The default is Direct. ``client.backend`` is the configuration shared by
-the client, execution binding and run record. Backend classes supply static
+Location and execution mode are independent. ``Run.create(spec, backend=BackendClass, target=target)``
+accepts a backend name, implementation class or immutable ``BackendConfig``.
+The default is Direct. Backend classes supply static
 native operations; they are not instantiated. Location never selects supervision.
 ``ExecutionMetadata.target`` is an immutable ``LocalTarget`` or ``SshTarget``
 combining connection settings with the operations that use them. ``ExecutionMetadata.backend`` separately stores a
@@ -42,7 +40,7 @@ Target-side backend code and SSH helpers
 ----------------------------------------
 
 All target backend operations are declared as static methods on their
-backend class. The SSH transport selects ``client.backend.implementation``, either
+backend class. The SSH transport selects ``execution.backend.implementation``, either
 transmits the direct portable method or generates an import-only helper for
 managed backends, and transfers only the selected definition. The helper
 does **not** create a new job state machine.
@@ -115,7 +113,7 @@ share the same process-group observation in this way.
 Direct SSH execution
 --------------------
 
-``ExecutionClient`` with ``backend=DirectBackend`` creates a client ``Run``. No
+``Run.create(spec, backend=DirectBackend)`` creates a client ``Run``. No
 supervisor runs on the target; a minimal one-shot
 Python worker provides separate live stdout/stderr, cancellation and target-side
 file writing. File staging and synchronization are separate client-side operations.
@@ -131,10 +129,10 @@ configured with ``SshTarget(python_command=("python3.12",))``.
 
    from kkrunner import Run, ExecutionSpec, FilePlan
    from kkrunner.backends import DirectBackend
-   from kkrunner.client import ExecutionClient, SshTarget
+   from kkrunner.targets import SshTarget
    from kkrunner.files import FileMapping
 
-   client = ExecutionClient(DirectBackend, target=SshTarget("alice@cluster.example"))
+   target = SshTarget("alice@cluster.example")
    spec = ExecutionSpec(
        argv=("python3", "-c", "print('hello', flush=True)"),
        file_plan=FilePlan(
@@ -146,9 +144,9 @@ configured with ``SshTarget(python_command=("python3.12",))``.
            ),
        ),
    )
-   result = client.create_run(spec, tracked=False).run()
+   result = Run.create(spec, backend=DirectBackend, target=target).run()
 
-Use ``ExecutionClient(SupervisedBackend, target=transport)`` when a job
+Use ``Run.create(spec, backend=SupervisedBackend, target=transport)`` when a job
 needs retained completion status and recovery after disconnection. Persistence
 of run metadata is a separate choice: a ``RunManager`` can persist either
 backend. Direct SSH retains process identity for STATUS queries and permits
@@ -164,7 +162,7 @@ Never automatically retry after uncertain connection loss.
 Local and scheduler execution
 -------------------------------
 
-Use ``ExecutionClient(DirectBackend).create_run(spec, tracked=False)`` for an untracked run. Use
+Use ``Run.create(spec, backend=DirectBackend)`` for an untracked run. Use
 ``Run.create(spec, backend='kkrunner', tracked=True)`` for durable local
 supervision; the execution mode does not depend on whether a submission key
 was supplied. The same manager interface accepts a scheduler client:
@@ -172,11 +170,10 @@ was supplied. The same manager interface accepts a scheduler client:
 .. code-block:: python
 
    from kkrunner.backends import BackendConfig
-   from kkrunner.client import ExecutionClient
+   from kkrunner import Run
 
-   client = ExecutionClient("slurm")
    # manager and spec are created as in the persistent-run example.
-   run = client.create_run(spec, tracked=manager)
+   run = Run.create(spec, backend="slurm", tracked=manager)
    run.submit()
 
 Native Slurm uses ``sbatch --parsable`` with a script supplied on standard input.
@@ -206,7 +203,7 @@ two consecutive unknown observations end the wait without marking the job
 finished. File subscription is independent of scheduler status, including over
 SSH, and does not create scheduler polling in the output follower.
 
-Use ``ExecutionClient("psij", backend_options={"executor_name": "pbs"})`` for
+Use ``BackendConfig("psij", {"executor_name": "pbs"})`` for
 a generic PSI/J executor. This backend does not interpret scheduler internals,
 create Slurm-specific recovery metadata or query scheduler commands directly.
 It inherits PSI/J's status accuracy, polling, retention and auxiliary-file
@@ -314,11 +311,11 @@ Architecture boundary
 
 Backend classes define static target operations; ``BackendConfig`` owns
 the immutable options and derives capabilities. Backend implementations neither
-create client Runs nor receive client file manifests. ``ExecutionClient``
-holds the configuration and invokes its implementation's static methods. The SSH transport sends
+create client Runs nor receive client file manifests. ``ExecutionMetadata``
+holds the configuration; native functions invoke the implementation's static methods. The SSH transport sends
 portable direct backend methods as source or builds import-only wrappers for
 managed backends; no SSH-specific helper is exposed by backend classes.
-The client prepares the backend binding and file session for the ``Run``.
+The Run owns its live transport invocation; file preparation is independent.
 
 The file session prepares mapped paths and a manifest, but does not decide
 which backend runs or whether the submission is detached. The client builds

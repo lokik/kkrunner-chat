@@ -1,12 +1,14 @@
 """Path-valued specs work without application-owned pre-opened handles."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 import sys
 
 import pytest
 
 from kkrunner import ExecutionSpec, Run
-from kkrunner.client import ExecutionClient
+
 from kkrunner.files import FileMapping
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.client import SshTarget
@@ -25,7 +27,7 @@ def test_raw_local_paths_and_stdin_are_materialized_at_submission(tmp_path):
         error_file="stderr.txt",
     ),
     )
-    run = ExecutionClient(DirectBackend).create_run(spec, tracked=False)
+    run = configured_run(execution_configuration(DirectBackend), spec, tracked=False)
     assert not (tmp_path / "stdout.txt").exists()
     assert run.run().return_code == 0
     assert (tmp_path / "stdout.txt").read_text() == "answer\n"
@@ -42,7 +44,7 @@ def test_local_direct_merged_named_output_replaces_artifact_once(tmp_path, detac
         file_plan=FilePlan(directory=tmp_path, output_file=path, error_file="nested/out"),
     )
     with path.open("rb") as previous:
-        run = ExecutionClient(DirectBackend).create_run(spec, detached=detached)
+        run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
         assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
         assert previous.read() == b"old\n"
@@ -65,7 +67,7 @@ def test_local_direct_merged_path_and_borrowed_handle(tmp_path, detached, borrow
             error_file=handle if borrowed_role == "err" else "out",
         ),
         )
-        run = ExecutionClient(DirectBackend).create_run(spec, detached=detached)
+        run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
         assert handle.closed
         assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
@@ -85,7 +87,7 @@ def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):
             assert cwd is None
             return tuple(argv)
 
-    client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
+    client = execution_configuration(DirectBackend, target=LoopbackSshTransport())
     assert not (local / "stdout.txt").exists()
     for message in ("first", "second"):
         spec = ExecutionSpec(
@@ -97,7 +99,7 @@ def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):
             mapping=FileMapping(local_root=local, remote_root=remote),
         ),
         )
-        run = client.create_run(spec, tracked=False)
+        run = configured_run(client, spec, tracked=False)
         assert run.run().return_code == 0
         for directory in (local, remote):
             for filename in ("stdout.txt", "stderr.txt"):
@@ -123,7 +125,7 @@ def test_remote_live_observation_does_not_touch_local_files(tmp_path, monkeypatc
 
     (local / "stdout.txt").write_text("old")
     ready = Event()
-    client = ExecutionClient(SupervisedBackend, target=LoopbackSshTransport())
+    client = execution_configuration(SupervisedBackend, target=LoopbackSshTransport())
     spec = ExecutionSpec(
         [sys.executable, "-c",
          "from pathlib import Path; import time; print('ready', flush=True); "
@@ -135,7 +137,7 @@ def test_remote_live_observation_does_not_touch_local_files(tmp_path, monkeypatc
         mapping=FileMapping(local_root=local, remote_root=remote),
     ),
     )
-    run = client.create_run(spec, tracked=False,
+    run = configured_run(client, spec, tracked=False,
                             output_listener=lambda text, kind: ready.set() if "ready" in text else None)
     from concurrent.futures import ThreadPoolExecutor
 
@@ -179,7 +181,7 @@ def test_shared_workspace_disables_all_file_transfers(tmp_path, monkeypatch):
         async def put_files(self, *args, **kwargs):
             raise AssertionError("Shared filesystem does not require uploads")
 
-    client = ExecutionClient(SupervisedBackend, target=SharedSshTransport())
+    client = execution_configuration(SupervisedBackend, target=SharedSshTransport())
     spec = ExecutionSpec(
         [sys.executable, "-c",
          "from pathlib import Path; print('out'); Path('result.dat').write_text('result'); "
@@ -194,7 +196,7 @@ def test_shared_workspace_disables_all_file_transfers(tmp_path, monkeypatch):
         output_sync="never",
     ),
     )
-    run = client.create_run(spec, tracked=False)
+    run = configured_run(client, spec, tracked=False)
     assert run.run().return_code == 0
     assert (tmp_path / "stdout.txt").read_text() == "out\n"
     assert (tmp_path / "result.dat").read_text() == "result"
@@ -269,10 +271,10 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
         if "ready" in text:
             ready.set()
 
-    client = ExecutionClient(backend, target=target)
+    client = execution_configuration(backend, target=target)
     from concurrent.futures import ThreadPoolExecutor
 
-    run = client.create_run(
+    run = configured_run(client, 
         spec, tracked=False, detached=detached,
         output_listener=listener if subscription == "before" else None,
     )
@@ -326,7 +328,7 @@ def test_local_direct_keeps_borrowed_named_output_handle(tmp_path):
             (sys.executable, "-c", "print('output')"),
             file_plan=FilePlan(directory=tmp_path, output_file=handle),
         )
-        assert ExecutionClient(DirectBackend).create_run(spec).run().return_code == 0
+        assert configured_run(execution_configuration(DirectBackend), spec).run().return_code == 0
         assert path.read_bytes() == b"output\n"
     finally:
         handle.close()

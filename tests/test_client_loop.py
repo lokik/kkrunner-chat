@@ -1,5 +1,8 @@
 """Shared internal asyncio loop across callers and cancellation boundaries."""
 
+from tests._helpers import execution_configuration, configured_run, cancel_execution
+from kkrunner.client.backend_execution import status_executions
+
 from kkrunner import FilePlan
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -92,10 +95,9 @@ def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, mo
     import sys
     from kkrunner import ExecutionSpec
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
 
-    client = ExecutionClient(DirectBackend)
-    runs = [client.create_run(ExecutionSpec(
+    client = execution_configuration(DirectBackend)
+    runs = [configured_run(client, ExecutionSpec(
         (sys.executable, "-c", "print('done')"),
         file_plan=FilePlan(directory=tmp_path, output_file=f"{n}.out"),
     )) for n in range(3)]
@@ -137,7 +139,7 @@ def test_nested_synchronous_client_loop_call_is_rejected():
 
 
 def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tmp_path):
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
     from kkrunner.files.manifest import FileEntry, FileManifest, OutputDeclarations
     from kkrunner.files.queries import remote_file_cleanup
@@ -145,7 +147,7 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     from types import SimpleNamespace
     from kkrunner.execution import RunState
 
-    client = ExecutionClient(target="example")
+    client = execution_configuration(target="example")
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend, backend_id="job")
     path = tmp_path / "output"
@@ -174,8 +176,8 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     monkeypatch.setattr(type(client.target), "call", call)
     monkeypatch.setattr(type(client.target), "call_async",
                         lambda *a, **k: pytest.fail("Standalone RPC must not enter the loop"))
-    assert client.status(execution)[0].state is RunState.RUNNING
-    assert client.cancel(execution).state is RunState.CANCELLED
+    assert status_executions(execution)[0].state is RunState.RUNNING
+    assert cancel_execution(execution).state is RunState.CANCELLED
     preview, = inspect_remote_files(record, [remote])
     assert preview["status"] == "ok"
     expected = {remote: {key: preview[key] for key in (
@@ -191,11 +193,11 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import get_ident
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
+
     from tests._helpers import native_call_run
     from kkrunner.execution import RunState
 
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     live = native_call_run(client.backend, client.target)
     independent = native_call_run(client.backend, client.target)
     execution = independent.execution.submitted("job")
@@ -231,7 +233,7 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
         pending = pool.submit(live._cancel_native, "live", detached=False)
         try:
             assert entered.wait(5)
-            assert client.status(execution)[0].state is RunState.FINISHED
+            assert status_executions(execution)[0].state is RunState.FINISHED
             status, error, interrupted = independent._cancel_native("job", detached=True)
             assert status.state is RunState.CANCELLED
             assert error is interrupted is None
@@ -343,7 +345,7 @@ def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypat
     from kkrunner.execution import RunState
     from tests._helpers import native_run, drive_native, prepare_native_submission
 
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.targets import LocalTarget
 
     class Target(LocalTarget):
@@ -351,7 +353,7 @@ def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypat
             assert operation.method == "submit"
             return {"remote_id": "job", "state": "queued"}
 
-    run = native_run(client=ExecutionClient("psij", target=Target()), detached=True)
+    run = native_run(client=execution_configuration("psij", target=Target()), detached=True)
     request = prepare_native_submission(run, {"directory": str(tmp_path)})
 
     def unexpected():

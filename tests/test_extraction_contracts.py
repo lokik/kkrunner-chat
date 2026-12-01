@@ -1,5 +1,7 @@
 """Independent self-review probes; assertions express the intended contract."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 import json
 from dataclasses import replace
@@ -13,7 +15,7 @@ from kkrunner.runs import CorruptRunRecord
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.client import LocalTarget, SshTarget
 from kkrunner.files import FileMapping, OutputDeclarations
 from kkrunner import Run
 from kkrunner.files import FileEntry, FileManifest
@@ -51,7 +53,7 @@ def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
 
     manager = manager_at(tmp_path)
     processed = []
-    run = ExecutionClient(SupervisedBackend).create_run(
+    run = configured_run(execution_configuration(SupervisedBackend), 
         ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=lambda outcome: processed.append(outcome) or 42,
     )
@@ -136,7 +138,7 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
         mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
     ),
     )
-    run = ExecutionClient(DirectBackend, target=_LoopbackSshTransport()).create_run(spec, tracked=False)
+    run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()), spec, tracked=False)
 
     def rejected(self, request, on_output, **options):
         raise RuntimeError("lost submit response")
@@ -151,7 +153,7 @@ def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkey
     import sys
 
     manager = manager_at(tmp_path)
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     submissions = []
     original = Run._submit_native
 
@@ -164,8 +166,8 @@ def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkey
         [sys.executable, "-c", "print('written')"],
         file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "same-output"),
     )
-    first = client.create_run(spec, tracked=manager, run_id=dated_id("same-id"))
-    second = client.create_run(spec, tracked=manager, run_id=dated_id("same-id"))
+    first = configured_run(client, spec, tracked=manager, run_id=dated_id("same-id"))
+    second = configured_run(client, spec, tracked=manager, run_id=dated_id("same-id"))
     first.submit()
     try:
         with pytest.raises((RuntimeError, ValueError)):

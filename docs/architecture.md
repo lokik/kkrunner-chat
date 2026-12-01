@@ -1,6 +1,6 @@
 # Execution boundary and public contract
 
-KKRunner owns ExecutionSpec/ExecutionOutcome, FileSpec, ExecutionClient,
+KKRunner owns ExecutionSpec/ExecutionOutcome, FileSpec,
 RunState/FailurePhase, ExecutionMetadata/WorkingDirectory, RunRecord/RunStore,
 FileEntry/FileMapping/FileManifest, FileState/FileVersion/FileFingerprint,
 ExecutionResources. The root `kkrunner` package exports
@@ -191,7 +191,7 @@ the check, and process identities are not cryptographically unique.
 | --- | --- |
 | `kkrunner.runs` | Run contracts, execution identity, immutable metadata, durable records, reservations and processing lifecycle. |
 | `kkrunner.backends` | Direct, supervised, Slurm and PSI/J implementations, common process/MPI support, and backend contracts. |
-| `kkrunner.client` | ExecutionClient, backend composition, output observers and file preparation/collection. |
+| `kkrunner.client` | Native backend operations, output observers and file preparation/collection. |
 | `kkrunner.targets` | Local and SSH invocation and transport ownership. |
 | `kkrunner.remote` | Stateless target protocol service and framed stream delivery; no client execution facade. |
 | `kkrunner.projects` | Project repository, project-bound manager and explicit project-manager resolution. |
@@ -199,10 +199,10 @@ the check, and process identities are not cryptographically unique.
 | `kkrunner.support` | Shared durability, locking, asynchronous and growing-stream utilities. |
 
 The root package exposes common execution entry points, including Run,
-ExecutionClient, targets and backends. BackendConfig holds immutable options
+targets and backends. BackendConfig holds immutable options
 and derives capabilities; implementation classes expose static target operations.
 
-An ExecutionClient retains the same BackendConfig that can be stored in a
+ExecutionMetadata retains the BackendConfig stored in a
 run record. The whitelisted backend name selects its static implementation. Client Jobs, staging, file synchronization and attachment
 belong to `kkrunner.client`.
 
@@ -327,7 +327,7 @@ transport, backend, or application code. Local and SSH targets share this
 implementation. Discovery returns metadata in the same response; cache baselines
 query all patterns and exact paths together in one request instead of probing
 each match. File queries and execution share the command configured on the SSH
-transport or its `ExecutionClient`, including custom Python environments.
+transport, including custom Python environments.
 
 Single-file uploads retain temporary-file staging and atomic publication
 through the target's file-transfer implementation. Downloads still verify
@@ -396,7 +396,7 @@ Reattachment takes execution metadata and persisted file declarations directly.
 Status, cancellation and submission recovery need only execution metadata.
 Clients project the target request and
 stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
-`ExecutionClient` creates or reopens the native binding.
+`Run` opens or reuses the native invocation through its target.
 The owning `Run` drives native operations and records their replies; backends
 never manufacture client handles. `Run` also owns client completion and
 exceptions. Its output decoder/listener registry has no lifecycle policy.
@@ -421,7 +421,7 @@ authorizes a duplicate submission.
 | Native observation and cancellation | `Run` |
 | Output decoding and listener delivery | `client.output.OutputObservers` |
 | Native facts and file progress | `RunRecord` |
-| Local and SSH session composition | `ExecutionClient` |
+| Local and SSH session composition | `Target` |
 | Resolved pathname mapping and manifest projection | `files.manifest.FileMapping` |
 | Backend execution semantics bound to a transport | `client.backend_execution`, `client.contracts.BackendExecution` |
 | Live invocation/control resources and transport diagnostics | `targets.calls` |
@@ -461,7 +461,7 @@ object, or process-based local FOLLOW fallback.
 
 ## Orthogonal location and backend selection
 
-`ExecutionClient(BackendClass, target=...)` is the sole standard execution client.
+`Run.create(spec, backend=BackendClass, target=...)` is the standard construction API.
 LocalTarget calls the selected static operation directly; SshTarget delivers
 its actual portable method or import-only helper. ExecutionMetadata.target holds the
 immutable LocalTarget or SshTarget under client/targets; these serialize

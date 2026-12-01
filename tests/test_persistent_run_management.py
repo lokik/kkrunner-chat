@@ -1,5 +1,7 @@
 """Durable persistent job management after client GUI restart."""
 
+from tests._helpers import execution_configuration, cancel_execution
+
 from dataclasses import replace
 
 import pytest
@@ -10,7 +12,7 @@ from kkrunner import RunFileState
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends import BackendConfig
 from kkrunner.backends.contracts import UnsupportedCapability
-from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.client import LocalTarget
 from kkrunner.runs import ActiveRunDeletionError
 from kkrunner.execution import ExecutionStatus
 
@@ -77,11 +79,11 @@ def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
         if entrypoint == "manager":
             manager.cancel(record.id)
         elif entrypoint == "client":
-            ExecutionClient("direct").cancel(record.execution)
+            cancel_execution(record.execution)
         else:
             from tests._helpers import native_call_run
 
-            client = ExecutionClient("direct")
+            client = execution_configuration("direct")
             binding = native_call_run(client.backend, client.target)
             binding._cancel_native(record.execution.backend_id, detached=record.detached)
     assert manager.store.get(record.id) == record
@@ -126,7 +128,7 @@ def test_stale_monitor_cannot_restore_forgotten_record(tmp_path):
 
 
 def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
-    client = ExecutionClient(backend="kkrunner", target=LocalTarget())
+    client = execution_configuration(backend="kkrunner", target=LocalTarget())
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
         directory=tmp_path, backend=BackendConfig("kkrunner"),
@@ -147,7 +149,7 @@ def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
     monkeypatch.setattr(type(client.target), "call", invoke)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda: pytest.fail("Independent cancellation must not start a client loop"))
-    status = client.cancel(record.execution)
+    status = cancel_execution(record.execution)
     assert calls == [("cancel", ("opaque-42",))]
     assert status.state == RunState.CANCELLED
     assert status.return_code == 130

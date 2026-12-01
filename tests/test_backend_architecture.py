@@ -1,5 +1,8 @@
 """Behavioral checks for backend/location independence and portable direct I/O."""
 
+from tests._helpers import restored_configuration, execution_configuration, configured_run
+from kkrunner.client.backend_execution import status_executions
+
 from kkrunner import FilePlan
 import asyncio
 import json
@@ -16,7 +19,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.client import LocalTarget, SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
@@ -39,15 +42,15 @@ class LoopbackSshTransport(SshTarget):
 @pytest.mark.parametrize("location", ("local", "ssh"))
 def test_backend_and_location_round_trip_independently(backend, location):
     transport = LocalTarget() if location == "local" else SshTarget("example")
-    client = ExecutionClient(backend, target=transport)
+    client = execution_configuration(backend, target=transport)
     config = (client.target.to_dict(), asdict(client.backend))
-    restored = ExecutionClient.from_config(*json.loads(json.dumps(config)))
+    restored = restored_configuration(*json.loads(json.dumps(config)))
 
     assert client.target.kind == location
     assert client.backend.name == backend.name
     assert restored.backend.name == backend.name
     assert restored.backend.options == client.backend.options
-    assert restored.default_detached == backend.default_detached
+    assert restored.backend.implementation.default_detached == backend.default_detached
     assert restored.backend.implementation is backend
     assert restored.target == client.target
 
@@ -58,7 +61,7 @@ def test_same_ssh_endpoint_runs_selected_backend(tmp_path, monkeypatch, backend)
     local, remote = tmp_path / "client", tmp_path / "target"
     local.mkdir()
 
-    client = ExecutionClient(backend, target=LoopbackSshTransport())
+    client = execution_configuration(backend, target=LoopbackSshTransport())
     spec = ExecutionSpec(
         (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
         file_plan=FilePlan(
@@ -68,7 +71,7 @@ def test_same_ssh_endpoint_runs_selected_backend(tmp_path, monkeypatch, backend)
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     ),
     )
-    run = client.create_run(spec, tracked=False)
+    run = configured_run(client, spec, tracked=False)
     assert run.run().return_code == 0
     assert (local / "stdout").read_bytes() == (remote / "stdout").read_bytes() == b"out\n"
     assert (local / "stderr").read_bytes() == (remote / "stderr").read_bytes() == b"err\n"
@@ -198,7 +201,7 @@ def test_native_psij_status_contains_only_execution_facts(monkeypatch):
 def test_status_checks_validated_backend_options_without_revalidation(tmp_path, monkeypatch):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
-    client = ExecutionClient(PsijBackend, backend_options={"executor_name": "pbs"})
+    client = execution_configuration(PsijBackend, backend_options={"executor_name": "pbs"})
     directory = WorkingDirectory(str(tmp_path))
     matching = ExecutionMetadata(
         client.target, directory, backend_id="job-1",
@@ -221,9 +224,9 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     monkeypatch.setattr(PsijBackend, "validate_options", classmethod(validate))
 
     with pytest.raises(ValueError, match="different transport or backend"):
-        client.status(matching, different)
+        status_executions(matching, different)
     assert calls == []
-    first, = client.status(matching)
+    first, = status_executions(matching)
     assert first.state.value == "running"
     assert matching.backend_id == "job-1"
     assert not hasattr(first, "backend_id")
@@ -266,13 +269,13 @@ def test_native_status_requires_explicit_state(tmp_path, monkeypatch, reply):
     from kkrunner.execution import RunState
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     execution = ExecutionMetadata(client.target, WorkingDirectory(str(tmp_path)),
                                   backend=client.backend, backend_id="job")
     monkeypatch.setattr(type(client.target), "call", lambda *args: [reply])
     with pytest.raises(ValueError, match="Invalid backend status reply"):
         decode_job_status(reply)
     with pytest.raises(ValueError, match="Invalid backend status reply"):
-        client.status(execution)
+        status_executions(execution)
     assert decode_job_status({"state": "unknown"}).state == RunState.UNKNOWN
 

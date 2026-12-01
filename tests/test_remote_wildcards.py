@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration
+
 from ._helpers import collect_fixture, discover_fixture, file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
@@ -758,7 +760,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
 @pytest.mark.parametrize("remote", [False, True])
 def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient, LocalTarget
+    from kkrunner.client import LocalTarget
     from kkrunner.files import FileMapping
 
     local = tmp_path / "local"
@@ -775,7 +777,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
         mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
     ),
     )
-    staging_directory, session = mapped_file_session(ExecutionClient(target=target), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=target), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
     files = staged_files
     member, = files.inputs.entries

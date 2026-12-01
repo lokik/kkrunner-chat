@@ -1,5 +1,7 @@
 """Behavioral contracts introduced by the extraction, without application imports."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from ._helpers import use_test_native
 
@@ -7,7 +9,7 @@ from ._helpers import save_snapshot
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
-from kkrunner.client import ExecutionClient
+
 from kkrunner.files import FileMapping, OutputDeclarations
 import subprocess
 import sys
@@ -169,7 +171,7 @@ def test_modified_artifacts_are_not_reprocessed(tmp_path):
 def test_managed_execution_needs_no_result_processor(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = ExecutionClient(SupervisedBackend).create_run(
+    run = configured_run(execution_configuration(SupervisedBackend), 
         ExecutionSpec(
             [sys.executable, "-c", "print(42)"],
             file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
@@ -184,7 +186,7 @@ def test_managed_execution_needs_no_result_processor(tmp_path, monkeypatch):
 def test_required_processing_can_be_supplied_after_restart(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = ExecutionClient(SupervisedBackend).create_run(
+    run = configured_run(execution_configuration(SupervisedBackend), 
         ExecutionSpec(
             [sys.executable, "-c", "print(42)"],
             file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
@@ -208,7 +210,7 @@ def test_required_processing_can_be_supplied_after_restart(tmp_path, monkeypatch
 def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = ExecutionClient(SupervisedBackend).create_run(
+    run = configured_run(execution_configuration(SupervisedBackend), 
         ExecutionSpec(
             [sys.executable, "-c", "import time; time.sleep(.4); print(42)"],
             file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
@@ -237,12 +239,12 @@ import os, sys
 from pathlib import Path
 from kkrunner import ExecutionSpec, FilePlan, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.client import ExecutionClient
+
 from kkrunner.runs.manager import RunManager
 
 root = Path(sys.argv[1])
 manager = RunManager(RunStore(root / "runs"))
-run = ExecutionClient(SupervisedBackend).create_run(
+run = configured_run(execution_configuration(SupervisedBackend), 
     ExecutionSpec(
         (sys.executable, "-u", "-c", sys.argv[2]),
         file_plan=FilePlan(directory=root, output_file=root / "stdout.txt", output_files=(root / "answer.txt",)),
@@ -295,7 +297,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     from kkrunner.backends import DirectBackend
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     use_test_native(monkeypatch, client)
     output = tmp_path / "stdout.txt"
     output.write_text("42")
@@ -310,7 +312,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.DISCOVERING
     assert pending.files.outputs.captured_at is None
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (status,)))
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (status,)), raising=False)
     (completed,) = manager.refresh((pending,))
     assert completed.state == RunState.FINISHED
     assert completed.files.outputs.captured_at is not None
@@ -347,9 +349,9 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
         return original_get_files(target, files, *args, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", get_files)
-    executor = ExecutionClient(SupervisedBackend, target=transport)
+    executor = execution_configuration(SupervisedBackend, target=transport)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = executor.create_run(
+    run = configured_run(executor, 
         ExecutionSpec(
             [sys.executable, "-c", "from pathlib import Path; Path('answer.txt').write_text('42'); print('done')"],
             file_plan=FilePlan(

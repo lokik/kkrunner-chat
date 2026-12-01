@@ -1,5 +1,7 @@
 """Client preprocessing owns its reservation before generating input files."""
 
+from tests._helpers import execution_configuration, configured_run
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 import sys
@@ -13,7 +15,7 @@ from ._helpers import save_snapshot
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunManager, RunState, RunStore, FileSpec
-from kkrunner.client import ExecutionClient
+
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.runs.base import FailurePhase
 from kkrunner.files import FileManifest
@@ -24,13 +26,13 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
     manager = RunManager(RunStore(store))
     other = RunManager(RunStore(store))
     input_file = tmp_path / "generated.inp"
-    client = ExecutionClient()
+    client = execution_configuration()
     spec = ExecutionSpec(
         (sys.executable, "-c", "from pathlib import Path; print(Path('generated.inp').read_text())"),
         file_plan=FilePlan(directory=tmp_path, input_file=FileSpec(input_file, write=True), output_file="out"),
     )
     competitor_spec = replace(spec, file_plan=replace(spec.file_plan, output_file="other.out", input_file=input_file))
-    competitor = client.create_run(competitor_spec, tracked=other)
+    competitor = configured_run(client, competitor_spec, tracked=other)
 
     def preprocess():
         assert run.file_state == RunFileState.PREPROCESSING
@@ -41,7 +43,7 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
             competitor.run()
         input_file.write_text("generated")
 
-    run = client.create_run(spec, tracked=manager, preprocess=preprocess)
+    run = configured_run(client, spec, tracked=manager, preprocess=preprocess)
     assert not input_file.exists()
     run.run()
     assert run.state == RunState.FINISHED
@@ -52,7 +54,7 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
 @pytest.mark.parametrize("tracked", [False, True])
 def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, tracked, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
-    client = ExecutionClient()
+    client = execution_configuration()
     spec = ExecutionSpec(
         (sys.executable, "-c", "pass"),
         file_plan=FilePlan(
@@ -65,7 +67,7 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     def preprocess():
         raise ValueError("invalid input")
 
-    run = client.create_run(spec, tracked=manager if tracked else False, preprocess=preprocess)
+    run = configured_run(client, spec, tracked=manager if tracked else False, preprocess=preprocess)
 
     with monkeypatch.context() as patch:
         patch.setattr(file_session_module, "prepare_submission", lambda *a, **k: pytest.fail("Preprocessing failure must not stage files"))
@@ -83,7 +85,7 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
         assert record.files.outputs.captured_at is None
         assert record.files.outputs.stdout.availability_state == "skipped"
     assert not (tmp_path / "out").exists()
-    replacement = client.create_run(replace(spec, file_plan=replace(spec.file_plan, input_files=())), tracked=manager if tracked else False)
+    replacement = configured_run(client, replace(spec, file_plan=replace(spec.file_plan, input_files=())), tracked=manager if tracked else False)
     replacement.run()
     assert replacement.state == RunState.FINISHED
 
@@ -112,8 +114,8 @@ def test_memory_preprocessing_conflicts_with_disk_without_disk_history(tmp_path)
         (sys.executable, "-c", "pass"),
         file_plan=FilePlan(directory=tmp_path, output_file="out", input_files=(FileSpec("input", write=True),)),
     )
-    client = ExecutionClient()
-    competitor = client.create_run(replace(spec, file_plan=replace(spec.file_plan, input_files=())), tracked=disk_manager)
+    client = execution_configuration()
+    competitor = configured_run(client, replace(spec, file_plan=replace(spec.file_plan, input_files=())), tracked=disk_manager)
 
     def preprocess():
         assert run.record.store is memory
@@ -122,7 +124,7 @@ def test_memory_preprocessing_conflicts_with_disk_without_disk_history(tmp_path)
         with pytest.raises(DuplicateSubmissionError):
             competitor.run()
 
-    run = client.create_run(spec, tracked=ephemeral, preprocess=preprocess)
+    run = configured_run(client, spec, tracked=ephemeral, preprocess=preprocess)
     run.run()
     assert run.state == RunState.FINISHED
     assert not disk.runs()
@@ -165,7 +167,7 @@ def test_save_only_reservation_is_memory_only(tmp_path, memory_manager):
 def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     other = RunManager(RunStore(tmp_path / "runs"))
-    run = ExecutionClient().create_run(ExecutionSpec(
+    run = configured_run(execution_configuration(), ExecutionSpec(
         (sys.executable, "-c", "pass"),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     ), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
@@ -251,7 +253,7 @@ def test_scoped_save_does_not_accumulate_history_or_locks(tmp_path):
 
 def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = ExecutionClient().create_run(ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=manager)
+    run = configured_run(execution_configuration(), ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=manager)
 
     def reject(endpoint, manifest, directory, **kwargs):
         assert manifest == run.files
@@ -268,7 +270,7 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
     from kkrunner.backends import SupervisedBackend
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
                                 backend=client.backend))
     active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
@@ -287,7 +289,7 @@ def test_attachment_cannot_open_files_owned_by_another_client(tmp_path, monkeypa
     from kkrunner.backends import SupervisedBackend
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
                                 backend=client.backend))
     active = save_snapshot(record, state=RunState.RUNNING,
@@ -335,7 +337,7 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
         stream.write("buffered")
         with manager.store.observation_lock(reserved):
             reserved = manager.reserve(reserved, preprocessing=True)
-            run = ExecutionClient().create_run(ExecutionSpec(
+            run = configured_run(execution_configuration(), ExecutionSpec(
                 argv=(sys.executable, "-c", "pass"),
                 file_plan=FilePlan(directory=tmp_path, **{role: stream}),
             ), tracked=manager)
@@ -421,7 +423,7 @@ def test_untracked_preprocessing_does_not_create_run_history(tmp_path):
         (sys.executable, "-c", "from pathlib import Path; print(Path('input.txt').read_text())"),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input.txt", write=True),), output_file=output),
     )
-    run = ExecutionClient().create_run(spec, preprocess=lambda: source.write_text("prepared"))
+    run = configured_run(execution_configuration(), spec, preprocess=lambda: source.write_text("prepared"))
     assert run.record.store is None
     assert run.run().return_code == 0
     assert output.read_text().strip() == "prepared"
@@ -488,7 +490,7 @@ def test_untracked_completion_keeps_one_record_without_registering(tmp_path, mon
         assert run.record.file_state == run.file_state == RunFileState.POSTPROCESSING
         return outcome.return_code
 
-    run = ExecutionClient().create_run(
+    run = configured_run(execution_configuration(), 
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         preprocess=preprocess, process_result=process,
     )
@@ -507,7 +509,7 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatc
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
     existing = manager.reserve(manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan)))
-    run = ExecutionClient().create_run(spec, tracked=manager)
+    run = configured_run(execution_configuration(), spec, tracked=manager)
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
     with pytest.raises(DuplicateSubmissionError):
         run.run()
@@ -530,7 +532,7 @@ def test_processing_rejects_changed_captured_output_before_callback(tmp_path, mo
     def unexpected(outcome):
         pytest.fail("Processor must not receive changed captured output")
 
-    run = ExecutionClient().create_run(spec, tracked=manager, process_result=unexpected)
+    run = configured_run(execution_configuration(), spec, tracked=manager, process_result=unexpected)
     set_state = run._set_file_state
 
     def change_after_capture(file_state, **kwargs):
@@ -564,7 +566,7 @@ def test_processing_rejects_output_changed_by_callback(tmp_path, tracked):
         output.write_text("changed by processor")
         return outcome
 
-    run = ExecutionClient().create_run(spec, tracked=manager, process_result=process)
+    run = configured_run(execution_configuration(), spec, tracked=manager, process_result=process)
     with pytest.raises(RuntimeError, match="changed during postprocessing"):
         run.run()
     assert run.file_state == RunFileState.FAILED
@@ -604,7 +606,7 @@ def test_application_files_outlive_run(tmp_path, tracked):
     manager = (False if tracked == "none" else
                RunManager(MemoryRunStore() if tracked == "memory" else RunStore(tmp_path / "runs")))
     output = tmp_path / "out"
-    run = ExecutionClient().create_run(
+    run = configured_run(execution_configuration(), 
         ExecutionSpec(
             (sys.executable, "-c", "print('result')"),
             file_plan=FilePlan(directory=tmp_path, output_file=output),
@@ -650,7 +652,7 @@ def test_completion_publishes_files_before_releasing_reservation(tmp_path, outco
         current = manager.store.get(run.id)
         seen.append(current.file_state)
 
-    run = ExecutionClient().create_run(spec, tracked=manager, preprocess=preprocess,
+    run = configured_run(execution_configuration(), spec, tracked=manager, preprocess=preprocess,
         process_result=process if outcome in ("processing", "parser-error") else None,
         callback=completed,
     )
@@ -704,7 +706,7 @@ def test_attach_transfers_file_ownership_only_on_success(tmp_path, monkeypatch, 
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     record = store.save(manager.new_record(directory=tmp_path, target=client.target,
                                            backend=client.backend))
     active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,

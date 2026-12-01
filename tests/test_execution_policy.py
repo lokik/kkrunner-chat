@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 import asyncio
@@ -9,7 +11,7 @@ from ._helpers import mapped_file_session, native_run, save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
-from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.client import LocalTarget
 from kkrunner.client.execution_request import target_request
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
@@ -33,7 +35,7 @@ def _local_spec(tmp_path, code="print('ok')"):
 
 
 def test_output_observer_failure_is_reported_but_does_not_fail_process(tmp_path):
-    runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False)
+    runner = configured_run(execution_configuration(DirectBackend), _local_spec(tmp_path), tracked=False)
     from kkrunner.client.output import OutputObserverWarning
 
     received = []
@@ -55,7 +57,7 @@ def test_postprocessing_failure_does_not_change_raw_execution_state(tmp_path):
     def fail(_outcome):
         raise ValueError("parser failed")
 
-    runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False, process_result=fail)
+    runner = configured_run(execution_configuration(DirectBackend), _local_spec(tmp_path), tracked=False, process_result=fail)
     with pytest.raises(ValueError, match="parser failed"):
         runner.run()
     assert runner.state == RunState.FINISHED
@@ -64,7 +66,7 @@ def test_postprocessing_failure_does_not_change_raw_execution_state(tmp_path):
 
 
 def test_callback_failure_does_not_change_local_execution_state(tmp_path):
-    runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False,
+    runner = configured_run(execution_configuration(DirectBackend), _local_spec(tmp_path), tracked=False,
         callback=lambda result: (_ for _ in ()).throw(ValueError("callback failed")),
     )
     assert runner.run().state == RunState.FINISHED
@@ -79,7 +81,7 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
     def callback(_):
         raise RuntimeError("callback failed")
 
-    runner = ExecutionClient(DirectBackend).create_run(
+    runner = configured_run(execution_configuration(DirectBackend), 
         _local_spec(tmp_path), process_result=fail, callback=callback,
     )
     with pytest.raises(ValueError, match="parser failed"):
@@ -107,7 +109,7 @@ class _UnknownExecution:
 def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     raw = _UnknownExecution()
     processed = []
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory="."))
     runner = native_run(raw, mapped_file_session(client, spec.file_plan), client=client, spec=spec,
                  process_result=lambda outcome: processed.append(outcome))
@@ -121,9 +123,9 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
 
 def _project_wrapper(tmp_path, monkeypatch, error):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path)))
-    runner = client.create_run(spec, tracked=manager)
+    runner = configured_run(client, spec, tracked=manager)
 
     def rejected(*args, **kwargs):
         raise error
@@ -228,7 +230,7 @@ def test_file_path_strict_contract_preserves_optional_none(tmp_path):
 def test_remote_session_requires_named_primary_streams(tmp_path, value):
     from kkrunner.client import SshTarget
 
-    client = ExecutionClient(DirectBackend, target=SshTarget("example.org"))
+    client = execution_configuration(DirectBackend, target=SshTarget("example.org"))
     spec = ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), input_file=value))
     with pytest.raises(ValueError, match="Remote execution requires named files"):
         mapped_file_session(client, spec.file_plan)

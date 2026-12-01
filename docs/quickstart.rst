@@ -102,14 +102,14 @@ while ``submit()`` followed by ``wait()`` separates those steps.
 
    workspace.cleanup()
 
-For repeated commands, construct an :class:`~kkrunner.ExecutionClient` once:
+For repeated commands, reuse the target:
 
 .. code-block:: python
 
-   from kkrunner import ExecutionClient
+   from kkrunner import SshTarget, run
 
-   client = ExecutionClient(target="user@cluster")
-   result = client.run("program")
+   target = SshTarget("user@cluster")
+   result = run("program", target=target)
 
 File paths in the specification are relative to ``directory``; absolute paths
 can be used when a file belongs elsewhere. A single path is accepted for
@@ -122,18 +122,8 @@ outputs must exist after a successful command; declare optional outputs with
 :class:`~kkrunner.FileSpec` as described in :doc:`files`.
 
 ``Run.create()`` alone does not submit the program. Output paths are opened at
-submission. To transfer additional resources to the Run, pass
-``owned_resources=ExecutionResources(...)`` to ``Run.create()`` or ``ExecutionClient.create_run()``. Ownership transfers when
-the factory returns successfully; the caller cleans up if construction fails.
-Run releases these resources after execution, output synchronization and
-postprocessing have settled in the caller's ``run()`` or ``wait()`` operation.
-An unstarted Run can release its resources with ``close()`` or ``cancel()``.
-Resources remain owned when observation ends with an uncertain outcome or
-postprocessing is still pending; ``close()`` rejects those states. Ownership
-is local to this Run object and is not serialized into a persistent record.
-After reconnection completes a tracked run, ``refresh()`` followed by ``close()``
-can release resources retained by the original observer.
-Supplied streams retain their existing ownership rules; see :doc:`files`.
+submission. The caller owns application resources; the Run releases only the
+I/O handles acquired by its execution operations.
 
 For progress notifications, pass ``output_listener=callback`` when creating the run, or register
 ``runner.add_output_listener(callback)`` before submission. The callback receives ``(text, kind)``, where ``kind`` is

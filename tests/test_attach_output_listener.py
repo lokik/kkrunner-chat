@@ -1,5 +1,7 @@
 """Output listeners on reopened jobs must be installed before observation."""
 
+from tests._helpers import execution_configuration
+
 from tests._helpers import open_native_run_parts, drive_native
 from kkrunner.files import OutputDeclarations
 
@@ -12,7 +14,7 @@ from kkrunner import RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import ExecutionClient
+
 from kkrunner import Run
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.manager import RunManager
@@ -20,7 +22,7 @@ from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
 
 def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
-    client = ExecutionClient(backend_type)
+    client = execution_configuration(backend_type)
     backend_id = "test-backend-id"
     execution = ExecutionMetadata(
         client.target, WorkingDirectory(str(tmp_path)),

@@ -10,9 +10,9 @@ import tempfile
 from pathlib import Path
 
 import kkrunner
-from kkrunner import ExecutionSpec, ProcessingPending, RunManager, RunState, RunFileState
+from kkrunner import Run, ExecutionSpec, ProcessingPending, RunManager, RunState, RunFileState
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.client import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.projects import ProjectRepository
 
@@ -25,22 +25,22 @@ for module in pkgutil.walk_packages(kkrunner.__path__, kkrunner.__name__ + "."):
 assert md.version("kkrunner") == kkrunner.__version__
 
 root = Path(tempfile.mkdtemp(prefix="kkrunner-distribution-"))
-raw = ExecutionClient(DirectBackend).create_run(
+raw = Run.create(
     ExecutionSpec(
         [sys.executable, "-c", "print(42)"],
         file_plan=FilePlan(directory=root, output_file="raw.out"),
-    ), tracked=False)
+    ), backend=DirectBackend, tracked=False)
 assert raw.run().return_code == 0
 assert (root / "raw.out").read_text() == "42\n"
 
 projects = ProjectRepository(root / "projects")
 project = projects.create("Wheel review", directory=root)
 manager = RunManager(project_repository=projects)
-run = ExecutionClient(SupervisedBackend).create_run(
+run = Run.create(
     ExecutionSpec(
         [sys.executable, "-c", "print(43)"],
         file_plan=FilePlan(directory=root, output_file="managed.out"),
-    ), tracked=manager, project_id=project.id,
+    ), backend=SupervisedBackend, tracked=manager, project_id=project.id,
     processing_required=True,
 )
 try:
@@ -71,8 +71,8 @@ class LoopbackSshTransport(SshTarget):
         return tuple(argv)
 
 
-client = ExecutionClient(DirectBackend, target=LoopbackSshTransport())
-run = client.create_run(
+target = LoopbackSshTransport()
+run = Run.create(
     ExecutionSpec(
         [sys.executable, "-c", "print(44)"],
         file_plan=FilePlan(
@@ -80,7 +80,7 @@ run = client.create_run(
         output_file="remote.out",
         mapping=FileMapping(local_root=local, remote_root=remote),
     ),
-    ), tracked=False)
+    ), backend=DirectBackend, target=target, tracked=False)
 assert run.run().return_code == 0
 assert (local / "remote.out").read_text() == "44\n"
 commands = {entry.name for entry in md.distribution("kkrunner").entry_points if entry.group == "console_scripts"}

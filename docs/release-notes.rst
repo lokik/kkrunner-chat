@@ -49,8 +49,8 @@ choices. It replaces the 0.1 client API and does not promise compatibility with
 persisted development records or a stable extension API.
 
 * Choose ``DirectBackend``, ``SupervisedBackend`` or ``PsijBackend`` independently
-  of ``LocalTarget`` or ``SshTarget``. ``ExecutionClient`` binds the choices
-  and can serve multiple runs.
+  of ``LocalTarget`` or ``SshTarget``. Pass the choices to ``Run.create()``;
+  the same target may serve multiple runs.
 * Local calls invoke backend operations directly. SSH delivers self-contained
   direct operations as source; durable supervision and PSI/J operations use an
   installed KKRunner on the execution host.
@@ -69,7 +69,7 @@ persisted development records or a stable extension API.
 * Linux process identities include the kernel boot UUID. PSI/J query and follow
   reconcile scheduler state before reporting terminal execution facts.
 
-Applications using ``RunClient`` must migrate to ``ExecutionClient``. Configure
+Applications using the former configured client API must migrate to ``Run.create()``. Configure
 transport and backend separately and use ``Run.create()`` or
 ``Run.create(..., tracked=manager)`` for the full client lifecycle. Both ends of an SSH
 connection that uses installed helpers should run this beta.

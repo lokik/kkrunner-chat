@@ -1,4 +1,6 @@
 """Uncollected output files still reserve and clear their paths."""
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from ._helpers import file_fixture
 from ._helpers import discover_and_collect
@@ -202,7 +204,7 @@ def test_remote_output_glob_exclusion_uses_mapped_path(tmp_path):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files import FileMapping
     from .test_remote import _executor
     import sys
@@ -230,8 +232,8 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
         output_sync="always",
     ),
     )
-    client = _executor() if remote else ExecutionClient()
-    run = client.create_run(spec, tracked=False)
+    client = _executor() if remote else execution_configuration()
+    run = configured_run(client, spec, tracked=False)
     assert run.run().return_code == 0
     assert {version.path for version in run.files.outputs.versions_by_path().values()} == {local / "result.dat"}
     assert (local / "cache.dat").read_text() == "new cache"

@@ -1,13 +1,15 @@
+from tests._helpers import execution_configuration
+
 from tests._helpers import native_run
 from kkrunner.backends.config import BackendConfig
 from kkrunner import RunState
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient
+
 from kkrunner.targets import LocalTarget
 
 
 def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure(monkeypatch):
-    job = native_run(client=ExecutionClient("psij", target=LocalTarget()), backend_id="native-job", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+    job = native_run(client=execution_configuration("psij", target=LocalTarget()), backend_id="native-job", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
     async def fail(*args, **kwargs):
         raise ValueError("result parsing failed")

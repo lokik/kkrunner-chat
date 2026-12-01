@@ -1,5 +1,7 @@
 """SSH target contains only KKRunner, PSI/J and Python, without ASE."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 import os
 import subprocess
@@ -9,7 +11,7 @@ from threading import Event
 import pytest
 
 from kkrunner import ExecutionSpec, RunState, RunStore
-from kkrunner.client import ExecutionClient
+
 from kkrunner.files import FileMapping
 from kkrunner.client import SshTarget
 from kkrunner.backends import SupervisedBackend
@@ -78,7 +80,7 @@ def test_ssh_execution_detach_and_reconnect_without_application(docker_execution
         local = tmp_path / "work"
         local.mkdir()
         manager = RunManager(RunStore(tmp_path / "runs"))
-        executor = ExecutionClient(
+        executor = execution_configuration(
             SupervisedBackend,
             target=SshTarget(
                 "tester@127.0.0.1", options=options,
@@ -109,7 +111,7 @@ def test_ssh_execution_detach_and_reconnect_without_application(docker_execution
             mapping=FileMapping(local_root=local, remote_root="/home/tester/jobs"),
         ),
         )
-        run = executor.create_run(spec, tracked=manager)
+        run = configured_run(executor, spec, tracked=manager)
         first_output = Event()
         run.add_output_listener(lambda text, kind: first_output.set() if "started" in text else None)
         if detach_after_output:

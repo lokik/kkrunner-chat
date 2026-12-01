@@ -1,18 +1,20 @@
 """Target/backend persistence and reconstruction without application adapters."""
 
+from tests._helpers import restored_configuration, execution_configuration
+
 from ._helpers import save_snapshot
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.client import LocalTarget, SshTarget
 from kkrunner.runs.manager import RunManager
 
 
 def test_endpoint_transport_host():
-    local = ExecutionClient(target=LocalTarget())
-    remote = ExecutionClient(target=SshTarget("cluster"))
+    local = execution_configuration(target=LocalTarget())
+    remote = execution_configuration(target=SshTarget("cluster"))
     assert local.target.host is None
     assert remote.target.host == "cluster"
     assert remote.target == SshTarget("cluster", python_command=("python3",))
@@ -93,14 +95,13 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
 def test_reconstructs_equivalent_ssh_clients_without_caching():
     transport = SshTarget("cluster", options=("-p", "2222"), compression="zstd")
     backend = BackendConfig("psij", {"executor_name": "slurm", "url": "local://slurm"})
-    first = ExecutionClient.from_config(transport, backend)
-    second = ExecutionClient.from_config(transport.to_dict(), {
+    first = restored_configuration(transport, backend)
+    second = restored_configuration(transport.to_dict(), {
         "name": backend.name, "options": dict(backend.options),
     })
     assert first is not second
     assert first.target == second.target
     assert first.backend == second.backend
-    assert isinstance(first, ExecutionClient)
     assert first.target == transport
     assert first.target.options == ("-p", "2222")
     assert first.target.compression == "zstd"
@@ -109,11 +110,10 @@ def test_reconstructs_equivalent_ssh_clients_without_caching():
 
 
 def test_default_psij_configuration_survives_client_reconstruction():
-    live = ExecutionClient(PsijBackend, target=SshTarget("cluster"))
-    restored = ExecutionClient.from_config(live.target.to_dict(), live.backend)
+    live = execution_configuration(PsijBackend, target=SshTarget("cluster"))
+    restored = restored_configuration(live.target.to_dict(), live.backend)
     assert live.backend.name == "psij"
     assert live.backend == BackendConfig("psij", {"executor_name": "slurm"})
-    assert isinstance(restored, ExecutionClient)
     assert restored.backend.implementation is PsijBackend
     assert restored.target == live.target
     assert dict(restored.backend.options) == {"executor_name": "slurm", "url": None}

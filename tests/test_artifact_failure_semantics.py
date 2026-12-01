@@ -1,5 +1,7 @@
 """Execution outcome and file availability are independent persisted facts."""
 
+from tests._helpers import execution_configuration
+
 from ._helpers import use_test_native
 
 from unittest.mock import AsyncMock, Mock
@@ -198,10 +200,9 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
 ])
 def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, phase):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import ExecutionClient
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     use_test_native(monkeypatch, client)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
@@ -251,11 +252,11 @@ def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch
 @pytest.mark.parametrize("operation", ("update", "refresh"))
 def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypatch, operation):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import ExecutionClient, SshTarget
+    from kkrunner.client import SshTarget
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(SupervisedBackend, target=SshTarget("cluster"))
+    client = execution_configuration(SupervisedBackend, target=SshTarget("cluster"))
     use_test_native(monkeypatch, client)
     output = tmp_path / "stale.out"
     output.write_text("old output")
@@ -268,8 +269,8 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
                                 execution=record.execution.submitted("launch-failed"))
     status = ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=FailurePhase.LAUNCH,
                        message="Executable not found")
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *args: (status,)))
-    monkeypatch.setattr(client, "acknowledge", Mock(side_effect=lambda *args: None))
+    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *args: (status,)), raising=False)
+    monkeypatch.setattr(client, "acknowledge", Mock(side_effect=lambda *args: None), raising=False)
     monkeypatch.setattr(file_session_module, "discover_results",
                         lambda *args: pytest.fail("No execution files to discover"))
     monkeypatch.setattr(file_session_module, "collect_results",

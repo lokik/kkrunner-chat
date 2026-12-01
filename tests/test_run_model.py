@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 from dataclasses import asdict, replace
 
 import pytest
@@ -498,7 +500,7 @@ def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
 
 def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files import FileMapping
 
     first = tmp_path / "first"
@@ -514,7 +516,7 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
         mapping=FileMapping(local_root=".", remote_root="/remote"),
     ),
     )
-    run = ExecutionClient(target=SshTarget("cluster")).create_run(spec)
+    run = configured_run(execution_configuration(target=SshTarget("cluster")), spec)
     directory, files = run.execution.directory, run.files
     assert not hasattr(run, "_file_session")
     monkeypatch.chdir(second)

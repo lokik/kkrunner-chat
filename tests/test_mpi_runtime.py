@@ -1,5 +1,7 @@
 """MPI intent stays in ExecutionSpec; launchers resolve only on the target."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 import json
 import os
@@ -206,7 +208,6 @@ def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
 def test_local_direct_mpi_stdin_selection_with_borrowed_stream(tmp_path, parallel):
     import io
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
 
     command = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
     launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
@@ -217,7 +218,7 @@ def test_local_direct_mpi_stdin_selection_with_borrowed_stream(tmp_path, paralle
         mpi_uses_stdin=False,
         file_plan=FilePlan(stdin=io.BytesIO(b"payload"), output_file="out", directory=tmp_path),
     )
-    result = ExecutionClient(DirectBackend).create_run(spec, detached=False).run()
+    result = configured_run(execution_configuration(DirectBackend), spec, detached=False).run()
     assert result.return_code == 0
     assert (tmp_path / "out").read_text() == ("\n" if parallel else "payload\n")
 
@@ -236,7 +237,7 @@ def test_explicit_mpi_launcher_uses_common_path_normalization(tmp_path):
 
 def test_direct_mpi_fallback_warning_is_returned_to_client_once(monkeypatch, tmp_path):
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.execution import MpiNotFoundWarning
 
     monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
@@ -249,7 +250,7 @@ def test_direct_mpi_fallback_warning_is_returned_to_client_once(monkeypatch, tmp
         mpi="auto",
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
-    run = ExecutionClient(DirectBackend).create_run(spec, detached=False)
+    run = configured_run(execution_configuration(DirectBackend), spec, detached=False)
     with pytest.warns(MpiNotFoundWarning, match="without MPI") as captured:
         assert run.run().return_code == 0
     assert len(captured) == 1

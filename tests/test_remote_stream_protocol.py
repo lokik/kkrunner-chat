@@ -1,5 +1,7 @@
 """Framed FOLLOW transport keeps native output and SSH diagnostics separate."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 import asyncio
 import sys
@@ -8,7 +10,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import SupervisedBackend
-from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.client import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.targets.implementations.ssh.follow import follow_framed_command
 from kkrunner.execution import RunState
@@ -208,7 +210,7 @@ def test_ssh_diagnostic_is_not_written_into_calculation_output(tmp_path):
     workdir = local_root / "calculation"
     workdir.mkdir(parents=True)
     remote_root.mkdir()
-    client = ExecutionClient(SupervisedBackend, target=_DiagnosticTransport())
+    client = execution_configuration(SupervisedBackend, target=_DiagnosticTransport())
     spec = ExecutionSpec(
         argv=(sys.executable, "-c", "import sys; print('stdout'); print('stderr', file=sys.stderr)"),
         file_plan=FilePlan(
@@ -218,7 +220,7 @@ def test_ssh_diagnostic_is_not_written_into_calculation_output(tmp_path):
         mapping=FileMapping(local_root=local_root, remote_root=remote_root),
     ),
     )
-    assert client.create_run(spec, tracked=False).run().return_code == 0
+    assert configured_run(client, spec, tracked=False).run().return_code == 0
     assert (workdir / "output.txt").read_bytes() == b"stdout\n"
     assert (workdir / "output.err").read_bytes() == b"stderr\n"
     assert b"Permanently added" not in (workdir / "output.txt").read_bytes()
@@ -237,7 +239,7 @@ def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_pa
         async def follow(self, operation, identity, on_output, **options):
             pytest.fail("New supervised submission must not open another SSH FOLLOW")
 
-    client = ExecutionClient(SupervisedBackend, target=NoSecondObserver())
+    client = execution_configuration(SupervisedBackend, target=NoSecondObserver())
     spec = ExecutionSpec(
         argv=(sys.executable, "-c",
               "from pathlib import Path; import sys; Path('started').touch(); "
@@ -245,7 +247,7 @@ def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_pa
         file_plan=FilePlan(directory=workdir, mapping=FileMapping(local_root=local_root, remote_root=remote_root)),
     )
     seen = {"out": [], "err": []}
-    run = client.create_run(spec, tracked=False,
+    run = configured_run(client, spec, tracked=False,
                             output_listener=lambda text, kind: seen[kind].append(text))
     assert run.run().return_code == 0
     assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {
@@ -260,8 +262,8 @@ def test_ssh_supervised_preflight_failure_reports_no_submission(tmp_path, monkey
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
-    client = ExecutionClient(SupervisedBackend, target=_DiagnosticTransport())
-    run = client.create_run(ExecutionSpec(
+    client = execution_configuration(SupervisedBackend, target=_DiagnosticTransport())
+    run = configured_run(client, ExecutionSpec(
         [str(remote / "missing-executable")],
         file_plan=FilePlan(directory=local, mapping=FileMapping(local_root=local, remote_root=remote)),
     ), tracked=False)

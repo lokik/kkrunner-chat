@@ -44,11 +44,12 @@ def test_root_exports_common_execution_entry_points():
         "RunState", "RunFileState",
         "FileSpec",
         "ProcessingPending",
-        "Run", "run", "ExecutionClient", "FilePlan", "FileMapping", "MpiSpec",
+        "Run", "run", "FilePlan", "FileMapping", "MpiSpec",
         "Target", "LocalTarget", "SshTarget", "DirectBackend", "SupervisedBackend",
         "PsijBackend", "SlurmBackend", "ProjectRepository",
     }
     for name in (
+        "ExecutionClient",
         "LocalExecutor",
         "PsijExecutor",
         "RemoteEndpointExecutor",
@@ -152,20 +153,20 @@ assert Target is not None and Operation is not None
     subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
 
 
-def test_local_client_construction_does_not_load_ssh():
+def test_local_run_construction_does_not_load_ssh():
     script = """
 import sys
-from kkrunner import ExecutionClient, LocalTarget
+from kkrunner import LocalTarget, Run
 module = 'kkrunner.targets.implementations.ssh.target'
-client = ExecutionClient()
-assert type(client.target) is LocalTarget
-assert ExecutionClient(target=client.target).target is client.target
+local = Run.create("program")
+assert type(local.execution.target) is LocalTarget
+assert Run.create("program", target=local.execution.target).execution.target is local.execution.target
 assert module not in sys.modules
 
-remote = ExecutionClient(target="cluster")
+remote = Run.create("program", target="cluster")
 assert module in sys.modules
 from kkrunner import SshTarget
-assert remote.target == SshTarget("cluster")
+assert remote.execution.target == SshTarget("cluster")
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
 

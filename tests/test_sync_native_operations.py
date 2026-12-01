@@ -1,18 +1,21 @@
 """Native synchronous operations do not start an asyncio service."""
 
+from tests._helpers import execution_configuration, cancel_execution
+from kkrunner.client.backend_execution import status_executions
+
 from threading import get_ident
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
 import pytest
 
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
-from kkrunner.client import ExecutionClient
+
 from kkrunner.execution import RunState
 
 
 @pytest.mark.parametrize("backend", [DirectBackend, PsijBackend, SupervisedBackend])
 def test_local_status_uses_caller_thread(monkeypatch, backend):
-    client = ExecutionClient(backend)
+    client = execution_configuration(backend)
     execution = ExecutionMetadata(client.target, WorkingDirectory("."), backend=client.backend, backend_id="job")
     caller = get_ident()
 
@@ -26,14 +29,14 @@ def test_local_status_uses_caller_thread(monkeypatch, backend):
 
     monkeypatch.setattr(backend, "status", staticmethod(status))
     monkeypatch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
-    assert client.status() == ()
-    first, second = client.status(execution, execution)
+    assert status_executions() == ()
+    first, second = status_executions(execution, execution)
     assert first is second and first.state is RunState.RUNNING
 
 
 @pytest.mark.parametrize("backend", [DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend])
 def test_local_cancel_uses_caller_thread(monkeypatch, backend):
-    client = ExecutionClient(backend)
+    client = execution_configuration(backend)
     execution = ExecutionMetadata(client.target, WorkingDirectory("."), backend=client.backend, backend_id="job")
     caller = get_ident()
 
@@ -46,13 +49,13 @@ def test_local_cancel_uses_caller_thread(monkeypatch, backend):
 
     monkeypatch.setattr(backend, "cancel", staticmethod(cancel))
     monkeypatch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
-    assert client.cancel(execution).state is RunState.CANCELLED
+    assert cancel_execution(execution).state is RunState.CANCELLED
 
 
 def test_empty_call_close_does_not_enter_client_loop(monkeypatch):
     from tests._helpers import native_call_run
 
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     binding = native_call_run(client.backend, client.target)
 
     def unexpected_loop(*args, **kwargs):
@@ -67,7 +70,7 @@ def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypat
     from tests._helpers import native_call_run
     from kkrunner.runs import run as run_module
 
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     binding = native_call_run(client.backend, client.target)
     caller = get_ident()
     calls = []
