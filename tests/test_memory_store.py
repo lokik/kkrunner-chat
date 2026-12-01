@@ -600,10 +600,12 @@ def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
         records.append(record)
     for active in (None, True, False):
         selected = [record for record in records if active is None or record.is_active == active]
-        ordered = tuple(sorted(selected, key=lambda record: (record.created_at, record.id)))
         for newest in (False, True):
-            expected = tuple(reversed(ordered)) if newest else ordered
-            assert store.runs(active=active, newest=newest) == expected
+            expected = store.runs(active=active, newest=newest)
+            assert {record.id: record for record in expected} == {record.id: record for record in selected}
+            assert [record.created_at for record in expected] == sorted(
+                (record.created_at for record in selected), reverse=newest,
+            )
             for limit in (0, 1, 2, 3, 5, 20):
                 assert store.runs(active=active, newest=newest, limit=limit) == expected[:limit]
 

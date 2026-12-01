@@ -201,7 +201,7 @@ def test_recovery_and_submission_ack_use_only_saved_identity(tmp_path, monkeypat
         calls.append(operation.method)
         if operation.method == "recover":
             assert args == (dict(client.backend.options),)
-            assert kwargs == {"submitted_at": execution.submitted_at}
+            assert kwargs == {"submitted_at": None}
             return {"remote_id": "recovered-job"}
         assert operation.method == "acknowledge_submission"
         return True

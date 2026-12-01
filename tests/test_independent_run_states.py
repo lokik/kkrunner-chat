@@ -291,7 +291,6 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
 
 @pytest.mark.parametrize("route", ["refresh", "collect"])
 def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp_path, monkeypatch, route):
-    from kkrunner import ProcessingPending
     from kkrunner.backends import BackendConfig
     from kkrunner.files import FileManifest, FileEntry
 
@@ -304,18 +303,20 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.DISCOVERING, message="newer native diagnostic")
     assert not record.execution.available and record.execution.backend_id is None
+    latest = save_snapshot(record, message="latest native diagnostic")
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("No execution client needed"))
     monkeypatch.setattr(RunRecord, "update_native", lambda *a, **k: pytest.fail("No new native observation"))
     with manager.store.observation_lock(record):
-        assert manager.refresh((record,)) == (record,)
+        assert manager.refresh((record,)) == (latest,)
         with pytest.raises(RuntimeError, match="live client"):
             manager.collect_files(stale)
-    with pytest.raises(ProcessingPending, match="collect_files"):
-        manager.attach(stale)
+        attached = manager.attach(stale)
+        with pytest.raises(RuntimeError, match="live client"):
+            attached.wait()
     saved = manager.refresh((record,))[0] if route == "refresh" else manager.collect_files(stale)
     assert saved.file_state == RunFileState.READY
-    assert saved.message == record.message
+    assert saved.message == latest.message
     assert saved.files.outputs.captured_at is not None
     assert manager.collect_files(saved) == saved
     assert manager.retry_postprocessing(saved, lambda outcome: outcome.output_file) == str(output)

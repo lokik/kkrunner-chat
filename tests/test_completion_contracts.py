@@ -1071,12 +1071,27 @@ def test_collection_requires_confirmed_publication(tmp_path, monkeypatch, memory
         pytest.fail("No backend status request is needed for supplied terminal facts")
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    owner = manager.store.observation_lock(record)
+    from threading import get_ident
+    store = manager.store
+    update = store.update
+    caller, writes = get_ident(), []
+
+    def commit(*args, **kwargs):
+        assert get_ident() == caller
+        writes.append(args[0].id)
+        return update(*args, **kwargs)
+
+    owner = store.observation_lock(record)
     assert owner.acquire(blocking=False)
     try:
-        pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.collect_files(pending)
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "update", commit)
+            patch.setattr("kkrunner.support.client_loop._client_loop",
+                          lambda *a, **k: pytest.fail("Native-only publication needs no client loop"))
+            pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+            with pytest.raises(RuntimeError, match="live client"):
+                manager.collect_files(pending)
+        assert writes == [record.id]
     finally:
         owner.release()
     assert manager.store.get(record.id) == pending

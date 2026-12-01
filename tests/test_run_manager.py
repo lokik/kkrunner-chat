@@ -54,10 +54,11 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
 
     manager = _manager(tmp_path)
     records = []
+    backend = execution_configuration(SupervisedBackend).backend
     identities = ("first", "second") if mode == "terminal" else ("first", "second", "first")
     for identity in identities:
         record = manager.store.save(RunRecord.new(store=manager.store,
-            directory=tmp_path, backend=SupervisedBackend,
+            directory=tmp_path, backend=backend,
         ))
         records.append(save_snapshot(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),

@@ -128,7 +128,7 @@ def test_unknown_observation_can_be_recovered_without_rewriting_old_result(tmp_p
     assert first.result is result and result.state == RunState.UNKNOWN
     with pytest.raises(RuntimeError, match="observation already completed"):
         first.wait()
-    assert first.cancel() is None
+    assert (first if route == "refresh" else second).cancel() is None
 
 
 @pytest.mark.parametrize("terminal", [RunState.FINISHED, RunState.CANCELLED])
