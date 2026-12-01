@@ -2,7 +2,6 @@
 
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 from types import SimpleNamespace
 
 from tests._helpers import inject_native_operations
@@ -79,7 +78,7 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path):
     manager, projects, project = _fixture(tmp_path)
     executor = _Executor()
     run = executor.create_run(
-        ExecutionSpec(("unused",), file_plan=FilePlan(directory=str(tmp_path))), tracked=manager, project_id=project.id,
+        ExecutionSpec.from_declarations(("unused",),directory=str(tmp_path)), tracked=manager, project_id=project.id,
         process_result=lambda outcome: outcome,
         metadata={"test": {"task": "DOS", "input_definition": "DOS"}},
     )
@@ -106,7 +105,7 @@ def test_deleted_project_cannot_reserve_a_new_run(tmp_path, create_before_delete
 
     def create_run():
         return executor.create_run(
-            ExecutionSpec(("unused",), file_plan=FilePlan(directory=str(tmp_path))), tracked=manager, project_id=project.id,
+            ExecutionSpec.from_declarations(("unused",),directory=str(tmp_path)), tracked=manager, project_id=project.id,
         )
 
     if create_before_delete:

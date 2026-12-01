@@ -3,7 +3,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
-from kkrunner import FilePlan
 from kkrunner.files import OutputFiles
 import subprocess
 
@@ -74,7 +73,7 @@ class _Transport(LoopbackFileTransfer):
 
 def _session(tmp_path, transport, spec, *, files=None):
     client = execution_configuration(SupervisedBackend, target=transport)
-    return client, (WorkingDirectory(spec.file_plan.directory, tmp_path),
+    return client, (WorkingDirectory(spec.directory, tmp_path),
                     file_fixture(client.target, files))
 
 
@@ -83,11 +82,10 @@ def _run(tmp_path, state=RunState.FINISHED):
     remote = tmp_path / "authoritative.out"
     remote.write_bytes(b"streamed\n")
     destination.write_bytes(b"old local output")
-    spec = ExecutionSpec(argv=(), file_plan=FilePlan(output_file=destination, directory=tmp_path))
+    spec = ExecutionSpec.from_declarations(argv=(),output_file=destination, directory=tmp_path)
     files = FileManifest(
-        outputs=OutputFiles((FileEntry(str(destination), str(remote), availability_state="pending"),), stdout_index=0),
-        mapping=FileMapping(str(tmp_path), str(tmp_path)),
-    )
+        outputs=OutputFiles(declarations=(FileEntry(str(destination), str(remote), availability_state="pending"),), stdout_index=0),
+        mapping=FileMapping(str(tmp_path), str(tmp_path)))
     transport = _Transport(state)
     client, session = _session(tmp_path, transport, spec, files=files)
     return native_run(files=session, client=client, backend_id="opaque-handle",
@@ -221,16 +219,14 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     remote.mkdir()
     for path in (local / "out", local / "result.dat", remote / "out", remote / "result.dat"):
         path.write_text("not produced by this run")
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=local, output_file="out", output_files=("result.dat",)),
-    )
+    spec = ExecutionSpec.from_declarations(
+        argv=(),directory=local, output_file="out", output_files=("result.dat",))
     client = execution_configuration(target=LocalTarget() if storage == "local" else _Transport())
     mapping = FileMapping(
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ).canonicalized(client.target)
-    directory = WorkingDirectory(spec.file_plan.directory)
-    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
+    directory = WorkingDirectory(spec.directory)
+    files = spec.files
     directory, files = map_submission(client.target, files, directory, mapping)
     session = file_fixture(client.target, files)
 
@@ -267,10 +263,10 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
 
     destination = tmp_path / "out"
     destination.write_bytes(b"old local output")
-    spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, output_file=destination))
+    spec = ExecutionSpec.from_declarations(argv=(),directory=tmp_path, output_file=destination)
     client = execution_configuration(SupervisedBackend)
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(destination), availability_state="pending"),), stdout_index=0))
-    session = WorkingDirectory(spec.file_plan.directory), file_fixture(client.target, files)
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(destination), availability_state="pending"),), stdout_index=0))
+    session = WorkingDirectory(spec.directory), file_fixture(client.target, files)
     manager = record = None
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())

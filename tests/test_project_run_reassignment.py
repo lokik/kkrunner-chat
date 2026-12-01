@@ -5,7 +5,6 @@ from tests._helpers import execution_configuration, configured_run
 
 from kkrunner.files import OutputFiles
 
-from kkrunner import FilePlan
 from ._helpers import dated_id, save_snapshot
 from kkrunner.execution import ExecutionStatus
 
@@ -13,7 +12,7 @@ from dataclasses import replace
 
 import pytest
 
-from kkrunner.files.availability import capture_result_files
+from tests._helpers import capture_output_fixture
 from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.projects import ProjectRepository, ProjectRepositoryError
@@ -114,7 +113,7 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
         projects.reassign_runs((run.id,), second.id)
 
     run = configured_run(execution_configuration(), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
         tracked=manager, project_id=first.id, preprocess=preprocess,
     )
     run.run()
@@ -135,7 +134,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
     output.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     pending = save_snapshot(
         record,
@@ -143,7 +142,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
         file_state=RunFileState.POSTPROCESSING,
         return_code=0,
         execution=record.execution.submitted("native"),
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
 
     def process(outcome):
@@ -179,7 +178,7 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
     output.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record,
@@ -188,7 +187,7 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING,
         execution=record.execution.submitted("native"),
-        files=capture_result_files(record.files),
+        files=capture_output_fixture(record.files),
     )
     reserve = manager._reactivate_file_reservation
 

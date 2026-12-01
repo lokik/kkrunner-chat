@@ -127,21 +127,19 @@ configured with ``SshTarget(python_command=("python3.12",))``.
 
 .. code-block:: python
 
-   from kkrunner import Run, ExecutionSpec, FilePlan
+   from kkrunner import Run, ExecutionSpec
    from kkrunner.backends import DirectBackend
    from kkrunner.targets import SshTarget
    from kkrunner.files import FileMapping
 
    target = SshTarget("alice@cluster.example")
-   spec = ExecutionSpec(
+   spec = ExecutionSpec.from_declarations(
        argv=("python3", "-c", "print('hello', flush=True)"),
-       file_plan=FilePlan(
-           directory="/home/alice/work/job",
-           output_file="/home/alice/work/job/output.txt",
-           mapping=FileMapping(
-               local_root="/home/alice/work",
-               remote_root="/scratch/alice/runs",
-           ),
+       directory="/home/alice/work/job",
+       output_file="/home/alice/work/job/output.txt",
+       mapping=FileMapping(
+           local_root="/home/alice/work",
+           remote_root="/scratch/alice/runs",
        ),
    )
    result = Run.create(spec, backend=DirectBackend, target=target).run()
@@ -308,7 +306,7 @@ MPI
 
 .. code-block:: python
 
-   from kkrunner import ExecutionSpec, FilePlan
+   from kkrunner import ExecutionSpec
    from kkrunner.execution import MpiSpec
 
    spec = ExecutionSpec(["serial-program"], mpi_argv=["mpi-program"], mpi=MpiSpec.from_value(4))

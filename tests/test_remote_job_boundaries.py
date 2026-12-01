@@ -7,7 +7,6 @@ from tests._helpers import execution_configuration
 
 from ._helpers import file_fixture
 from ._helpers import mapped_file_session
-from kkrunner import FilePlan
 import asyncio
 from kkrunner.targets import Target as TransportTarget
 import sys
@@ -170,7 +169,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 
     client = execution_configuration()
     execution = _BackendExecution()
-    files = mapped_file_session(client, ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)).file_plan)
+    files = mapped_file_session(client, ExecutionSpec.from_declarations(("true",),directory=tmp_path))
     run = _fake_run(monkeypatch, execution, files, client=client, backend_id="existing",
                      initial_status=ExecutionStatus(RunState.RUNNING))
     if finalized:
@@ -209,11 +208,9 @@ def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_pat
         seen.append(outcome)
         return outcome
 
-    run = Run.create(ExecutionSpec(
-        (sys.executable, "-c", "print('answer')"),
-        file_plan=FilePlan(directory=local, output_file="stdout",
-                           mapping=FileMapping(local, remote)),
-    ), target=LoopbackSshTransport(), process_result=process)
+    run = Run.create(ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('answer')"),directory=local, output_file="stdout",
+                           mapping=FileMapping(local, remote)), target=LoopbackSshTransport(), process_result=process)
 
     def fail_transfer(*args, **kwargs):
         assert (remote / "stdout").read_text() == "answer\n"
@@ -243,9 +240,9 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
     from kkrunner.targets import LocalTarget
 
     names = ("stdout.txt", "stderr.txt", "other-result.dat")
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(
+    spec = ExecutionSpec.from_declarations(("true",),
         directory=tmp_path, output_file=names[0], error_file=names[1], output_files=(names[2],),
-    ))
+    )
     for name in names:
         (tmp_path / name).write_text("authoritative output")
     execution = _BackendExecution()
@@ -262,7 +259,7 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
         seen.append(outcome)
         return outcome
 
-    files = WorkingDirectory(str(tmp_path)), file_fixture(LocalTarget(), FileManifest.from_plan(spec.file_plan))
+    files = WorkingDirectory(str(tmp_path)), file_fixture(LocalTarget(), spec.files)
     run = _fake_run(monkeypatch, execution, files=files, backend_id="existing", detached=True,
                     initial_status=ExecutionStatus(RunState.RUNNING), process_result=process)
     run.wait()

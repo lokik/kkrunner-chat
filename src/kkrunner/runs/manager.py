@@ -80,9 +80,9 @@ class RunManager:
             return run_files.retrieve_result_files(record, reserve=self._scoped_reservation)
 
     @contextmanager
-    def preprocessing_reservation(self, plan):
+    def preprocessing_reservation(self, files, *, local_root=None):
         """Reserve input reads, explicit writes and named output streams for save-only preparation."""
-        with self._scoped_reservation(FileReservation.from_plan(plan)):
+        with self._scoped_reservation(FileReservation.from_declarations(files, local_root=local_root)):
             yield
 
     @contextmanager

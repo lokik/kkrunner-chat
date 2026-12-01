@@ -11,7 +11,7 @@ records have separate stores.
    import sys
    import tempfile
    from pathlib import Path
-   from kkrunner import ExecutionSpec, FilePlan, RunStore, RunManager
+   from kkrunner import ExecutionSpec, RunStore, RunManager
    from kkrunner.backends import SupervisedBackend
    from kkrunner import Run
    from kkrunner.projects import ProjectRepository
@@ -22,7 +22,7 @@ records have separate stores.
    project = projects.create("Example", directory=directory)
    manager = RunManager(project_repository=projects)
    run = Run.create(
-       ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=directory)), backend=SupervisedBackend, tracked=manager, project_id=project.id,
+       ExecutionSpec.from_declarations([sys.executable, "-c", "pass"], directory=directory), backend=SupervisedBackend, tracked=manager, project_id=project.id,
    )
    print(run.run().return_code)
    print(manager.store.get(run.id).project_id == project.id)

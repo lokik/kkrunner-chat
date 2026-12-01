@@ -45,11 +45,9 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
                replace(entries[0], optional=True))
     files = FileManifest(
         mapping=FileMapping(local, remote), output_sync=policy,
-        outputs=OutputFiles(members, materialized=True) if role == "output" else OutputFiles(caches=members, materialized=True),
-    )
+        outputs=OutputFiles(declarations=None,members=members) if role == "output" else OutputFiles(declarations=None,caches=members))
     result, error = file_session_module.collect_results(
-        _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
-        sync=False,
+        _OperationLoopbackTransport(), files, sync=False,
     )
     assert error is None
     paths = ([present] if policy == FileSyncPolicy.NEVER else
@@ -344,7 +342,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
                          optional=not explicit_required, write=True)
     declarations = (explicit, tree) if reverse else (tree, explicit)
     mapping = FileMapping(local, remote)
-    files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
+    files = FileManifest(input_declarations=declarations, mapping=mapping, input_sync=policy)
     session = file_fixture(_OperationLoopbackTransport(), files)
     plan, inputs = file_session_module._resolve_inputs(session.target, files)
 
@@ -370,7 +368,7 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
         FileEntry(local / "other-*.dat", target_pattern, kind="pattern", optional=True),
         FileEntry(local / "another-*.dat", target_pattern, kind="pattern", write=True),
     )
-    files = FileManifest(inputs=declarations, mapping=FileMapping(local, remote))
+    files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote))
     session = file_fixture(SshTarget("cluster"), files)
     mapped = []
     original = FileMapping.map_remote
@@ -403,7 +401,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     plan = {first: FileEntry(source, first),
             second: FileEntry(source, second),
             cache: FileEntry(local / "cache", cache)}
-    files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote),
+    files = FileManifest(input_declarations=(plan[first], plan[second]), mapping=FileMapping(local, remote),
                          input_sync="missing")
     calls = []
 
@@ -413,7 +411,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     session = file_fixture(Target(), files)
-    captured = file_session_module._materialize_inputs(session.target, files, plan, {first, second}, sync=False)
+    captured = file_session_module._stage_inputs(session.target, files, plan, {first, second}, sync=False)
     assert calls == [query_files]
     assert [entry.remote_path for entry in captured.inputs] == [first, second]
     assert [entry.version.digest for entry in captured.inputs] == [
@@ -437,7 +435,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     plan = {str(remote / name): FileEntry(local / name, remote / name)
             for name in ("present", "missing", "cache")}
     present, missing, cache = plan
-    files = FileManifest(inputs=(plan[present], plan[missing]),
+    files = FileManifest(input_declarations=(plan[present], plan[missing]),
                          outputs=OutputFiles(caches=(plan[cache],) if with_cache else ()),
                          mapping=FileMapping(local, remote), input_sync="never")
     calls = []
@@ -448,7 +446,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
             return super().call(operation, *args, **kwargs)
 
     session = file_fixture(Target(), files)
-    captured = file_session_module._materialize_inputs(session.target,
+    captured = file_session_module._stage_inputs(session.target,
         files, plan, {present, missing}, sync=False, digest_inputs=digest_inputs,
     )
     assert len(calls) == 1
@@ -481,7 +479,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
 
     for entry in entries:
         Path(entry.remote_path).write_text(entry.remote_path)
-    files = FileManifest(outputs=OutputFiles(entries, materialized=True), mapping=FileMapping(local, remote),
+    files = FileManifest(outputs=OutputFiles(declarations=None,members=entries), mapping=FileMapping(local, remote),
                          output_sync="always")
     failure = error_type("partial transfer")
 
@@ -493,8 +491,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
 
     monkeypatch.setattr(transport, "get_files", get_files)
     result, error = file_session_module.collect_results(
-        _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
-        sync=False,
+        _OperationLoopbackTransport(), files, sync=False,
     )
     assert error is failure
     assert result.outputs.captured_at is None
@@ -636,9 +633,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     first = local / "actual" / source.name
     second = second_dir / source.name
     files = FileManifest(
-        outputs=OutputFiles(tuple(FileEntry(path, source) for path in (first, second)), materialized=True),
-        mapping=FileMapping(local, remote), output_sync="always",
-    )
+        outputs=OutputFiles(declarations=None,members=tuple(FileEntry(path, source) for path in (first, second))),
+        mapping=FileMapping(local, remote), output_sync="always")
     original = transport.query_target_files
     calls = []
 
@@ -657,8 +653,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "get_files", download)
     collected, error = file_session_module.collect_results(
-        _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
-        sync=False,
+        _OperationLoopbackTransport(), files, sync=False,
     )
     assert error is None
     assert calls == [(str(source),)]

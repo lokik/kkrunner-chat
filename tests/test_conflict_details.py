@@ -2,7 +2,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs
-from kkrunner import FilePlan
 import pytest
 
 from kkrunner import RunManager, RunStore
@@ -17,8 +16,7 @@ def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
 
     def record(*names):
         return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(str(tmp_path / name)) for name in names)),
-        ))
+            outputs=OutputFiles(declarations=tuple(FileEntry(str(tmp_path / name)) for name in names))))
 
     first = reserve_submitting(manager, record("first.out", "another.out"))
     second = reserve_submitting(manager, record("second.out"))
@@ -47,7 +45,7 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
     manager = RunManager(store)
     remote = RunRecord.new(store=store, directory=tmp_path, remote_directory="/work",
         target=SshTarget("cluster"), files=FileManifest(
-            outputs=OutputFiles((FileEntry(remote_path="/work/out", collect=False),)),
+            outputs=OutputFiles(uncollected=(FileEntry(remote_path="/work/out", collect=False),)),
             mapping=FileMapping(tmp_path, "/work")))
     active = reserve_submitting(manager, remote)
     assert manager.conflicts(RunRecord.new(store=store, directory=tmp_path,
@@ -58,7 +56,7 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
         assert manager.conflicts(empty) == ()
         assert store.get(reserve_submitting(manager, empty).id).id == empty.id
         patch.setattr(store, "submission_lock", lambda *a, **k: pytest.fail("Empty operation locked store"))
-        with manager.preprocessing_reservation(FilePlan(directory=tmp_path)), manager.file_mutation(()):
+        with manager.preprocessing_reservation(FileManifest.from_declarations(directory=tmp_path)), manager.file_mutation(()):
             pass
 
 
@@ -81,7 +79,7 @@ def test_conflict_decision_details_and_reservation_share_access_rules(tmp_path, 
         name = "result.dat" if same_path or index == 0 else "other.dat"
         entry = FileEntry((root if remote else tmp_path / "shared") / name,
                           "/work/" + name if remote else None)
-        files = FileManifest(inputs=() if write else (entry,), outputs=OutputFiles((entry,) if write else ()),
+        files = FileManifest(input_declarations=() if write else (entry,), outputs=OutputFiles(declarations=(entry,) if write else ()),
                              mapping=FileMapping(root, "/work") if remote else None, input_sync="never")
         records.append(RunRecord.new(store=manager.store, directory=root, files=files,
                                     target=SshTarget("cluster") if remote else None,
@@ -152,10 +150,10 @@ def test_reservations_preserve_literal_and_expanded_path_semantics(
 
     def record(kind, name):
         if kind == "input":
-            files = FileManifest.from_plan(FilePlan(directory=tmp_path, input_file=name))
+            files = FileManifest.from_declarations(directory=tmp_path, input_file=name)
         else:
-            outputs = (OutputFiles((FileEntry(tmp_path / name),), stdout_index=0) if kind == "stream"
-                       else OutputFiles((FileEntry(tmp_path / name, kind=kind),)))
+            outputs = (OutputFiles(declarations=(FileEntry(tmp_path / name),), stdout_index=0) if kind == "stream"
+                       else OutputFiles(declarations=(FileEntry(tmp_path / name, kind=kind),)))
             files = FileManifest(outputs=outputs)
         return RunRecord.new(store=manager.store, directory=tmp_path, files=files)
 
@@ -194,8 +192,7 @@ def test_remote_file_namespace_is_validated_at_history_and_reservation_boundarie
         files=FileManifest(
             outputs=named_outputs(stdout=FileEntry(
                 tmp_path / "result", "/work/result" if root else None) if with_files else None),
-            mapping=FileMapping(tmp_path, root) if root else None,
-        ),
+            mapping=FileMapping(tmp_path, root) if root else None),
     )
     for operation in (manager.conflicts, manager.reserve, store.save):
         with pytest.raises(ValueError, match="committed file mapping and working directory"):
@@ -213,8 +210,7 @@ def test_terminal_files_are_references_not_reservations(tmp_path, state):
 
     path = tmp_path / "result"
     candidate = RunRecord.new(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(path),)),
-    ))
+        outputs=OutputFiles(declarations=(FileEntry(path),))))
     historical = replace(candidate, state=RunState.FINISHED, file_state=RunFileState[state])
     assert referenced_paths(historical, remote=False) == {FileReference(str(path))}
     assert not conflicting_files(candidate, historical)
@@ -225,7 +221,7 @@ def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
     from kkrunner.runs.conflicts import referenced_paths
 
     first = RunRecord.new(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(tmp_path / "tree[1]", kind="directory"),))))
+        outputs=OutputFiles(declarations=(FileEntry(tmp_path / "tree[1]", kind="directory"),))))
     references = referenced_paths(first, remote=False)
     for name, kind, expected in (
         ("tree[1]/.hidden/data", "file", True), ("tree1/data", "file", False),
@@ -235,7 +231,7 @@ def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
     ):
         path = tmp_path / name
         second = RunRecord.new(directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles((FileEntry(path, kind=kind),))))
+            outputs=OutputFiles(declarations=(FileEntry(path, kind=kind),))))
         assert submission_conflicts(first, second) == expected
         assert submission_conflicts(second, first) == expected
         assert any(file_reference_overlaps(str(path), ref, directory=kind == "directory")
@@ -249,8 +245,7 @@ def test_conflict_scan_refreshes_aliases_between_scans(tmp_path):
 
     def record(path):
         return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0),
-        ))
+            outputs=OutputFiles(declarations=(FileEntry(str(path)),), stdout_index=0)))
 
     first_path, second_path = tmp_path / "first", tmp_path / "second"
     first = reserve_submitting(manager, record(first_path))
@@ -278,9 +273,8 @@ def test_conflict_scan_matches_target_host_aliases(tmp_path):
         return RunRecord.new(store=manager.store,
             directory=local, remote_directory="/work", target=SshTarget(host),
             files=FileManifest(
-                outputs=OutputFiles((FileEntry(str(local / "result"), "/work/result"),), stdout_index=0),
-                mapping=FileMapping(str(local), "/work"),
-            ),
+                outputs=OutputFiles(declarations=(FileEntry(str(local / "result"), "/work/result"),), stdout_index=0),
+                mapping=FileMapping(str(local), "/work")),
         )
 
     candidate = record("candidate", "cluster")
@@ -308,7 +302,7 @@ from kkrunner.runs.records import RunRecord
 
 root = Path(sys.argv[1])
 manager = RunManager(RunStore(root / "runs"))
-files = FileManifest(outputs=OutputFiles((FileEntry(root / "shared.out"),), stdout_index=0))
+files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(root / "shared.out"),), stdout_index=0))
 first = manager.reserve(RunRecord.new(store=manager.store, directory=root, files=files)).begin_submission()
 second = RunRecord.new(store=manager.store, directory=root, files=files)
 assert filesystem_namespace(first) == ("local",)
@@ -330,9 +324,7 @@ def test_history_reuses_projected_entry_aliases_for_captured_versions(tmp_path, 
     actual = tmp_path / "actual"
     alias = tmp_path / "data[1]"
     alias.symlink_to(actual)
-    record = RunRecord.new(store=None, directory=tmp_path, files=FileManifest(
-        inputs_materialized=True, inputs=(FileEntry(alias, version=FileVersion(None)),),
-    ))
+    record = RunRecord.new(store=None, directory=tmp_path, files=FileManifest(input_declarations=None, input_members=(FileEntry(alias, version=FileVersion(None)),)))
     original = conflicts.local_path_identities
     calls = []
 
@@ -357,18 +349,15 @@ def test_history_relative_entry_has_one_captured_path(tmp_path, monkeypatch):
     captured = tmp_path / "data[1]"
     directory = tmp_path / "other"
     record = replace(
-        RunRecord.new(store=None, directory=directory, files=FileManifest(
-            inputs_materialized=True, inputs=(FileEntry("data[1]", version=FileVersion(None)),),
-            outputs=OutputFiles(captured_at="2026-11-29T12:00:00+00:00", materialized=True),
-        )),
+        RunRecord.new(store=None, directory=directory, files=FileManifest(input_declarations=None, input_members=(FileEntry("data[1]", version=FileVersion(None)),),
+            outputs=OutputFiles(declarations=None,captured_at="2026-11-29T12:00:00+00:00"))),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
     declared = directory / "data[1]"
     assert referenced_paths(record, remote=False) == {FileReference(str(captured))}
     for path, expected in ((captured, True), (declared, False)):
         writer = RunRecord.new(store=None, directory=directory, files=FileManifest(
-            outputs=OutputFiles((FileEntry(path),), stdout_index=0),
-        ))
+            outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0)))
         assert submission_conflicts(record, writer) == expected
         assert submission_conflicts(writer, record) == expected
 
@@ -387,11 +376,9 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     literal = tmp_path / "data[1]"
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
-        RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True, files=FileManifest(
-            inputs_materialized=True, inputs=(FileEntry(literal, version=FileVersion(None)),),
-            outputs=OutputFiles((FileEntry(alias, kind="directory", availability_state="available"),),
-                                captured_at="2026-11-29T12:00:00+00:00", materialized=True),
-        )),
+        RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True, files=FileManifest(input_declarations=None, input_members=(FileEntry(literal, version=FileVersion(None)),),
+            outputs=OutputFiles(declarations=None,members=(FileEntry(alias, kind="directory", availability_state="available"),),
+                                captured_at="2026-11-29T12:00:00+00:00"))),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
     assert referenced_paths(record, remote=False) == {
@@ -442,8 +429,7 @@ def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path)
 
     def reader(root):
         return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            inputs=(FileEntry(local_path=str(root / "file")),),
-        ))
+            input_declarations=(FileEntry(local_path=str(root / "file")),)))
 
     with manager.file_mutation((FileEntry(local_path=str(alias), kind="directory"),)):
         with pytest.raises(DuplicateSubmissionError) as error:
@@ -472,9 +458,8 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
     record = RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/work", target=target,
         files=FileManifest(
-            outputs=OutputFiles((FileEntry(destination, source),)),
-            mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs"),
-        ),
+            outputs=OutputFiles(declarations=(FileEntry(destination, source),)),
+            mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs")),
     )
     record = manager.store.save(replace(
         record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
@@ -484,14 +469,13 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
     def candidate(*, inputs=(), outputs=(), filesystem_id="cluster-fs"):
         return RunRecord.new(store=manager.store,
             directory=tmp_path, remote_directory="/work", target=target,
-            files=FileManifest(inputs=inputs, outputs=OutputFiles(outputs),
+            files=FileManifest(input_declarations=inputs, outputs=OutputFiles(declarations=outputs),
                                input_sync="never",
                                mapping=FileMapping(str(tmp_path), "/work", filesystem_id=filesystem_id)),
         )
 
     reader = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-        inputs=(FileEntry(local_path=destination),),
-    ))
+        input_declarations=(FileEntry(local_path=destination),)))
     writer = candidate(outputs=(FileEntry(remote_path=source),))
     observed = []
 
@@ -536,7 +520,7 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
     def record(name, *, read=False, same_namespace=True):
         target = SshTarget("cluster") if remote else None
         member = FileEntry(remote_path="/work/" + name) if remote else FileEntry(tmp_path / name)
-        files = FileManifest(inputs=(member,) if read else (), outputs=OutputFiles(() if read else (member,)),
+        files = FileManifest(input_declarations=(member,) if read else (), outputs=OutputFiles(declarations=() if read else (member,)),
             mapping=FileMapping(tmp_path, "/work", filesystem_id="fs" if same_namespace else "other") if remote else None)
         return RunRecord.new(store=peer.store, directory=tmp_path, remote_directory="/work" if remote else None,
                              target=target, files=files)
@@ -566,7 +550,7 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
                     assert not peer.conflicts(record("tree[1]/result", same_namespace=False))
                     # An unrelated local pathname is not a target namespace.
                     local = RunRecord.new(directory=tmp_path, files=FileManifest(
-                        outputs=OutputFiles((FileEntry(tmp_path / "tree[1]/result"),))))
+                        outputs=OutputFiles(declarations=(FileEntry(tmp_path / "tree[1]/result"),))))
                     assert not peer.conflicts(local)
                 if fails:
                     raise OSError("mutation failed")
@@ -594,16 +578,13 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
 
     inputs = (versioned("input"), entry("input-dir", kind="directory", availability_state="available"),
               entry("unused"))
-    files = FileManifest(
-        inputs_materialized=materialized, inputs=inputs,
+    files = FileManifest( input_declarations=inputs,
         outputs=named_outputs(
             (versioned("output"), versioned("scratch", collect=False),
              entry("missing-dir", kind="directory", availability_state="skipped")),
             caches=(entry("cache-dir", kind="directory"), entry("cache[1].dat", availability_state="available"),
                     FileEntry(remote_path="/remote/only")),
-            stdout=versioned("stdout"), captured_at="2026-12-01T12:00:00+00:00", materialized=True,
-        ),
-    )
+            stdout=versioned("stdout"), captured_at="2026-12-01T12:00:00+00:00", concrete=True))
     manager = RunManager(RunStore(tmp_path / "runs"))
     execution = {}
     if filesystem != "local":
@@ -616,16 +597,15 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
                            ("output", True), ("stdout", True), ("scratch", False),
                            ("missing-dir/child", False), ("cache-dir/child", True), ("cache[1].dat", True)):
         writer = RunRecord.new(store=manager.store, directory=tmp_path,
-                                    files=FileManifest(outputs=OutputFiles((FileEntry(tmp_path / name),), stdout_index=0)))
+                                    files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / name),), stdout_index=0)))
         assert submission_conflicts(record, writer) is expected
         assert submission_conflicts(writer, record) is expected
         if filesystem != "local":
             remote_writer = RunRecord.new(store=manager.store,
                 directory=tmp_path / "other", target=SshTarget("peer"), remote_directory="/work",
                 files=FileManifest(
-                    outputs=OutputFiles((FileEntry(remote_path="/work/" + name),)),
-                    mapping=FileMapping(tmp_path / "other", "/work", filesystem_id="fs"),
-                ),
+                    outputs=OutputFiles(declarations=(FileEntry(remote_path="/work/" + name),)),
+                    mapping=FileMapping(tmp_path / "other", "/work", filesystem_id="fs")),
             )
             remote_expected = expected and filesystem == "shared"
             assert submission_conflicts(record, remote_writer) is remote_expected
@@ -641,13 +621,12 @@ def test_nonconflicting_readers_need_no_local_identity_queries(tmp_path, monkeyp
     manager = RunManager()
     path = tmp_path / "input"
     kwargs = {}
-    files = FileManifest(inputs=(FileEntry(path),))
+    files = FileManifest(input_declarations=(FileEntry(path),))
     if remote:
         kwargs = dict(target=SshTarget("cluster"), remote_directory="/work")
         files = FileManifest(
-            inputs=(FileEntry(path, "/work/input"),),
-            mapping=FileMapping(tmp_path, "/work"), input_sync="never",
-        )
+            input_declarations=(FileEntry(path, "/work/input"),),
+            mapping=FileMapping(tmp_path, "/work"), input_sync="never")
 
     def unexpected(path):
         pytest.fail(f"Read-only access triggered a local identity query: {path}")
@@ -670,10 +649,9 @@ def test_target_only_collision_does_not_resolve_unrelated_local_reads(tmp_path, 
         return RunRecord.new(store=manager.store,
             directory=tmp_path / name, remote_directory="/work", target=SshTarget("cluster"),
             files=FileManifest(
-                inputs=(FileEntry(tmp_path / name / "input", "/work/input"),),
-                outputs=OutputFiles((FileEntry(remote_path="/work/out"),)),
-                mapping=FileMapping(tmp_path / name, "/work"), input_sync="never",
-            ),
+                input_declarations=(FileEntry(tmp_path / name / "input", "/work/input"),),
+                outputs=OutputFiles(declarations=(FileEntry(remote_path="/work/out"),)),
+                mapping=FileMapping(tmp_path / name, "/work"), input_sync="never"),
         )
 
     def unexpected(path):
@@ -700,8 +678,7 @@ def test_mapping_root_is_literal_in_reservations_and_cleanup_references(tmp_path
         directory=local, remote_directory=remote, target=SshTarget("cluster"),
         files=FileManifest(
             mapping=mapping,
-            outputs=OutputFiles((FileEntry(local / "*.dat", remote + "/*.dat", kind="pattern"),)),
-        ),
+            outputs=OutputFiles(declarations=(FileEntry(local / "*.dat", remote + "/*.dat", kind="pattern"),))),
     )
     for base, on_target in ((str(local), False), (remote, True)):
         refs = referenced_paths(record, remote=on_target)
@@ -716,14 +693,12 @@ def test_mapping_root_is_literal_in_reservations_and_cleanup_references(tmp_path
                         directory=tmp_path / "peer", remote_directory=root, target=SshTarget("peer"),
                         files=FileManifest(
                             mapping=FileMapping(tmp_path / "peer", root, filesystem_id="fs"),
-                            outputs=OutputFiles((FileEntry(remote_path=name, kind=kind),)),
-                        ),
+                            outputs=OutputFiles(declarations=(FileEntry(remote_path=name, kind=kind),))),
                     )
                 else:
                     writer = RunRecord.new(store=manager.store, directory=root, files=FileManifest(
                         mapping=FileMapping(root, remote),
-                        outputs=OutputFiles((FileEntry(name, kind=kind),)),
-                    ))
+                        outputs=OutputFiles(declarations=(FileEntry(name, kind=kind),))))
                 assert submission_conflicts(record, writer) is expected
                 assert submission_conflicts(writer, record) is expected
                 peer, = referenced_paths(writer, remote=on_target)
@@ -737,25 +712,22 @@ def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
 
     manager = RunManager()
     local = tmp_path / "project[1]"
-    plan = FilePlan(directory=local, mapping=FileMapping(local, "/work"),
+    plan = ExecutionSpec.from_declarations(("true",),directory=local, mapping=FileMapping(local, "/work"),
                     input_file="read.inp", output_file="standalone.out",
                     output_files=(FileSpec("*.dat", kind="pattern", write=True), "future.out"),
                     cache_files=("future.cache",))
-    with manager.preprocessing_reservation(plan):
+    with manager.preprocessing_reservation(plan.files, local_root=plan.mapping.local_root):
         for root, expected in ((local, True), (tmp_path / "project1", False)):
             writer = RunRecord.new(store=manager.store, directory=root, files=FileManifest(
-                outputs=OutputFiles((FileEntry(root / "result.dat"),)),
-            ))
+                outputs=OutputFiles(declarations=(FileEntry(root / "result.dat"),))))
             assert bool(manager.conflicts(writer)) is expected
         for name, expected in (("read.inp", True), ("standalone.out", True),
                                ("future.out", False), ("future.cache", False)):
             writer = RunRecord.new(directory=local, files=FileManifest(
-                outputs=OutputFiles((FileEntry(local / name),)),
-            ))
+                outputs=OutputFiles(declarations=(FileEntry(local / name),))))
             assert bool(manager.conflicts(writer)) is expected
     assert not manager.conflicts(RunRecord.new(store=manager.store, directory=local, files=FileManifest(
-        outputs=OutputFiles((FileEntry(local / "result.dat"),)),
-    )))
+        outputs=OutputFiles(declarations=(FileEntry(local / "result.dat"),)))))
 
 
 @pytest.mark.parametrize("mapping_root", ["alias", "parent", "none", "escaped"])
@@ -785,7 +757,7 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
                            (tmp_path / "project1" / "result.dat", False),
                            (actual / "other.dat", False)):
         writer = RunRecord.new(directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles((FileEntry(path),)),
+            outputs=OutputFiles(declarations=(FileEntry(path),)),
         ))
         assert submission_conflicts(record, writer) is expected
         assert submission_conflicts(writer, record) is expected

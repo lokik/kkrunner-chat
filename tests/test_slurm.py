@@ -2,7 +2,6 @@
 
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
-from kkrunner import FilePlan
 import asyncio
 import io
 import shlex
@@ -42,10 +41,8 @@ def handle(native_id="123", cluster=None, *, job_name=None):
 
 
 def request_at(tmp_path, **kwargs):
-    return local_execution_request(ExecutionSpec(
-        ("program", "argument with spaces", "'quoted'"),
-        file_plan=FilePlan(directory=str(tmp_path), **kwargs),
-    ))
+    return local_execution_request(ExecutionSpec.from_declarations(
+        ("program", "argument with spaces", "'quoted'"),directory=str(tmp_path), **kwargs))
 
 
 def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatch, tmp_path):
@@ -80,10 +77,8 @@ def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
     from kkrunner.backends.implementations.slurm.backend import _submission
     from kkrunner.backends.support.messages import normalize_request
 
-    request = normalize_request(local_execution_request(ExecutionSpec(
-        (sys.executable, "-c", "import sys; sys.exit(7)"),
-        file_plan=FilePlan(directory=tmp_path),
-    )))
+    request = normalize_request(local_execution_request(ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "import sys; sys.exit(7)"),directory=tmp_path)))
     _, script = _submission(request, {"cluster": None}, "kkrunner:test")
     assert subprocess.run(["/bin/sh"], input=script, text=True).returncode == 7
 
@@ -93,13 +88,11 @@ def test_slurm_mpi_reserves_tasks_and_selects_launcher(monkeypatch, tmp_path, la
     from kkrunner.backends.implementations.slurm.backend import _submission
     from kkrunner.backends.support.messages import normalize_request
 
-    request = normalize_request(local_execution_request(ExecutionSpec(
-        ("program", "argument"),
-        file_plan=FilePlan(directory=tmp_path, stdin="input"),
+    request = normalize_request(local_execution_request(ExecutionSpec.from_declarations(
+        ("program", "argument"),directory=tmp_path, stdin="input",
         mpi_argv=("mpi-program", "input"),
         mpi=MpiSpec(required=True, autodetect=launcher is None, process_count=4, launcher=launcher or ()),
-        mpi_uses_stdin=False,
-    )))
+        mpi_uses_stdin=False)))
     args, script = _submission(request, {"cluster": None}, "kkrunner:test")
     assert "--ntasks=4" in args
     assert "--input=/dev/null" in args

@@ -2,7 +2,6 @@ from kkrunner.runs.records import RunRecord
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 from dataclasses import replace
 """Live snapshots do not disturb run artifacts or historical state."""
 
@@ -48,10 +47,9 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
         mapping = None
     manager = RunManager(RunStore(tmp_path / "history"))
     files = FileManifest(
-        outputs=OutputFiles((FileEntry(str(local / output), str(target / output) if remote else None, kind=output_kind),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
-        inputs=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
-        mapping=mapping,
-    )
+        outputs=OutputFiles(declarations=(FileEntry(str(local / output), str(target / output) if remote else None, kind=output_kind),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
+        input_declarations=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
+        mapping=mapping)
     record = RunRecord.new(store=manager.store,
         directory=local, remote_directory=str(target) if remote else None,
         target=transport, backend=BackendConfig("kkrunner"), files=files,
@@ -167,10 +165,8 @@ def test_snapshot_live_record_without_history_dependency(tmp_path, tracked):
 
     manager = RunManager(RunStore(tmp_path / "history"))
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(
-            [sys.executable, "-c", "print('done')"],
-            file_plan=FilePlan(directory=tmp_path, output_file="stdout.txt"),
-        ),
+        ExecutionSpec.from_declarations(
+            [sys.executable, "-c", "print('done')"],directory=tmp_path, output_file="stdout.txt"),
         tracked=manager if tracked else False,
     )
     with pytest.raises(RuntimeError, match="not been submitted"):
@@ -208,7 +204,7 @@ def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
     entry = ordinary_outputs(run.files.outputs)[0]
     if not explicit_remote:
         entry = replace(entry, remote_path=None)
-    files = replace(run.files, outputs=OutputFiles((entry,)))
+    files = replace(run.files, outputs=OutputFiles(declarations=(entry,)))
     run = manager.store.update(run, lambda latest: replace(latest, files=files))
     with pytest.raises(ValueError, match="outside mapped root"):
         snapshot_file(run, "result.dat")
@@ -295,9 +291,9 @@ def test_snapshot_uses_literal_member_without_expanding_magic(tmp_path, remote, 
     if role == "output":
         with pytest.raises(ValueError, match="concrete file"):
             snapshot_file(run, name)
-        outputs = OutputFiles((*ordinary_outputs(run.files.outputs), member))
+        outputs = OutputFiles(declarations=(*ordinary_outputs(run.files.outputs), member))
         # A concrete member alone must not be interpreted as a declaration.
-        literal = FileManifest(outputs=OutputFiles((member,)))
+        literal = FileManifest(outputs=OutputFiles(declarations=(member,)))
         assert matching_file(literal, member.local_path) == member
         assert matching_file(literal, local / decoy) is None
     else:
@@ -360,7 +356,7 @@ def test_snapshot_destination_protects_literal_paths_trees_and_resolved_sources(
     source.symlink_to(actual)
     stream, tree, inputs = (tmp_path / name for name in ("stream[1].log", "tree[1]", "TAUDIR"))
     manifest = FileManifest(
-        inputs=(FileEntry(inputs, kind="directory"),),
+        input_declarations=(FileEntry(inputs, kind="directory"),),
         outputs=named_outputs((FileEntry(tmp_path / "result*.dat", kind="pattern"),),
                               caches=(FileEntry(tree, kind="directory"),), stdout=FileEntry(stream)),
     )
@@ -375,14 +371,14 @@ def test_snapshot_destination_protects_literal_paths_trees_and_resolved_sources(
 
 
 def test_captured_snapshot_without_native_identity(tmp_path):
-    from kkrunner.files.availability import capture_result_files
+    from tests._helpers import capture_output_fixture
 
     manager, run, local, _ = running_run(tmp_path)
     (local / "result.dat").write_bytes(b"captured result")
     historical = replace(
         run, state=RunState.FINISHED, file_state=RunFileState.DONE,
         execution=replace(run.execution, backend_id=None, backend=BackendConfig("removed-backend")),
-        files=capture_result_files(run.files),
+        files=capture_output_fixture(run.files),
     )
     reader = RunManager(RunStore(tmp_path / "imported"))
     historical = reader.store.save(historical)
@@ -400,7 +396,7 @@ def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path, monkeypa
     cached = FileEntry(tmp_path / "cached.dat")
     cache_pattern = FileEntry(tmp_path / "cache-*.dat", kind="pattern")
     ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern", collect=False)
-    manifest = FileManifest(inputs=(FileEntry(tmp_path / "input.dat"),),
+    manifest = FileManifest(input_declarations=(FileEntry(tmp_path / "input.dat"),),
         outputs=named_outputs((pattern, exact, skipped, ignored_pattern, fallback),
             caches=(cache_pattern, cached, FileEntry(remote_path="/remote/only")), stdout=stream))
     for name, expected in (("input.dat", None), ("exact.dat", exact), ("skipped.dat", None),
@@ -408,7 +404,7 @@ def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path, monkeypa
         ("stdout-other.dat", pattern), ("another.dat", pattern), ("another.txt", fallback)):
         assert matching_file(manifest, tmp_path / name) is expected
     # Without a later catch-all, a non-collected pattern cannot authorize access.
-    assert matching_file(FileManifest(outputs=OutputFiles((ignored_pattern,))), tmp_path / "ignored-one.txt") is None
+    assert matching_file(FileManifest(outputs=OutputFiles(declarations=(ignored_pattern,))), tmp_path / "ignored-one.txt") is None
     original = OutputFiles.result_groups
     calls = []
     def groups(self, **kwargs):
@@ -456,7 +452,7 @@ def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
         source = outside
     entry = replace(ordinary_outputs(run.files.outputs)[0], remote_path=str(source))
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=OutputFiles((entry,))),
+        latest, files=replace(latest.files, outputs=OutputFiles(declarations=(entry,))),
     ))
     destination = tmp_path / "snapshot"
     destination.write_bytes(b"previous")
@@ -492,7 +488,7 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatc
     recorded.write_bytes(b"recorded")
     entry = replace(ordinary_outputs(run.files.outputs)[0], remote_path=str(recorded))
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=OutputFiles((entry,))),
+        latest, files=replace(latest.files, outputs=OutputFiles(declarations=(entry,))),
     ))
     from threading import get_ident
     caller = get_ident()
@@ -536,14 +532,13 @@ def test_snapshot_literal_member_wins_over_same_spelling_pattern(tmp_path, role)
     expression = FileEntry(path, kind="pattern")
     member = FileEntry(path, remote_path="/remote/literal")
     outputs = OutputFiles(
-        (expression, member) if role == "output" else (expression,),
-        caches=(member,) if role == "cache" else (),
-    )
+        declarations=(expression, member) if role == "output" else (expression,),
+        caches=(member,) if role == "cache" else ())
     files = FileManifest(outputs=outputs)
     assert matching_file(files, path) is member
     assert snapshot_request(files, tmp_path, path, None) == (str(path), member, None)
     with pytest.raises(ValueError, match="concrete file"):
-        snapshot_request(FileManifest(outputs=OutputFiles((expression,))),
+        snapshot_request(FileManifest(outputs=OutputFiles(declarations=(expression,))),
                          tmp_path, path, None)
 
 

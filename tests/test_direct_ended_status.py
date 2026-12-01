@@ -105,7 +105,7 @@ def test_ssh_status_uses_portable_operation_and_no_supervisor(process, tmp_path,
 def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     stdout = tmp_path / "missing.out"
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(stdout)),), stdout_index=0))
+    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(stdout)),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig("direct"),
         files=manifest, processing_required=True,
@@ -162,8 +162,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
         ), stdout=FileEntry(
             local_path=str(local / "out.log"), remote_path=str(remote / "out.log"),
         )),
-        mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
-    )
+        mapping=FileMapping(local_root=str(local), remote_root=str(remote)))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=str(remote), target=endpoint.target,
         backend=endpoint.backend, files=manifest, processing_required=True,
@@ -222,7 +221,7 @@ def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
     from kkrunner.runs import DuplicateSubmissionError
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "output.txt")),), stdout_index=0))
+    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "output.txt")),), stdout_index=0))
     original = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=BackendConfig("direct"), files=manifest))
     original = save_snapshot(
         original, state=RunState.RUNNING,
@@ -251,7 +250,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     local = tmp_path / "local"
     remote = tmp_path / "remote"
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(
+    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(
         local_path=str(local / "stdout"), remote_path=str(remote / "stdout"),
     ),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store,

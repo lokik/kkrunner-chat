@@ -5,7 +5,6 @@ from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission as recover_native_submission, acknowledge_native
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner import FilePlan
 from tests._helpers import native_run, drive_native
 
 import asyncio
@@ -23,7 +22,7 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
-from kkrunner.files.availability import local_manifest
+from kkrunner.files.availability import discover_result_files
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
 from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
@@ -44,15 +43,13 @@ def private_backend_state(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
 
 
-def _spec(tmp_path, command=None, *, out="out.txt", err="err.txt"):
-    return ExecutionSpec(
+def _spec(tmp_path, command=None, *, out="out.txt", err="err.txt", **files):
+    return ExecutionSpec.from_declarations(
         argv=command or (sys.executable, "-c", "print('output', flush=True)"),
-        file_plan=FilePlan(
         input_file=None,
         output_file=None if out is None else str(tmp_path / out),
         error_file=None if err is None else str(tmp_path / err),
-        directory=str(tmp_path),
-    ),
+        directory=str(tmp_path), **files,
     )
 
 
@@ -64,8 +61,7 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, submission_key=RUN_ID, backend=BackendConfig("kkrunner")),
         files=FileManifest(
-            outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None, stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None),
-        ),
+            outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None, stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None)),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
@@ -118,7 +114,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
 def test_project_file_objects_are_not_serialized(tmp_path):
     spec = _spec(tmp_path)
     with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
-        spec = replace(spec, file_plan=replace(spec.file_plan, output_files=(extra,), cache_files=(cache,)))
+        spec = _spec(tmp_path, output_files=(extra,), cache_files=(cache,))
         runner, request = _managed_job(spec, submission_key=RUN_ID)
         drive_native(runner, request=request, submit_only=True)
         assert drive_native(runner).return_code == 0
@@ -159,9 +155,9 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path, monkeypatch):
 
 def test_wildcards_track_concrete_file_availability(tmp_path):
     (tmp_path / "one.dat").write_text("x")
-    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
     status = ExecutionStatus(RunState.FINISHED)
-    updated = local_manifest(files, status)
+    updated = discover_result_files(files, require_outputs=False)
     member, = ordinary_outputs(updated.outputs)
     assert member.local_path == str(tmp_path / "one.dat")
     assert member.kind == "file"
@@ -214,11 +210,10 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
 def test_untracked_supervised_run_acknowledges_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
     state = tmp_path / "backend-state"
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state))
-    from kkrunner import ExecutionSpec, FilePlan, Run
+    from kkrunner import ExecutionSpec, Run
 
     job = Run.create(
-        ExecutionSpec([sys.executable, "-c", "print(42)"],
-                      file_plan=FilePlan(directory=tmp_path, output_file="untracked.out")),
+        ExecutionSpec.from_declarations([sys.executable, "-c", "print(42)"],directory=tmp_path, output_file="untracked.out"),
         backend="kkrunner",
     )
     job.submit()
@@ -263,8 +258,8 @@ def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch
 def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
     out = tmp_path / "out.txt"
     out.write_bytes(b"partial output\n")
-    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(out), availability_state="pending"),), stdout_index=0))
-    manifest = local_manifest(files, ExecutionStatus(RunState.CANCELLED))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(out), availability_state="pending"),), stdout_index=0))
+    manifest = discover_result_files(files, require_outputs=False)
     assert manifest.outputs.stdout.availability_state == "available"
     assert out.read_bytes() == b"partial output\n"
 
@@ -298,13 +293,8 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
     output = NamedFile("supplement.out")
     inp = NamedFile("supplement.in")
     cache = NamedFile("restart.pot")
-    spec = _spec(tmp_path)
-    spec = replace(spec, file_plan=replace(
-        spec.file_plan,
-        output_files=(None, output, "a.dat"),
-        input_files=(None, inp, "b.inp"),
-        cache_files=(None, cache),
-    ))
+    spec = _spec(tmp_path, output_files=(output, "a.dat"),
+                 input_files=(inp, "b.inp"), cache_files=(cache,))
     _, request = _managed_job(spec, submission_key=RUN_ID)
     assert request["output_declarations"] == [[output.name, "file"], [str(tmp_path / "a.dat"), "file"]]
     assert request["protected_files"] == [inp.name, str(tmp_path / "b.inp"), cache.name]
@@ -353,12 +343,8 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     extra = tmp_path / "other.out"
     existing.write_text("restart cache")
     extra.write_text("old output")
-    spec = _spec(tmp_path)
-    spec = replace(spec, file_plan=replace(spec.file_plan, cache_files=(str(existing),),
-                                          output_files=(str(extra),)))
-    client = execution_configuration(SupervisedBackend)
     with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
-        Run.create(spec, backend=client.backend, target=client.target)
+        _spec(tmp_path, cache_files=(existing,), output_files=(extra,))
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
     assert recover_submission(RUN_ID) is None
@@ -371,7 +357,7 @@ def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(
     submit = """
 import os, sys
 from pathlib import Path
-from kkrunner import ExecutionSpec, FilePlan, Run, RunManager, RunStore
+from kkrunner import ExecutionSpec, Run, RunManager, RunStore
 root = Path(sys.argv[1])
 manager = RunManager(RunStore(root / 'runs'))
 command = '''
@@ -385,8 +371,7 @@ while not Path('resume').exists():
 print(42)
 '''
 run = Run.create(
-    ExecutionSpec([sys.executable, '-c', command],
-                  file_plan=FilePlan(directory=root, output_file='run.out')),
+    ExecutionSpec.from_declarations([sys.executable, '-c', command],directory=root, output_file='run.out'),
     backend='kkrunner', tracked=manager,
 )
 run.submit()
@@ -446,10 +431,8 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
 def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted
 
-    spec = _spec(tmp_path)
-    spec = replace(spec, file_plan=replace(spec.file_plan, output_files=(object(),)))
     with pytest.raises(ValueError, match="named file"):
-        _managed_job(spec, submission_key=RUN_ID)
+        _spec(tmp_path, output_files=(object(),))
 
 
 def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, monkeypatch):

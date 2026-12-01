@@ -1,3 +1,4 @@
+from tests._helpers import selected_outputs
 """Primary output files use ordinary terminal synchronization policies."""
 
 from tests._helpers import named_outputs
@@ -23,11 +24,10 @@ def _session(tmp_path, *, stdout=b"same", stderr=b"error"):
     remote_err.write_bytes(b"error")
     manifest = FileManifest(
         outputs=named_outputs(stdout=FileEntry(str(local_out), str(remote_out), availability_state="pending"), stderr=FileEntry(str(local_err), str(remote_err), availability_state="pending")),
-        mapping=FileMapping(tmp_path, tmp_path),
-    )
+        mapping=FileMapping(tmp_path, tmp_path))
     session = file_fixture(
         LoopbackFileTransfer(),
-        manifest.with_outputs(manifest.outputs.freeze()),
+        manifest.with_outputs(selected_outputs(manifest.outputs)),
     )
     return session, local_out, local_err, remote_out, remote_err
 

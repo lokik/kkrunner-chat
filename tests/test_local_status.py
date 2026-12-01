@@ -66,7 +66,7 @@ def test_local_status_preserves_native_facts_and_projects_stream_availability(
 ):
     output = tmp_path / "run.out"
     output.write_bytes(b"partial output")
-    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output), availability_state="pending"),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output), availability_state="pending"),), stdout_index=0))
     facts = {
         "state": state.value,
         "return_code": 0 if state == RunState.FINISHED else 7,

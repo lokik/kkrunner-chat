@@ -65,6 +65,7 @@ class Run:
             raise ValueError("Result processing was not declared in RunRecord")
         self._submission_mapping = submission_mapping
         self._spec = spec
+        self._owns_execution = spec is not None
         self.manager = manager
         self._record = record
         if preprocess is not None and not callable(preprocess):
@@ -99,7 +100,6 @@ class Run:
         from uuid import uuid4
 
         from kkrunner.client.execution_request import require_named_files
-        from kkrunner.files.manifest import FileManifest
         from kkrunner.runs.base import ExecutionSpec
         from kkrunner.runs.manager import RunManager
         from kkrunner.runs.model import WorkingDirectory
@@ -141,12 +141,11 @@ class Run:
 
         submission_key = uuid4().hex if manager is not None else None
 
-        plan = spec.file_plan
-        directory = WorkingDirectory(plan.directory)
-        files = FileManifest.from_plan(plan, directory=directory.local)
+        files = spec.files
+        directory = WorkingDirectory(spec.directory)
         if not target.is_local:
-            require_named_files(plan, files, message="Remote execution requires named files")
-        mapping = plan.mapping.canonicalized(target)
+            require_named_files(spec, files, message="Remote execution requires named files")
+        mapping = spec.mapping.canonicalized(target)
         record = RunRecord.new(
             files=files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
@@ -172,7 +171,7 @@ class Run:
 
     @property
     def spec(self):
-        """Original submission declaration, or None for a restored run."""
+        """Pending submission declaration, consumed at native launch."""
         return self._spec
 
     @property
@@ -398,8 +397,8 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled during preprocessing")
             # The active submission owns output handles from the first file use.
             handles = tuple(
-                value for value in (self._spec.file_plan.output_file, self._spec.file_plan.error_file)
-                if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
+                value for value in (self._spec.stdout, self._spec.stderr)
+                if value is not None and not isinstance(value, int)
             )
             record = self._record
             if manager is None and not record.execution.target.is_local and record.execution.directory.remote is None:
@@ -499,6 +498,7 @@ class Run:
 
     def _finish_failed_submission(self, exc, *, handles=()):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
+        self._spec = None
         record = self._record
         submitted = (record.state != RunState.NEW
                      and not (record.state == RunState.CANCELLED
@@ -598,6 +598,7 @@ class Run:
     def close(self):
         """Discard an unused submission and release any observation reservation."""
         self._submission_mapping = None
+        self._spec = None
         self._release_observation()
 
     def _observation_lost(self, message, *, before=None, backend_id=None):
@@ -642,15 +643,16 @@ class Run:
         backend = execution.backend.implementation
         streaming = hasattr(backend, "stream") and (not submit_only or not hasattr(backend, "submit"))
         operation = Operation.for_backend(backend, "stream" if streaming else "submit")
-        local_io = None
-        if streaming and backend.accepts_local_io and execution.target.is_local:
-            from kkrunner.client.execution_request import local_call_io
-
-            try:
-                local_io = local_call_io(self.spec.file_plan, execution.directory, detached)
-            except Exception as exc:
-                status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
-                raise SubmissionNotStarted(str(exc), status=status) from exc
+        stream_options = {}
+        spec, self._spec = self._spec, None
+        if spec is not None and streaming and backend.accepts_local_io and execution.target.is_local:
+            files = {kind: value for kind, value in (("out", spec.stdout), ("err", spec.stderr))
+                     if value is not None}
+            if files:
+                stream_options["files"] = files
+            if spec.stdin is not None:
+                stream_options["stdin"] = spec.stdin
+        del spec
         interrupted = None
         if streaming:
             async def open_submission():
@@ -658,7 +660,7 @@ class Run:
                 self._call = await execution.target.open_call(
                     operation, request, output_receiver(self._output_observers.emit_bytes, follow_options),
                     observe_only=not backend.stream_accepts_cancel, output=output,
-                    local_io=local_io,
+                    **stream_options,
                 )
                 return await self._call.wait(acceptance=True)
 
@@ -923,6 +925,8 @@ class Run:
                 _logger.warning("Output decoder cleanup failed: %s", exc)
             finally:
                 with self._control_lock:
+                    if starting:
+                        self._spec = None
                     self._native_scope = None
                     self._control_lock.notify_all()
 
@@ -1015,7 +1019,7 @@ class Run:
     def _can_stop_observation(self):
         # A reattached observer does not own the original process lifetime,
         # even if that producer was launched in attached mode.
-        return self.detached or self.spec is None
+        return self.detached or not self._owns_execution
 
     def stop_observation(self):
         """Stop listeners; interrupt observation only if the execution survives."""

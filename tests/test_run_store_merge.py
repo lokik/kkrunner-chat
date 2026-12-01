@@ -1,3 +1,4 @@
+from tests._helpers import selected_outputs
 from kkrunner.runs import observation as run_observation
 from tests._helpers import named_outputs
 from kkrunner.files import FileEntry, FileManifest, FileMapping
@@ -107,7 +108,7 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
 def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_path, memory):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileEntry, FileManifest, FileVersion
-    from kkrunner.files.availability import capture_result_files
+    from tests._helpers import capture_output_fixture
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -117,17 +118,16 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
     baseline = FileVersion.capture(source)
     output = tmp_path / "out"
     output.write_text("result")
-    manifest = FileManifest(
-        input_path=source, inputs_materialized=True, inputs=(FileEntry(source, version=baseline),),
-        outputs=OutputFiles((FileEntry(output),)),
-    )
+    manifest = FileManifest(input_declarations=None,
+        input_path=source, input_members=(FileEntry(source, version=baseline),),
+        outputs=OutputFiles(declarations=(FileEntry(output),)))
     record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING)
 
     with store.observation_lock(record):
         owned = store.get(record.id)
         source.write_text("new input")
-        captured = capture_result_files(owned.files)
+        captured = capture_output_fixture(owned.files)
         # Another client can refine native facts but cannot collect files.
         native = owned.update_native(ExecutionStatus(RunState.FINISHED, return_code=7))
         assert native.return_code == 7
@@ -147,7 +147,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     output.write_bytes(b"historical contents")
     original = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     ))
@@ -188,8 +188,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(str(tmp_path / "missing")),)),
-    )))
+        outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "missing")),)))))
     collecting = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.DISCOVERING)
     saved = manager.collect_files(collecting.update_native(ExecutionStatus(RunState.FAILED, return_code=7)))
@@ -272,18 +271,18 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
 
 def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.availability import capture_result_files
+    from tests._helpers import capture_output_fixture
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "result"
     output.write_text("answer")
     original = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(output),), stdout_index=0)),
+        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0)),
         processing_required=False,
     ))
     collecting = save_snapshot(original, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
-    captured = capture_result_files(collecting.files)
+    captured = capture_output_fixture(collecting.files)
     assert captured.outputs.captured_at is not None
     completed = save_snapshot(collecting, files=captured, file_state=RunFileState.DONE)
     with pytest.raises(ValueError, match="declared processor"):
@@ -361,14 +360,14 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
     from kkrunner import MemoryRunStore
     from kkrunner.runs.records import RunRecord
     from kkrunner.execution import FailurePhase
-    from kkrunner.files.availability import capture_result_files
+    from tests._helpers import capture_output_fixture
 
     record = RunRecord.new(directory=tmp_path, processing_required=True)
     if storage != "local":
         store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
         record = store.save(record)
     ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    ready = ended.update_files(files=capture_result_files(ended.files), file_state=RunFileState.READY)
+    ready = ended.update_files(files=capture_output_fixture(ended.files), file_state=RunFileState.READY)
     failed = ready.update_files(file_state=RunFileState.FAILED,
                                 file_failure_phase=FailurePhase.POSTPROCESSING,
                                 file_message="parser error")
@@ -467,7 +466,7 @@ def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery
 def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypatch, memory):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.availability import capture_result_files
+    from tests._helpers import capture_output_fixture
     from kkrunner.runs import records
     from kkrunner.runs.files import _update_file_availabilities
 
@@ -476,11 +475,11 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     output = tmp_path / "out"
     output.write_text("answer")
     record = store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
+        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
     ))
     completed = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.DONE, files=capture_result_files(record.files),
+        file_state=RunFileState.DONE, files=capture_output_fixture(record.files),
     )
     stamps = []
 
@@ -518,7 +517,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
     updated = replace(version, fingerprint=version.fingerprint._replace(
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
-    files = FileManifest(outputs=OutputFiles((FileEntry(path, availability_state="available", version=version),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(path, availability_state="available", version=version),), stdout_index=0))
     requested = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
     assert requested == files
     record = RunRecord.new(directory=tmp_path, files=files)
@@ -539,7 +538,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
         assert refreshed.update_files(files=refreshed.files) is refreshed
 
     # Final capture stays immutable, including on a later stale publication.
-    files_to_capture = refreshed.files.with_outputs(refreshed.files.outputs.freeze())
+    files_to_capture = refreshed.files.with_outputs(selected_outputs(refreshed.files.outputs))
     captured = refreshed.update_files(files=replace(
         files_to_capture, outputs=replace(files_to_capture.outputs, captured_at="2026-01-01T00:00:00+00:00"),
     ))
@@ -562,7 +561,7 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
     updated = replace(version, fingerprint=version.fingerprint._replace(
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
-    files = FileManifest(outputs=OutputFiles((FileEntry(path, availability_state="available", version=version),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(path, availability_state="available", version=version),), stdout_index=0))
     record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.COLLECTING)

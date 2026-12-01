@@ -55,7 +55,7 @@ class SshTarget(Target):
 
     supports_file_transfer = True
 
-    async def open_call(self, operation, argument, on_output, *, local_io=None,
+    async def open_call(self, operation, argument, on_output, *,
                         submitting=True, observe_only=False, output=True, **options):
         from .follow import open_framed_call
         if not submitting or not output:

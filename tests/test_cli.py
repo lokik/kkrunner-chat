@@ -1,7 +1,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import named_outputs
 from kkrunner.files import OutputFiles
-from kkrunner import FilePlan
 import argparse
 import json
 from types import SimpleNamespace
@@ -214,10 +213,8 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "mailbox"))
     store = RunStore(tmp_path / "runs")
     run = Run.create(
-        ExecutionSpec(
-            [sys.executable, "-c", "print('saved output')"],
-            file_plan=FilePlan(directory=tmp_path, output_file="stdout"),
-        ),
+        ExecutionSpec.from_declarations(
+            [sys.executable, "-c", "print('saved output')"],directory=tmp_path, output_file="stdout"),
         backend=SupervisedBackend, tracked=RunManager(store),
     )
     run.submit()
@@ -257,8 +254,7 @@ def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_pa
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=True,
         files=FileManifest(
-            outputs=OutputFiles((FileEntry(stream, version=FileVersion.capture(stream)),), stdout_index=0, captured_at="captured", materialized=True),
-        ),
+            outputs=OutputFiles(declarations=None,members=(FileEntry(stream, version=FileVersion.capture(stream)),), stdout_index=0, captured_at="captured")),
         file_state=SimpleNamespace(value="ready"), return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
     )
@@ -349,8 +345,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
         files=FileManifest(
-            outputs=named_outputs((other_entry,), captured_at="captured", stdout=None if streams in ("none", "stderr-only") else out_entry, stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry, materialized=True),
-        ),
+            outputs=named_outputs((other_entry,), captured_at="captured", stdout=None if streams in ("none", "stderr-only") else out_entry, stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry, concrete=True)),
         file_state=RunFileState.DONE, return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
     )
@@ -577,7 +572,7 @@ def test_historical_replay_freezes_multichunk_range_before_callback(tmp_path, mo
     out.write_bytes(data)
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
-        files=FileManifest(outputs=OutputFiles((FileEntry(out, version=FileVersion.capture(out)),), stdout_index=0, captured_at="captured", materialized=True)),
+        files=FileManifest(outputs=OutputFiles(declarations=None,members=(FileEntry(out, version=FileVersion.capture(out)),), stdout_index=0, captured_at="captured")),
         file_state=RunFileState.DONE, return_code=0, message=None, failure_phase=None,
         file_failure_phase=None, file_message=None,
     )

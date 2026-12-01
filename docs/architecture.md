@@ -26,7 +26,7 @@ FileSpec is an immutable declaration of a pathname and filesystem policy.
 Applications own file templates, callbacks and descriptive metadata.
 FileEntry is a resolved persistent location plus transfer/publication state.
 Local file identities are absolute, lexically normalized names, never resolved
-symlink targets. FilePlan resolves relative declarations against its working
+symlink targets. FileManifest.from_declarations resolves relative declarations against the supplied working
 directory; standalone FileEntry paths use the caller's current directory.
 Normalize before observing content or metadata, including `..`.
 Aliases are resolved separately when checking containment and conflicts.
@@ -245,16 +245,15 @@ callbacks and growing-file observation, unregistering callbacks on detach.
 
 Generic file operations and shared support do not own the run lifecycle.
 Shared execution vocabulary lives in kkrunner.execution without client
-imports. FilePlan declares files and synchronization policy. ExecutionSpec contains that FilePlan together with the command and MPI options; backends consume
+imports. FileManifest owns declarations and synchronization policy. ExecutionSpec adds the command, MPI options, directory, configured mapping and live I/O resources; backends consume
 only the target ExecutionRequest with MPI options and target paths. File reservations
 use generic path matching and the persisted transport/mapping namespace.
 The manifest and execution identity are separate models. A pre-launch manifest
 holds named and auxiliary input declarations; preprocessing replaces their tuple
-with the selected literal members and sets inputs_materialized, even if it is empty.
+with the selected literal members and consumes the declarations. None denotes consumed declarations, distinct from an empty declaration tuple.
 The persisted manifest is decoded at the history boundary; runtime collections
 contain typed immutable entries and are not re-decoded during publication.
-OutputFiles owns the declared roles and explicitly records whether discovery has
-materialized their membership.
+OutputFiles owns the declared roles. Discovery consumes its declarations and publishes concrete membership, including an empty selection.
 Collection and capture consume this committed membership; they cannot freeze
 an unresolved declaration set implicitly.
 Collected members are literal paths; uncollected expressions remain only as
@@ -309,22 +308,20 @@ the application, not by FileOperations.
 
 ## Portable remote file operations
 
-File metadata and discovery use the portable `query_files()` operation. A
-request contains `paths`, an optional `root`, and an optional `digest` flag.
-Without `root`, paths are literal, including wildcard characters in filenames.
-With `root`, paths are root-confined Python glob patterns (`**` is recursive),
-with duplicate matches removed. Symlinks are followed for metadata, and discovery
-rejects symlinks outside the root. Returned remote paths preserve the requested
-namespace, including symlinked roots such as macOS `/tmp`.
+Portable `query_files()` observes concrete paths only, including literal
+wildcard characters in filenames. Its optional digest selection hashes only
+the requested regular files. Each observation contains a pathname and an
+`ok`, `missing`, or `error` status. Successful observations include the
+fingerprint (device, inode, mode, size, mtime and ctime in nanoseconds).
+OS errors retain their errno and message and are raised by the transport.
 
-Each result contains `path` and `status`: `ok`, `missing`, or `error`. Successful
-results include `fingerprint` (device, inode, mode, size, mtime in nanoseconds,
-ctime in nanoseconds). Kind, size and timestamps are read from this fingerprint,
-which the client decodes once into a FileFingerprint. Requested SHA-256 digests are computed only for regular
-files. Missing exact paths remain explicit; unmatched globs produce no entries.
-OS errors retain their errno and message and are raised by the transport rather
-than treated as absence. A batch is a sequence of observations, not an atomic
-snapshot of the filesystem.
+Portable `discover_members()` resolves typed file, directory, pattern and tree
+declarations into concrete membership. It confines rooted discovery, follows
+regular-file aliases within the root and rejects unsafe tree members. The
+root itself is literal. During cache baseline capture the same operation
+returns selected fingerprints and requested input digests from its existing
+observations, without a second target request. An observation batch is not an
+atomic filesystem snapshot.
 
 `kkrunner.files.queries` owns these filesystem operations and imports no
 transport, backend, or application code. Local and SSH targets share this

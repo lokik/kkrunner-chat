@@ -87,8 +87,13 @@ def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
             ".hidden/*.dat",
             "shown/one.dat",
         ):
-            local = query_target_files(LocalTarget(), pattern, root=tmp_path)
-            remote = query_target_files(_LoopbackSshTransport(), pattern, root=tmp_path)
+            from kkrunner.files.queries import discover_members
+            from kkrunner.targets.contracts import Operation
+
+            args = [(pattern, "pattern")]
+            local = discover_members(args, root=tmp_path)
+            remote = _LoopbackSshTransport().call(Operation.standalone(discover_members), args, root=str(tmp_path))
+            remote = [list(map(tuple, group)) for group in remote]
             assert remote == local
 
     check()
@@ -97,7 +102,7 @@ def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
 def test_strict_transfer_refuses_wildcard_symlink_outside_source_root(tmp_path):
     import pytest
 
-    from kkrunner.files.paths import expand_local_candidates
+    from kkrunner.files.queries import discover_members
 
     root = tmp_path / "root"
     root.mkdir()
@@ -107,9 +112,8 @@ def test_strict_transfer_refuses_wildcard_symlink_outside_source_root(tmp_path):
     target.write_text("protected")
     alias = root / "alias.dat"
     alias.symlink_to(target)
-    assert expand_local_candidates(str(root / "*.dat")) == (str(alias),)
     with pytest.raises(ValueError, match="outside source root"):
-        query_target_files(LocalTarget(), str(root / "*.dat"), root=root)
+        discover_members([(str(root / "*.dat"), "pattern")], root=root)
     assert target.read_text() == "protected"
 
 
@@ -300,7 +304,7 @@ def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeyp
     assert f"def {symbol}(" in command[2]
     assert payload == {
         "args": [[path]],
-        "kwargs": {"root": None, "digest": digest},
+        "kwargs": {"digest": digest},
     }
     assert checked is True
 
@@ -310,7 +314,7 @@ def test_ssh_file_query_reports_transport_io_failure():
             return (sys.executable, "-c", "import sys; sys.stderr.write('connection failed'); sys.exit(255)")
 
     with pytest.raises(OSError, match="exit status 255.*connection failed") as error:
-        query_target_files(Failed("host"), "*.dat", root="/root")
+        query_target_files(Failed("host"), "/root/file.dat")
     assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
 
 
@@ -827,7 +831,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(str(path), str(remote / path.name)) for path in (bad, good))),
+            outputs=OutputFiles(declarations=tuple(FileEntry(str(path), str(remote / path.name)) for path in (bad, good))),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))

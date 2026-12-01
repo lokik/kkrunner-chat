@@ -38,12 +38,13 @@ class Target:
         from . import target_to_dict
         return target_to_dict(self)
 
-    async def open_call(self, operation, argument, on_output, *, local_io=None,
+    async def open_call(self, operation, argument, on_output, *,
                         submitting=True, observe_only=False, output=True, **options):
         """Open an invocation with explicitly requested local I/O and output.
 
         A submitting invocation publishes acceptance; a follow invocation does not.
-        Local I/O, when supplied, is an already validated (files, stdin) pair.
+        Operation keyword arguments are passed to the implementation; live file
+        handles are only supplied to local invocations.
         An observation-only invocation has no in-band cancellation commands;
         closing its connection releases the observation.
         """

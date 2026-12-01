@@ -4,7 +4,6 @@ from tests._helpers import execution_configuration
 from kkrunner.targets import Target as TransportTarget
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
-from kkrunner import FilePlan
 from kkrunner.backends.config import BackendConfig
 """Backend selection and file staging have one target-only wire request."""
 
@@ -82,20 +81,18 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
         BackendConfig("psij", {"executor_name": "slurm"}),
         target=_LoopbackSshTransport(),
     )
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("program",),
         mpi_argv=("programMPI", str(input_file)),
         mpi=MpiSpec.from_value(16),
-        file_plan=FilePlan(
         mapping=FileMapping(local_root=local_root, remote_root=remote_root),
         input_file=input_file,
         output_file=directory / "run.out",
         directory=str(directory),
         stdin=input_file,
         input_files=(input_file, potential),
-    ),
     )
-    staging_directory, part_files = mapped_file_session(client, spec.file_plan)
+    staging_directory, part_files = mapped_file_session(client, spec)
     request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     manifest = staged_files
     request = submitted_request(client.backend, request, detached=True, submission_key="test-run")
@@ -132,11 +129,9 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
     directory.mkdir(parents=True)
     remote_root.mkdir()
     client = execution_configuration(BackendConfig("psij"), target=_LoopbackSshTransport())
-    spec = ExecutionSpec(
-        argv=("program",),
-        file_plan=FilePlan(directory=directory, mapping=FileMapping(local_root=root, remote_root=remote_root)),
-    )
-    staging_directory, part_files = mapped_file_session(client, spec.file_plan)
+    spec = ExecutionSpec.from_declarations(
+        argv=("program",),directory=directory, mapping=FileMapping(local_root=root, remote_root=remote_root))
+    staging_directory, part_files = mapped_file_session(client, spec)
     request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     complete = submitted_request(client.backend, request, detached=True)
     assert complete["submission_key"] is None
@@ -150,17 +145,15 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     cache = directory / "restart.dat"
     cache.write_text("restart")
     client = execution_configuration(DirectBackend, target=_LoopbackSshTransport())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("program",),
-        file_plan=FilePlan(
         directory=directory,
         output_file=directory / "run.out",
         output_files=(directory / "plot-*.dat",),
         cache_files=(cache,),
         mapping=FileMapping(local_root=root, remote_root=remote_root),
-    ),
     )
-    staging_directory, part_files = mapped_file_session(client, spec.file_plan)
+    staging_directory, part_files = mapped_file_session(client, spec)
     request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     manifest = staged_files
     complete = submitted_request(client.backend, request, detached=False)
@@ -178,8 +171,8 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
 @pytest.mark.parametrize("backend,detached", [(DirectBackend, True), (SupervisedBackend, False)])
 def test_submission_binding_owns_effective_detachment(tmp_path, backend, detached):
     client = execution_configuration(backend)
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path))
-    staging_directory, part_files = mapped_file_session(client, spec.file_plan)
+    spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path)
+    staging_directory, part_files = mapped_file_session(client, spec)
     prepared, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
     request = submitted_request(client.backend, prepared, detached=detached, submission_key="native-submission")

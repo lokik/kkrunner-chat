@@ -2,7 +2,6 @@
 
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner import FilePlan
 import asyncio
 import sys
 
@@ -211,14 +210,12 @@ def test_ssh_diagnostic_is_not_written_into_calculation_output(tmp_path):
     workdir.mkdir(parents=True)
     remote_root.mkdir()
     client = execution_configuration(SupervisedBackend, target=_DiagnosticTransport())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c", "import sys; print('stdout'); print('stderr', file=sys.stderr)"),
-        file_plan=FilePlan(
         directory=workdir,
         output_file=workdir / "output.txt",
         error_file=workdir / "output.err",
         mapping=FileMapping(local_root=local_root, remote_root=remote_root),
-    ),
     )
     assert configured_run(client, spec, tracked=False).run().return_code == 0
     assert (workdir / "output.txt").read_bytes() == b"stdout\n"
@@ -240,12 +237,10 @@ def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_pa
             pytest.fail("New supervised submission must not open another SSH FOLLOW")
 
     client = execution_configuration(SupervisedBackend, target=NoSecondObserver())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
               "from pathlib import Path; import sys; Path('started').touch(); "
-              "print('first'); print('warning', file=sys.stderr)"),
-        file_plan=FilePlan(directory=workdir, mapping=FileMapping(local_root=local_root, remote_root=remote_root)),
-    )
+              "print('first'); print('warning', file=sys.stderr)"),directory=workdir, mapping=FileMapping(local_root=local_root, remote_root=remote_root))
     seen = {"out": [], "err": []}
     run = configured_run(client, spec, tracked=False,
                             output_listener=lambda text, kind: seen[kind].append(text))
@@ -263,10 +258,8 @@ def test_ssh_supervised_preflight_failure_reports_no_submission(tmp_path, monkey
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     client = execution_configuration(SupervisedBackend, target=_DiagnosticTransport())
-    run = configured_run(client, ExecutionSpec(
-        [str(remote / "missing-executable")],
-        file_plan=FilePlan(directory=local, mapping=FileMapping(local_root=local, remote_root=remote)),
-    ), tracked=False)
+    run = configured_run(client, ExecutionSpec.from_declarations(
+        [str(remote / "missing-executable")],directory=local, mapping=FileMapping(local_root=local, remote_root=remote)), tracked=False)
     with pytest.raises(SubmissionNotStarted, match="Executable not found"):
         run.submit()
     assert run.backend_id is None

@@ -202,15 +202,19 @@ class FileMapping:
 class OutputFiles:
     """Output roles and cache membership, frozen once terminal discovery succeeds."""
 
-    entries: tuple[FileEntry, ...] = ()
+    # Exactly one phase owns the collectable names. None means consumed;
+    # an empty declaration tuple still requires a discovery checkpoint.
+    # Caches share that phase, retaining declarations until final discovery.
+    declarations: Optional[tuple[FileEntry, ...]] = ()
     caches: tuple[FileEntry, ...] = ()
+    members: tuple[FileEntry, ...] = ()
+    uncollected: tuple[FileEntry, ...] = ()
     # Named members occupy a stable prefix; expansion and publication preserve it.
     stdout_index: Optional[int] = field(default=None, kw_only=True)
     stderr_index: Optional[int] = field(default=None, kw_only=True)
     failed_declarations: tuple[FileEntry, ...] = field(default=(), kw_only=True)
     # Pre-launch remote observations, independent of declaration and alias identity.
     cache_baselines: tuple[tuple[str, tuple], ...] = field(default=(), kw_only=True)
-    materialized: bool = field(default=False, kw_only=True)
     captured_at: Optional[str] = field(default=None, kw_only=True)
 
     def __post_init__(self):
@@ -224,16 +228,24 @@ class OutputFiles:
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
             raise ValueError("Failed declarations require failed collectable expansions")
-        if type(self.entries) is not tuple or type(self.caches) is not tuple:
+        collections = (self.caches, self.members, self.uncollected)
+        if any(type(entries) is not tuple for entries in collections):
             raise TypeError("Output collections must be tuples")
-        if type(self.materialized) is not bool:
-            raise TypeError("OutputFiles.materialized must be a bool")
-        if self.materialized:
-            if any(entry.collect and entry.kind not in ("file", "directory")
-                   for entry in chain(self.entries, self.caches)):
-                raise ValueError("File collection requires a concrete result manifest")
-        elif self.captured_at is not None:
-            raise ValueError("Final capture requires materialized outputs")
+        if self.declarations is None:
+            if any(entry.kind not in ("file", "directory")
+                   for entry in chain(self.members, self.caches)):
+                raise ValueError("File collection requires concrete result members")
+        else:
+            if type(self.declarations) is not tuple:
+                raise TypeError("Output declarations must be a tuple or None")
+            if self.members:
+                raise ValueError("Pending declarations cannot contain materialized result members")
+            if self.captured_at is not None:
+                raise ValueError("Final capture requires materialized outputs")
+        if any(not entry.collect for entry in chain(self.entries, self.caches)):
+            raise ValueError("Uncollected output declarations (collect=False) belong to uncollected")
+        if any(entry.collect for entry in self.uncollected):
+            raise ValueError("Uncollected output declarations cannot be collected")
         indices = tuple(index for index in (self.stdout_index, self.stderr_index)
                         if index is not None)
         if any(type(index) is not int for index in indices) or set(indices) != set(range(len(set(indices)))):
@@ -243,6 +255,11 @@ class OutputFiles:
                 raise ValueError("Named streams must identify literal files")
             if not self.entries[index].collect:
                 raise ValueError("collect=False is not supported for output streams")
+
+    @property
+    def entries(self):
+        """Current output namespace, excluding uncollected declarations."""
+        return self.members if self.declarations is None else self.declarations
 
     @property
     def stdout(self):
@@ -259,7 +276,7 @@ class OutputFiles:
 
     def collected(self):
         """Iterate collected outputs, including remote-only entries and named streams."""
-        return (entry for entry in self.entries if entry.collect)
+        return iter(self.entries)
 
     def result_groups(self, *, remote=False):
         """Iterate local result destinations by role; remote collection requires both paths."""
@@ -268,16 +285,20 @@ class OutputFiles:
                     and (not remote or entry.remote_path is not None))
 
         return (("output", selected(self.collected())),
-                ("cache", selected(entry for entry in self.caches if entry.collect)))
+                ("cache", selected(self.caches)))
 
     def versions_by_path(self):
         """Last captured output identity for each canonical local name."""
         return {entry.local_path: entry.version for entry in self.collected()
                 if entry.version is not None}
 
-    def freeze(self):
-        """Freeze concrete membership without observing the filesystem again."""
-        return self if self.materialized else replace(self, materialized=True)
+    def baseline_only_members(self, caches):
+        """Yield target-only cleanup names, without adding them to collection."""
+        if self.cache_baselines:
+            known = {entry.remote_path for entry in caches if not entry.is_pattern()}
+            yield from (FileEntry(remote_path=path,
+                                  kind="directory" if signature == ("directory",) else "file")
+                        for path, signature in self.cache_baselines if path not in known)
 
     @property
     def first_failed_file(self):
@@ -313,16 +334,17 @@ class OutputFiles:
         Reopening a failed member precedes explicit updates; settlement applies
         only to members still pending afterward. Final capture clears unselected
         output identities and retires cache baselines. Cache members never
-        acquire an output version. Failed expansion diagnostics are not retried.
+        acquire an output version. Settling pending declarations consumes the
+        expansion rules even when discovery could not start or complete.
         """
-        if captured_at is not None and not self.materialized:
+        if captured_at is not None and self.declarations is not None:
             raise ValueError("Final capture requires materialized outputs and versions")
         if not updates and captured_at is None and pending is None and not retry_failed:
             return self
         updates = updates or {}
         unmatched = {path for path, facts in updates.items() if "version" in facts}
-        diagnostics = [] if pending is not None and pending[0] == "failed" and not self.materialized else None
-        baselines = dict(self.cache_baselines) if diagnostics is not None else {}
+        settling = pending is not None and self.declarations is not None
+        diagnostics = []
 
         def mapped(entry, role):
             if entry.collect and entry.local_path is not None:
@@ -343,15 +365,10 @@ class OutputFiles:
                     state, message = pending
                 if (state, message) != (entry.availability_state, entry.availability_message) or version is not entry.version:
                     entry = replace(entry, availability_state=state, availability_message=message, version=version)
-            if (diagnostics is not None and entry.collect and entry.kind in ("pattern", "tree")
-                    and entry.availability_state == "failed"):
-                diagnostics.append(entry)
-                baseline = baselines.get(entry.remote_path) if role == "cache" and not entry.is_pattern() else None
-                if baseline is None:
-                    return None
-                # Preserve observed target roots for explicit cleanup.
-                return FileEntry(remote_path=entry.remote_path,
-                                 kind="directory" if baseline == ("directory",) else "file")
+            if settling and entry.kind in ("pattern", "tree"):
+                if entry.availability_state == "failed":
+                    diagnostics.append(entry)
+                return None
             return entry
 
         def mapped_collection(entries, role):
@@ -368,12 +385,18 @@ class OutputFiles:
         caches = mapped_collection(self.caches, "cache")
         if unmatched:
             raise ValueError("An output version requires a concrete collected file")
-        if (captured_at is None and not diagnostics and entries is self.entries
+        if (captured_at is None and not settling and not diagnostics and entries is self.entries
                 and caches is self.caches):
             return self
-        changes = dict(entries=entries, caches=caches)
+        changes = dict(caches=caches)
+        if self.declarations is None or settling:
+            changes.update(declarations=None, members=entries)
+        else:
+            changes["declarations"] = entries
         if captured_at is not None:
             changes.update(captured_at=captured_at, cache_baselines=())
+            if retired := tuple(self.baseline_only_members(caches)):
+                changes["caches"] = (*caches, *retired)
         return replace(self, **changes,
                        failed_declarations=(*self.failed_declarations, *diagnostics)
                        if diagnostics else self.failed_declarations)
@@ -401,9 +424,9 @@ class OutputFiles:
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
-    # Staging replaces the declarations with their selected literal members.
-    inputs: tuple[FileEntry, ...] = ()
-    inputs_materialized: bool = field(default=False, kw_only=True)
+    # Staging consumes the declaration tuple, publishing concrete members.
+    input_declarations: Optional[tuple[FileEntry, ...]] = ()
+    input_members: tuple[FileEntry, ...] = ()
     outputs: OutputFiles = OutputFiles()
     mapping: Optional[FileMapping] = None
     input_sync: str = FileSyncPolicy.CHANGED.value
@@ -414,21 +437,16 @@ class FileManifest:
     stdin_path: Optional[str] = None
 
     @classmethod
-    def from_plan(cls, plan, *, directory=None):
-        """Build file declarations relative to the selected local working directory.
-
-        A file session supplies its already established absolute directory.
-        Standalone manifest construction selects the directory from the plan.
-        """
-        import os
-
+    def from_declarations(cls, *, directory=".", input_file=None, stdin=None,
+                          input_files=(), output_file=None, error_file=None,
+                          output_files=(), cache_files=(),
+                          input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED):
+        """Resolve declarations once, without observing the filesystem."""
         from kkrunner.files.paths import file_path, has_file_magic
-        from kkrunner.files.file_spec import FileSpec
+        from kkrunner.files.file_spec import FileSpec, sequence
 
-        if directory is None:
-            directory = os.path.abspath(plan.directory)
-        elif not os.path.isabs(directory):
-            raise ValueError("Manifest working directory must be absolute")
+        directory = os.path.abspath(directory)
+        input_files, output_files, cache_files = map(sequence, (input_files, output_files, cache_files))
 
         def declared_entry(value, *, required=False, result=False, stream=False, literal=False):
             path = file_path(value, directory, required=required)
@@ -452,10 +470,10 @@ class FileManifest:
                              availability_state="pending" if result or stream else None)
 
         inputs, named = {}, {}
-        for role, value in chain((("primary", plan.input_file),),
-                                 (("input", value) for value in plan.input_files),
-                                 (("stdin", plan.stdin),)):
-            entry = declared_entry(value, required=role == "input", literal=role != "input")
+        for role, value in chain((("primary", input_file),),
+                                 (("input", value) for value in input_files),
+                                 (("stdin", stdin),)):
+            entry = declared_entry(value, required=role != "stdin", literal=role != "input")
             if entry is None:
                 continue
             if role == "primary" and entry.optional:
@@ -477,11 +495,11 @@ class FileManifest:
                 entry = replace(entry, optional=optional, write=write)
             inputs[key] = entry
 
-        for value in (plan.output_file, plan.error_file):
+        for value in (output_file, error_file):
             if isinstance(value, FileSpec) and not value.collect:
                 raise ValueError("collect=False is not supported for output streams")
-        stdout = declared_entry(plan.output_file, stream=True)
-        stderr = declared_entry(plan.error_file, stream=True)
+        stdout = declared_entry(output_file, stream=True)
+        stderr = declared_entry(error_file, stream=True)
         streams = {}
         for entry in (stdout, stderr):
             if entry is None:
@@ -496,8 +514,8 @@ class FileManifest:
             raise ValueError("Duplicate file declaration: input/output collision")
 
         outputs, caches = {}, {}
-        for role, values, members in (("output", plan.output_files, outputs),
-                                     ("cache", plan.cache_files, caches)):
+        for role, values, members in (("output", output_files, outputs),
+                                     ("cache", cache_files, caches)):
             for value in values:
                 entry = declared_entry(value, required=True, result=True)
                 if entry is None:
@@ -505,7 +523,7 @@ class FileManifest:
                 key = entry._local_identity()
                 if role == "output":
                     if key in stream_keys:
-                        if entry.kind == "file":
+                        if entry.kind == "file" and entry.collect:
                             continue
                         raise ValueError(f"Duplicate file declaration: output stream collision {entry.local_path}")
                     if key in inputs:
@@ -524,11 +542,13 @@ class FileManifest:
         return cls(
             input_path=named.get("primary", (None, False))[0],
             stdin_path=named.get("stdin", (None, False))[0],
-            inputs=tuple(inputs[key] for key in keys),
-            outputs=OutputFiles((*streams.values(), *outputs.values()), tuple(caches.values()),
+            input_declarations=tuple(inputs[key] for key in keys),
+            outputs=OutputFiles((*streams.values(), *(entry for entry in outputs.values() if entry.collect)),
+                                tuple(caches.values()),
+                                uncollected=tuple(entry for entry in outputs.values() if not entry.collect),
                                 stdout_index=None if stdout is None else stream_indices[stdout._local_identity()],
                                 stderr_index=None if stderr is None else stream_indices[stderr._local_identity()]),
-            input_sync=plan.input_sync, output_sync=plan.output_sync,
+            input_sync=input_sync, output_sync=output_sync,
         )
 
     @classmethod
@@ -544,12 +564,14 @@ class FileManifest:
             return tuple(map(entry, values))
 
         fields = dict(data)
-        if "inputs" in fields:
-            fields["inputs"] = entries(fields["inputs"])
+        for name in ("input_declarations", "input_members"):
+            if fields.get(name) is not None:
+                fields[name] = entries(fields[name])
         if "outputs" in fields:
             outputs = dict(fields["outputs"])
-            for name in ("entries", "caches", "failed_declarations"):
-                if name in outputs:
+            for name in ("declarations", "members", "caches",
+                         "uncollected", "failed_declarations"):
+                if outputs.get(name) is not None:
                     outputs[name] = entries(outputs[name])
             if "cache_baselines" in outputs:
                 observations = outputs["cache_baselines"]
@@ -564,24 +586,29 @@ class FileManifest:
         return cls(**fields)
 
     def __post_init__(self):
-        if type(self.inputs) is not tuple:
-            raise TypeError("FileManifest.inputs must be a tuple")
-        if type(self.inputs_materialized) is not bool:
-            raise TypeError("FileManifest.inputs_materialized must be a bool")
-        if self.inputs_materialized and any(entry.kind not in ("file", "directory")
-                                            for entry in self.inputs):
-            raise ValueError("Materialized inputs require literal file or directory entries")
+        if type(self.input_members) is not tuple:
+            raise TypeError("Input members must be a tuple")
+        if self.input_declarations is None:
+            if any(entry.kind not in ("file", "directory") for entry in self.input_members):
+                raise ValueError("Materialized inputs require literal file or directory entries")
+        elif type(self.input_declarations) is not tuple or self.input_members:
+            raise ValueError("Pending inputs require declarations and no materialized members")
         if not isinstance(self.outputs, OutputFiles):
             raise TypeError("FileManifest.outputs must be OutputFiles")
         for name in ("input_path", "stdin_path"):
             path = getattr(self, name)
             if path is not None:
                 object.__setattr__(self, name, normalized_local_path(path))
-                if not self.inputs_materialized and self._named_input(getattr(self, name)) is None:
+                if self.input_declarations is not None and self._named_input(getattr(self, name)) is None:
                     raise ValueError(f"{name} must select a literal input declaration")
         if self.mapping is not None and not isinstance(self.mapping, FileMapping):
             raise TypeError("FileManifest.mapping must be a FileMapping or None")
         _normalize_sync_policy(self, shared_filesystem=self.shared_filesystem)
+
+    @property
+    def inputs(self):
+        """Current input namespace, without copying declarations or members."""
+        return self.input_members if self.input_declarations is None else self.input_declarations
 
     @property
     def shared_filesystem(self):
@@ -607,4 +634,5 @@ class FileManifest:
 
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
-        return chain(self.inputs, self.outputs.entries, self.outputs.caches)
+        return chain(self.inputs, self.outputs.entries, self.outputs.caches,
+                     self.outputs.uncollected, self.outputs.baseline_only_members(self.outputs.caches))

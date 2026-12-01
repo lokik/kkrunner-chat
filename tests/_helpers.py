@@ -84,12 +84,12 @@ def attached_file_fixture(target, files):
     return file_fixture(target, files)
 
 
-def mapped_file_session(client, plan):
+def mapped_file_session(client, spec):
     """Prepare a mapped manifest for direct staging and collection tests."""
     from kkrunner import ExecutionSpec
     from kkrunner.client.file_session import map_submission
 
-    run = configured_run(client, ExecutionSpec(("true",), file_plan=plan))
+    run = configured_run(client, spec)
     directory, files = map_submission(client.target, run.record.files, run.record.execution.directory, run._submission_mapping)
     return directory, file_fixture(client.target, files)
 
@@ -122,7 +122,7 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    mapping = None if spec is None else spec.file_plan.mapping.canonicalized(client.target)
+    mapping = None if spec is None else spec.mapping.canonicalized(client.target)
     if initial_status is not None:
         record = record.update_native(initial_status)
     run = Run(record=record, spec=spec, submission_mapping=mapping, **options)
@@ -155,13 +155,13 @@ def local_execution_request(spec):
     from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
-    from kkrunner.client.file_session import _resolve_inputs
+    from kkrunner.files.availability import materialize_inputs
     from kkrunner.targets import LocalTarget
 
-    directory = WorkingDirectory(spec.file_plan.directory)
-    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
-    require_named_files(spec.file_plan, files)
-    plan, _ = _resolve_inputs(LocalTarget(), files)
+    directory = WorkingDirectory(spec.directory)
+    files = spec.files
+    require_named_files(spec, files)
+    plan, _ = materialize_inputs(files)
     return target_request(spec, directory, files, selected_entries=plan.values())
 
 
@@ -221,7 +221,7 @@ def input_version(files, path):
     return next((entry.version for entry in files.inputs
                  if entry.local_path == fspath(path) and entry.version is not None), None)
 
-def named_outputs(entries=(), caches=(), *, stdout=None, stderr=None, **options):
+def named_outputs(entries=(), caches=(), *, stdout=None, stderr=None, concrete=False, **options):
     """Build test fixtures with a named prefix and optional ordinary members."""
     from kkrunner.files import OutputFiles
 
@@ -234,11 +234,28 @@ def named_outputs(entries=(), caches=(), *, stdout=None, stderr=None, **options)
         if entry not in streams:
             streams.append(entry)
         indices.append(streams.index(entry))
-    return OutputFiles((*streams, *(entry for entry in entries if entry not in streams)),
-                       caches, stdout_index=indices[0], stderr_index=indices[1], **options)
+    uncollected = (*options.pop("uncollected", ()), *(entry for entry in entries if not entry.collect))
+    members = (*streams, *(entry for entry in entries if entry not in streams and entry.collect))
+    groups = (dict(declarations=None, members=members) if concrete
+              else dict(declarations=members))
+    return OutputFiles(**groups, caches=caches, uncollected=uncollected,
+                       stdout_index=indices[0], stderr_index=indices[1], **options)
+
+
+def selected_outputs(outputs):
+    """Construct a test fixture at the concrete membership boundary."""
+    from dataclasses import replace
+    return replace(outputs, declarations=None, members=outputs.entries)
 
 
 def ordinary_outputs(outputs):
     """Select non-stream results in assertions specifically about that role."""
     return tuple(entry for entry in outputs.entries
                  if entry is not outputs.stdout and entry is not outputs.stderr)
+
+
+def capture_output_fixture(files, *, require_outputs=True):
+    """Build a historical output checkpoint from the actual discovery/capture phases."""
+    from kkrunner.files.availability import discover_result_files, snapshot_result_files
+
+    return snapshot_result_files(discover_result_files(files, require_outputs=require_outputs), sync=False)

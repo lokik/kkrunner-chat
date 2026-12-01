@@ -19,7 +19,7 @@ from kkrunner.runs.manager import RunManager
 def _record(manager, client, tmp_path):
     return RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "shared.out")),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "shared.out")),), stdout_index=0)),
         submission_key="submission-key",
     )
 
@@ -201,8 +201,7 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     manager = RunManager(RunStore(tmp_path / "runs"))
     files = FileManifest(
         outputs=named_outputs(stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"), stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err")),
-        mapping=FileMapping(str(tmp_path), "/scratch/case"),
-    )
+        mapping=FileMapping(str(tmp_path), "/scratch/case"))
     record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=WorkingDirectory(str(tmp_path), "/scratch/case"),
         target=client.target, backend=client.backend, files=files,
@@ -270,9 +269,8 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
         target=client.target, backend=client.backend,
         submission_key="submission-key",
         files=FileManifest(
-            outputs=OutputFiles((FileEntry(output, "/remote/job/out"),), stdout_index=0),
-            mapping=FileMapping(tmp_path, "/remote/job"),
-        ),
+            outputs=OutputFiles(declarations=(FileEntry(output, "/remote/job/out"),), stdout_index=0),
+            mapping=FileMapping(tmp_path, "/remote/job")),
     ))
     calls = []
     terminal = {"state": "finished", "return_code": 0}

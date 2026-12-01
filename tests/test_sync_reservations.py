@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from kkrunner import RunFileState, RunState, FilePlan
+from kkrunner import RunFileState, RunState
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
 from kkrunner.runs.conflicts import FileConflict, conflicting_files, submission_conflicts
 from kkrunner.runs.records import RunRecord
@@ -27,10 +27,10 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
         return FileEntry(None if name in target_only else tmp_path / name,
                          "/work/" + name if remote else None, **kwargs)
 
-    files = FileManifest(inputs=(entry("input", write=explicit),),
-        outputs=OutputFiles((entry("stdout"), entry("stderr"), entry("output", write=explicit),
-                             entry("scratch", collect=False, write=explicit),
+    files = FileManifest(input_declarations=(entry("input", write=explicit),),
+        outputs=OutputFiles(declarations=(entry("stdout"), entry("stderr"), entry("output", write=explicit),
                              *((entry("remote-output"),) if remote else ())),
+                            uncollected=(entry("scratch", collect=False, write=explicit),),
                             stdout_index=0, stderr_index=1,
                             caches=(entry("cache", write=explicit), *((entry("remote-cache"),) if remote else ()))),
         mapping=FileMapping(tmp_path, "/work", shared_filesystem=filesystem == "shared") if remote else None,
@@ -62,7 +62,7 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
             entries = tuple(FileEntry(remote_path="/work/" + name) for name in sorted(names))
             options = dict(remote_directory="/work", target=SshTarget("cluster"))
         return RunRecord.new(directory=tmp_path, **options, files=FileManifest(
-            inputs=() if write else entries, outputs=OutputFiles(entries if write else ()),
+            input_declarations=() if write else entries, outputs=OutputFiles(declarations=entries if write else ()),
             mapping=FileMapping(tmp_path, "/work") if namespace == "target" else None,
             input_sync="never", output_sync="never"))
 
@@ -82,12 +82,12 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
 def test_open_named_stream_is_reserved_as_local_write_even_without_transfer(tmp_path):
     path = tmp_path / "out"
     with path.open("wb") as stream:
-        manifest = FileManifest.from_plan(FilePlan(directory=tmp_path, output_file=stream))
+        manifest = FileManifest.from_declarations(directory=tmp_path, output_file=stream)
         manifest = replace(manifest,
-            outputs=replace(manifest.outputs, entries=(replace(manifest.outputs.stdout, remote_path="/work/out"),)),
+            outputs=replace(manifest.outputs, declarations=(replace(manifest.outputs.stdout, remote_path="/work/out"),)),
             mapping=FileMapping(tmp_path, "/work"), output_sync="never")
         remote = RunRecord.new(directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"), files=manifest)
-        local = RunRecord.new(directory=tmp_path, files=FileManifest(inputs=(FileEntry(path),)))
+        local = RunRecord.new(directory=tmp_path, files=FileManifest(input_declarations=(FileEntry(path),)))
         assert submission_conflicts(remote, local)
         assert any(item.first_access == "write" and item.namespace == "local"
                    for item in conflicting_files(remote, local))

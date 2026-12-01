@@ -21,7 +21,7 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "old.out"
     output.write_text("old result")
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
     from kkrunner import RunFileState
     record = save_snapshot(record, state=state, execution=record.execution.submitted("old-id"),
