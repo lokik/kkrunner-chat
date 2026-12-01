@@ -1,10 +1,8 @@
 """Observational copies of files still being written by a producer."""
 
-from contextlib import contextmanager
 import os
 from pathlib import Path
 from kkrunner.support.decorators import depends_on, portable
-from kkrunner.files.staging import staged_local_file
 
 from kkrunner.files.availability import output_exclusion
 from kkrunner.files.manifest import FileEntry
@@ -53,14 +51,6 @@ def snapshot_request(manifest, directory, file, destination):
     if destination is not None:
         destination = check_destination(manifest, path, destination)
     return path, entry, destination
-
-
-@contextmanager
-def snapshot_destination(destination):
-    """Publish a copy atomically without overwriting the existing file on failure."""
-    with staged_local_file(destination) as temporary:
-        with temporary.open("wb") as output:
-            yield output
 
 
 def check_destination(manifest, source, destination):

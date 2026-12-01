@@ -50,27 +50,15 @@ def _publish_staged_file(temporary, destination, *, overwrite=True, fingerprint=
         return after
 
 
-@portable
-@depends_on(_temporary_path, _publish_staged_file, _discard_temporary)
-def _staged_local_file(destination, *, overwrite=True, receipt=None):
-    """Stage a file for a local writer and publish on successful completion."""
-    from pathlib import Path
-
-    destination = Path(destination)
+@contextmanager
+def atomic_writer(destination):
+    """Write a complete file before atomically replacing its destination."""
     temporary = _temporary_path(destination)
+    output = temporary.open("xb")
     try:
-        yield temporary
-        if receipt is not None and receipt.fingerprint is None:
-            raise OSError("Staged file identity changed before publication")
-        fingerprint = _publish_staged_file(
-            temporary, destination, overwrite=overwrite,
-            fingerprint=None if receipt is None else receipt.fingerprint,
-        )
-        if receipt is not None:
-            receipt.fingerprint = fingerprint
+        with output:
+            yield output
+        _publish_staged_file(temporary, destination)
     except BaseException:
         _discard_temporary(temporary)
         raise
-
-
-staged_local_file = contextmanager(_staged_local_file)

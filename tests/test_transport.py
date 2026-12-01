@@ -495,45 +495,6 @@ def test_agent_ssh_uses_raw_portable_file_operations(tmp_path):
     assert destination.stat().st_mtime_ns == mtime_ns
 
 
-@pytest.mark.parametrize("case, existing", [
-    ("modified", False), ("modified", True), ("missing_receipt", True),
-    ("collision", False), ("success", False), ("success", True),
-])
-def test_staged_file_publication_checks_receipt_and_preserves_destination(tmp_path, case, existing):
-    from types import SimpleNamespace
-    from kkrunner.files.fingerprints import file_fingerprint
-    from kkrunner.files.staging import staged_local_file
-
-    destination = tmp_path / "result"
-    if existing:
-        destination.write_bytes(b"old")
-    receipt = SimpleNamespace(fingerprint=None)
-    def stage():
-        with staged_local_file(destination, overwrite=existing, receipt=receipt) as temporary:
-            temporary.write_bytes(b"new")
-            if case != "missing_receipt":
-                receipt.fingerprint = file_fingerprint(temporary)
-            if case == "modified":
-                temporary.write_bytes(b"modified")
-            elif case == "collision":
-                destination.write_bytes(b"concurrent")
-    if case == "success":
-        stage()
-        assert destination.read_bytes() == b"new"
-        assert receipt.fingerprint == file_fingerprint(destination)
-    elif case == "collision":
-        with pytest.raises(FileExistsError):
-            stage()
-        assert destination.read_bytes() == b"concurrent"
-    else:
-        with pytest.raises(OSError, match="Staged file identity changed before publication"):
-            stage()
-        assert destination.exists() is existing
-        if existing:
-            assert destination.read_bytes() == b"old"
-    assert list(tmp_path.iterdir()) == ([destination] if destination.exists() else [])
-
-
 def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     source, remote = tmp_path / "source", tmp_path / "remote"
     transport = _LoopbackSshTransport()
@@ -951,7 +912,7 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, na
     destination.mkdir()
     for name in names:
         (source / name).write_bytes(b"new")
-        if failure == "remote":
+        if failure in ("remote", "rewrite"):
             (destination / name).write_bytes(b"old")
     expected = hashlib.sha256(b"new").hexdigest()
     digests = {name: "wrong" if failure == "digest" else expected for name in names}
@@ -978,13 +939,13 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, na
                "rewrite": "Staged file identity changed before publication", "collision": "", "dangling_link": ""}
     with pytest.raises(FileExistsError if failure in ("collision", "dangling_link") else OSError, match=message[failure]):
         file_transport.get_files(Target(compression=None), names, source, destination,
-                                 overwrite=failure == "remote", expected_digests=digests)
+                                 overwrite=failure in ("remote", "rewrite"), expected_digests=digests)
     if failure == "dangling_link":
         assert (destination / "first").is_symlink() and not (destination / "missing").exists()
         assert list(destination.iterdir()) == [destination / "first"]
         (destination / "first").unlink()
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == (
-        dict.fromkeys(names, b"old") if failure == "remote" else
+        dict.fromkeys(names, b"old") if failure in ("remote", "rewrite") else
         {"first": b"another producer"} if failure == "collision" else {}
     )
     versions = file_transport.get_files(_LoopbackSshTransport(compression=None),
