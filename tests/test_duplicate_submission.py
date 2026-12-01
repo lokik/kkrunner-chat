@@ -290,7 +290,7 @@ def test_concurrent_client_processes_reserve_outputs_atomically(tmp_path, monkey
     script = """
 import sys, time
 from pathlib import Path
-from kkrunner import ExecutionSpec, RunStore
+from kkrunner import ExecutionSpec, FilePlan, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.client import ExecutionClient
 from kkrunner.runs import DuplicateSubmissionError
