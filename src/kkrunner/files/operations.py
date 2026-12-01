@@ -13,7 +13,7 @@ import os
 import stat as stat_module
 from pathlib import Path
 
-from .fingerprints import FileFingerprint
+from .fingerprints import FileFingerprint, file_fingerprint
 from .versions import FileVersion
 from .paths import normalized_local_path
 
@@ -30,7 +30,7 @@ class FileOperations:
 
     def invalidate(self) -> None:
         """Forget all observations, including directory snapshots."""
-        self._stats: dict[Path, os.stat_result] = {}
+        self._fingerprints: dict[Path, FileFingerprint] = {}
         self._directories: dict[Path, tuple[str, ...]] = {}
 
     @staticmethod
@@ -38,28 +38,19 @@ class FileOperations:
         # Preserve the symlinked path's namespace, not its resolved target.
         return Path(normalized_local_path(path))
 
-    def _drop_inconsistent_stat(self, version: FileVersion) -> None:
-        """A separately captured version must not leave outdated stat data."""
-        old = self._stats.get(version.path)
-        if old is not None and (
-            version.fingerprint is None
-            or FileFingerprint.from_stat(old) != version.fingerprint
-        ):
-            self._stats.pop(version.path, None)
-
-    def stat(self, path: str | os.PathLike, *, refresh: bool = False) -> os.stat_result:
-        """Return os.stat information; refresh writes through to the cache."""
+    def fingerprint(self, path: str | os.PathLike, *, refresh: bool = False) -> FileFingerprint:
+        """Return the cached filesystem identity, refreshing it on request."""
         path = self._path(path)
         if refresh:
-            self._stats.pop(path, None)
-        if path not in self._stats:
-            self._stats[path] = os.stat(path)
-        return self._stats[path]
+            self._fingerprints.pop(path, None)
+        if path not in self._fingerprints:
+            self._fingerprints[path] = file_fingerprint(path)
+        return self._fingerprints[path]
 
     def exists(self, path: str | os.PathLike, *, refresh: bool = False) -> bool:
         """Return False for missing path components, propagate other errors."""
         try:
-            self.stat(path, refresh=refresh)
+            self.fingerprint(path, refresh=refresh)
         except (FileNotFoundError, NotADirectoryError):
             return False
         return True
@@ -67,21 +58,17 @@ class FileOperations:
     def is_file(self, path: str | os.PathLike, *, refresh: bool = False) -> bool:
         """Whether a path names a regular file, following symlinks."""
         try:
-            info = self.stat(path, refresh=refresh)
+            info = self.fingerprint(path, refresh=refresh)
         except (FileNotFoundError, NotADirectoryError):
             return False
-        return stat_module.S_ISREG(info.st_mode)
-
-    def fingerprint(self, path: str | os.PathLike, *, refresh: bool = False) -> FileFingerprint:
-        """Cheap file identity using the same stat observation."""
-        return FileFingerprint.from_stat(self.stat(path, refresh=refresh))
+        return stat_module.S_ISREG(info.mode)
 
     def listdir(self, directory: str | os.PathLike, *, refresh: bool = False) -> tuple[str, ...]:
         """Sorted entry names including dotfiles."""
         directory = self._path(directory)
         if refresh:
             self._directories.pop(directory, None)
-            self._stats.pop(directory, None)
+            self._fingerprints.pop(directory, None)
         if directory not in self._directories:
             self._directories[directory] = tuple(sorted(os.listdir(directory)))
         return self._directories[directory]
@@ -105,9 +92,13 @@ class FileOperations:
             version = (FileVersion.capture(path, require_digest=require_digest)
                        if previous is None else previous.current(require_digest=require_digest))
         except OSError:
-            self._stats.pop(path, None)
+            self._fingerprints.pop(path, None)
             raise
-        self._drop_inconsistent_stat(version)
+        if version is previous or version.digest is not None:
+            self._fingerprints[path] = version.fingerprint
+        else:
+            # Best-effort capture can retain metadata from before a failed read.
+            self._fingerprints.pop(path, None)
         return version
 
 __all__ = ["FileOperations"]
