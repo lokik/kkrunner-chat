@@ -954,11 +954,12 @@ class Run:
             if future is not None:
                 owner = False
             else:
-                if self.state.is_terminal:
+                record = self._record
+                if record.state.is_terminal:
                     return None
                 if self._native_scope == "closing":
                     raise RuntimeError("Observation ended before cancellation was dispatched")
-                local = self._native_scope is None and self.state == RunState.NEW
+                local = self._native_scope is None and record.state == RunState.NEW
                 future = Future()
                 future.set_running_or_notify_cancel()
                 self._cancel_future = future
@@ -966,9 +967,8 @@ class Run:
         if not owner:
             return future.result()
 
-        interrupted = None
+        status = interrupted = failure = None
         try:
-            status = None
             if local:
                 # Submission waits for this local transaction before launch.
                 with self._lock:
@@ -977,8 +977,8 @@ class Run:
             else:
                 with self._control_lock:
                     self._control_lock.wait_for(
-                        lambda: self.record.execution.backend_id is not None
-                        or self.state.is_terminal or self._native_scope != "open"
+                        lambda: (record := self._record).execution.backend_id is not None
+                        or record.state.is_terminal or self._native_scope != "open"
                     )
                     before = self.record
                 if not before.state.is_terminal:
@@ -994,15 +994,18 @@ class Run:
                             self._publish_cancellation(status, before)
                             interrupted = interrupted or exc
         except BaseException as exc:
-            with self._control_lock:
-                self._cancel_future = None
-                future.set_exception(exc)
+            failure = exc
             if interrupted is not None:
                 raise interrupted from exc
             raise
-        with self._control_lock:
-            self._cancel_future = None
-            future.set_result(status)
+        finally:
+            # Joiners receive the operation's outcome, not the owner's deferred interrupt.
+            with self._control_lock:
+                self._cancel_future = None
+                if failure is None:
+                    future.set_result(status)
+                else:
+                    future.set_exception(failure)
         if interrupted is not None:
             raise interrupted
         return status

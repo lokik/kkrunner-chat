@@ -60,11 +60,13 @@ def test_confirmed_cancellation_is_committed_on_requester_after_publication_inte
     assert run.cancel() is None
 
 
-def test_interrupted_requester_does_not_replace_shared_confirmed_reply(monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_interrupted_requester_does_not_replace_shared_outcome(monkeypatch, fails):
     run, binding = running()
     entered, release, joined = Event(), Event(), Event()
     status = ExecutionStatus(RunState.CANCELLED, return_code=-15)
     interruption = KeyboardInterrupt("requester interrupted")
+    failure = OSError("native cancellation failed")
     calls = []
     original_wait = client_loop.wait_on_client_loop
 
@@ -74,6 +76,8 @@ def test_interrupted_requester_does_not_replace_shared_confirmed_reply(monkeypat
         calls.append(record.execution.backend_id)
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
+        if fails:
+            raise failure
         return status
 
     def wait_for_native(*args, **kwargs):
@@ -104,10 +108,16 @@ def test_interrupted_requester_does_not_replace_shared_confirmed_reply(monkeypat
         with pytest.raises(KeyboardInterrupt) as caught:
             first.result(timeout=5)
         assert caught.value is interruption
-        assert second.result(timeout=5) == status
+        if fails:
+            assert caught.value.__cause__ is failure
+            with pytest.raises(OSError) as shared:
+                second.result(timeout=5)
+            assert shared.value is failure
+        else:
+            assert second.result(timeout=5) == status
     assert calls == ["native-1"]
-    assert run.state is RunState.CANCELLED
-    assert run.record.return_code == -15
+    assert run.state is (RunState.RUNNING if fails else RunState.CANCELLED)
+    assert run.record.return_code == (None if fails else -15)
     assert run._cancel_future is None
 
 
