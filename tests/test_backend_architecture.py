@@ -258,3 +258,21 @@ else:
     raise AssertionError("Custom targets must not become persistable")
 """
     subprocess.run((sys.executable, "-c", code), check=True)
+
+
+@pytest.mark.parametrize("reply", [{}, {"remote_id": "job"}, None])
+def test_native_status_requires_explicit_state(tmp_path, monkeypatch, reply):
+    from kkrunner.backends.contracts import decode_job_status
+    from kkrunner.execution import RunState
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
+
+    client = ExecutionClient(DirectBackend)
+    execution = ExecutionMetadata(client.target, WorkingDirectory(str(tmp_path)),
+                                  backend=client.backend, backend_id="job")
+    monkeypatch.setattr(type(client.target), "call", lambda *args: [reply])
+    with pytest.raises(ValueError, match="Invalid backend status reply"):
+        decode_job_status(reply)
+    with pytest.raises(ValueError, match="Invalid backend status reply"):
+        client.status(execution)
+    assert decode_job_status({"state": "unknown"}).state == RunState.UNKNOWN
+
