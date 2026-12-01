@@ -63,7 +63,8 @@ def test_missing_receipt_is_indeterminate(tmp_path, monkeypatch):
     assert recovery is None
 
 
-@pytest.mark.parametrize("reply", [{}, {"remote_id": ""}, {"remote_id": True}])
+@pytest.mark.parametrize("reply", [{}, {"remote_id": ""}, {"remote_id": True},
+                                  {"remote_id": 42}, [], "invalid"])
 def test_malformed_receipt_does_not_confirm_submission(tmp_path, monkeypatch, reply):
     client = ExecutionClient(SupervisedBackend)
     record = _record(RunManager(), client, tmp_path)
