@@ -1055,11 +1055,7 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
 
     monkeypatch.setattr(store, "update", unexpected)
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    with manager._try_file_ownership(record, required=True) as (current, owned):
-        assert owned
-        assert manager._apply_file_observation(current) is current
-        result = manager._collect_observed_files_owned(current, retrieve_ended=False)
-        assert result is current
+    assert manager.refresh((record,), retrieve_ended=False) == (record,)
     assert store.get(record.id) == record
 
 

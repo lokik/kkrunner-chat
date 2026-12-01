@@ -264,7 +264,7 @@ def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, mo
                                  file_state=RunFileState.WAITING)
     collecting = save_snapshot(waiting, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.DISCOVERING)
-    monkeypatch.setattr(manager, "_collect_observed_files_owned", lambda *a, **k: pytest.fail("stale capture"))
+    monkeypatch.setattr(manager, "_finish_observed_files", lambda *a, **k: pytest.fail("stale capture"))
     with pytest.raises(ProcessingPending, match="File progress changed"):
         manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert manager.store.get(waiting.id) == collecting
@@ -291,7 +291,7 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
     waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
     released = manager.mark_failed(waiting, message="manual release")
-    monkeypatch.setattr(manager, "_collect_observed_files_owned", lambda *a, **k: pytest.fail("capture after release"))
+    monkeypatch.setattr(manager, "_finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
     ended = manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert ended.state == RunState.FINISHED
     assert ended.return_code == 0

@@ -494,7 +494,7 @@ def _published_locally(entry):
     )
 
 
-def _collect_result_group(target, mapping, entries, *, policy, kind, required,
+def _collect_result_group(target, mapping, entries, *, policy, kind,
                           mark, versions, digest_regular_files):
     """Select, observe and publish one role's materialized results."""
     output = kind == "output"
@@ -527,7 +527,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind, required,
         target, regular.values(),
         local_observe=_local_stat if compare and policy != FileSyncPolicy.ALWAYS else None,
     )
-    if required and output:
+    if output and policy != FileSyncPolicy.NEVER:
         failure = None
         for entry in regular.values():
             item = observed.get(entry.remote_path)
@@ -593,9 +593,8 @@ def _collect_result_group(target, mapping, entries, *, policy, kind, required,
         mark(path, "available" if present else "skipped")
 
 
-def _collect_remote_results(target, manifest, required, *, policy, digest_regular_files=True):
+def _collect_remote_results(target, manifest, *, policy, digest_regular_files=True):
     """Observe and transfer concrete results once per role."""
-    required = required and policy != FileSyncPolicy.NEVER
     published = {}
     versions = ChainMap(published, manifest.outputs.versions_by_path())
     availability = {}
@@ -616,7 +615,7 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
         for kind, entries in manifest.outputs.result_groups(remote=True):
             _collect_result_group(
                 target, manifest.mapping, entries, policy=policy, kind=kind,
-                required=required, mark=partial(mark, capture=kind == "output"),
+                mark=partial(mark, capture=kind == "output"),
                 versions=versions, digest_regular_files=digest_regular_files,
             )
     except BaseException as exc:
@@ -642,6 +641,7 @@ def discover_results(target, files, status):
             files = local_manifest(files, status)
         else:
             manifest = files
+            required = required and FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER
             from kkrunner.files.availability import record_result_patterns, result_discovery_plan
 
             _, patterns, requests = result_discovery_plan(manifest.outputs, remote=True)
@@ -654,12 +654,24 @@ def discover_results(target, files, status):
                     manifest, ((role, entry, discovered[request])
                                for role, entry, request in patterns),
                     remote_to_local=manifest.mapping.map_remote,
-                    require_outputs=required and FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER,
+                    require_outputs=required,
                 )
             else:
                 files = manifest.with_outputs(manifest.outputs.freeze())
         if failure := files.outputs.first_failed_file:
             raise FileNotFoundError(failure.availability_message or "File discovery failed")
+        if not required:
+            # Materialized entries carry their effective requirement. Later
+            # native refinements cannot change the frozen discovery contract.
+            outputs = files.outputs
+
+            def optional(entry):
+                return replace(entry, optional=True) if entry is not None and entry.collect and not entry.optional else entry
+
+            files = files.with_outputs(replace(
+                outputs, entries=tuple(map(optional, outputs.entries)),
+                stdout=optional(outputs.stdout), stderr=optional(outputs.stderr),
+            ))
     except Exception as exc:
         return files.with_outputs(files.outputs.settle_pending_files(str(exc))), exc
     return files, None
@@ -672,10 +684,9 @@ def collect_results(target, files, status, *, sync=True, digest_regular_files=Tr
         raise ValueError("File collection requires materialized output membership")
     local = not file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
     try:
-        required = status.state == RunState.FINISHED and status.return_code == 0
         if not local:
             files, error = _collect_remote_results(
-                target, files, required, policy=FileSyncPolicy(files.output_sync),
+                target, files, policy=FileSyncPolicy(files.output_sync),
                 digest_regular_files=digest_regular_files,
             )
             if error is not None:
