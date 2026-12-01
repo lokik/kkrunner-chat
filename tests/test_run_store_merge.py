@@ -327,16 +327,28 @@ def test_released_reservation_does_not_allow_historical_retrieval_of_running_job
         manager.retrieve_result_files(released)
 
 
-def test_scheduler_can_requeue_running_job(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-
+@pytest.mark.parametrize("file_only_change", [False, True])
+def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_native_replies(
+    tmp_path, file_only_change,
+):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    queued = running.update_native(ExecutionStatus(RunState.QUEUED))
+    peer = RunManager(RunStore(manager.store.directory))
+    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
+                            file_state=RunFileState.WAITING)
+    peer_running = peer.store.get(running.id)
+    if file_only_change:
+        released = manager.mark_failed(running, message="manual release")
+    else:
+        released = running
+    queued = peer_running.update_native(ExecutionStatus(RunState.QUEUED))
     assert queued.state == RunState.QUEUED
+    assert queued.file_state == released.file_state
+    assert queued.file_message == released.file_message
     assert running.update_native(ExecutionStatus(RunState.RUNNING)) == queued
+    assert running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
     resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
     assert resumed.state == RunState.RUNNING
+    assert manager.store.get(running.id) == resumed
 
 
 def test_stale_same_state_reply_does_not_replace_native_diagnostic(tmp_path):
@@ -347,19 +359,6 @@ def test_stale_same_state_reply_does_not_replace_native_diagnostic(tmp_path):
     lost = running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
     current = lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
     assert lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
-
-
-def test_file_only_change_does_not_invalidate_native_observation(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
-                                 file_state=RunFileState.WAITING)
-    released = manager.mark_failed(running, message="manual release")
-    queued = running.update_native(ExecutionStatus(RunState.QUEUED))
-    assert queued.state == RunState.QUEUED
-    assert queued.file_state == released.file_state
-    assert queued.file_message == released.file_message
 
 
 def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
@@ -374,18 +373,6 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     assert saved.return_code is None
     assert saved.message == "known failure"
     assert saved.file_state == RunFileState.DONE
-
-
-def test_disconnected_client_cannot_replace_another_clients_newer_status(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    peer = RunManager(RunStore(manager.store.directory))
-    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    queued = running.update_native(ExecutionStatus(RunState.QUEUED))
-    # A scheduler may requeue a job. An older client losing its connection
-    # has no evidence that the peer's observation was incorrect.
-    assert running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
 
 
 def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):

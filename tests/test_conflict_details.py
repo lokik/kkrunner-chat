@@ -1,4 +1,3 @@
-from kkrunner.files import OutputFiles
 """Collision reporting exposes exact (or conservatively overlapping) file paths."""
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
@@ -122,28 +121,41 @@ def test_cleanup_reference_overlap(path, reference, directory, expected):
     assert file_reference_overlaps(path, reference, directory=directory) == expected
 
 
-@pytest.mark.parametrize("pattern,relative,expected", [
-    ("nested/**/*.dat", "nested/one.dat", True),
-    ("nested/*.dat", "nested/deep/one.dat", False),
-    ("nested/**/*.dat", "nested/deep/one.dat", True),
+@pytest.mark.parametrize("left_kind, left, right_kind, right, expected", [
+    ("pattern", "nested/**/*.dat", "stream", "nested/one.dat", True),
+    ("pattern", "nested/*.dat", "stream", "nested/deep/one.dat", False),
+    ("pattern", "nested/**/*.dat", "stream", "nested/deep/one.dat", True),
+    ("directory", "tree", "stream", "tree/.hidden/deep.dat", True),
+    ("stream", "result[1].log", "stream", "result1.log", False),
+    ("stream", "result[1].log", "stream", "result[1].log", True),
+    ("stream", "result*.log", "stream", "result2.log", False),
+    ("stream", "result?.log", "stream", "result?.log", True),
+    ("stream", "result[1].log", "pattern", "result*.log", True),
+    ("directory", "tree[1]/../tree2", "pattern", "tree[[]1]/**/*.dat", False),
+    ("directory", "tree[1]", "pattern", "tree[[]1]/**/*.dat", True),
+    ("directory", "tree[1]", "pattern", "tree[[]1]/.hidden/*.dat", True),
+    ("directory", "tree[1]", "pattern", "tree1/**/*.dat", False),
+    ("input", "input[1]", "stream", "input[1]", True),
+    ("input", "input[1]", "stream", "input1", False),
 ])
-def test_recursive_glob_reservations(tmp_path, pattern, relative, expected):
+def test_reservations_preserve_literal_and_expanded_path_semantics(
+    tmp_path, left_kind, left, right_kind, right, expected,
+):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(str(tmp_path / pattern), kind="pattern"),))))
-    second = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(tmp_path / relative)))))
-    assert submission_conflicts(first, second) == expected
-    assert bool(conflicting_files(first, second)) == expected
 
+    def record(kind, name):
+        if kind == "input":
+            files = FileManifest.from_plan(FilePlan(directory=tmp_path, input_file=name))
+        else:
+            outputs = (OutputFiles(stdout=FileEntry(tmp_path / name)) if kind == "stream"
+                       else OutputFiles((FileEntry(tmp_path / name, kind=kind),)))
+            files = FileManifest(outputs=outputs)
+        return manager.new_record(directory=tmp_path, files=files)
 
-def test_directory_reservation_covers_hidden_descendants(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(str(tmp_path / "tree"), kind="directory"),))))
-    second = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "tree/.hidden/deep.dat")))))
-    assert submission_conflicts(first, second)
+    first, second = record(left_kind, left), record(right_kind, right)
+    for a, b in ((first, second), (second, first)):
+        assert submission_conflicts(a, b) == expected
+        assert bool(conflicting_files(a, b)) == expected
 
 
 def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
@@ -201,32 +213,6 @@ def test_unmapped_target_conflicts_with_mapped_target(tmp_path, has_remote_direc
     assert submission_conflicts(right, left)
 
 
-@pytest.mark.parametrize("name,other,expected", [
-    ("result[1].log", "result1.log", False),
-    ("result[1].log", "result[1].log", True),
-    ("result*.log", "result2.log", False),
-    ("result?.log", "result?.log", True),
-])
-def test_named_stream_reservations_are_literal(tmp_path, name, other, expected):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(tmp_path / name)))))
-    second = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(tmp_path / other)))))
-    assert submission_conflicts(first, second) == expected
-    assert bool(conflicting_files(first, second)) == expected
-
-
-def test_literal_stream_conflicts_with_matching_output_glob(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "result[1].log")))))
-    second = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(str(tmp_path / "result*.log"), kind="pattern"),))))
-    assert submission_conflicts(first, second)
-    assert submission_conflicts(second, first)
-
-
 def test_literal_directory_reserves_its_tree_not_a_similarly_named_tree(tmp_path):
     from kkrunner.runs.conflicts import referenced_paths
 
@@ -241,18 +227,6 @@ def test_literal_directory_reserves_its_tree_not_a_similarly_named_tree(tmp_path
             outputs=OutputFiles(stdout=FileEntry(str(path)))))
         assert submission_conflicts(first, second) == expected
         assert any(file_reference_overlaps(str(path), ref) for ref in references) == expected
-
-
-def test_primary_input_is_reserved_as_a_concrete_path(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file="input[1]")).file_plan))
-    for name, expected in (("input[1]", True), ("input1", False)):
-        second = manager.new_record(directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(tmp_path / name)))))
-        assert submission_conflicts(first, second) == expected
 
 
 def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
@@ -531,22 +505,6 @@ def test_component_matching_preserves_glob_and_prefix_semantics(path, pattern, h
     from kkrunner.files.paths import path_matches
 
     assert path_matches(path, pattern, include_hidden=hidden, prefix=prefix) is expected
-
-
-@pytest.mark.parametrize("name,pattern,expected", [
-    ("tree[1]/../tree2", "tree[[]1]/**/*.dat", False),
-    ("tree[1]", "tree[[]1]/**/*.dat", True),
-    ("tree[1]", "tree[[]1]/.hidden/*.dat", True),
-    ("tree[1]", "tree1/**/*.dat", False),
-])
-def test_directory_and_glob_reservations_are_symmetric(tmp_path, name, pattern, expected):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    directory = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(tmp_path / name, kind="directory"),))))
-    wildcard = manager.new_record(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(tmp_path / pattern, kind="pattern"),))))
-    assert submission_conflicts(directory, wildcard) == expected
-    assert submission_conflicts(wildcard, directory) == expected
 
 
 def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path):
