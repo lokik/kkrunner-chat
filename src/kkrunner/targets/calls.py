@@ -63,7 +63,13 @@ class Call:
         return True
 
     def _result(self, future):
-        facts = future.result()
+        from kkrunner.remote.stream import StreamDisconnected
+
+        try:
+            facts = future.result()
+        except StreamDisconnected as exc:
+            exc.output_error = self._output_error
+            raise
         if self._output_error is not None and future is not self._accepted:
             facts = dict(facts, output_error=self._output_error)
         return facts

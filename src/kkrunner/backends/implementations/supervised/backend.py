@@ -159,8 +159,9 @@ class SupervisedBackend(Backend):
         stderr_path=None,
         output=True,
         control=None,
+        recover=False,
     ):
-        """Wait for a supervisor; request output only when explicitly selected."""
+        """Follow a supervisor, or recover from a lost producer stream."""
         handle = decode_supervised_handle(remote_id)
         paths = select_stream_paths(
             {"out": stdout_path, "err": stderr_path}, include_unnamed=True,
@@ -171,37 +172,40 @@ class SupervisedBackend(Backend):
         path = handle["socket_path"]
 
         validate_offsets(paths, offsets)
-        try:
-            return await follow_socket(path, offsets, stdout, stderr, paths=paths,
-                                       output=output, control=control)
-        except SupervisorConnectionError:
-            # A completed supervisor has removed its transient socket. Replay
-            # declared spools once, without the historical polling lifecycle.
-            facts = _status(handle)
-            if not RunState(facts["state"]).is_terminal or facts.get("output_pending"):
-                raise
-            if not output:
-                return facts
-            # A launch failure has no calculation output to recover. A
-            # positive cursor for a producer that never started is invalid.
-            if (facts["state"] == RunState.FAILED.value
-                    and facts.get("failure_phase") == FailurePhase.LAUNCH.value):
-                if any(offset not in (None, 0) for offset in offsets.values()):
-                    return dict(facts, output_error="Offset is beyond the spool of a calculation that never started")
-                return facts
-            # Availability is an observation fact, not a native failure.
-            # Do not throw away the receipt and force the caller to query it again.
-            if any(paths[kind] is None and offset is not None for kind, offset in offsets.items()):
-                return dict(facts, output_error="Live-only output cannot be recovered after observation was lost")
-            if not any(path is not None for path in paths.values()):
-                return dict(facts, output_error="Output was live-only and cannot be reattached")
-            from kkrunner.support.growing_file_tail import controlled_named_files
+        loss = None
+        if not recover:
+            try:
+                return await follow_socket(path, offsets, stdout, stderr, paths=paths,
+                                           output=output, control=control)
+            except SupervisorConnectionError as exc:
+                loss = exc
+        # A completed supervisor has removed its transient socket. Replay
+        # declared spools once, without the historical polling lifecycle.
+        facts = _status(handle)
+        if not RunState(facts["state"]).is_terminal or facts.get("output_pending"):
+            raise loss or SupervisorConnectionError("Supervisor observation lost before completion")
+        if not output:
+            return facts
+        # A launch failure has no calculation output to recover. A
+        # positive cursor for a producer that never started is invalid.
+        if (facts["state"] == RunState.FAILED.value
+                and facts.get("failure_phase") == FailurePhase.LAUNCH.value):
+            if any(offset not in (None, 0) for offset in offsets.values()):
+                return dict(facts, output_error="Offset is beyond the spool of a calculation that never started")
+            return facts
+        # Availability is an observation fact, not a native failure.
+        # Do not throw away the receipt and force the caller to query it again.
+        if any(paths[kind] is None and offset is not None for kind, offset in offsets.items()):
+            return dict(facts, output_error="Live-only output cannot be recovered after observation was lost")
+        if not any(path is not None for path in paths.values()):
+            return dict(facts, output_error="Output was live-only and cannot be reattached")
+        from kkrunner.support.growing_file_tail import controlled_named_files
 
-            return await controlled_named_files(
-                facts, stdout, stderr, stdout_path=paths["out"], stderr_path=paths.get("err"),
-                stdout_offset=offsets["out"], stderr_offset=offsets.get("err"),
-                poll_interval=poll_interval, output=output, control=control, required=True,
-            )
+        return await controlled_named_files(
+            facts, stdout, stderr, stdout_path=paths["out"], stderr_path=paths.get("err"),
+            stdout_offset=offsets["out"], stderr_offset=offsets.get("err"),
+            poll_interval=poll_interval, output=output, control=control, required=True,
+        )
 
 
 def _status_for_identity(remote_id):

@@ -106,6 +106,12 @@ class AsyncByteSink(Protocol):
 
 
 class ControlReader(Protocol):
+    """Invocation input; a byte transport may also forward an entire producer stream.
+
+    A forwarding endpoint owns the raw channel through EOF; only the receiver
+    interprets producer frames. Ordinary local readers need only readline().
+    """
+
     async def readline(self) -> bytes: ...
 
 

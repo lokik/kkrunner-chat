@@ -14,7 +14,8 @@ from kkrunner.files.streams import _close_distinct, deliver_output, open_new_out
 from kkrunner.support.durability import fsync_directory
 from kkrunner.support.growing_file_tail import read_output_chunks
 from kkrunner.remote.stream import (
-    MAX_CHUNK as _CHUNK, STREAM_MAGIC, StreamProtocolError, encode_frame, read_frames,
+    MAX_CHUNK as _CHUNK, STREAM_MAGIC, StreamDisconnected, StreamProtocolError,
+    encode_frame, read_producer_frames,
 )
 
 CANCEL_ACK = b'{"accepted":true}\n'
@@ -27,21 +28,16 @@ class SupervisorConnectionError(ConnectionError):
     """Socket I/O failed, independently of the client's output consumer."""
 
 
-async def receive(reader):
-    """Receive supervisor frames, distinguishing a lost socket from invalid data."""
-    frames = read_frames(reader)
+async def receive(reader, offsets=None, live=(), *, controlled=False):
+    """Receive producer frames, keeping socket loss distinct from malformed data."""
+    frames = read_producer_frames(reader, offsets, live, controlled=controlled)
     try:
-        async for kind, offset, payload in frames:
-            if kind == "started":
-                raise StreamProtocolError("Unexpected supervisor start frame")
-            yield kind, offset, payload
-            if kind == "terminal":
-                return
-        raise SupervisorConnectionError("Supervisor stream ended without terminal frame")
+        async for frame in frames:
+            yield frame
+    except StreamDisconnected as exc:
+        raise SupervisorConnectionError(str(exc)) from exc
     except StreamProtocolError as exc:
         raise ValueError(str(exc)) from exc
-    except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
-        raise SupervisorConnectionError(str(exc)) from exc
     finally:
         await frames.aclose()
 
@@ -345,7 +341,14 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                 finally:
                     writer.close()
             relay = asyncio.create_task(forward_control())
-        frames = receive(reader)
+        live = [kind for kind, path in paths.items() if path is None]
+        forward = getattr(control, "forward_stream", None)
+        if forward is not None:
+            # The invocation owns the byte channel. Once forwarded, only its
+            # receiving end can confirm completion or decide which bytes to replay.
+            await forward(reader, {"offsets": offsets, "live": live})
+            return None
+        frames = receive(reader, offsets, live, controlled=control is not None)
         try:
             while True:
                 try:
@@ -366,12 +369,7 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                         data.pop("output_drained", None)
                     terminal = data
                     return terminal
-                previous = offsets[kind]
-                if (previous is not None and offset != previous
-                        and not (control is not None and paths[kind] is None and offset > previous)):
-                    raise ValueError("Supervisor FOLLOW offset mismatch")
                 await deliver_output(sinks[kind], data)
-                offsets[kind] = offset + len(data)
         finally:
             await frames.aclose()
     finally:

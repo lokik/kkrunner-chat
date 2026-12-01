@@ -125,7 +125,19 @@ def _framed_call(function, protocol_factory, submitting):
             await write(protocol.encode("started", facts))
 
         # Both execution and observation receive the transport control channel.
-        control = asyncio.StreamReader()
+        forwarded = False
+
+        class Channel(asyncio.StreamReader):
+            async def forward_stream(self, source, description):
+                nonlocal forwarded
+                if forwarded:
+                    raise RuntimeError("Invocation already forwarded a stream")
+                forwarded = True
+                await write(protocol.encode("relay", description))
+                while chunk := await source.read(65536):
+                    await write(chunk)
+
+        control = Channel()
         pipe = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
         try:
             transport, _ = await loop.connect_read_pipe(
@@ -142,7 +154,8 @@ def _framed_call(function, protocol_factory, submitting):
             if submitting:
                 options["started"] = started
             facts = await function(*payload["args"], **options)
-            await write(protocol.encode("terminal", facts))
+            if not forwarded:
+                await write(protocol.encode("terminal", facts))
         finally:
             transport.close()
             os.set_blocking(descriptor, blocking)

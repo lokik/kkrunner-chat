@@ -1,10 +1,9 @@
 """SSH framing, control channel and subprocess cleanup."""
 
 import asyncio
-import inspect
 from contextlib import suppress
 
-from kkrunner.remote.stream import StreamProtocolError, confirmed_response, read_stream_frames
+from kkrunner.remote.stream import StreamProtocolError, confirmed_response, receive_invocation
 
 
 def open_framed_call(process, on_output, *, observe_only=False, output=True, submitting=True):
@@ -47,28 +46,9 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
         while data := await process.stderr.read(65536):
             diagnostics.extend(data[:max(0, 65536 - len(diagnostics))])
 
-    async def receive():
-        nonlocal on_started
-        terminal = None
-        async for kind, data in read_stream_frames(process.stdout):
-            if kind == "terminal":
-                terminal = data
-                if receipt is not None and confirmed_response(data):
-                    receipt.set_result(data)
-            elif kind == "started":
-                if on_started is None:
-                    raise StreamProtocolError("Unexpected execution-start frame")
-                on_started(data)
-                on_started = None
-            else:
-                pending = on_output(data, kind)
-                if inspect.isawaitable(pending):
-                    await pending
-        if terminal is None:
-            raise StreamProtocolError("Remote stream ended without terminal frame")
-        return terminal
-
-    receiver = asyncio.create_task(receive())
+    receiver = asyncio.create_task(receive_invocation(
+        process.stdout, on_output, on_started=on_started, receipt=receipt,
+    ))
     readers = [receiver, asyncio.create_task(drain_diagnostics())]
     waiting = asyncio.create_task(process.wait())
     protocol_error = None
@@ -125,5 +105,6 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
     if protocol_error is not None:
         diagnostic = diagnostics.decode("utf8", errors="replace").strip()
         detail = f"; remote transport diagnostic: {diagnostic}" if diagnostic else ""
-        raise StreamProtocolError(str(protocol_error) + detail) from protocol_error
+        protocol_error.args = (str(protocol_error) + detail,)
+        raise protocol_error
     return terminal

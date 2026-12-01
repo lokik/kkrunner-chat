@@ -102,5 +102,23 @@ async def follow_native(execution, on_output, *, subscription, **options):
         return await follow_slurm(execution.target, execution.backend_id, on_output,
                                   subscription=subscription, **options)
     operation = Operation.for_backend(backend, "follow")
-    return await execution.target.follow(operation, execution.backend_id, on_output,
-                                         subscription=subscription, **options)
+    from kkrunner.remote.stream import StreamDisconnected
+
+    try:
+        return await execution.target.follow(operation, execution.backend_id, on_output,
+                                             subscription=subscription, **options)
+    except StreamDisconnected as loss:
+        return await recover_producer(execution, on_output, subscription, loss, options)
+
+
+async def recover_producer(execution, on_output, subscription, loss, options):
+    """Recover a disconnected observation once, at the receiver's committed cursors."""
+    options = dict(options, **{f"std{kind}_offset": offset for kind, offset in loss.offsets.items()})
+    if loss.output_error is not None:
+        subscription = None
+        options["output"] = False
+    facts = await execution.target.follow(
+        Operation.for_backend(execution.backend.implementation, "follow"),
+        execution.backend_id, on_output, subscription=subscription, recover=True, **options,
+    )
+    return dict(facts, output_error=loss.output_error) if loss.output_error is not None else facts

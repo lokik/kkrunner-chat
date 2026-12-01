@@ -676,13 +676,22 @@ class Run:
         """Return confirmed status, delivery error and any remaining named replay."""
         execution = record.execution
         subscription = self._output_observers
+        receive = output_receiver(subscription.emit_bytes, follow_options)
         if self._call is None:
             facts = await backend_execution.follow_native(
-                execution, output_receiver(subscription.emit_bytes, follow_options),
-                subscription=subscription, **follow_options,
+                execution, receive, subscription=subscription, **follow_options,
             )
         else:
-            facts = await self._call.wait(subscription)
+            from kkrunner.remote.stream import StreamDisconnected
+
+            try:
+                facts = await self._call.wait(subscription)
+            except StreamDisconnected as loss:
+                if self._observation_stopped.is_set():
+                    raise
+                facts = await backend_execution.recover_producer(
+                    execution, receive, subscription, loss, follow_options,
+                )
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
             return status, OSError(facts["output_error"]), False

@@ -311,11 +311,9 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
             # No signal to the helper: closing stdin alone must be sufficient.
             code = await asyncio.wait_for(process.wait(), 5)
             assert code == 0, (await process.stderr.read()).decode(errors="replace")
-            kind, facts = await asyncio.wait_for(frames.__anext__(), 5)
-            assert kind == "terminal"
-            assert facts["state"] == "unknown"
-            assert facts["return_code"] is None
-            assert [frame async for frame in frames] == []
+            from kkrunner.remote.stream import StreamDisconnected
+            with pytest.raises(StreamDisconnected):
+                await asyncio.wait_for(frames.__anext__(), 5)
             assert SupervisedBackend.status([remote_id])[0]["state"] == "running"
             gate.touch()
 
@@ -658,5 +656,71 @@ def test_ssh_receiver_failure_keeps_control_and_receipt_channel_open():
             if not waiter.done():
                 waiter.cancel()
                 await asyncio.gather(waiter, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_ssh_forwards_the_entire_producer_stream_without_interpreting_it():
+    """A portable invocation can forward even bytes it cannot decode."""
+    from kkrunner.remote.stream import read_frames
+    from kkrunner.support.decorators import portable
+    from kkrunner.targets.contracts import Operation
+    from kkrunner.targets.implementations.ssh.rpc import operation_command
+    from kkrunner.targets.rpc import operation_payload
+
+    @portable
+    async def operation(data, *, stdout, stderr, control):
+        import asyncio
+        source = asyncio.StreamReader()
+        source.feed_data(bytes.fromhex(data))
+        source.feed_eof()
+        await control.forward_stream(source, {"offsets": {"out": 7}, "live": []})
+
+    # Deliberately invalid producer content: the transport must not parse it.
+    raw = STREAM_MAGIC + b"uninterpreted bytes"
+    async def check():
+        command = operation_command(Operation.standalone(operation),
+                                    python=(sys.executable,), submitting=False)
+        process = await asyncio.create_subprocess_exec(
+            *command, operation_payload((raw.hex(),), {}),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        output, diagnostics = await asyncio.wait_for(process.communicate(), 5)
+        assert process.returncode == 0, diagnostics
+        source = _reader_with(output)
+        assert [frame async for frame in read_frames(source)] == [
+            ("relay", 0, {"offsets": {"out": 7}, "live": []}),
+        ]
+        assert await source.read() == raw
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_forwarded_stream_loss_reports_only_delivered_source_offsets(partial):
+    from kkrunner.remote.stream import StreamDisconnected
+
+    wire = (STREAM_MAGIC + _PROTOCOL.encode("relay", {"offsets": {"out": 7}, "live": []})
+            + STREAM_MAGIC + _PROTOCOL.encode("out", b"first", offset=7))
+    if partial:
+        wire += _PROTOCOL.encode("out", b"second", offset=12)[:-2]
+
+    async def check():
+        frames = read_stream_frames(_reader_with(wire))
+        assert await anext(frames) == ("out", b"first")
+        with pytest.raises(StreamDisconnected) as lost:
+            await anext(frames)
+        assert lost.value.offsets == {"out": 12}
+
+    asyncio.run(check())
+
+
+def test_forwarded_stream_validates_source_offsets_at_receiver():
+    wire = (STREAM_MAGIC + _PROTOCOL.encode("relay", {"offsets": {"out": 7}, "live": []})
+            + STREAM_MAGIC + _PROTOCOL.encode("out", b"wrong", offset=8))
+    async def check():
+        with pytest.raises(StreamProtocolError, match="offset mismatch"):
+            await anext(read_stream_frames(_reader_with(wire)))
 
     asyncio.run(check())
