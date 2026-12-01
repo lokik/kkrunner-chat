@@ -411,25 +411,22 @@ def capture_result_files(result_files, *, require_outputs=True):
 
 def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True):
     """Capture resolved files without discovering declarations again."""
-    if result_files.outputs.captured_at is not None or result_files.outputs.first_failed_file is not None:
+    outputs = result_files.outputs
+    if outputs.captured_at is not None or outputs.first_failed_file is not None:
         return result_files
-    if not isinstance(result_files.outputs, OutputFiles):
+    if not isinstance(outputs, OutputFiles):
         raise ValueError("File capture requires materialized output membership")
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
+    published = outputs.versions_by_path()
     versions = {}
-    for entry in result_files.outputs.collected():
+    for entry in outputs.collected():
         path = entry.local_path
         if path is None or entry.availability_state != "available":
             continue
         if entry.kind == "file":
-            versions[path] = None
+            versions[path] = published.get(path)
         elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(path).st_mode):
             raise FileVersionCaptureError(f"Expected directory at {path}")
-    # The last receipt for a selected lexical path is authoritative, even
-    # when another entry for that path supplied its available state.
-    for entry in result_files.outputs.collected():
-        if entry.version is not None and entry.local_path in versions:
-            versions[entry.local_path] = entry.version
     snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files)
-    return result_files.with_outputs(result_files.outputs.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat()))
+    return result_files.with_outputs(outputs.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat()))
