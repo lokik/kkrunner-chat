@@ -39,31 +39,26 @@ async def _read_files(paths, emit, completion, *, offsets=None, poll_interval=1.
         close_output_sources(sources)
 
 
-def test_append_and_eof(tmp_path, sources):
+@pytest.mark.parametrize("initial", ["existing", "missing", "live_only"])
+def test_growing_reader_continues_from_committed_cursor(tmp_path, sources, initial):
     async def check():
         path = tmp_path / "out"
-        path.write_bytes(b"first")
-        paths, offsets = {"out": path}, {"out": 0}
+        if initial != "missing":
+            path.write_bytes(b"first")
+        paths = {"out": path}
+        offsets = {"out": None if initial == "live_only" else 0}
         with output_notifications(paths) as changed:
-            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"first")]
+            assert list(read_output_chunks(paths, offsets, sources)) == (
+                [("out", b"first")] if initial == "existing" else []
+            )
+            assert offsets == {"out": 0 if initial == "missing" else 5}
             assert list(read_output_chunks(paths, offsets, sources)) == []
-            path.open("ab").write(b"second")
+            with path.open("ab") as stream:
+                stream.write(b"second")
             await wait_for_output_change(.01, changed=changed)
             assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
+            assert offsets == {"out": 6 if initial == "missing" else 11}
             assert list(read_output_chunks(paths, offsets, sources)) == []
-
-    asyncio.run(check())
-
-
-def test_missing_then_created(tmp_path, sources):
-    async def check():
-        path = tmp_path / "new"
-        paths, offsets = {"out": path}, {"out": 0}
-        with output_notifications(paths) as changed:
-            assert list(read_output_chunks(paths, offsets, sources)) == []
-            path.write_bytes(b"ready")
-            await wait_for_output_change(.01, changed=changed)
-            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"ready")]
 
     asyncio.run(check())
 
@@ -87,28 +82,6 @@ def test_file_notification_is_reused_until_a_change_is_consumed(tmp_path):
                 assert changed() is not pending
 
     asyncio.run(check())
-
-
-def test_rename_keeps_offset(tmp_path, sources):
-    temporary = tmp_path / "launching"
-    final = tmp_path / "out"
-    temporary.write_bytes(b"abc")
-    paths, offsets = {"out": temporary}, {"out": 0}
-    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"abc")]
-    os.replace(temporary, final)
-    with final.open("ab") as destination:
-        destination.write(b"def")
-    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"def")]
-
-
-def test_live_only_starts_at_eof(tmp_path, sources):
-    path = tmp_path / "out"
-    path.write_bytes(b"previous")
-    paths, offsets = {"out": path}, {"out": None}
-    assert list(read_output_chunks(paths, offsets, sources)) == []
-    with path.open("ab") as destination:
-        destination.write(b"new")
-    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"new")]
 
 
 def test_bounded_chunks(tmp_path, sources):
@@ -143,20 +116,23 @@ def test_read_batch_respects_observed_end_during_append(tmp_path, monkeypatch, s
     assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
 
 
-def test_replaced_path_keeps_original_inode(tmp_path, sources):
+@pytest.mark.parametrize("replace_path", [False, True])
+def test_growing_reader_keeps_original_inode_after_path_change(tmp_path, sources, replace_path):
     path = tmp_path / "out"
+    moved = tmp_path / "moved"
     path.write_bytes(b"old")
     paths, offsets = {"out": path}, {"out": 0}
     with path.open("ab") as original:
         assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"old")]
-        replacement = tmp_path / "replacement"
-        replacement.write_bytes(b"new content")
-        os.replace(replacement, path)
+        path.rename(moved)
+        if replace_path:
+            path.write_bytes(b"new content")
         original.write(b" remainder")
         original.flush()
         assert list(read_output_chunks(paths, offsets, sources)) == [("out", b" remainder")]
         assert list(read_output_chunks(paths, offsets, sources)) == []
-        assert output_sizes(paths, sources) == {"out": len(b"old remainder")}
+        assert offsets == {"out": len(b"old remainder")}
+        assert output_sizes(paths, sources) == offsets
 
 
 def _completed(value):
@@ -680,8 +656,7 @@ def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_p
             list(read_output_chunks(paths, offsets, sources))
 
 
-@pytest.mark.parametrize("controlled", [False, True])
-@pytest.mark.parametrize("failure", ["write", "flush", "short", "empty"])
+@pytest.mark.parametrize("controlled, failure", [(False, "write"), (True, "write"), (True, "empty")])
 def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_path, controlled, failure):
     from kkrunner.support.growing_file_tail import controlled_named_files
 
@@ -697,21 +672,16 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
                     raise OSError("receiver unavailable")
                 if failure == "empty":
                     raise OSError()
-                if failure == "short":
-                    return len(data) - 1
 
             def flush(self):
-                if failure == "flush":
-                    raise OSError("receiver unavailable")
+                pass
 
         result = await asyncio.wait_for(controlled_named_files(
             facts, Sink(), None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0,
             control=asyncio.StreamReader() if controlled else None,
         ), 2)
-        expected = dict(facts, output_error={
-            "short": "Incomplete process output write", "empty": "OSError",
-        }.get(failure, "receiver unavailable"))
+        expected = dict(facts, output_error="OSError" if failure == "empty" else "receiver unavailable")
         if controlled:
             expected["output_drained"] = False
         assert result == expected
