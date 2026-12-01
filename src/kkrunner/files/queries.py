@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 from kkrunner.files.fingerprints import stat_identity
+from kkrunner.files.paths import open_regular_file
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -19,19 +20,25 @@ def _sources(sources):
 
 
 @portable
+@depends_on(open_regular_file)
 def file_digest(path, *, missing_ok=False):
-    """SHA-256 of a file; optionally return None if the file is missing."""
+    """SHA-256 of a regular file; optionally return None if missing."""
+    import errno
     import hashlib
+    import os
 
-    digest = hashlib.sha256()
     try:
-        with open(path, "rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
+        stream, _ = open_regular_file(os.fsdecode(path))
     except FileNotFoundError:
         if missing_ok:
             return None
         raise
+    except ValueError as exc:
+        raise OSError(errno.EINVAL, str(exc), path) from exc
+    digest = hashlib.sha256()
+    with stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
     return digest.hexdigest()
 
 
