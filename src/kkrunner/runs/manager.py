@@ -446,7 +446,7 @@ class RunManager:
             run, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
         ) as (record, _):
             if record.is_active:
-                claimed = begin_processing(record)
+                claimed = begin_processing(record, record.update_files)
             else:
                 check_processing(record)
                 try:

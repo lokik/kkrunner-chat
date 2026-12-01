@@ -142,7 +142,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     def unexpected_loop(*args, **kwargs):
         pytest.fail("Local postprocessing retry must not start an event loop")
 
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync", unexpected_loop)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected_loop)
     assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
     completed = manager.store.get(failed.id)
     assert completed.file_state == RunFileState.POSTPROCESSED
@@ -430,7 +430,7 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         with monkeypatch.context() as patch:
             patch.setattr(store, "get", lambda *args: pytest.fail("Redundant history lookup"))
             from kkrunner.runs.processing import begin_processing
-            claimed = begin_processing(ready)
+            claimed = begin_processing(ready, ready.update_files)
         assert claimed.file_state == RunFileState.POSTPROCESSING
         assert claimed.files == ready.files
         assert claimed.project_id == "new-project"
@@ -474,7 +474,6 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
 @pytest.mark.parametrize("file_state", [RunFileState.READY, RunFileState.POSTPROCESSING])
 def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, file_state):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import manager as manager_module
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
@@ -491,8 +490,7 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
     def forbid(*args, **kwargs):
         pytest.fail("A locally reserved processing retry requires no event loop")
 
-    monkeypatch.setattr(manager_module, "run_coro_sync", forbid)
-    monkeypatch.setattr(manager_module, "run_on_client_loop_sync", forbid)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", forbid)
     assert manager.retry_postprocessing(ready, lambda outcome: output.read_text()) == "result"
     assert manager.store.get(ready.id).file_state == RunFileState.POSTPROCESSED
 
@@ -513,7 +511,7 @@ def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatc
         file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
         file_message="original error", files=capture_result_files(record.files),
     )
-    dispatch = manager._reserve_sync
+    dispatch = manager._reactivate_file_reservation
     decode = manager.store._decode
     rollback_reads = []
 
@@ -529,7 +527,7 @@ def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatc
         monkeypatch.setattr(manager.store, "_decode", counted)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(manager, "_reserve_sync", interrupt)
+    monkeypatch.setattr(manager, "_reactivate_file_reservation", interrupt)
     with pytest.raises(KeyboardInterrupt):
         manager.retry_postprocessing(failed, lambda _: pytest.fail("processor started"))
     assert len(rollback_reads) == 1
