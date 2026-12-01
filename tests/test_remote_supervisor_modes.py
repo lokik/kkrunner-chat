@@ -603,6 +603,55 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("owner", [False, True])
+def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, owner):
+    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, receive
+
+    async def check(path):
+        streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None})
+        client, supervisor = socket.socketpair()
+        with client, supervisor:
+            await streams.start(path)
+            await streams.attach_initial(supervisor, owner=owner, output=False)
+            reader, writer = await asyncio.open_unix_connection(sock=client)
+            follower, = streams._connections
+
+            async def subscription(enabled):
+                writer.write(b"follow\n" if enabled else b"unfollow\n")
+                await writer.drain()
+
+                async def changed():
+                    while follower.enabled != enabled:
+                        await asyncio.sleep(.01)
+
+                await asyncio.wait_for(changed(), 5)
+
+            frames = receive(reader)
+            try:
+                await streams.publish("out", b"saved")
+                await streams.publish("err", b"missed")
+                await subscription(True)
+                await streams.publish("err", b"live")
+                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
+                assert sorted(observed) == [("err", 6, b"live"), ("out", 0, b"saved")]
+                await subscription(False)
+                await streams.publish("out", b"again")
+                await streams.publish("err", b"gap")
+                await subscription(True)
+                await streams.publish("err", b"next")
+                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
+                assert sorted(observed) == [("err", 13, b"next"), ("out", 5, b"again")]
+                assert not streams.stop_requested.done()
+            finally:
+                await frames.aclose()
+                writer.close()
+                await writer.wait_closed()
+                await streams.finish({"state": "finished", "return_code": 0})
+
+    with tempfile.TemporaryDirectory(prefix="kkrunner-test-") as directory:
+        asyncio.run(check(os.path.join(directory, "socket")))
+
+
 async def _wait_for_pending_exit(receipt_id):
     """Observe native exit without consuming the attached output connection."""
     from kkrunner.backends.implementations.supervised.mailbox import read_state
