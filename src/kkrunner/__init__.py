@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from kkrunner.files import FilePlan, FileMapping
     from kkrunner.targets import Target, LocalTarget, SshTarget
     from kkrunner.projects import ProjectRepository
-    from kkrunner._convenience import run, submit
+    from kkrunner._convenience import run
     from kkrunner.files.file_spec import FileSpec
     from kkrunner.runs.base import ExecutionOutcome, ExecutionSpec
     from kkrunner.runs.manager import RunManager
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ExecutionOutcome", "ExecutionSpec", "ExecutionStatus", "ProcessingPending",
     "Run", "RunManager", "RunState", "RunFileState", "RunStore", "MemoryRunStore", "FileSpec", "__version__",
-    "run", "submit", "ExecutionClient", "FilePlan", "FileMapping", "MpiSpec", "Target", "LocalTarget", "SshTarget",
+    "run", "ExecutionClient", "FilePlan", "FileMapping", "MpiSpec", "Target", "LocalTarget", "SshTarget",
     "DirectBackend", "SupervisedBackend", "PsijBackend", "SlurmBackend", "ProjectRepository",
 ]
 
@@ -41,9 +41,8 @@ def __getattr__(name):
     elif name in ("ExecutionStatus", "RunState", "RunFileState", "MpiSpec"):
         from . import execution
         value = getattr(execution, name)
-    elif name in ("run", "submit"):
-        from . import _convenience
-        value = getattr(_convenience, name)
+    elif name == "run":
+        from ._convenience import run as value
     elif name in ("FilePlan", "FileMapping"):
         from . import files
         value = getattr(files, name)

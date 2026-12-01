@@ -39,8 +39,8 @@ independently. The default is direct execution, local or over SSH.
 Submit without waiting
 ----------------------
 
-:func:`kkrunner.submit` starts an independent calculation and returns its
-Run without an observer. Use a detached backend, or explicitly set
+:meth:`kkrunner.Run.submit` starts an independent calculation without an
+observer. Create the Run first; use a detached backend, or explicitly set
 ``detached=True`` for Direct execution. Call ``wait()`` when you want to observe
 and finalize the result. Name output files to retain output produced while
 no observer is attached.
@@ -49,11 +49,13 @@ no observer is attached.
 
    import tempfile
    from pathlib import Path
-   from kkrunner import submit
+   from kkrunner import ExecutionSpec, FilePlan, Run
 
    with tempfile.TemporaryDirectory() as directory:
-       job = submit([sys.executable, "-c", "print(42)"],
-                    backend="kkrunner", directory=directory, output_file="stdout.txt")
+       job = Run.create(ExecutionSpec([sys.executable, "-c", "print(42)"],
+                        file_plan=FilePlan(directory=directory, output_file="stdout.txt")),
+                        backend="kkrunner")
+       job.submit()
        print(job.wait().return_code)
        print(Path(directory, "stdout.txt").read_text().strip())
 
