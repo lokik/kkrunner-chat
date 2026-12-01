@@ -808,13 +808,12 @@ class Run:
                     try:
                         wait((cancellation,))
                     except KeyboardInterrupt as exc:
-                        interrupted = exc
+                        interrupted = interrupted or exc
         finally:
             error, close_interrupt = self._binding.close()
             if error is not None:
                 _logger.warning("Backend observation cleanup failed: %s", error)
-        if interrupted is not None or close_interrupt is not None:
-            raise interrupted or close_interrupt
+        return interrupted or close_interrupt
 
     def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False, local_io=None):
         """Own the native lifecycle on the synchronous calling thread."""
@@ -851,7 +850,11 @@ class Run:
             finally:
                 # The scope owns pending cancellation from its registration,
                 # not just from the first invocation of the backend.
-                self._close_native()
+                interrupted = self._close_native()
+            # Raise a deferred cleanup interruption only if native execution
+            # returned normally. In particular, never hide a definite rejection.
+            if interrupted is not None:
+                raise interrupted
         finally:
             try:
                 if not submit_only and not self._observation_stopped.is_set():
