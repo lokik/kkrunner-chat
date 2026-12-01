@@ -16,6 +16,7 @@ from kkrunner.client.file_access import download_result_files, plan_result_downl
 from kkrunner.files.manifest import InputFiles
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
+from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
 from kkrunner.runs.records import _changed_record
 
 
@@ -142,10 +143,12 @@ def retrieve_result_files(record, *, reserve):
         if path in result_paths:
             updates[path] = state, message
 
-    from contextlib import nullcontext
-    scope = (reserve(record, transfers.keys(), (remote for remote, _, _ in transfers.values()))
-             if transfers else nullcontext())
-    with scope:
+    reservation = FileReservation(
+        local=(frozenset(), frozenset(map(FileReference, transfers))),
+        target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values()), frozenset()),
+        namespace=filesystem_namespace(record),
+    )
+    with reserve(reservation, owner=record.store):
         try:
             if transfers:
                 download_result_files(

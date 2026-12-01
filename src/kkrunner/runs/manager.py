@@ -13,7 +13,7 @@ from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.client import backend_execution
 from kkrunner.runs.conflicts import (
-    FileReference, FileReservation, conflicting_runs, filesystem_namespace, reservation_references,
+    FileReservation, conflicting_runs, filesystem_namespace, reservation_references,
 )
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
@@ -81,16 +81,8 @@ class RunManager:
 
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
-        def reserve(record, destinations, sources):
-            scope = FileReservation(
-                local=(frozenset(), frozenset(map(FileReference, destinations))),
-                target=(frozenset(map(FileReference, sources)), frozenset()),
-                namespace=filesystem_namespace(record),
-            )
-            return self._scoped_reservation(scope, owner=record.store)
-
         with self._try_file_ownership(run, required=True) as (record, _):
-            return run_files.retrieve_result_files(record, reserve=reserve)
+            return run_files.retrieve_result_files(record, reserve=self._scoped_reservation)
 
     def new_record(self, **kwargs):
         """Build a prospective tracked record without registering it."""
