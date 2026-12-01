@@ -69,8 +69,8 @@ class ExecutionClient:
 
     def status(self, *executions):
         """Query each distinct native job once, returning facts in caller order."""
-        for execution in executions:
-            self._validate_execution(execution)
+        if executions:
+            self._validate_execution(executions[0])
         return status_executions(*executions)
 
     def cancel(self, execution):
