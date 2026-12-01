@@ -422,12 +422,17 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
 
 
 @pytest.mark.parametrize("valid", [False, True])
-def test_serial_direct_ssh_validates_without_mpi_rpc(tmp_path, valid):
+@pytest.mark.parametrize("parallel", [False, True])
+def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid, parallel):
     from kkrunner.backends.contracts import SubmissionNotStarted
     from kkrunner.backends.support.process import prepare_mpi
     from kkrunner.execution import FailurePhase
 
     class Target(LoopbackSshTransport):
+        def call(self, operation, *args, **kwargs):
+            assert operation.resolve() is not prepare_mpi
+            return super().call(operation, *args, **kwargs)
+
         async def call_async(self, operation, *args, **kwargs):
             assert operation.resolve() is not prepare_mpi
             return await super().call_async(operation, *args, **kwargs)
@@ -437,60 +442,34 @@ def test_serial_direct_ssh_validates_without_mpi_rpc(tmp_path, valid):
     remote.mkdir()
     previous = remote / "result.dat"
     previous.write_text("previous result")
-    argv = ((sys.executable, "-c", "from pathlib import Path; Path('result.dat').write_text('new')")
-            if valid else (str(remote / "missing-program"),))
-    spec = ExecutionSpec(
-        argv,
-        file_plan=FilePlan(
+    missing = "missing-mpi-program" if parallel else "missing-program"
+    if parallel:
+        argv = (sys.executable, "-c", "print('serial')")
+        mpi_argv = ((sys.executable, "-c", "print('parallel')") if valid
+                    else (str(remote / missing),))
+        launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
+    else:
+        argv = ((sys.executable, "-c", "from pathlib import Path; Path('result.dat').write_text('new')")
+                if valid else (str(remote / missing),))
+    plan = FilePlan(
         directory=local,
-        output_files=("result.dat",),
         mapping=FileMapping(local_root=local, remote_root=remote),
-    ),
+        **({"output_file": "out"} if parallel else {"output_files": ("result.dat",)}),
     )
+    spec = ExecutionSpec(argv, file_plan=plan, **({"mpi_argv": mpi_argv, "mpi": launcher} if parallel else {}))
     run = ExecutionClient(DirectBackend, target=Target()).create_run(spec)
     if valid:
         assert run.run().return_code == 0
-        assert (local / "result.dat").read_text() == "new"
-        assert previous.read_text() == "new"
+        if parallel:
+            assert (local / "out").read_text() == "parallel\n"
+        else:
+            assert (local / "result.dat").read_text() == "new"
+            assert previous.read_text() == "new"
     else:
-        with pytest.raises(SubmissionNotStarted):
+        with pytest.raises(SubmissionNotStarted, match=missing):
             run.run()
         assert run.backend_id is None
-        assert run.failure_phase == FailurePhase.LAUNCH
-        assert "missing-program" in run.failure_message
-        assert previous.read_text() == "previous result"
-
-
-@pytest.mark.parametrize("valid", [False, True])
-def test_direct_ssh_prepares_mpi_inside_execution_stream(tmp_path, valid):
-    from kkrunner.backends.support.process import prepare_mpi
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
-    class Target(LoopbackSshTransport):
-        async def call_async(self, operation, *args, **kwargs):
-            assert operation.resolve() is not prepare_mpi
-            return await super().call_async(operation, *args, **kwargs)
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "print('serial')"),
-        mpi_argv=((sys.executable, "-c", "print('parallel')") if valid
-                  else (str(remote / "missing-mpi-program"),)),
-        mpi=launcher,
-        file_plan=FilePlan(
-        directory=local,
-        output_file="out",
-        mapping=FileMapping(local_root=local, remote_root=remote),
-    ),
-    )
-    run = ExecutionClient(DirectBackend, target=Target()).create_run(spec)
-    if valid:
-        assert run.run().return_code == 0
-        assert (local / "out").read_text() == "parallel\n"
-    else:
-        with pytest.raises(SubmissionNotStarted, match="missing-mpi-program"):
-            run.run()
-        assert run.backend_id is None
+        if not parallel:
+            assert run.failure_phase == FailurePhase.LAUNCH
+            assert missing in run.failure_message
+            assert previous.read_text() == "previous result"
