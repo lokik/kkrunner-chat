@@ -89,13 +89,15 @@ def recover_submission(execution, *, submitted_at=None):
     return state
 
 
-def cancel_native(backend, target, backend_id):
-    """Request native cancellation through the synchronous transport."""
-    if backend_id is None:
+def cancel_native(execution):
+    """Request native cancellation using the saved execution configuration."""
+    if not execution.available:
+        raise ValueError("Unsupported backend or transport; only local history is available")
+    if execution.backend_id is None:
         raise UnsupportedCapability("No independent cancellation is available for this execution")
-    operation = Operation.for_backend(backend.implementation, "cancel")
+    operation = Operation.for_backend(execution.backend.implementation, "cancel")
     try:
-        facts = target.call(operation, backend_id)
+        facts = execution.target.call(operation, execution.backend_id)
     except NotImplementedError as exc:
         raise UnsupportedCapability(f"This backend cannot cancel this run: {exc}") from exc
     return decode_job_status(facts)

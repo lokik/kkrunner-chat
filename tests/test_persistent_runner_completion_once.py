@@ -165,7 +165,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     assert run.files == run.record.files
 
     @live_cancel
-    async def unexpected_cancel(backend_id, *, detached):
+    async def unexpected_cancel(record):
         pytest.fail("Native execution already finished")
 
     monkeypatch.setattr(job, "_cancel_native", unexpected_cancel)

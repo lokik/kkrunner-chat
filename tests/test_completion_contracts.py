@@ -1358,8 +1358,8 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
         return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     @live_cancel
-    async def cancel(identity, *, detached):
-        assert identity == "native-1"
+    async def cancel(record):
+        assert record.execution.backend_id == "native-1"
         return ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
     async def observe(*args, **kwargs):
@@ -1414,8 +1414,8 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
         return original(record)
 
     @live_cancel
-    async def cancel(identity, *, detached):
-        assert identity == "native-1"
+    async def cancel(record):
+        assert record.execution.backend_id == "native-1"
         return ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
     monkeypatch.setattr(manager, "_apply_file_observation", publish)

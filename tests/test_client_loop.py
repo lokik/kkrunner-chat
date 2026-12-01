@@ -198,9 +198,9 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     from kkrunner.execution import RunState
 
     client = execution_configuration(DirectBackend)
-    live = native_call_run(client.backend, client.target)
-    independent = native_call_run(client.backend, client.target)
-    execution = independent.execution.submitted("job")
+    live = native_call_run(client.backend, client.target, backend_id="live")
+    independent = native_call_run(client.backend, client.target, backend_id="job", detached=True)
+    execution = independent.execution
     loops, calls = [], []
     entered, release = Event(), Event()
     caller = get_ident()
@@ -230,11 +230,11 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
                         lambda *a, **k: pytest.fail("Independent RPC must not enter the loop"))
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(live._cancel_native, "live", detached=False)
+        pending = pool.submit(live._cancel_native, live.record)
         try:
             assert entered.wait(5)
             assert status_executions(execution)[0].state is RunState.FINISHED
-            status, error, interrupted = independent._cancel_native("job", detached=True)
+            status, error, interrupted = independent._cancel_native(independent.record)
             assert status.state is RunState.CANCELLED
             assert error is interrupted is None
             assert not pending.done()

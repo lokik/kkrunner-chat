@@ -747,7 +747,7 @@ class Run:
         self._call = None
         return error, interrupted
 
-    def _cancel_native(self, backend_id, *, detached):
+    def _cancel_native(self, record):
         """Return native status, native error and any deferred caller interruption.
 
         Only the process-owning live call requires the client loop. An
@@ -755,10 +755,9 @@ class Run:
         """
         call = self._call
         if call is None or call.observe_only:
-            execution = self.execution
-            return backend_execution.cancel_native(execution.backend, execution.target, backend_id), None, None
+            return backend_execution.cancel_native(record.execution), None, None
         return wait_on_client_loop(
-            backend_execution.cancel_live, call, detached=detached, cancel_on_interrupt=False,
+            backend_execution.cancel_live, call, detached=record.detached, cancel_on_interrupt=False,
         )
 
     def _monitor_native(self, request, on_submitted=None, *, follow_options, submit_only=False):
@@ -982,9 +981,7 @@ class Run:
                 if not before.state.is_terminal:
                     if before.execution.backend_id is None:
                         raise RuntimeError("No execution reference available for cancellation")
-                    status, error, interrupted = self._cancel_native(
-                        before.execution.backend_id, detached=before.detached,
-                    )
+                    status, error, interrupted = self._cancel_native(before)
                     if error is not None:
                         raise error
                     if status is not None:
