@@ -12,8 +12,6 @@ from kkrunner import RunFileState
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from unittest.mock import Mock
-
 import pytest
 
 from kkrunner import RunState, RunStore
@@ -194,44 +192,46 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
 
 
 def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkeypatch):
+    from kkrunner.backends.config import BackendConfig
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
 
-    def running(host):
-        client = execution_configuration(SupervisedBackend, target=SshTarget(host))
-        use_test_native(monkeypatch, client)
+    def ended(host):
         record = manager.store.save(manager.new_record(
             directory=tmp_path, remote_directory="/work",
-            target=client.target, backend=client.backend,
+            target=SshTarget(host), backend=BackendConfig(SupervisedBackend.name),
         ))
-        return client, save_snapshot(
-            record, state=RunState.RUNNING,
-            execution=record.execution.submitted(host + "-job"),
-        )
+        return record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
+                                    backend_id=host + "-job")
 
-    slow_client, slow = running("slow")
-    fast_client, fast = running("fast")
+    slow, fast = ended("slow"), ended("fast")
     entered, release, fast_ack = Event(), Event(), Event()
 
-    def acknowledge_slow(execution):
-        assert execution.backend_id == slow.execution.backend_id
-        assert manager.store.get(slow.id).state == RunState.FINISHED
-        entered.set()
-        assert release.wait(5), "Slow ACK was not released"
+    def acknowledge(target, operation, identity):
+        assert operation.method == "acknowledge"
+        record = slow if identity == "slow-job" else fast
+        assert identity == record.execution.backend_id
+        assert target == record.execution.target
+        assert manager.store.get(record.id).file_state == RunFileState.DONE
+        if record.id == slow.id:
+            entered.set()
+            assert release.wait(5), "Slow ACK was not released"
+        else:
+            fast_ack.set()
+        return True
 
-    monkeypatch.setattr(slow_client, "acknowledge", acknowledge_slow, raising=False)
-    monkeypatch.setattr(fast_client, "acknowledge", Mock(side_effect=lambda record: fast_ack.set()), raising=False)
+    monkeypatch.setattr(SshTarget, "call", acknowledge)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(manager.complete, slow, ExecutionStatus(RunState.FINISHED, return_code=0))
+        first = pool.submit(manager.collect_files, slow)
         try:
             assert entered.wait(5)
-            second = pool.submit(manager.complete, fast, ExecutionStatus(RunState.FINISHED, return_code=0))
-            assert second.result(timeout=2).state == RunState.FINISHED
+            second = pool.submit(manager.collect_files, fast)
+            assert second.result(timeout=2).file_state == RunFileState.DONE
             assert fast_ack.is_set()
         finally:
             release.set()
-        assert first.result(timeout=5).state == RunState.FINISHED
+        assert first.result(timeout=5).file_state == RunFileState.DONE
 
 
 def test_recovery_uses_saved_target_directory_without_file_staging(tmp_path, monkeypatch):
