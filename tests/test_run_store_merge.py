@@ -181,7 +181,9 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
         waiting, state=RunState.FINISHED, return_code=0,
         message="complete", file_state=RunFileState.DISCOVERING,
     )
-    failed = manager.mark_failed(collecting, message="download failed")
+    with manager.store.observation_lock(collecting):
+        failed = collecting.update_files(file_state=RunFileState.FAILED,
+                                         file_message="download failed")
     assert failed.file_state == RunFileState.FAILED
     assert failed.state == collecting.state == RunState.FINISHED
     assert failed.return_code == collecting.return_code == 0
@@ -275,7 +277,9 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
     manager = RunManager(RunStore(tmp_path / "runs"))
     waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
-    released = manager.mark_failed(waiting, message="manual release")
+    with manager.store.observation_lock(waiting):
+        released = waiting.update_files(file_state=RunFileState.FAILED,
+                                        file_message="collection failed")
     monkeypatch.setattr(manager, "_finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
     ended = waiting.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert manager.refresh((ended,)) == (ended,)
@@ -296,8 +300,6 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
         peer = RunManager(store)
         record = reserve_submitting(owner, RunRecord.new(store=owner.store, directory=tmp_path))
         with store.observation_lock(record):
-            with pytest.raises(RuntimeError, match="live client"):
-                peer.mark_failed(record)
             with pytest.raises(RuntimeError, match="live client"):
                 peer.forget(record, force=True)
             ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -327,7 +329,9 @@ def test_released_reservation_does_not_allow_historical_retrieval_of_running_job
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                 file_state=RunFileState.WAITING)
-    released = manager.mark_failed(record, message="manual release")
+    with manager.store.observation_lock(record):
+        released = record.update_files(file_state=RunFileState.FAILED,
+                                       file_message="file lifecycle failed")
     assert released.state == RunState.RUNNING
     assert not released.is_active
     with pytest.raises(RuntimeError, match="not finished"):
@@ -344,7 +348,9 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
                             file_state=RunFileState.WAITING)
     peer_running = peer.store.get(running.id)
     if file_only_change:
-        released = manager.mark_failed(running, message="manual release")
+        with manager.store.observation_lock(running):
+            released = running.update_files(file_state=RunFileState.FAILED,
+                                            file_message="file lifecycle failed")
     else:
         released = running
     queued = peer_running.update_native(ExecutionStatus(RunState.QUEUED))
@@ -495,7 +501,7 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_manual_release_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory):
+def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory):
     from kkrunner import MemoryRunStore
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -509,12 +515,14 @@ def test_manual_release_preserves_native_update_during_file_transaction(tmp_path
         return original(reference, updater)
 
     monkeypatch.setattr(store, "update", concurrent)
-    released = manager.mark_failed(running, message="manual release")
+    with store.observation_lock(running):
+        released = running.update_files(file_state=RunFileState.FAILED,
+                                        file_message="collection failed")
     assert released.state == RunState.FINISHED
     assert released.return_code == 0
     assert released.file_state == RunFileState.FAILED
     assert released.file_failure_phase is None
-    assert released.file_message == "manual release"
+    assert released.file_message == "collection failed"
     assert released.finished_at is not None
     assert store.get(running.id) == released
 

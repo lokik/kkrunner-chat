@@ -196,7 +196,7 @@ def test_retry_reserves_captured_results_before_invoking_processor(tmp_path, mem
         manager.retry_postprocessing(historical, lambda _: pytest.fail("Conflicting retry started"))
     assert error.value.conflicts == (active,)
     assert store.get(historical.id) == historical
-    manager.mark_failed(active)
+    manager.forget(active, force=True)
     assert manager.retry_postprocessing(historical, process) == "answer"
     assert store.get(historical.id).file_state == RunFileState.POSTPROCESSED
 

@@ -294,7 +294,7 @@ def test_file_operations_follow_record_owner(tmp_path):
 
 
 @pytest.mark.parametrize("by_id", [False, True])
-@pytest.mark.parametrize("operation", ["retrieve_result_files", "collect_files", "mark_failed"])
+@pytest.mark.parametrize("operation", ["retrieve_result_files", "collect_files"])
 def test_history_edits_read_current_bound_record_under_ownership(store, tmp_path, monkeypatch, by_id, operation):
     manager = RunManager(store)
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
@@ -650,7 +650,7 @@ def test_reservation_binds_local_record_only_on_success(tmp_path, memory):
     assert store.get(saved.id) == saved
 
 
-@pytest.mark.parametrize("operation", ["attach", "forget", "mark_failed", "retry_postprocessing"])
+@pytest.mark.parametrize("operation", ["attach", "forget", "retry_postprocessing"])
 @pytest.mark.parametrize("by_id", [False, True])
 def test_history_ownership_requires_a_store(tmp_path, operation, by_id):
     manager = RunManager()
@@ -716,7 +716,7 @@ def test_preprocessing_recovery_observes_foreign_owner_without_claiming_busy_fil
         latest = record.update_files(file_state=RunFileState.PREPROCESSING, file_message="newer")
         assert manager.recover_preprocessing(record) == latest
         with pytest.raises(RuntimeError, match="A live client owns this run"):
-            manager.mark_failed(record)
+            manager.forget(record, force=True)
         assert not store.observation_lock(record).acquire(blocking=False)
     finally:
         owner.release()

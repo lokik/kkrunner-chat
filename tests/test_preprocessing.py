@@ -278,8 +278,6 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
     with store.observation_lock(record):
         reserved = manager.reserve(record)
         with pytest.raises(RuntimeError, match="live client"):
-            manager.mark_failed(reserved)
-        with pytest.raises(RuntimeError, match="live client"):
             manager.forget(reserved, force=True)
         assert manager.conflicts(proposed) == (reserved,)
         with pytest.raises(DuplicateSubmissionError):
