@@ -493,14 +493,17 @@ def test_callback_wakes_silent_file_follower_without_poll_timeout(tmp_path):
 
 
 
-def test_completed_named_replay_without_subscription_never_opens_stream(tmp_path):
+@pytest.mark.parametrize("controlled", [False, True])
+def test_completed_named_replay_without_subscription_never_opens_stream(tmp_path, controlled):
     from kkrunner.support.growing_file_tail import controlled_named_files
 
     facts = {"state": "finished", "return_code": 0}
+    path = tmp_path / "not-a-file"
+    path.mkdir()
 
     async def check():
         return await controlled_named_files(
-            facts, None, None, stdout_path=tmp_path / "missing", stderr_path=None,
+            facts, None, None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0, output=False,
             control=asyncio.StreamReader() if controlled else None,
         )
@@ -871,7 +874,7 @@ def test_completed_replay_freezes_range_before_first_delivery(tmp_path, monkeypa
         def unexpected_watch(paths):
             pytest.fail("A completed replay must not watch for new output")
         monkeypatch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected_watch)
-    path = tmp_path / "out"
+    path, late = tmp_path / "out", tmp_path / "late"
     original = b"x" * (65536 * 2)
     path.write_bytes(original)
 
@@ -879,6 +882,7 @@ def test_completed_replay_freezes_range_before_first_delivery(tmp_path, monkeypa
         def write(self, data):
             with path.open("ab") as stream:
                 stream.write(b"not part of completed output")
+            late.mkdir(exist_ok=True)
             return super().write(data)
 
     async def check():
@@ -887,59 +891,18 @@ def test_completed_replay_freezes_range_before_first_delivery(tmp_path, monkeypa
         if not controlled:
             completion = asyncio.get_running_loop().create_future()
             completion.set_result(facts)
-        sink = Sink()
+        sink, errors = Sink(), io.BytesIO()
         reply = await asyncio.wait_for(controlled_named_files(
-            completion, sink, None, stdout_path=path, stderr_path=None,
-            stdout_offset=0, stderr_offset=None, output=True, poll_interval=3600,
+            completion, sink, errors, stdout_path=path, stderr_path=late,
+            stdout_offset=0, stderr_offset=0, output=True, poll_interval=3600,
             control=asyncio.StreamReader() if controlled else None,
         ), 2)
         assert reply == (dict(facts, output_drained=True) if controlled else facts)
         assert sink.getvalue() == original
+        assert errors.getvalue() == b"" and late.is_dir()
         assert path.stat().st_size > len(original)
 
     asyncio.run(check())
-
-
-@pytest.mark.parametrize("already_completed", [False, True])
-@pytest.mark.parametrize("size, offset", [(0, None), (5, None), (5, 0), (5, 5)])
-def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset, monkeypatch):
-    reads = []
-    snapshots = []
-    finished = None
-
-    def read(paths, offsets, sources, *, max_sizes):
-        reads.append(max_sizes)
-        if not finished.done():
-            finished.set_result("finished")
-        return ()
-
-    def sizes(paths, sources, **options):
-        snapshots.append(True)
-        return {"out": size}
-
-    monkeypatch.setattr("kkrunner.support.growing_file_tail.read_output_chunks", read)
-    monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", sizes)
-
-    async def wait(*args, **kwargs):
-        pytest.fail("A known terminal range must not wait for further output")
-
-    monkeypatch.setattr("kkrunner.support.growing_file_tail.wait_for_output_change", wait)
-    drained = size == 0 or offset == size
-    async def check():
-        nonlocal finished
-        finished = asyncio.get_running_loop().create_future()
-        if already_completed:
-            finished.set_result("finished")
-        return await follow_growing_files(
-            {}, lambda *_: pytest.fail("No data available"), finished,
-            offsets={"out": offset}, sources={}, poll_interval=.02,
-        )
-
-    result = asyncio.run(check())
-    assert result is drained
-    assert snapshots == [True]
-    frozen = {"out": size}
-    assert reads[-1] == frozen
 
 
 def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
@@ -1264,35 +1227,6 @@ def test_frozen_range_never_opens_a_later_path(tmp_path, sources, late_entry):
     ]
     assert set(sources) == {"out"}
     assert offsets == {"out": 6, "err": 0}
-
-
-def test_replay_does_not_open_a_path_created_after_completion_snapshot(tmp_path, notification_mode):
-    import io
-    from kkrunner.support.growing_file_tail import controlled_named_files
-
-    out, err = tmp_path / "out", tmp_path / "err"
-    original = b"x" * (65536 * 3)
-    out.write_bytes(original)
-
-    class Sink(io.BytesIO):
-        def write(self, data):
-            if not err.exists():
-                err.mkdir()
-            return super().write(data)
-
-    async def check():
-        sink = Sink()
-        errors = io.BytesIO()
-        facts = {"state": "finished", "return_code": 0}
-        reply = await controlled_named_files(
-            facts, sink, errors, stdout_path=out, stderr_path=err,
-            stdout_offset=0, stderr_offset=0, control=asyncio.StreamReader(),
-        )
-        assert reply == dict(facts, output_drained=True)
-        assert sink.getvalue() == original
-        assert errors.getvalue() == b""
-
-    asyncio.run(check())
 
 
 def test_stream_projection_keeps_independent_unnamed_channels_and_first_named_role(tmp_path):

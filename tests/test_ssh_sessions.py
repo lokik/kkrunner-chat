@@ -463,28 +463,6 @@ def _json_contract_case(case):
     return {"value": (1, 2)}
 
 
-@pytest.mark.parametrize("pool_size", (0, 2))
-def test_json_operation_contract_is_independent_of_session_reuse(loopback, pool_size):
-    from dataclasses import replace
-
-    target = replace(loopback, pool_size=pool_size)
-    operation = Operation.standalone(_json_contract_case)
-
-    async def run():
-        assert await target.call_async(Operation.standalone(_add_one), 4) == 9
-        assert await target.call_async(operation, "success") == {"value": [1, 2]}
-        with pytest.raises(FileNotFoundError, match="missing"):
-            await target.call_async(operation, "missing")
-        with pytest.raises(ValueError, match="Out of range float"):
-            await target.call_async(operation, "nonfinite")
-        assert await target.call_async(operation, "success") == {"value": [1, 2]}
-
-    try:
-        asyncio.run(run())
-    finally:
-        target.close()
-
-
 @pytest.mark.parametrize("name, source, error", [
     ("invalid", "raise AssertionError()", "Invalid portable function identity"),
     ("_kkrunner_broken", "def broken(", "SyntaxError"),
@@ -859,7 +837,7 @@ def test_failed_expiry_thread_start_does_not_publish_registration(loopback, monk
 
 
 @pytest.mark.parametrize("pool_size", [0, 2])
-def test_synchronous_ssh_calls_share_session_and_reply_contract(loopback, pool_size, monkeypatch):
+def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size, monkeypatch):
     from dataclasses import replace
     from kkrunner.support import client_loop
 
@@ -868,13 +846,24 @@ def test_synchronous_ssh_calls_share_session_and_reply_contract(loopback, pool_s
     operation = Operation.standalone(_json_contract_case)
     monkeypatch.setattr(client_loop, "_client_loop",
                         lambda: pytest.fail("Synchronous RPC must not enter the client loop"))
+
+    async def asynchronous():
+        assert await target.call_async(Operation.standalone(_add_one), 4) == 9
+        assert await target.call_async(operation, "success") == {"value": [1, 2]}
+        with pytest.raises(FileNotFoundError, match="missing"):
+            await target.call_async(operation, "missing")
+        with pytest.raises(ValueError, match="Out of range float"):
+            await target.call_async(operation, "nonfinite")
+        assert await target.call_async(operation, "success") == {"value": [1, 2]}
+        return await target.call_async(pid)
+
     try:
         first = target.call(pid)
         assert first != os.getpid()
         assert target.call(operation, "success") == {"value": [1, 2]}
         with pytest.raises(FileNotFoundError, match="missing"):
             target.call(operation, "missing")
-        second = asyncio.run(target.call_async(pid))
+        second = asyncio.run(asynchronous())
         if pool_size:
             assert first == second
             assert target.call(pid) == first
