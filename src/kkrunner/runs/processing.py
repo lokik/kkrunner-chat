@@ -203,8 +203,7 @@ def complete_processing(record, process_result, *, publish=None):
             fields, result, error = failed_file_fields(record, exc), None, exc
         else:
             fields = dict(file_state=RunFileState.POSTPROCESSED)
-    confirmed, error = publish_completion(record, fields, error, publish=publish)
-    return confirmed, result, error
+    return publish_file_fields(record, fields, publish=publish), result, error
 
 
 def publish_file_fields(record, fields, *, publish=None):
@@ -227,16 +226,6 @@ def failed_file_fields(record, exc, *, phase=None):
                 file_message=str(exc))
 
 
-def publish_completion(record, fields, error=None, *, publish=None):
-    """Return confirmed file facts and any classified operation error.
-
-    A failed publication raises directly, even if its write may have committed.
-    """
-    if fields["file_state"] == RunFileState.FAILED and error is None:
-        error = OSError(fields["file_message"] or "Run file processing failed")
-    return publish_file_fields(record, fields, publish=publish), error
-
-
 def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True):
     """Settle confirmed file collection, independently of application processing.
 
@@ -255,19 +244,18 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True)
                 close_error = OSError(fields["file_message"])  # The confirmed producer error wins.
         else:
             fields = failed_file_fields(record, close_error)
-        return publish_completion(record, fields, close_error, publish=publish)
+        return publish_file_fields(record, fields, publish=publish), close_error
     if record.file_state == RunFileState.WAITING:
         return record, None
     if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
         record, fields, error = collect_result_files(
             record, publish=publish, retrieve_ended=retrieve_ended,
         )
-        record, error = publish_completion(record, fields, error, publish=publish)
+        record = publish_file_fields(record, fields, publish=publish)
+        if error is None and record.file_state == RunFileState.FAILED:
+            error = OSError(record.file_message or "Run file processing failed")
         if error is not None or record.file_state != RunFileState.READY:
             return record, error
     if record.state == RunState.CANCELLED:
-        return publish_completion(
-            record, dict(file_state=RunFileState.DONE),
-            publish=publish,
-        )
+        record = publish_file_fields(record, dict(file_state=RunFileState.DONE), publish=publish)
     return record, None
