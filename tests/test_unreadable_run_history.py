@@ -169,29 +169,3 @@ def test_read_of_missing_store_does_not_create_layout(tmp_path):
     with pytest.raises(FileNotFoundError):
         store.get(dated_id("missing"))
     assert not store.directory.exists()
-
-
-
-@pytest.mark.parametrize("operation", ["update", "reassign"])
-def test_noop_disk_update_repairs_interrupted_move_without_rewriting(tmp_path, monkeypatch, operation):
-    from kkrunner import RunState, RunFileState
-    from kkrunner.runs import records
-
-    store = RunStore(tmp_path / "runs")
-    record = _record(RunManager(store), tmp_path, "recover-move")
-    finished = record.update_native(records.ExecutionStatus(RunState.FINISHED, return_code=0))
-    finished = finished.update_files(file_state=RunFileState.DONE)
-    destination = store._path(finished)
-    stranded = store._active_directory / destination.name
-    original = destination.read_bytes()
-    # A crash can occur after writing terminal metadata but before moving it.
-    destination.rename(stranded)
-    monkeypatch.setattr(records, "durable_write_json", lambda *a, **k: pytest.fail("No-op rewrote metadata"))
-    if operation == "update":
-        result = store.update(finished, lambda current: current)
-    else:
-        result = store.reassign_project(finished.id, None, expected_project_id=None)
-    assert result == finished
-    assert not stranded.exists()
-    assert destination.read_bytes() == original
-    assert store.get(finished.id) == finished

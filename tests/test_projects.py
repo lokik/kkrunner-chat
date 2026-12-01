@@ -36,15 +36,6 @@ def _save_while_locked(directory, project_id, started, finished):
     finished.set()
 
 
-def test_project_modify_updates_multiple_attributes_without_changing_generation():
-    project = Project(id=ROOT_A, generation=7, name="Original")
-    edited = project.modify(name=" Renamed ", parent_id=ROOT_B)
-    assert edited.generation == 7
-    assert edited.name == "Renamed"
-    assert edited.parent_id == ROOT_B
-    assert project.name == "Original"
-
-
 def test_project_rejects_invalid_local_edits():
     project = Project(id=ROOT_A, generation=1, name="Project")
     with pytest.raises(ValueError, match="name"):
@@ -266,11 +257,13 @@ def test_modify_omitted_fields_are_preserved_and_none_clears_optional_fields(tmp
 
 def test_modify_all_changeable_attributes_in_one_call(tmp_path):
     original = Project(id=CHILD, generation=3, name="Original", parent_id=ROOT_A)
-    changed = original.modify(name="Updated", parent_id=ROOT_B, directory=tmp_path / "results")
+    changed = original.modify(name=" Updated ", parent_id=ROOT_B, directory=tmp_path / "results")
     assert changed.name == "Updated"
     assert changed.parent_id == ROOT_B
     assert changed.directory == str((tmp_path / "results").resolve())
     assert changed.generation == 3
+    assert original.name == "Original"
+    assert original.parent_id == ROOT_A
     assert original.directory is None
 
 

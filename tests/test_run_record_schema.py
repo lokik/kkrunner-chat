@@ -245,6 +245,8 @@ def test_noop_mutation_finishes_interrupted_history_move(tmp_path, operation):
                            file_state=RunFileState.DONE)
     destination = store._path(record)
     active = store.directory / "active" / destination.name
+    original = destination.read_bytes()
+    before = destination.stat()
     destination.rename(active)
 
     def mutate():
@@ -253,13 +255,14 @@ def test_noop_mutation_finishes_interrupted_history_move(tmp_path, operation):
         return store.reassign_project(record.id, record.project_id,
                                       expected_project_id=record.project_id)
 
-    assert mutate() == record
-    assert destination.is_file()
-    assert not active.exists()
-    before = destination.stat()
-    assert mutate() == record
-    assert destination.stat().st_ino == before.st_ino
-    assert destination.stat().st_mtime_ns == before.st_mtime_ns
+    # Recover the interrupted rename, then repeat the same no-op mutation.
+    for _ in range(2):
+        assert mutate() == record
+        assert not active.exists()
+        assert destination.read_bytes() == original
+        assert store.get(record.id) == record
+        assert destination.stat().st_ino == before.st_ino
+        assert destination.stat().st_mtime_ns == before.st_mtime_ns
 
 
 def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
