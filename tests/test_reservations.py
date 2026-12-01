@@ -1,3 +1,4 @@
+from kkrunner.runs.stores import try_file_ownership
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run
@@ -228,7 +229,7 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
 
     observe(primary)
     observe(owner)
-    with manager._try_file_ownership(historical, required=True) as (current, owned):
+    with try_file_ownership(historical, required=True) as (current, owned):
         assert owned
         published = manager._reactivate_file_reservation(current, RunFileState.COLLECTING)
     assert acquired == [owner]

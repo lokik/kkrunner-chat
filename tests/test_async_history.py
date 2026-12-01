@@ -1,6 +1,7 @@
 """History I/O must not monopolize an asyncio loop or abandon file ownership."""
 
 
+from kkrunner.runs.stores import try_file_ownership
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 import pytest
@@ -26,24 +27,24 @@ def test_history_lookup_respects_ownership_and_releases_it_on_interrupt(tmp_path
     monkeypatch.setattr(store, "get", get)
     assert owner.acquire(blocking=False)
     try:
-        with manager._try_file_ownership(record, read_busy=False) as observed:
+        with try_file_ownership(record, read_busy=False) as observed:
             assert observed == (None, None)
         with pytest.raises(RuntimeError, match="A live client owns"):
-            with manager._try_file_ownership(record, required=True):
+            with try_file_ownership(record, required=True):
                 pytest.fail("Busy files must not be acquired")
         assert reads == []
-        with manager._try_file_ownership(record) as observed:
+        with try_file_ownership(record) as observed:
             assert observed == (record, None)
         assert reads == [record.id]
         busy = ValueError("custom ownership error")
         with pytest.raises(ValueError) as raised:
-            with manager._try_file_ownership(record, required=True, busy_error=busy):
+            with try_file_ownership(record, required=True, busy_error=busy):
                 pytest.fail("Busy files must not be acquired")
         assert raised.value is busy
     finally:
         owner.release()
 
-    with manager._try_file_ownership(record, required=True) as (latest, acquired):
+    with try_file_ownership(record, required=True) as (latest, acquired):
         assert latest == record
         assert acquired is not None
         assert not owner.acquire(blocking=False)
@@ -55,7 +56,7 @@ def test_history_lookup_respects_ownership_and_releases_it_on_interrupt(tmp_path
     with monkeypatch.context() as patch:
         patch.setattr(store, "get", interrupted_read)
         with pytest.raises(KeyboardInterrupt):
-            with manager._try_file_ownership(record, required=True):
+            with try_file_ownership(record, required=True):
                 pytest.fail("Interrupted lookup must not enter the ownership scope")
     assert owner.acquire(blocking=False)
     owner.release()
@@ -65,7 +66,7 @@ def test_history_lookup_respects_ownership_and_releases_it_on_interrupt(tmp_path
 def test_explicit_history_edits_require_ownership_and_forget_does_not_preread(
     tmp_path, monkeypatch, memory,
 ):
-    from kkrunner.runs import manager as history
+    from kkrunner.runs import stores as history
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
     manager = RunManager(store)

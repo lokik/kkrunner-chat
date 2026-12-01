@@ -183,6 +183,7 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   claiming its files or contacting its backend. ``wait()`` acquires exclusive
   file ownership, reloads the record and observes only work still needed.
   Several handles may be opened; only one may own the files at a time.
+  The attached handle uses the record's owning store, not a RunManager.
 * ``manager.collect_files(id)`` completes confirmed output collection or
   explicitly retries a failed download under one file ownership lock.
   It does not attach to a backend job. If a processor is required, use

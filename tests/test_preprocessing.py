@@ -1,5 +1,6 @@
 """Client preprocessing owns its reservation before generating input files."""
 
+from kkrunner.runs import observation as run_observation
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run
@@ -285,7 +286,7 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
         with pytest.raises(RuntimeError, match="live client"):
             manager.collect_files(reserved)
         assert manager.conflicts(proposed) == (reserved,)
-    recovered = manager.recover_preprocessing(reserved)
+    recovered = run_observation.recover_preprocessing(reserved)
     assert recovered.state == RunState.NEW
     assert recovered.file_state == RunFileState.FAILED
     assert recovered.file_failure_phase == FailurePhase.PREPROCESSING
