@@ -395,6 +395,16 @@ def validate_record_identity(current, reference):
         raise ValueError("Run id already belongs to a different persistent identity")
 
 
+def retain_target(current, reference):
+    """Reuse the caller's live target only for the same persisted configuration."""
+    if isinstance(reference, str):
+        return current
+    target = reference.execution.target
+    if current.execution.target is not target and current.execution.target == target:
+        return replace(current, execution=replace(current.execution, target=target))
+    return current
+
+
 def select_history(records, *, active=None, limit=None, newest=False):
     """Filter and order an enumerated history, retaining bounded selection."""
     if active is True or active is False:
@@ -586,6 +596,7 @@ class RunStore:
         self._ensure_layout()
         with self._locked_record(record.id) as (previous_path, latest):
             validate_record_identity(latest, record)
+            latest = retain_target(latest, record)
             return self._commit_update(previous_path, latest, latest._apply_update(updater))
 
     def _commit_update(self, previous_path, current, updated):

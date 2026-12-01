@@ -819,3 +819,41 @@ def test_first_native_acceptance_preserves_current_working_directory(tmp_path, m
     assert stale.update_native(status, backend_id=42) == accepted
     assert store.get(record.id) == accepted
 
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_record_transactions_keep_the_callers_target(tmp_path, memory):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs.stores import resolve_record
+    from kkrunner.targets import SshTarget
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    target = SshTarget("cluster")
+    initial = store.save(RunManager(store).new_record(directory=tmp_path, target=target))
+    caller = SshTarget("cluster")
+    marker = object()
+    caller.runtime_cache["marker"] = marker
+    reference = replace(initial, execution=replace(initial.execution, target=caller))
+
+    # Concurrent writes supply the facts, not a replacement runtime target.
+    peer = initial.update(lambda latest: replace(latest, message="peer"))
+    resolved = resolve_record(reference, store)
+    assert resolved.message == peer.message
+    assert resolved.execution.target is caller
+
+    def change(latest):
+        assert latest.execution.target is caller
+        assert latest.message == "peer"
+        return replace(latest, message="updated")
+
+    updated = reference.update(change)
+    assert updated.execution.target is caller
+    assert updated.execution.target.runtime_cache["marker"] is marker
+    assert updated.update(lambda latest: latest).execution.target is caller
+    assert store.get(initial.id).message == "updated"
+
+    # A stale/incorrect configuration never replaces the authoritative one.
+    wrong = replace(reference, execution=replace(reference.execution, target=SshTarget("other")))
+    assert resolve_record(wrong, store).execution.target == target
+    assert wrong.update(lambda latest: latest).execution.target == target
+    if not memory:
+        assert "marker" not in store.get(initial.id).execution.target.runtime_cache
