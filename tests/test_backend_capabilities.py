@@ -64,7 +64,7 @@ def test_backend_operation_commands_compile(kind):
         operation = Operation.for_backend(backend, method)
         options = {} if method == "status" else {"submitting": method == "stream"}
         command = operation_command(operation, **options)
-        assert command[:2] == ("python3", "-c")
+        assert command[:-1] == (("python3", "-c") if method == "status" else ("python3", "-u", "-c"))
         compile(command[-1], "<SSH backend operation>", "exec")
 
 
@@ -211,7 +211,7 @@ def test_native_status_and_cancellation_use_caller_without_observer(monkeypatch,
         monkeypatch.setattr(backend_type, "status", staticmethod(status))
         assert status_executions() == ()
         first, second = status_executions(execution, execution)
-        assert first == second and first.state is RunState.RUNNING
+        assert first is second and first.state is RunState.RUNNING
     if unsupported:
         with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
             cancel_execution(execution)
