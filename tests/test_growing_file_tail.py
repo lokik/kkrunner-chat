@@ -556,7 +556,7 @@ def test_file_subscription_does_not_read_without_subscriber(tmp_path, notificati
 
         async def completion():
             await completed.wait()
-            return 0
+            return {"state": "finished", "return_code": 0}
 
         async def reader(*args, **kwargs):
             starts.append(True)
@@ -594,7 +594,7 @@ def test_file_subscription_does_not_read_without_subscriber(tmp_path, notificati
             control.feed_data(b"follow\n")
             await asyncio.wait_for(delivered.wait(), 2)
             completed.set()
-            assert await asyncio.wait_for(task, 2) == (0, True, None)
+            assert await asyncio.wait_for(task, 2) == {"state": "finished", "return_code": 0, "output_drained": True}
             assert starts == [True, True]
             assert sink.getvalue() == b"firstsecond"
         finally:
@@ -621,7 +621,7 @@ def test_subscription_drains_original_inode_after_path_reuse(tmp_path, notificat
         stopped = asyncio.Event()
         async def completion():
             await completed.wait()
-            return 0
+            return {"state": "finished", "return_code": 0}
 
         async def reader(*args, **kwargs):
             try:
@@ -659,7 +659,7 @@ def test_subscription_drains_original_inode_after_path_reuse(tmp_path, notificat
                 await asyncio.sleep(.05)
             completed.set()
             release.set()
-            assert await asyncio.wait_for(task, 2) == (0, True, None)
+            assert await asyncio.wait_for(task, 2) == {"state": "finished", "return_code": 0, "output_drained": True}
             assert sink.getvalue() == original_bytes
             assert path.read_bytes() == b"B" * (65536 * 4)
         finally:
@@ -1082,9 +1082,10 @@ def test_observer_owns_sources_and_reader_borrows_them(tmp_path, monkeypatch, ob
         async def check():
             if observer:
                 assert await observe_file_subscription(
-                    _completed(0), {"out": path}, {"out": io.BytesIO()}, {"out": 0},
+                    _completed({"state": "finished", "return_code": 0}),
+                    {"out": path}, {"out": io.BytesIO()}, {"out": 0},
                     None, output=True, poll_interval=.02,
-                ) == (0, True, None)
+                ) == {"state": "finished", "return_code": 0}
             else:
                 assert await follow_growing_files(
                     {"out": path}, lambda *_: None, _completed(0),
@@ -1111,13 +1112,11 @@ def test_subscription_retains_native_facts_independent_of_reader(tmp_path, outpu
         facts = {"state": "finished", "return_code": 7}
         completion = _completed(facts)
         sink = io.BytesIO()
-        observed, drained, error = await observe_file_subscription(
+        observed = await observe_file_subscription(
             completion, {"out": path}, {"out": sink}, {"out": 0},
             None, output=output, poll_interval=.02,
         )
         assert observed is facts
-        assert drained is output
-        assert error is None
         assert sink.getvalue() == (b"output" if output else b"")
 
     asyncio.run(check())
@@ -1162,9 +1161,10 @@ def test_merged_stream_is_opened_and_delivered_only_once(tmp_path, notification_
         out, err = io.BytesIO(), io.BytesIO()
         offsets = {"out": 0, "err": 0}
         assert await observe_file_subscription(
-            _completed(0), {"out": path, "err": other}, {"out": out, "err": err},
+            _completed({"state": "finished", "return_code": 0}),
+            {"out": path, "err": other}, {"out": out, "err": err},
             offsets, None, output=True, poll_interval=.02,
-        ) == (0, True, None)
+        ) == {"state": "finished", "return_code": 0}
         assert out.getvalue() == b"merged output"
         assert err.getvalue() == b""
         assert offsets == {"out": len(b"merged output"), "err": 0}
@@ -1350,7 +1350,7 @@ def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_path, 
             await stop
             # Native completion and a successful last read can coincide with
             # withdrawal of the subscription. The stop request wins.
-            completion.set_result(0)
+            completion.set_result({"state": "finished", "return_code": 0})
             return True
 
         monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", reader)
@@ -1361,7 +1361,7 @@ def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_path, 
         try:
             await asyncio.wait_for(entered.wait(), 2)
             control.feed_data(b"unfollow\n")
-            assert await asyncio.wait_for(task, 2) == (0, False, None)
+            assert await asyncio.wait_for(task, 2) == {"state": "finished", "return_code": 0, "output_drained": False}
         finally:
             if not task.done():
                 task.cancel()
@@ -1417,13 +1417,11 @@ def test_known_uncontrolled_replay_needs_no_tasks_or_futures(tmp_path, monkeypat
             patch.setattr(asyncio, "create_task", unexpected)
             patch.setattr(asyncio.get_running_loop(), "create_future", unexpected)
             patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
-            observed, drained, error = await observe_file_subscription(
+            observed = await observe_file_subscription(
                 facts, {"out": path}, {"out": sink}, {"out": 0},
                 None, output=output, poll_interval=.2,
             )
         assert observed is facts
-        assert drained is output
-        assert error is None
         assert sink.getvalue() == (data if output else b"")
 
     asyncio.run(check())
