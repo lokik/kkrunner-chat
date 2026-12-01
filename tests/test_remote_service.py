@@ -357,7 +357,8 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
     assert not Path(decode_handle(captured[0])["socket_path"]).parent.exists()
 
 
-def test_detached_supervisor_survives_launcher_loss_after_spawn(tmp_path, monkeypatch):
+@pytest.mark.parametrize("detached", [False, True])
+def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, detached):
     import os
     from pathlib import Path
 
@@ -371,14 +372,21 @@ def test_detached_supervisor_survives_launcher_loss_after_spawn(tmp_path, monkey
         "channels": {"out": None, "err": None},
         "submission_key": "released-run",
         "handshake_fd": wr,
-        "detached": True,
+        "detached": detached,
     }
+    if not detached:
+        import socket
+        client, supervisor = socket.socketpair()
+        spec["initial_follower_fd"] = supervisor.detach()
+        client.close()
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
-    assert remote_process_worker.main() == 0
-    assert (tmp_path / "completed").exists()
+    assert (remote_process_worker.main() == 0) == detached
+    assert (tmp_path / "completed").exists() == detached
     recovered = remote_mailbox.recover_submission("released-run")
     handle = decode_handle(recovered["remote_id"], expected_kind="kkrunner")
-    assert remote_mailbox.read_state(handle["receipt_id"]) == messages.status_reply(RunState.FINISHED, 0)
+    facts = remote_mailbox.read_state(handle["receipt_id"])
+    assert facts["state"] == ("finished" if detached else "cancelled")
+    assert facts["error"] is None
     assert not Path(handle["socket_path"]).parent.exists()
     with pytest.raises(OSError):
         os.fstat(wr)
@@ -941,12 +949,16 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
     def popen(*args, **kwargs):
         inherited.extend(kwargs["pass_fds"])
         assert len(inherited) == (2 if attached else 1)
+        spec = json.loads(kwargs["env"][remote_process_worker._SPEC_ENV])
+        assert spec["submission_key"] == "launch-key"
+        assert kwargs["start_new_session"] is True
         os.write(inherited[0], wire)
 
     monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
     monkeypatch.setattr(process_operations, "follow_socket",
                         lambda *args, **kwargs: pytest.fail("No observer was started"))
-    request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"], "detached": not attached}
+    request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"],
+               "detached": not attached, "submission_key": "launch-key"}
     if attached:
         operation = lambda: asyncio.run(process_operations.SupervisedBackend.stream(
             request, stdout=io.BytesIO(), stderr=io.BytesIO(), started=started.append,
