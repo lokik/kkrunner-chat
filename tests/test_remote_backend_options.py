@@ -42,7 +42,8 @@ def submitted_request(backend, request, *, detached, submission_key=None):
             captured.append(request)
             return self
 
-        async def submission(self):
+        async def wait(self, *, acceptance=False):
+            assert acceptance
             return facts
 
         async def close(self):

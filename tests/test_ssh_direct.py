@@ -105,7 +105,7 @@ def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, outp
             lambda data, kind: received.append((kind, data)), output=output,
         )
         try:
-            assert (await asyncio.wait_for(call.submission(), 5))["state"] == "running"
+            assert (await asyncio.wait_for(call.wait(acceptance=True), 5))["state"] == "running"
             facts = await asyncio.wait_for(call.wait(), 5)
             assert facts["state"] == "finished"
             assert facts["return_code"] == 0

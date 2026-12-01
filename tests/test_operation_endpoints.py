@@ -61,7 +61,7 @@ def test_standalone_streaming_operation_uses_same_dispatch(endpoint_type, observ
         )
         try:
             assert call.observe_only is observe_only
-            assert await call.submission() == {"remote_id": "test", "state": "running"}
+            assert await call.wait(acceptance=True) == {"remote_id": "test", "state": "running"}
             assert await call.wait() == {"state": "finished", "return_code": 0}
             assert received == [("out", b"output")]
         finally:
@@ -98,7 +98,7 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
             lambda *_: None, output=False,
         )
         try:
-            await asyncio.wait_for(call.submission(), 5)
+            await asyncio.wait_for(call.wait(acceptance=True), 5)
             subscription = OutputObservers()
             listener = lambda *_: None
             waiter = asyncio.create_task(call.wait(subscription))
@@ -138,7 +138,7 @@ def test_subscription_waiter_forwards_follow_and_unfollow(endpoint_type):
             {"id": "test", "roundtrip": True}, output, output=False,
         )
         try:
-            await asyncio.wait_for(call.submission(), 5)
+            await asyncio.wait_for(call.wait(acceptance=True), 5)
             subscription.add(listener)
             assert await asyncio.wait_for(
                 call.wait(subscription), 5,
@@ -283,7 +283,7 @@ def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatc
         assert call.observe_only
         assert call._accepted is None
         with pytest.raises(RuntimeError, match="no submission"):
-            await call.submission()
+            await call.wait(acceptance=True)
         seen.append(True)
         subscription.add(listener)
         return call

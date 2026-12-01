@@ -168,12 +168,12 @@ def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fai
 
         monkeypatch.setattr(asyncio, "wait", unexpected)
         if accepted:
-            assert await call.submission() is acceptance
+            assert await call.wait(acceptance=True) is acceptance
         elif fails:
             with pytest.raises(RuntimeError, match="invocation failed"):
-                await call.submission()
+                await call.wait(acceptance=True)
         else:
-            assert await call.submission() is outcome
+            assert await call.wait(acceptance=True) is outcome
         assert call._accepted.done() is accepted
         if fails:
             with pytest.raises(RuntimeError, match="invocation failed"):
@@ -197,14 +197,14 @@ def test_cancelled_submission_wait_does_not_cancel_acceptance_or_invocation():
             return outcome
 
         call._task = asyncio.create_task(invoke())
-        submission = asyncio.create_task(call.submission())
+        submission = asyncio.create_task(call.wait(acceptance=True))
         await asyncio.sleep(0)
         submission.cancel()
         with pytest.raises(asyncio.CancelledError):
             await submission
         assert not call._accepted.done() and not call._task.done()
         release.set()
-        assert await call.submission() is acceptance
+        assert await call.wait(acceptance=True) is acceptance
         assert await call.wait() is outcome
 
     asyncio.run(exercise())

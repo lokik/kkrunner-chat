@@ -29,10 +29,9 @@ def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, d
         class Call:
             observe_only = backend != "direct"
 
-            async def submission(self):
-                return {"remote_id": "accepted", "state": "running"}
-
-            async def wait(self, requested=None):
+            async def wait(self, requested=None, *, acceptance=False):
+                if acceptance:
+                    return {"remote_id": "accepted", "state": "running"}
                 assert requested is subscription
                 calls.append("subscribed")
                 facts = {"state": "finished", "return_code": 0}
@@ -79,7 +78,8 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
         class Call:
             observe_only = True
 
-            async def submission(self):
+            async def wait(self, *, acceptance=False):
+                assert acceptance
                 return {"remote_id": "accepted", "state": "running"}
 
             async def cancel(self):
@@ -125,7 +125,8 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
     caller = get_ident()
     facts = {"remote_id": "accepted", "state": "running"}
     class Call:
-        async def submission(self):
+        async def wait(self, *, acceptance=False):
+            assert acceptance
             return facts
 
     class Target(TransportTarget):
