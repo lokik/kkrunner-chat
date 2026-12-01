@@ -7,6 +7,7 @@ the producer's output streams are safe to consider published.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import stat
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -367,9 +368,9 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     return files.with_outputs(files.outputs.freeze())
 
 
-def snapshot_paths(versions, *, sync, digest_regular_files=True):
-    """Replace the selected paths' previous versions with verified versions in place."""
-    directories = set()
+def snapshot_paths(versions, *, sync, digest_regular_files=True, directories=()):
+    """Capture versions and synchronize the selected directory namespace."""
+    directories = {name for path in directories for name in (path, os.path.dirname(path))} if sync else set()
     for path in sorted(versions):
         version = versions[path]
         if version is None:
@@ -389,7 +390,7 @@ def snapshot_paths(versions, *, sync, digest_regular_files=True):
             sync_file_data(path, version.fingerprint)
             directories.add(os.path.dirname(path))
         versions[path] = version
-    for directory in sorted(directories):
+    for directory in sorted(directories, key=lambda path: (-len(Path(path).parts), path)):
         fsync_directory(directory)
     return versions
 
@@ -412,14 +413,18 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
     # this calculation, regardless of which filesystem they came from.
     published = outputs.versions_by_path()
     versions = {}
+    directories = []
     for entry in outputs.collected():
         path = entry.local_path
         if path is None or entry.availability_state != "available":
             continue
         if entry.kind == "file":
             versions[path] = published.get(path)
-        elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(path).st_mode):
-            raise FileVersionCaptureError(f"Expected directory at {path}")
-    snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files)
+        elif entry.kind == "directory":
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
+                raise FileVersionCaptureError(f"Expected directory at {path}")
+            directories.append(path)
+    snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files,
+                   directories=directories)
     return result_files.with_outputs(outputs.publish_results({path: {"version": version} for path, version in versions.items()},
                                                 captured_at=datetime.now(timezone.utc).isoformat()))

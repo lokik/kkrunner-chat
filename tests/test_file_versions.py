@@ -586,3 +586,36 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
     encoded["files"]["outputs"]["cache_baselines"][0][1] = "invalid"
     with pytest.raises(TypeError, match="array"):
         FileManifest.from_dict(encoded["files"])
+
+
+@pytest.mark.parametrize("sync", [False, True])
+def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.availability import snapshot_result_files
+    from kkrunner.files import availability
+
+    tree = tmp_path / "tree"
+    empty = tree / "empty"
+    data = tree / "data"
+    empty.mkdir(parents=True)
+    data.mkdir()
+    member = data / "result"
+    member.write_text("result")
+    entries = tuple(FileEntry(path, kind=kind, availability_state="available")
+                    for path, kind in ((tree, "directory"), (empty, "directory"),
+                                       (data, "directory"), (member, "file")))
+    files = FileManifest(outputs=OutputFiles(entries, materialized=True))
+    synced = []
+    monkeypatch.setattr(availability, "sync_file_data",
+                        lambda path, fingerprint: synced.append(("file", path)))
+    monkeypatch.setattr(availability, "fsync_directory",
+                        lambda path: synced.append(("directory", path)))
+
+    captured = snapshot_result_files(files, sync=sync)
+    assert captured.outputs.captured_at is not None
+    if sync:
+        assert synced == [("file", str(member)), ("directory", str(data)),
+                          ("directory", str(empty)), ("directory", str(tree)),
+                          ("directory", str(tmp_path))]
+    else:
+        assert not synced
