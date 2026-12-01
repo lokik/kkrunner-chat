@@ -763,3 +763,57 @@ def test_empty_scoped_operations_need_no_store_transaction(tmp_path, monkeypatch
              if preprocessing else manager.file_mutation(()))
     with scope:
         assert manager.file_reference_records() == ()
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_nonconflicting_readers_need_no_local_identity_queries(tmp_path, monkeypatch, remote):
+    from kkrunner.runs import conflicts
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager()
+    path = tmp_path / "input"
+    kwargs = {}
+    files = FileManifest(inputs=(FileEntry(path),))
+    if remote:
+        kwargs = dict(target=SshTarget("cluster"), remote_directory="/work")
+        files = FileManifest(
+            inputs=(FileEntry(path, "/work/input"),),
+            mapping=FileMapping(tmp_path, "/work"), input_sync="never",
+        )
+
+    def unexpected(path):
+        pytest.fail(f"Read-only access triggered a local identity query: {path}")
+
+    monkeypatch.setattr(conflicts, "local_path_identities", unexpected)
+    first = manager.new_record(directory=tmp_path, files=files, **kwargs)
+    second = manager.new_record(directory=tmp_path, files=files, **kwargs)
+    assert conflicting_files(first, second) == ()
+    assert not submission_conflicts(first, second)
+
+
+def test_target_only_collision_does_not_resolve_unrelated_local_reads(tmp_path, monkeypatch):
+    from kkrunner.runs import conflicts
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
+
+    manager = RunManager()
+
+    def record(name):
+        return manager.new_record(
+            directory=tmp_path / name, remote_directory="/work", target=SshTarget("cluster"),
+            files=FileManifest(
+                inputs=(FileEntry(tmp_path / name / "input", "/work/input"),),
+                outputs=OutputDeclarations((FileEntry(remote_path="/work/out"),)),
+                mapping=FileMapping(tmp_path / name, "/work"), input_sync="never",
+            ),
+        )
+
+    def unexpected(path):
+        pytest.fail(f"Target-only collision triggered a local identity query: {path}")
+
+    monkeypatch.setattr(conflicts, "local_path_identities", unexpected)
+    first, second = record("first"), record("second")
+    assert [(item.namespace, item.first_path, item.second_path)
+            for item in conflicting_files(first, second)] == [("target", "/work/out", "/work/out")]
+    assert submission_conflicts(first, second)
