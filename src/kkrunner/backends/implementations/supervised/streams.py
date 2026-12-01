@@ -173,11 +173,17 @@ class SupervisorStreams:
             self._register_follower(
                 follower, dict.fromkeys(self.channels, 0), output=output,
             )
+        except OSError:
+            # Losing the initial socket is observer loss, not launch failure.
+            writer.transport.abort()
         except BaseException:
             writer.close()
             raise
-        if follower.owner and (reader.at_eof() or writer.is_closing()):
-            self.request_stop()
+        if reader.at_eof() or writer.is_closing():
+            writer.transport.abort()
+            if owner:
+                self.request_stop()
+            return
         self._start_connection(reader, writer, connection=follower)
 
     def _start_connection(self, reader, writer, *, connection=None):
