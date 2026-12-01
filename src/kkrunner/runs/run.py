@@ -682,7 +682,7 @@ class Run:
                     observe_only=method != "stream", output=output,
                     local_io=local_io,
                 )
-                return await self._call.submission()
+                return await self._call.wait(acceptance=True)
 
             facts, error, interrupted = wait_on_client_loop(open_submission)
             if error is not None:

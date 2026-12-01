@@ -35,21 +35,6 @@ class Call:
     def _started(self, facts):
         self._accepted.set_result(facts)
 
-    async def submission(self):
-        """Acceptance facts, or the completed result if launch was rejected."""
-        if self._accepted is None:
-            raise RuntimeError("An existing execution has no submission to confirm")
-        if not self._accepted.done() and not self._task.done():
-            try:
-                await asyncio.wait((self._accepted, self._task), return_when=asyncio.FIRST_COMPLETED)
-            except asyncio.CancelledError:
-                # Preserve native facts already received by the invocation.
-                if not self._accepted.done() and not self._task.done():
-                    raise
-        if self._accepted.done():
-            return self._accepted.result()
-        return self._task.result()
-
     async def close(self):
         """Retire the owned invocation task, without interpreting its outcome."""
         try:
@@ -77,10 +62,20 @@ class Call:
             raise RuntimeError("Observation-only calls do not accept cancellation commands")
         await self._send_control(b"cancel")
 
-    async def wait(self, subscription=None, *, completion=None):
-        """Await native facts, optionally forwarding subscription and completion."""
-        if self._task.done():
-            return self._task.result()
+    async def wait(self, subscription=None, *, completion=None, acceptance=False):
+        """Await acceptance or outcome, optionally forwarding observation controls."""
+        first = self._accepted if acceptance else self._task
+        if first is None:
+            raise RuntimeError("An existing execution has no submission to confirm")
+
+        def received():
+            if first.done():
+                return first
+            if self._task.done():
+                return self._task
+
+        if (finished := received()) is not None:
+            return finished.result()
         import json
 
         async def forward_output():
@@ -105,10 +100,10 @@ class Call:
             controls.append(asyncio.create_task(notify()))
         try:
             try:
-                pending = {self._task, *controls}
-                while not self._task.done():
+                pending = {first, self._task, *controls}
+                while received() is None:
                     done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                    if not self._task.done():
+                    if received() is None:
                         for task in done:
                             task.result()
             finally:
@@ -117,6 +112,6 @@ class Call:
                 if controls:
                     await asyncio.gather(*controls, return_exceptions=True)
         except asyncio.CancelledError:
-            if not self._task.done():
+            if received() is None:
                 raise
-        return self._task.result()
+        return received().result()

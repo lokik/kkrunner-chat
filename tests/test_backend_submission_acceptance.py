@@ -25,7 +25,8 @@ from tests._helpers import native_call_run
 ])
 def test_submission_confirmation_preserves_identity_and_certainty(backend, facts):
     class Call:
-        async def submission(self):
+        async def wait(self, *, acceptance=False):
+            assert acceptance
             return facts
 
     class Target(TransportTarget):
@@ -67,7 +68,8 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
     from kkrunner.execution import MpiNotFoundWarning
 
     class Call:
-        async def submission(self):
+        async def wait(self, *, acceptance=False):
+            assert acceptance
             if accepted:
                 return {"state": "running", "remote_id": "accepted", "mpi_warning": "without MPI"}
             return {"state": "failed", "failure_phase": "launch", "error": "cannot launch",
@@ -100,7 +102,8 @@ def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage)
     failure = OSError("connection lost")
 
     class Call:
-        async def submission(self):
+        async def wait(self, *, acceptance=False):
+            assert acceptance
             raise failure
 
     call = Call()
@@ -131,7 +134,8 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid, tmp_
     calls = []
 
     class Call:
-        async def submission(self):
+        async def wait(self, *, acceptance=False):
+            assert acceptance
             return {"remote_id": "accepted", "state": "running"}
 
     class Target(LocalTarget):
@@ -174,7 +178,8 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
         return facts, error, interrupt
 
     class Call:
-        async def submission(self):
+        async def wait(self, *, acceptance=False):
+            assert acceptance
             return {"remote_id": "accepted", "state": "running"}
 
     class Target(TransportTarget):
@@ -233,7 +238,7 @@ def test_interruption_preserves_only_already_received_submission_facts(outcome):
             await asyncio.Future()
 
         call = Call(invoke, None)
-        waiter = asyncio.create_task(call.submission())
+        waiter = asyncio.create_task(call.wait(acceptance=True))
         try:
             await asyncio.sleep(0)
             release.set()
