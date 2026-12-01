@@ -348,6 +348,7 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
 
 @pytest.mark.parametrize("processed", [False, True])
 def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, processed):
+    import kkrunner.runs.run as run_module
     from kkrunner.runs.processing import ProcessingPending
 
     manager = RunManager(MemoryRunStore())
@@ -375,12 +376,11 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
         pytest.fail("A published terminal Run must not be observed or finalized again")
 
     def unexpected_configuration(*args, **kwargs):
-        pytest.fail("A published terminal Run needs no observation configuration or file session")
+        pytest.fail("A published terminal Run needs no observation configuration or collection")
 
     monkeypatch.setattr(run._binding, "_observe", unexpected)
     monkeypatch.setattr(run, "_configure_observation", unexpected_configuration)
-    monkeypatch.setattr(file_session_module, "validate_collection", unexpected_configuration)
-    monkeypatch.setattr(file_session_module, "collect_results", unexpected_configuration)
+    monkeypatch.setattr(run_module, "collect_result_files", unexpected_configuration)
     if processed:
         with pytest.raises(ProcessingPending, match="Another observer processed"):
             run.wait()
