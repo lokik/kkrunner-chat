@@ -38,9 +38,12 @@ class Call:
 
     async def close(self):
         """Retire the invocation and return its reply if one survived."""
+        error = None
         try:
             if self._retire is not None:
                 await self._retire(self._task)
+        except (Exception, asyncio.CancelledError) as exc:
+            error = exc
         finally:
             if not self._task.done():
                 self._task.cancel()
@@ -49,7 +52,17 @@ class Call:
             if not self._task.cancelled() and self._task.exception() is None:
                 result = self._task.result()
         if self._receipt is not None and self._receipt.done():
-            return self._receipt.result()
+            result = self._receipt.result()
+        if error is not None:
+            from kkrunner.backends.contracts import decode_job_status
+            try:
+                terminal = result is not None and decode_job_status(result).state.is_terminal
+            except (TypeError, ValueError):
+                terminal = False
+            if not terminal:
+                raise error
+            import logging
+            logging.getLogger(__name__).warning("Invocation cleanup failed after native exit: %s", error)
         return result
 
     async def _send_control(self, command):

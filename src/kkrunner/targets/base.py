@@ -71,6 +71,9 @@ class Target:
                 if isinstance(exc, (Exception, asyncio.CancelledError)) and retired is not None:
                     from kkrunner.backends.contracts import decode_job_status
                     if decode_job_status(retired).state.is_terminal:
+                        if not isinstance(exc, asyncio.CancelledError):
+                            import logging
+                            logging.getLogger(__name__).warning("Observation failed before native receipt: %s", exc)
                         return retired
             raise
         try:

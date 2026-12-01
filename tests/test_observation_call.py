@@ -421,14 +421,20 @@ def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monk
 
 
 
-def test_failed_control_close_still_retires_invocation():
+@pytest.mark.parametrize("terminal", [False, True])
+def test_failed_control_close_still_retires_invocation(terminal, caplog):
     async def exercise():
         entered, released = asyncio.Event(), asyncio.Event()
+        facts = {"state": "failed", "return_code": 7}
 
         async def invoke(started):
             entered.set()
             try:
                 await asyncio.Future()
+            except asyncio.CancelledError:
+                if terminal:
+                    return facts
+                raise
             finally:
                 released.set()
 
@@ -437,10 +443,14 @@ def test_failed_control_close_still_retires_invocation():
 
         call = Call(invoke, AsyncMock(), retire=retire)
         await entered.wait()
-        with pytest.raises(OSError, match="control close failed"):
-            await call.close()
+        if terminal:
+            assert await call.close() is facts
+            assert "control close failed" in caplog.text
+        else:
+            with pytest.raises(OSError, match="control close failed"):
+                await call.close()
         assert released.is_set()
-        assert call._task.cancelled()
+        assert call._task.cancelled() is not terminal
 
     asyncio.run(exercise())
 
