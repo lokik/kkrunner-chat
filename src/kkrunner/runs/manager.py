@@ -500,6 +500,15 @@ class RunManager:
                 if handled:
                     continue
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
+                if record.state == RunState.CANCELLED:
+                    # No processor may resume a cancelled calculation. An
+                    # existing owner still controls its own completion.
+                    with self._try_file_ownership(record, read_busy=False) as (latest, owned):
+                        if owned:
+                            if (latest.state == RunState.CANCELLED
+                                    and latest.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
+                                latest = latest.update_files(file_state=RunFileState.DONE)
+                            current[key] = latest
                 continue
             if record.state.is_terminal and record.file_state.is_finalizing:
                 # The producer's publication is already confirmed. Only the
