@@ -303,18 +303,25 @@ def test_history_edits_read_current_bound_record_under_ownership(store, tmp_path
     stale = save_snapshot(record, state=RunState.RUNNING,
                                execution=record.execution.submitted("native"))
     current = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+    from threading import get_ident
+    caller = get_ident()
     original_get = store.get
     owner = store.observation_lock(stale)
     reads = []
 
     def get(run_id):
+        assert get_ident() == caller
         assert not owner.acquire(blocking=False), "Read must be under observation ownership"
         reads.append(run_id)
         return original_get(run_id)
 
     monkeypatch.setattr(store, "get", get)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
+                        lambda *a, **k: pytest.fail("No pending history operation needs a client loop"))
     assert getattr(manager, operation)(stale.id if by_id else stale) == current
     assert reads == [stale.id]
+    assert owner.acquire(blocking=False)
+    owner.release()
 
 
 def test_foreign_postprocessing_retry_keeps_owner(tmp_path):

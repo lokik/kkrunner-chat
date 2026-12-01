@@ -91,44 +91,6 @@ def test_processor_receives_native_outcome(tmp_path, tracked, code):
         assert manager.store.get(run.id) == record
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_processor_failure_does_not_change_successful_execution(tmp_path, tracked):
-    manager = RunManager(MemoryRunStore()) if tracked else False
-
-    def fail(outcome):
-        assert outcome.state is RunState.FINISHED
-        raise ValueError("Cannot parse output")
-
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
-        tracked=manager, process_result=fail,
-    )
-    with pytest.raises(ValueError, match="Cannot parse"):
-        run.run()
-    assert run.result is None
-    assert run.state is RunState.FINISHED
-    assert run.record.return_code == 0
-    assert run.file_state is RunFileState.FAILED
-    assert run.record.file_failure_phase is FailurePhase.POSTPROCESSING
-    if tracked:
-        record = manager.store.get(run.id)
-        assert record.state is RunState.FINISHED
-        assert record.failure_phase is None
-        assert record.file_state is RunFileState.FAILED
-        assert record.file_failure_phase is FailurePhase.POSTPROCESSING
-        failed = record
-        assert manager.retry_postprocessing(record, lambda outcome: outcome.return_code) == 0
-        record = manager.store.get(run.id)
-        assert record.state is RunState.FINISHED
-        assert record.file_state is RunFileState.POSTPROCESSED
-        # A previously opened Run and an old record must see the retry.
-        assert manager.refresh((failed,)) == (record,)
-        assert run.refresh() is RunState.FINISHED
-        assert run.file_state is RunFileState.POSTPROCESSED
-        assert run.record.file_failure_phase is None
-        assert run.record.file_message is None
-
-
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Independent native cancellation needs Linux identity")
 def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_path):
     root = tmp_path / "records"

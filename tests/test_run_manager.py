@@ -233,44 +233,78 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("source", ["history", "processing", "completed"])
-def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memory, source):
+@pytest.mark.parametrize("source", [
+    "empty", "history", "processing", "completed",
+    "launch_owned", "launch_done", "preprocessing_owned", "preprocessing_abandoned",
+])
+def test_local_refresh_resolves_history_once_on_caller_thread(tmp_path, monkeypatch, memory, source):
     from dataclasses import replace
+    from threading import get_ident
     from kkrunner import MemoryRunStore
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True)
-    ready = store.save(replace(
-        record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.READY,
-        files=capture_result_files(record.files),
-    ))
-    completed = ready.update_files(file_state=RunFileState.FAILED,
-                                   file_failure_phase=FailurePhase.POSTPROCESSING)
-    current = completed.update_files(file_state=RunFileState.POSTPROCESSING)
-    from threading import get_ident
-    caller = get_ident()
-    get = store.get
-    reads = []
+    record = RunRecord.new(store=store, directory=tmp_path, processing_required=True)
+    owned = source.endswith("_owned")
+    if source.startswith("preprocessing"):
+        snapshot = current = manager.reserve(record)
+    elif source.startswith("launch"):
+        snapshot = store.save(record).update_native(
+            ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH),
+        )
+        assert snapshot.execution.backend_id is None
+        assert snapshot.file_state == RunFileState.DISCOVERING
+        current = snapshot if owned else snapshot.update_files(file_state=RunFileState.DONE)
+    elif source != "empty":
+        ready = store.save(replace(
+            record, state=RunState.FINISHED, return_code=0,
+            file_state=RunFileState.READY, files=capture_result_files(record.files),
+        ))
+        failed = ready.update_files(file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING)
+        current = failed.update_files(file_state=RunFileState.POSTPROCESSING)
+        snapshot = ready if source == "processing" else failed
+
+    caller, reads, scans = get_ident(), [], []
+    get, runs = store.get, store.runs
 
     def read(run_id):
         assert get_ident() == caller
         reads.append(run_id)
         return get(run_id)
 
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("No pending work needs the client loop"))
+    def scan(**kwargs):
+        assert get_ident() == caller
+        scans.append(kwargs)
+        return runs(**kwargs)
+
     monkeypatch.setattr(store, "get", read)
-    if source == "history":
-        assert manager.refresh() == (current,)
-        assert reads == []
-    else:
-        snapshot = ready if source == "processing" else completed
-        refreshed = manager.refresh((snapshot, snapshot))
-        assert refreshed == (current, current)
-        assert refreshed[0] is refreshed[1]
-        assert reads == [record.id]
+    monkeypatch.setattr(store, "runs", scan)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
+                        lambda *a, **k: pytest.fail("No local refresh needs the client loop"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *a, **k: pytest.fail("No native status query"))
+    if source in ("empty", "history"):
+        assert manager.refresh() == (() if source == "empty" else (current,))
+        assert scans == [{"active": True}] and reads == []
+        return
+    owner = store.observation_lock(snapshot)
+    if owned:
+        assert owner.acquire(blocking=False)
+    try:
+        first, second = manager.refresh((snapshot, snapshot))
+        assert first is second
+        assert reads == [snapshot.id]
+        assert first == get(snapshot.id)
+        if source == "preprocessing_abandoned":
+            assert first.file_state == RunFileState.FAILED
+            assert first.file_failure_phase == FailurePhase.PREPROCESSING
+        else:
+            assert first == current
+    finally:
+        if owned:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()
 
 
 @pytest.mark.parametrize("old_reply", [{"state": "running"}, {"state": "failed", "return_code": 1}, {"state": "unknown"}])
@@ -311,41 +345,6 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
 
 
 @pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("busy", [False, True])
-def test_refresh_without_native_identity_resolves_collection_history_once(tmp_path, monkeypatch, memory, busy):
-    from kkrunner import MemoryRunStore
-    from kkrunner.execution import FailurePhase
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    stale = record.update_native(ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
-    assert stale.execution.backend_id is None
-    assert stale.file_state == RunFileState.DISCOVERING
-    current = stale if busy else stale.update_files(file_state=RunFileState.DONE)
-    get = store.get
-    reads = []
-
-    def read(run_id):
-        reads.append(run_id)
-        return get(run_id)
-
-    monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No native status query"))
-    owner = store.observation_lock(stale)
-    if busy:
-        assert owner.acquire(blocking=False)
-    try:
-        assert manager.refresh((stale,)) == (current,)
-        assert reads == [stale.id]
-    finally:
-        if busy:
-            owner.release()
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
-@pytest.mark.parametrize("memory", [False, True])
 def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monkeypatch, memory):
     from dataclasses import replace
     from kkrunner import MemoryRunStore
@@ -360,71 +359,6 @@ def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monke
         with pytest.raises(ValueError, match="different persistent identity"):
             manager.refresh((stale, record))
     assert store.get(record.id) == record
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_empty_refresh_never_enters_client_loop(tmp_path, monkeypatch, memory):
-    from threading import get_ident
-    from kkrunner import MemoryRunStore
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    caller, scans = get_ident(), []
-    runs = store.runs
-
-    def scan(**kwargs):
-        assert get_ident() == caller
-        scans.append(kwargs)
-        return runs(**kwargs)
-
-    monkeypatch.setattr(store, "runs", scan)
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("Empty refresh needs no client loop"))
-    assert manager.refresh() == ()
-    assert scans == [{"active": True}]
-
-
-@pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("owned", [False, True])
-def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, memory, owned):
-    from threading import get_ident
-    from kkrunner import MemoryRunStore
-    from kkrunner.execution import FailurePhase
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = manager.reserve(RunRecord.new(store=manager.store, directory=tmp_path))
-    caller = get_ident()
-    get = store.get
-    reads = []
-
-    def read(run_id):
-        assert get_ident() == caller
-        reads.append(run_id)
-        return get(run_id)
-
-    monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("Local preprocessing needs no client loop"))
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No native operation"))
-    owner = store.observation_lock(record)
-    if owned:
-        assert owner.acquire(blocking=False)
-    try:
-        first, second = manager.refresh((record, record))
-        assert first is second
-        assert first == get(record.id)
-        assert reads == [record.id]
-        if owned:
-            assert first == record
-        else:
-            assert first.file_state == RunFileState.FAILED
-            assert first.file_failure_phase == FailurePhase.PREPROCESSING
-    finally:
-        if owned:
-            owner.release()
-    assert owner.acquire(blocking=False)
-    owner.release()
 
 
 @pytest.mark.parametrize("remote", [False, True])

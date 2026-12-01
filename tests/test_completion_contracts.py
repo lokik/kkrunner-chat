@@ -1622,36 +1622,6 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
         assert run.record.files.outputs.captured_at is not None
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_collect_files_without_pending_collection_never_enters_loop(tmp_path, monkeypatch, memory):
-    from threading import get_ident
-    from kkrunner import MemoryRunStore
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                            file_state=RunFileState.DONE, files=capture_result_files(record.files))
-    owner = store.observation_lock(record)
-    caller = get_ident()
-    get = store.get
-    reads = []
-
-    def read(run_id):
-        assert get_ident() == caller
-        assert not owner.acquire(blocking=False)
-        reads.append(run_id)
-        return get(run_id)
-
-    monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("No collection or receipt operation needed"))
-    assert manager.collect_files(record) == current
-    assert reads == [record.id]
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
 @pytest.mark.parametrize("historical, returned", [(False, False), (False, True), (True, True)])
 def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical, returned):
     """Without new progress, interruption must not attempt another publication."""

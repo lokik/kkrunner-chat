@@ -184,7 +184,7 @@ def test_collection_captures_diagnostics_without_changing_native_outcome(tmp_pat
         assert pending in manager.store.runs(active=True)
         monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda *_: pytest.fail("No new native observation")))
         if sync_failure:
-            def fail_sync(path):
+            def fail_sync(path, fingerprint):
                 raise OSError("cannot synchronize diagnostic")
             monkeypatch.setattr(availability, "sync_file_data", fail_sync)
             saved = manager.collect_files(pending)

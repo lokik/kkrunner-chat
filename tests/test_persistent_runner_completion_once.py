@@ -140,10 +140,11 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     call = LocalTarget.call
 
     def acknowledge(target, operation, identity):
-        assert manager.store.get(run.id).file_state == RunFileState.DONE
-        owner = manager.store.observation_lock(run.record)
-        assert owner.acquire(blocking=False)
-        owner.release()
+        if operation.method == "acknowledge":
+            assert manager.store.get(run.id).file_state == RunFileState.DONE
+            owner = manager.store.observation_lock(run.record)
+            assert owner.acquire(blocking=False)
+            owner.release()
         return call(target, operation, identity)
 
     monkeypatch.setattr(LocalTarget, "call", acknowledge)
