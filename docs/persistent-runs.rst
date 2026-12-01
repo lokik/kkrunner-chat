@@ -187,6 +187,12 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   explicitly retries a failed download under one file ownership lock.
   It does not attach to a backend job. If a processor is required, use
   ``manager.retry_postprocessing(id, processor)`` after collection.
+* ``manager.retrieve_result_files(id)`` restores missing historical copies without
+  overwriting existing files or changing captured content identities. The
+  original capture and history retain their durability contract; restored
+  local copies are repeatable filesystem operations, not a new durable capture.
+  A restored copy lost after a system crash can be retrieved again if its
+  source is still available. Actual transfer failures remain diagnostic.
 * ``manager.retry_postprocessing(id, processor)`` processes ready files or
   retries failed/interrupted processing without constructing an execution
   client or submitting the command again. Receipt cleanup can be reconciled
