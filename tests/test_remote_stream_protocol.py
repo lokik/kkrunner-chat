@@ -724,3 +724,64 @@ def test_forwarded_stream_validates_source_offsets_at_receiver():
             await anext(read_stream_frames(_reader_with(wire)))
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("receiver_fails", [False, True])
+def test_ssh_recovers_lost_producer_at_the_receiver_cursor(tmp_path, monkeypatch, receiver_fails):
+    """Disconnect a real socket mid-frame after one complete output chunk."""
+    import os
+    import tempfile
+    from types import SimpleNamespace
+    from kkrunner.backends.implementations.supervised.mailbox import publish_state
+    from kkrunner.backends.support.messages import status_reply
+    from kkrunner.client.backend_execution import follow_native
+    from kkrunner.remote.handles import encode_handle
+    from kkrunner.support.process_identity import ProcessIdentity
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+    output = tmp_path / "out"
+    output.write_bytes(b"firstsecond")
+    receipt_id = "a" * 32
+    publish_state(receipt_id, status_reply(RunState.FINISHED, 0))
+
+    async def send(reader, writer):
+        try:
+            assert await reader.readline()
+            writer.write(STREAM_MAGIC + _PROTOCOL.encode("out", b"first", offset=0)
+                         + _PROTOCOL.encode("out", b"second", offset=5)[:-2])
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def check(path):
+        remote_id = encode_handle("kkrunner", {
+            "identity": ProcessIdentity.read(os.getpid()).to_dict(),
+            "receipt_id": receipt_id, "socket_path": path,
+        })
+        config = execution_configuration(SupervisedBackend, target=_DiagnosticTransport())
+        execution = SimpleNamespace(backend=config.backend, target=config.target, backend_id=remote_id)
+        chunks = []
+
+        def receive(data, kind):
+            assert kind == "out"
+            chunks.append(data)
+            if receiver_fails:
+                raise OSError("receiver failed")
+
+        async with await asyncio.start_unix_server(send, path):
+            facts = await asyncio.wait_for(follow_native(
+                execution, receive, subscription=None, stdout_path=str(output),
+                stderr_path=None, stdout_offset=0, stderr_offset=None,
+            ), 15)
+        assert facts["state"] == "finished"
+        assert facts["return_code"] == 0
+        if receiver_fails:
+            assert chunks == [b"first"]
+            assert facts["output_error"] == "receiver failed"
+        else:
+            assert b"".join(chunks) == b"firstsecond"
+            assert facts["output_drained"] is True
+
+    with tempfile.TemporaryDirectory(prefix="kkrunner-relay-") as directory:
+        asyncio.run(check(os.path.join(directory, "socket")))
