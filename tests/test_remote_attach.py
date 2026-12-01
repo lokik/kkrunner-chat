@@ -1,7 +1,7 @@
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 from tests._helpers import native_run, open_native_run_parts
-import asyncio
+from dataclasses import replace
 import sys
 import time
 from pathlib import Path
@@ -12,8 +12,7 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner.backends import SupervisedBackend, PsijBackend
 from kkrunner.client import ExecutionClient, SshTarget
-from kkrunner.files import FileMapping
-from kkrunner.files.manifest import FileManifest, FileMapping
+from kkrunner.files import FileMapping, FileManifest
 from kkrunner.runs.base import ExecutionSpec, RunState
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.records import RunRecord
@@ -38,16 +37,7 @@ def _launch(local_root, remote_root):
 
 
 def _record(runner):
-    return RunRecord(
-        id="20261013-attached",
-        state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=runner.execution,
-        files=runner.files,
-        metadata={"example": {"task": "SCF"}},
-        processing_required=True,
-    )
+    return replace(runner.record, processing_required=True)
 
 
 def _processed(status, client, *, record, output_listener=None):
@@ -107,7 +97,7 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
     ),
     )
     original = first_executor.create_run(
-        spec, tracked=False, process_result=lambda outcome: outcome,
+        spec, tracked=False, detached=True, process_result=lambda outcome: outcome,
         output_listener=lambda text, kind: original_ready.set() if "ready" in text else None,
     )
     from concurrent.futures import ThreadPoolExecutor
@@ -140,15 +130,12 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
     assert (workdir / "run.out").read_bytes() == b"ready\ndone\n"
     assert (workdir / "generated.dat").read_text() == "generated"
     assert (workdir / "cache.dat").read_text() == "after"
-    executor = _executor()
-    status, = executor.status(run.execution)
-    finished_attached = _processed(status, executor, record=run)
-    finished_result = finished_attached.wait()
-    assert finished_attached.state == RunState.FINISHED
-    assert finished_attached.backend_id == run.execution.backend_id
-    assert finished_result.return_code == 0
-    assert finished_result.output == b"ready\ndone\n"
-    assert (workdir / "run.out").read_bytes() == b"ready\ndone\n"
+    # The observer has consumed and acknowledged the native receipt.
+    # An obsolete running snapshot cannot reconstruct that result.
+    status, = _executor().status(run.execution)
+    assert status.state == RunState.UNKNOWN
+    assert attached.record.state == RunState.FINISHED
+    assert attached.record.return_code == 0
 
 
 def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_path):
@@ -173,14 +160,26 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
         mapping=_launch(local_root, remote_root),
     ),
     )
-    original = first_executor.create_run(spec, tracked=False)
-    assert original.run().return_code == 0
+    original = first_executor.create_run(spec, tracked=False, detached=True)
+    original.submit()
     run = _record(original)
     assert run.execution.backend_id is not None
     executor = _executor()
-    status, = executor.status(run.execution)
-    attached = _processed(status, executor, record=run)
+    deadline = time.monotonic() + 10
+    while True:
+        status, = executor.status(run.execution)
+        if status.state.is_terminal and not status.output_pending:
+            break
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Remote execution did not publish completion: {status}")
+        time.sleep(0.01)
+    assert status.state == RunState.FINISHED
+    assert status.return_code == 0
+    seen = []
+    attached = _processed(status, executor, record=run,
+                          output_listener=lambda text, kind: seen.append((text, kind)))
     result = attached.wait()
+    assert "".join(text for text, kind in seen if kind == "out") == "finished\n"
     assert attached.state == RunState.FINISHED
     assert result.return_code == 0
     assert result.output == b"finished\n"
