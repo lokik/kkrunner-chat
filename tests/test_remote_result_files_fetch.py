@@ -1460,7 +1460,9 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     calls = []
     fail_second = True
 
-    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True,
+                 overwrite=True, expected_digests=None, best_effort=False):
+        assert overwrite and not best_effort and not expected_digests
         received = {} if results is None else results
         for source, destination in pairs:
             calls.append(str(source))
@@ -1670,7 +1672,9 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         assert root is None, "A persisted plan is not rediscovered"
         return local_query_files(self, sources, digest=digest)
 
-    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True,
+                 overwrite=True, expected_digests=None, best_effort=False):
+        assert overwrite and not best_effort and not expected_digests
         received = {} if results is None else results
         for source, destination in pairs:
             received[str(destination)] = LoopbackFileTransfer.get_file(self, source, destination, digest=digest)
@@ -2316,7 +2320,9 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
         calls.append(str(source))
         return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
-    def download_batch(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download_batch(self, pairs, source_directory, destination_directory, *, results=None, digest=True,
+                 overwrite=True, expected_digests=None, best_effort=False):
+        assert overwrite and not best_effort and not expected_digests
         received = {} if results is None else results
         for source, destination in pairs:
             received[str(destination)] = download(self, source, destination, digest=digest)
@@ -2501,7 +2507,9 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     from dataclasses import replace
     record = replace(record, file_state=RunFileState.COLLECTING)
 
-    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
+    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True,
+                 overwrite=True, expected_digests=None, best_effort=False):
+        assert overwrite and not best_effort and not expected_digests
         for source, destination in pairs:
             if str(source) == str(remote / "err"):
                 raise OSError("second transfer failed")
@@ -2582,7 +2590,8 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
                      file_state=RunFileState.COLLECTING)
     failure = OSError("transport failed after publication")
 
-    def download(target, pairs, source_directory, destination_directory, *, results, digest=True, expected_digests=None):
+    def download(target, pairs, source_directory, destination_directory, *, results, digest=True, overwrite=True, expected_digests=None, best_effort=False):
+        assert overwrite and not best_effort
         assert expected_digests == {str(first): original.digest}
         # Deliberately violate the publication condition in this double to
         # test the defensive receipt boundary independently.
