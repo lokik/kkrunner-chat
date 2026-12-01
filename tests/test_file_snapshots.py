@@ -33,9 +33,9 @@ def loopback_remote_snapshots(monkeypatch):
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
 
 
-def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="file"):
-    local = tmp_path / "local" / "job"
-    target = tmp_path / "remote" / "job"
+def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="file", root_suffix=""):
+    local = tmp_path / ("local" + root_suffix) / "job"
+    target = tmp_path / ("remote" + root_suffix) / "job"
     local.mkdir(parents=True)
     if remote:
         target.mkdir(parents=True)
@@ -375,17 +375,34 @@ def test_snapshot_uses_literal_member_without_expanding_magic(tmp_path, remote, 
 
 
 def test_remote_snapshot_with_literal_mapped_root(tmp_path):
-    manager, run, local, source_root = running_run(tmp_path, True)
-    new_root = source_root.parent.with_name("remote[1]")
-    source_root.parent.rename(new_root)
-    new_source = new_root / source_root.name
-    stream = FileEntry(local / "stdout[1].log", new_source / "stdout[1].log")
+    manager, run, local, source_root = running_run(
+        tmp_path, True, "*.dat", output_kind="pattern", root_suffix="[1]",
+    )
+    stream = FileEntry(local / "stdout[1].log", source_root / "stdout[1].log")
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=replace(latest.files.outputs, stdout=stream),
-                              mapping=FileMapping(local.parent, new_root)),
+        latest, files=replace(latest.files, outputs=replace(latest.files.outputs, stdout=stream)),
     ))
-    (new_source / "stdout[1].log").write_bytes(b"literal")
+    (source_root / "stdout[1].log").write_bytes(b"literal")
+    (source_root / "result.dat").write_bytes(b"pattern member")
     assert snapshot_file(run, "stdout[1].log") == b"literal"
+    assert snapshot_file(run, "result.dat") == b"pattern member"
+    for name in ("*.dat", "result[1].dat"):
+        with pytest.raises(ValueError, match="concrete file"):
+            snapshot_file(run, name)
+    with pytest.raises(ValueError, match="not a declared"):
+        snapshot_file(run, "unrelated.txt")
+
+    alias = tmp_path / "alias"
+    alias.symlink_to(local.parent, target_is_directory=True)
+    for destination in (local / "other.dat", local / ".hidden.dat", alias / "job" / "other.dat"):
+        with pytest.raises(ValueError, match="overlaps"):
+            snapshot_file(run, "result.dat", destination=destination)
+        assert not destination.exists()
+    # A similarly spelled directory is not the literal mapped root.
+    decoy = tmp_path / "local1" / "job" / "other.dat"
+    decoy.parent.mkdir(parents=True)
+    assert snapshot_file(run, "result.dat", destination=decoy) == decoy
+    assert decoy.read_bytes() == b"pattern member"
 
 
 
