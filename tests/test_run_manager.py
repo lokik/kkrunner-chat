@@ -599,3 +599,41 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
     assert first.state == RunState.RUNNING
     assert queries == [["native"]]
     assert writes
+
+
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("unavailable", ["backend", "target"])
+@pytest.mark.parametrize("terminal", [False, True])
+def test_refresh_resolves_unavailable_native_configuration(
+    tmp_path, monkeypatch, memory, unavailable, terminal,
+):
+    from kkrunner import MemoryRunStore
+    from kkrunner.backends import BackendConfig
+    from kkrunner.targets import LocalTarget, target_from_dict
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    backend = BackendConfig("retired-backend" if unavailable == "backend" else "direct")
+    target = (target_from_dict({"kind": "retired-transport", "host": "cluster"})
+              if unavailable == "target" else LocalTarget())
+    record = store.save(manager.new_record(directory=tmp_path, target=target, backend=backend))
+    stale = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    stale = stale.update_files(file_state=RunFileState.WAITING)
+    status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
+              if terminal else ExecutionStatus(RunState.UNKNOWN, message="last saved observation"))
+    current = stale.update_native(status)
+    assert not stale.execution.available
+    assert stale.execution.backend_id == "native"
+    assert current != stale
+    get = store.get
+    reads = []
+
+    def read(run_id):
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No native client is available"))
+    assert manager.refresh((stale, stale)) == (current, current)
+    assert reads == [stale.id]
+
