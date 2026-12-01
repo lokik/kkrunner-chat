@@ -67,7 +67,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 
     with monkeypatch.context() as patch:
         patch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
-        patch.setattr("kkrunner.runs.manager.run_on_client_loop_sync", unexpected_loop)
+        patch.setattr("kkrunner.client.backend_execution.wait_on_client_loop", unexpected_loop)
         runner = manager.attach(record, **options)
     assert output == []
     result = runner.wait()
