@@ -60,18 +60,17 @@ def portable_bundle(function):
     Returns (entrypoint, ((name, source), ...)), in dependency order.
     """
 
-    compiled = {}
-    visiting = set()
-    emitted = set()
+    compiled = {}  # None marks a function on the active dependency path.
+    definitions = {}
 
     def visit(fn):
         if fn in compiled:
-            return compiled[fn][0]
+            if compiled[fn] is None:
+                raise TypeError("Cyclic remote source dependencies")
+            return compiled[fn]
         if not getattr(fn, "__kkrunner_portable__", False):
             raise TypeError("Remote operation must be marked with @portable")
-        if fn in visiting:
-            raise TypeError("Cyclic remote source dependencies")
-        visiting.add(fn)
+        compiled[fn] = None
         bindings = {}
         for dependency in fn.__source_dependencies__:
             if dependency.__name__ in bindings:
@@ -79,9 +78,8 @@ def portable_bundle(function):
             bindings[dependency.__name__] = visit(dependency)
 
         name = _symbol(fn.__module__, fn.__qualname__)
-        if name in emitted:
+        if name in definitions:
             raise TypeError(f"Conflicting remote dependency identity: {fn.__module__}.{fn.__qualname__}")
-        emitted.add(name)
         node = _function_node(fn, name=name)
         aliases = [
             ast.Assign(
@@ -94,9 +92,9 @@ def portable_bundle(function):
             index = int(ast.get_docstring(node, clean=False) is not None)
             node.body[index:index] = aliases
             ast.fix_missing_locations(node)
-        compiled[fn] = name, ast.unparse(node) + "\n"
-        visiting.remove(fn)
+        definitions[name] = ast.unparse(node) + "\n"
+        compiled[fn] = name
         return name
 
     entrypoint = visit(function)
-    return entrypoint, tuple(compiled.values())
+    return entrypoint, tuple(definitions.items())
