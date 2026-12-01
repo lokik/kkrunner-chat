@@ -2317,7 +2317,7 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
 
     monkeypatch.setattr(queries, "file_digest", observe)
     spec = ExecutionSpec(
-        ("unused",),
+        ("unused", "main.dat", "retained.dat", "absent.dat"),
         file_plan=FilePlan(
         directory=local,
         input_file="main.dat",
@@ -2327,7 +2327,7 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
     ),
     )
     staging_directory, session = mapped_file_session(_executor(), spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
+    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
     assert isinstance(staged_files.inputs, InputFiles)
     main, retained = staged_files.inputs.entries
     assert staged_files.input is main
@@ -2340,3 +2340,5 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
     assert main.version.digest is not None
     assert retained.version is None
     assert calls == ["main.dat"]
+    assert request["argv"] == ["unused", str(remote / "main.dat"),
+                               str(remote / "retained.dat"), "absent.dat"]
