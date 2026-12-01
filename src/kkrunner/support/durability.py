@@ -25,7 +25,7 @@ def fsync_directory(directory):
     guarantee available on POSIX filesystems.
     """
     if os.name == "nt":
-        return False
+        return
 
     directory = Path(directory)
     flags = os.O_RDONLY
@@ -36,11 +36,10 @@ def fsync_directory(directory):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-    return True
 
 
-def durable_mkdir(path, *, parents=False, exist_ok=False, mode=0o777):
-    """Create a directory and durably publish its path where supported.
+def durable_mkdir(path):
+    """Ensure a private state directory exists and durably publish its path.
 
     The final parent is synchronized even if the directory already exists.  It
     may have been created immediately before this call by infrastructure such
@@ -49,18 +48,16 @@ def durable_mkdir(path, *, parents=False, exist_ok=False, mode=0o777):
     """
     path = Path(path)
     missing = []
-    if parents:
-        current = path
-        while not current.exists():
-            missing.append(current)
-            parent = current.parent
-            if parent == current:
-                break
-            current = parent
-    path.mkdir(parents=parents, exist_ok=exist_ok, mode=mode)
+    current = path
+    while not current.exists():
+        missing.append(current)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
     for created in reversed(missing or [path]):
         fsync_directory(created.parent)
-    return path
 
 
 def durable_replace(source, destination):
@@ -73,28 +70,25 @@ def durable_replace(source, destination):
         fsync_directory(source.parent)
 
 
-def durable_write_text(path, text, *, encoding="utf-8", mode=None):
+def durable_write_text(path, text):
     """Atomically publish text after synchronizing contents and its new name.
 
-    mode controls new-file permissions (e.g. 0o600 for private data).
+    State files are private UTF-8 text.
     File-content and directory fsync errors always propagate. A failed
     directory barrier may raise *after* publication.
     """
     path = Path(path)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    descriptor = os.open(temporary, flags, 0o666 if mode is None else mode)
+    descriptor = os.open(temporary, flags, 0o600)
     try:
-        if mode is not None:
-            # Preserve the old best-effort permission contract.  Supplying the
-            # mode to os.open prevents a wider-permission window before chmod,
-            # while filesystems that reject chmod must not turn an otherwise
-            # durable state write into a lifecycle failure.
-            try:
-                os.chmod(temporary, mode)
-            except OSError:
-                pass
-        with os.fdopen(descriptor, "w", encoding=encoding) as stream:
+        # Private creation mode prevents a wider-permission window before chmod.
+        # Keep chmod best effort for filesystems that do not support it.
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             descriptor = None
             stream.write(text)
             stream.flush()
@@ -110,13 +104,9 @@ def durable_write_text(path, text, *, encoding="utf-8", mode=None):
     fsync_directory(path.parent)
 
 
-def durable_write_json(path, data, *, mode=None, **json_options):
+def durable_write_json(path, data, **json_options):
     """Serialize JSON and commit it with :func:`durable_write_text`."""
-    durable_write_text(
-        path,
-        json.dumps(data, **json_options),
-        mode=mode,
-    )
+    durable_write_text(path, json.dumps(data, **json_options))
 
 
 def durable_unlink(path, *, missing_ok=False):
@@ -143,10 +133,3 @@ def sync_file_data(path):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-
-
-def sync_file(path):
-    """Synchronize one existing file and the directory entry naming it."""
-    path = Path(path)
-    sync_file_data(path)
-    fsync_directory(path.parent)
