@@ -14,6 +14,7 @@ from kkrunner.files.transfer import (
     archive_compressions, relative_file_pairs, relative_transfer_name, send_archive, receive_archive,
     publish_archive, discard_archive, receive_and_publish_archive,
 )
+from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion
 
 
@@ -124,7 +125,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
                 results[os.fspath(path)] = receipt
             else:
                 _, _, fingerprint, digest = receipt
-                results[os.fspath(path)] = FileVersion(path, fingerprint, digest)
+                results[os.fspath(path)] = FileVersion(path, FileFingerprint(*fingerprint), digest)
     return results
 
 
