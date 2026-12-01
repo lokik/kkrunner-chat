@@ -40,7 +40,12 @@ class Call:
         if self._accepted is None:
             raise RuntimeError("An existing execution has no submission to confirm")
         if not self._accepted.done() and not self._task.done():
-            await asyncio.wait((self._accepted, self._task), return_when=asyncio.FIRST_COMPLETED)
+            try:
+                await asyncio.wait((self._accepted, self._task), return_when=asyncio.FIRST_COMPLETED)
+            except asyncio.CancelledError:
+                # Preserve native facts already received by the invocation.
+                if not self._accepted.done() and not self._task.done():
+                    raise
         if self._accepted.done():
             return self._accepted.result()
         return self._task.result()
