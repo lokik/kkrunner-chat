@@ -159,7 +159,7 @@ def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monke
         await streams.start(_socket_path())
         path = streams.socket_path
         facts = {"state": "finished", "return_code": 0}
-        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+        monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
         monkeypatch.setattr(backend, "_status", lambda handle: facts)
         try:
             await streams.publish("out", b"stdout")
@@ -847,7 +847,7 @@ def test_invalid_follow_header_does_not_trigger_historical_recovery(tmp_path, mo
 
     async def check():
         path = str(tmp_path / "socket")
-        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+        monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
 
         def unexpected_status(handle):
             pytest.fail("A malformed protocol frame is not a lost connection")
@@ -1104,7 +1104,7 @@ def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path,
         return facts
 
     handle = {"socket_path": str(tmp_path / "retired.sock")}
-    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: handle)
+    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: handle)
     monkeypatch.setattr(backend, "_status", status)
 
     async def check():
@@ -1157,7 +1157,7 @@ def test_supervisor_disconnect_recovers_only_available_output(tmp_path, monkeypa
 
     async def check():
         path = str(tmp_path / "socket")
-        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+        monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
 
         async def interrupted(reader, writer):
             try:
@@ -1334,7 +1334,7 @@ def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch,
     import io
     from kkrunner.backends.implementations.supervised import backend
 
-    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": "unused"})
+    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": "unused"})
 
     async def unexpected(*args, **kwargs):
         pytest.fail("An invalid cursor must not reach the supervisor")
@@ -1488,7 +1488,7 @@ def test_retired_supervisor_launch_failure_preserves_native_receipt(tmp_path, mo
     facts = {"state": "failed", "return_code": 127, "failure_phase": "launch",
              "error": "Executable not found"}
     handle = {"socket_path": str(tmp_path / "retired")}
-    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: handle)
+    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: handle)
     queried = []
 
     def status(value):

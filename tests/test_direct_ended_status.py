@@ -43,7 +43,7 @@ def _linux_ref(pid):
         fields = stream.read().rsplit(")", 1)[1].split()
     with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as stream:
         boot = stream.read().strip()
-    return f"direct:{pid}:{fields[19]}:{boot}"
+    return f"direct:linux:{pid}:{fields[19]}:{boot}"
 
 
 @pytest.fixture
@@ -79,8 +79,8 @@ def test_direct_status_is_independent_of_live_session(process):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
 def test_recycled_pid_does_not_make_old_direct_job_run_again(process):
     ref = _linux_ref(process.pid)
-    kind, pid, tick, boot = ref.split(":")
-    recycled = f"{kind}:{pid}:{int(tick) + 1}:{boot}"
+    kind, platform, pid, tick, boot = ref.split(":")
+    recycled = f"{kind}:{platform}:{pid}:{int(tick) + 1}:{boot}"
     assert DirectBackend.status([recycled])[0]["state"] == "finished"
     assert DirectBackend.status(["old-session-uuid"])[0]["state"] == "unknown"
 
@@ -196,7 +196,7 @@ def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, bac
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING,
-        execution=record.execution.submitted("direct:123:4:fake-boot"),
+        execution=record.execution.submitted("direct:linux:123:4:fake-boot"),
     )
     from kkrunner.targets import LocalTarget
 
@@ -261,7 +261,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING,
-        execution=record.execution.submitted("direct:123:4:fake-boot"),
+        execution=record.execution.submitted("direct:linux:123:4:fake-boot"),
     )
 
     def unexpected(*args, **kwargs):
@@ -287,11 +287,11 @@ def test_direct_status_requires_nonempty_native_identity(reference):
 
 @pytest.mark.parametrize("reference, message", [
     ("direct", "A verifiable direct process identity is unavailable"),
-    ("direct:42:1", "A verifiable direct process identity is unavailable"),
-    ("direct:42:1:invalid:extra", "A verifiable direct process identity is unavailable"),
-    ("direct:42:1:invalid", "Invalid direct process identity"),
-    ("direct:0:1:00000000-0000-0000-0000-000000000000", "Invalid direct process identity"),
-    ("ps:0:time:0", "Invalid direct process identity"),
+    ("direct:linux:42:1", "A verifiable direct process identity is unavailable"),
+    ("direct:linux:42:1:invalid:extra", "A verifiable direct process identity is unavailable"),
+    ("direct:linux:42:1:invalid", "Invalid direct process identity"),
+    ("direct:linux:0:1:00000000-0000-0000-0000-000000000000", "Invalid direct process identity"),
+    ("direct:ps:0:time:0", "Invalid direct process identity"),
     ("unknown:42:1:boot", "A verifiable direct process identity is unavailable"),
 ])
 def test_direct_status_preserves_unverifiable_identity_diagnostics(reference, message):

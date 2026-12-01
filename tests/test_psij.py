@@ -22,7 +22,8 @@ from kkrunner.backends.support.scheduler import prepare_outputs
 from kkrunner.backends.implementations.psij.backend import psij_status
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
-from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.remote.handles import encode_handle
+from kkrunner.backends.implementations.psij.backend import decode_psij_handle
 
 
 class NativeStatus:
@@ -109,8 +110,8 @@ def submit_native(monkeypatch, request):
 
 
 def handle(native_id="123", executor_name="slurm", url=None):
-    return encode_handle({
-        "kind": "psij", "native_id": native_id,
+    return encode_handle("psij", {
+        "native_id": native_id,
         "executor_name": executor_name, "url": url,
     })
 
@@ -155,13 +156,13 @@ def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor
     calls = []
 
     def attach(ref):
-        calls.append(decode_handle(ref, expected_kind="psij"))
+        calls.append(decode_psij_handle(ref))
         return native
 
     monkeypatch.setattr(operations, "_attach_job", attach)
     facts = PsijBackend.status([handle("123", executor_name)])[0]
     assert calls == [{
-        "kind": "psij", "native_id": "123",
+        "native_id": "123",
         "executor_name": executor_name, "url": None,
     }]
     assert facts == status_reply(
@@ -184,7 +185,7 @@ def test_submit_returns_native_identity_without_creating_client_monitor(monkeypa
     native = executor.submitted[0].spec
     assert not hasattr(native, "environment")
     assert not hasattr(native, "attributes")
-    assert decode_handle(facts["remote_id"])["native_id"] == "123"
+    assert decode_psij_handle(facts["remote_id"])["native_id"] == "123"
     assert facts["state"] == ("queued" if initial == "QUEUED" else "unknown")
     assert native.directory == str(tmp_path)
     assert native.stdout_path == str(tmp_path / "run.out")
@@ -207,7 +208,7 @@ def test_immediate_native_failure_preserves_submission_identity_and_diagnostic(m
     executor = FailedExecutor()
     monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
     identity, status = confirm_submission(PsijBackend.submit(request_at(tmp_path)))
-    assert decode_handle(identity)["native_id"] == "123"
+    assert decode_psij_handle(identity)["native_id"] == "123"
     assert len(executor.submitted) == 1
     if error is None:
         assert status.state == RunState.FAILED
@@ -326,7 +327,7 @@ def test_cancel_observes_existing_native_job(monkeypatch, immediate):
             native.update("CANCELED", 1)
 
     def attach(identity):
-        attachments.append(decode_handle(identity, expected_kind="psij")["native_id"])
+        attachments.append(decode_psij_handle(identity)["native_id"])
         return native
 
     monkeypatch.setattr(native, "cancel", cancel)

@@ -33,17 +33,16 @@ def worker_socket_path():
 def _process_handle(tmp_path):
     outcome = tmp_path / "remote-outcomes" / ("a" * 32 + ".json")
     handle = {
-        "kind": "kkrunner",
         "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
         "receipt_id": "a" * 32,
         "socket_path": "/tmp/test-supervisor.sock",
     }
-    return (handle, encode_handle(handle), outcome)
+    return (handle, encode_handle("kkrunner", handle), outcome)
 
 
 def _psij_handle(tmp_path, *, executor_name="slurm"):
-    handle = {"kind": "psij", "executor_name": executor_name, "url": None, "native_id": "42"}
-    return (handle, encode_handle(handle))
+    handle = {"executor_name": executor_name, "url": None, "native_id": "42"}
+    return (handle, encode_handle("psij", handle))
 
 
 def _write_outcome(path, state, return_code, failure_phase=None):
@@ -55,10 +54,10 @@ def _write_outcome(path, state, return_code, failure_phase=None):
 def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
     handle, remote_id, _ = _process_handle(tmp_path)
     assert remote_id != str(handle)
-    decoded = decode_handle(remote_id)
-    assert decoded["kind"] == "kkrunner"
+    decoded = process_operations.decode_supervised_handle(remote_id)
+    assert remote_id.startswith("kkrunner:")
     assert decoded["identity"].pid == 123
-    assert set(decoded) == {"kind", "identity", "receipt_id", "socket_path"}
+    assert set(decoded) == {"identity", "receipt_id", "socket_path"}
 
 
 @pytest.mark.parametrize(
@@ -76,7 +75,7 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
 ):
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = str(tmp_path / "socket")
-    process_id = encode_handle(handle)
+    process_id = encode_handle("kkrunner", handle)
     _, psij_id = _psij_handle(tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     native_state = {
@@ -86,7 +85,7 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
     }[state]
 
     def attach(identity):
-        assert decode_handle(identity)["native_id"] == "42"
+        assert scheduler_operations.decode_psij_handle(identity)["native_id"] == "42"
         return SimpleNamespace(status=SimpleNamespace(
             state=SimpleNamespace(name=native_state), exit_code=return_code, message=error,
         ))
@@ -108,29 +107,39 @@ def test_remote_status_wire_reply_is_shared_between_process_and_psij(
     assert scheduler_operations.PsijBackend.status([psij_id])[0] == expected
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        "!",
-        "%%%invalid",
-        base64.urlsafe_b64encode(b"not JSON").decode(),
-        base64.urlsafe_b64encode(b"\xff").decode(),
-        base64.urlsafe_b64encode(b"[]").decode(),
-        base64.urlsafe_b64encode(b'{"kind":"kkrunner"}').decode(),
-        base64.urlsafe_b64encode(b'{"kind":"psij","backend":"slurm"}').decode(),
-        base64.urlsafe_b64encode(b'{"kind":"unknown"}').decode(),
-    ],
-)
+@pytest.mark.parametrize("payload", [
+    "!",
+    "%%%invalid",
+    base64.urlsafe_b64encode(b"not JSON").decode(),
+    base64.urlsafe_b64encode(b"\xff").decode(),
+    base64.urlsafe_b64encode(b"[]").decode(),
+])
 def test_malformed_remote_id_is_rejected_at_decode_boundary(payload):
     with pytest.raises(ValueError, match="Invalid remote execution id"):
-        decode_handle(payload)
+        decode_handle("kkrunner:" + payload, "kkrunner")
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        decode_handle(payload, "kkrunner")
+
+
+def test_handle_envelope_is_independent_of_payload():
+    from kkrunner.backends import backend_for_handle
+
+    payload = {"opaque": [1, 2]}
+    handle = encode_handle("slurm", payload)
+    assert backend_for_handle(handle).name == "slurm"
+    assert backend_for_handle("slurm:not-json").name == "slurm"
+    assert decode_handle(handle, "slurm") == payload
+    with pytest.raises(ValueError):
+        decode_handle(handle, "psij")
+    with pytest.raises(ValueError):
+        backend_for_handle("unknown:payload")
 
 
 @pytest.mark.parametrize("kind", ["psij", "kkrunner"])
 def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
     _, supervisor_id, _ = _process_handle(tmp_path)
     psij_handle, psij_id = _psij_handle(tmp_path)
-    assert decode_handle(psij_id) == psij_handle
+    assert scheduler_operations.decode_psij_handle(psij_id) == psij_handle
     backend, wrong_id = (
         (scheduler_operations.PsijBackend, supervisor_id) if kind == "psij"
         else (process_operations.SupervisedBackend, psij_id)
@@ -146,25 +155,23 @@ def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
             backend.acknowledge(wrong_id)
 
 
-def test_remote_id_rejects_wrong_field_types():
-    for handle in (
-        {
-            "kind": "kkrunner",
-            "identity": {"pid": True, "start_time": 10, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
-            "receipt_id": "a" * 32,
-            "socket_path": "/tmp/socket",
-        },
-        {
-            "kind": "kkrunner",
-            "identity": {"pid": 11, "start_time": 10, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
-            "receipt_id": "../bad",
-            "socket_path": "/tmp/socket",
-        },
-        {"kind": "psij", "executor_name": "", "native_id": "10", "url": None},
-        {"kind": "psij", "executor_name": "slurm", "native_id": None, "url": None},
-    ):
-        with pytest.raises(ValueError, match="Invalid remote execution id"):
-            decode_handle(encode_handle(handle))
+@pytest.mark.parametrize("decode,kind,data", [
+    (process_operations.decode_supervised_handle, "kkrunner", {
+        "identity": {"pid": True, "start_time": 10, "time_basis": "linux-ticks",
+                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
+        "receipt_id": "a" * 32, "socket_path": "/tmp/socket",
+    }),
+    (process_operations.decode_supervised_handle, "kkrunner", {
+        "identity": {"pid": 11, "start_time": 10, "time_basis": "linux-ticks",
+                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
+        "receipt_id": "../bad", "socket_path": "/tmp/socket",
+    }),
+    (scheduler_operations.decode_psij_handle, "psij", {"executor_name": "", "native_id": "10"}),
+    (scheduler_operations.decode_psij_handle, "psij", {"executor_name": "slurm", "native_id": None}),
+])
+def test_remote_id_rejects_wrong_field_types(decode, kind, data):
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        decode(encode_handle(kind, data))
 
 
 @pytest.mark.parametrize("running", [None, False, True])
@@ -172,7 +179,7 @@ def test_remote_id_rejects_wrong_field_types():
 def test_supervisor_liveness_preserves_confirmed_native_facts(tmp_path, monkeypatch, running, exited):
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = str(tmp_path / "socket")
-    remote_id = encode_handle(handle)
+    remote_id = encode_handle("kkrunner", handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: running)
     facts = (messages.status_reply(RunState.FINISHED, 0, output_pending=True)
@@ -237,7 +244,7 @@ def _stub_terminal_psij_job(monkeypatch, state, return_code, observed):
             return self.status
 
     def attach(identity):
-        observed.append(("attach", decode_handle(identity)["native_id"]))
+        observed.append(("attach", scheduler_operations.decode_psij_handle(identity)["native_id"]))
         return Job()
 
     monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
@@ -273,7 +280,7 @@ def test_non_slurm_follow_uses_psij_terminal_without_slurm_queries(
 def test_cancel_requests_supervisor_without_inventing_terminal_state(tmp_path, monkeypatch):
     handle, _, outcome = _process_handle(tmp_path)
     handle["socket_path"] = str(tmp_path / "socket")
-    remote_id = encode_handle(handle)
+    remote_id = encode_handle("kkrunner", handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     remote_mailbox.publish_state(handle["receipt_id"], messages.status_reply(RunState.RUNNING))
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
@@ -333,7 +340,7 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
     captured = []
 
     async def run(received, remote_id):
-        handle = decode_handle(remote_id, expected_kind="kkrunner")
+        handle = process_operations.decode_supervised_handle(remote_id)
         assert handle["identity"] == process_operations.ProcessIdentity.read(os.getpid())
         assert handle["receipt_id"] == received["receipt_id"]
         assert handle["socket_path"] == received["socket_path"]
@@ -354,7 +361,7 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
     with os.fdopen(rd, "rb") as response:
         assert remote_process_worker.main() == 42
         assert json.load(response) == dict(messages.status_reply(RunState.RUNNING), remote_id=captured[0])
-    assert not Path(decode_handle(captured[0])["socket_path"]).parent.exists()
+    assert not Path(process_operations.decode_supervised_handle(captured[0])["socket_path"]).parent.exists()
 
 
 @pytest.mark.parametrize("detached", [False, True])
@@ -383,7 +390,7 @@ def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, d
     assert (remote_process_worker.main() == 0) == detached
     assert (tmp_path / "completed").exists() == detached
     recovered = remote_mailbox.recover_submission("released-run")
-    handle = decode_handle(recovered["remote_id"], expected_kind="kkrunner")
+    handle = process_operations.decode_supervised_handle(recovered["remote_id"])
     facts = remote_mailbox.read_state(handle["receipt_id"])
     assert facts["state"] == ("finished" if detached else "cancelled")
     assert facts["error"] is None
@@ -449,14 +456,11 @@ def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker
         with os.fdopen(rd, "rb") as source:
             assert await asyncio.to_thread(json.load, source) == dict(messages.status_reply(RunState.RUNNING), remote_id="test-identity")
             socket_path = worker_socket_path
-        remote_id = encode_handle(
-            {
-                "kind": "kkrunner",
-                "socket_path": socket_path,
-                "identity": process_operations.ProcessIdentity.read(os.getpid()).to_dict(),
-                "receipt_id": "a" * 32,
-            }
-        )
+        remote_id = encode_handle("kkrunner", {
+            "socket_path": socket_path,
+            "identity": process_operations.ProcessIdentity.read(os.getpid()).to_dict(),
+            "receipt_id": "a" * 32,
+        })
         out, err = (io.BytesIO(), io.BytesIO())
         terminal = await process_operations.SupervisedBackend.follow(
             remote_id,
@@ -895,26 +899,24 @@ def test_remote_submit_json_setup_failure_closes_handshake(tmp_path, monkeypatch
 
 def test_legacy_flat_tick_identity_is_rejected():
     handle = {
-        "kind": "kkrunner",
         "pid": 42,
         "start_time": "123456",
         "receipt_id": "a" * 32,
         "socket_path": "/missing/socket",
     }
     with pytest.raises(ValueError, match="Invalid remote execution id"):
-        decode_handle(encode_handle(handle))
+        process_operations.decode_supervised_handle(encode_handle("kkrunner", handle))
 
 
 def test_legacy_seconds_identity_is_not_reinterpreted_as_ticks():
     handle = {
-        "kind": "kkrunner",
         "identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot",
                      "boot_id": "12345678-1234-4234-8234-123456789abc"},
         "receipt_id": "a" * 32,
         "socket_path": "/missing/socket",
     }
     with pytest.raises(ValueError, match="Invalid remote execution id"):
-        decode_handle(encode_handle(handle))
+        process_operations.decode_supervised_handle(encode_handle("kkrunner", handle))
 
 
 @pytest.mark.parametrize("attached", [False, True])
@@ -998,7 +1000,7 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
 
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = worker_socket_path
-    remote_id = encode_handle(handle)
+    remote_id = encode_handle("kkrunner", handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     facts = messages.status_reply(state, 127, failure_phase=phase)
     if state.is_terminal:
@@ -1044,7 +1046,7 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
 def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, monkeypatch, offset, message, worker_socket_path):
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = worker_socket_path
-    remote_id = encode_handle(handle)
+    remote_id = encode_handle("kkrunner", handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     remote_mailbox.publish_state(handle["receipt_id"], messages.status_reply(
         RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH,
@@ -1065,3 +1067,12 @@ def test_standalone_supervisor_submit_rejects_attached_without_observer(tmp_path
             "directory": str(tmp_path),
             "detached": False,
         })
+
+
+@pytest.mark.parametrize("receipt", ["old-handle", "kkrunner:invalid", "psij:payload"])
+def test_supervised_recovery_rejects_invalid_handle_without_consuming_ticket(tmp_path, monkeypatch, receipt):
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
+    remote_mailbox.publish_submission("run-key", receipt)
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        process_operations.SupervisedBackend.recover("run-key", {})
+    assert remote_mailbox.recover_submission("run-key") == {"remote_id": receipt}

@@ -171,7 +171,7 @@ def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, 
     async def check():
         path = str(tmp_path / "socket")
         statuses = iter([{"state": "running"}, {"state": final_state}])
-        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
+        monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
         monkeypatch.setattr(backend, "_status", lambda handle: next(statuses))
         closed = asyncio.Event()
 
@@ -676,8 +676,8 @@ def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, 
             with os.fdopen(rd, "rb") as pipe:
                 assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
                 path = spec["socket_path"]
-            remote_id = encode_handle({
-                "kind": "kkrunner", "socket_path": path,
+            remote_id = encode_handle("kkrunner", {
+                 "socket_path": path,
                 "receipt_id": spec["receipt_id"],
                 "identity": ProcessIdentity.read(os.getpid()).to_dict(),
             })
@@ -795,8 +795,8 @@ def test_exited_process_with_open_output_pipe_reports_native_exit_and_pending_ou
             with os.fdopen(rd, "rb") as pipe:
                 assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
                 path = spec["socket_path"]
-            remote_id = encode_handle({
-                "kind": "kkrunner", "socket_path": path,
+            remote_id = encode_handle("kkrunner", {
+                 "socket_path": path,
                 "receipt_id": spec["receipt_id"],
                 "identity": ProcessIdentity.read(os.getpid()).to_dict(),
             })
@@ -850,8 +850,8 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
             with os.fdopen(rd, "rb") as pipe:
                 assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
                 path = spec["socket_path"]
-            remote_id = encode_handle({
-                "kind": "kkrunner", "socket_path": path,
+            remote_id = encode_handle("kkrunner", {
+                 "socket_path": path,
                 "receipt_id": spec["receipt_id"],
                 "identity": ProcessIdentity.read(os.getpid()).to_dict(),
             })
@@ -1032,7 +1032,7 @@ def test_supervised_process_lifetime_after_client_sigkill(tmp_path, monkeypatch,
     import subprocess
     import time
     from kkrunner.backends.implementations.supervised import backend, mailbox
-    from kkrunner.remote.handles import decode_handle
+    from kkrunner.backends.implementations.supervised.backend import decode_supervised_handle
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     command = (
@@ -1073,7 +1073,7 @@ asyncio.run(SupervisedBackend.stream(
     try:
         ticket = until(lambda: mailbox.recover_submission("client-kill"))
         identity = ticket["remote_id"]
-        handle = decode_handle(identity, expected_kind="kkrunner")
+        handle = decode_supervised_handle(identity)
         started = tmp_path / "started"
         until(started.exists)
         assert client.poll() is None

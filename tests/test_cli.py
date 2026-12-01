@@ -147,11 +147,11 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
     monkeypatch.setattr(Operation, "for_backend", staticmethod(select))
     seen = []
     if kind == "psij":
-        handle = encode_handle({"kind": "psij", "executor_name": "slurm", "native_id": "42"})
+        handle = encode_handle("psij", {"executor_name": "slurm", "native_id": "42"})
         backend = PsijBackend
     else:
-        handle = {"direct": "direct:42:123:00000000-0000-0000-0000-000000000000",
-                  "ps": "ps:42:Sun_Nov_29_17-00-00_2026:42"}[kind]
+        handle = {"direct": "direct:linux:42:123:00000000-0000-0000-0000-000000000000",
+                  "ps": "direct:ps:42:Sun_Nov_29_17-00-00_2026:42"}[kind]
         backend = DirectBackend
 
     async def current_loop():
@@ -159,7 +159,7 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
 
     shared_loop = run_on_client_loop_sync(current_loop)
 
-    class FakeTarget:
+    class FakeTarget(targets.Target):
         is_local = host is None
 
         def __init__(self, *args, **kwargs):
@@ -195,7 +195,7 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
         offset = 0 if from_start else None
         assert seen[1] == ("follow", handle, {
             "stdout_offset": offset, "stderr_offset": offset,
-            "stdout_path": "/work/out", "stderr_path": None,
+            "stdout_path": "/work/out", "stderr_path": None, "subscription": None,
         })
         assert result == {"state": "finished"}
     else:
@@ -413,7 +413,7 @@ def test_direct_handle_selection_does_not_load_managed_handle_decoder():
     code = """
 import sys
 from kkrunner.backends import backend_for_handle
-for handle in ("direct:42:123:00000000-0000-0000-0000-000000000000", "ps:42"):
+for handle in ("direct:linux:42:123:00000000-0000-0000-0000-000000000000", "direct:ps:42", "direct:session:opaque"):
     assert backend_for_handle(handle).name == "direct"
 assert "kkrunner.remote.handles" not in sys.modules
 """
@@ -472,13 +472,13 @@ def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch
     from kkrunner_cli.client import main
 
     def status(identities):
-        assert identities == ["direct:42:123:00000000-0000-0000-0000-000000000000"]
+        assert identities == ["direct:linux:42:123:00000000-0000-0000-0000-000000000000"]
         raise OSError("disconnected")
 
     monkeypatch.setattr(DirectBackend, "status", staticmethod(status))
     monkeypatch.setattr(client_loop, "_client_loop",
                         lambda: pytest.fail("Local status must not enter the client loop"))
-    result = main(["status", "--remote-id", "direct:42:123:00000000-0000-0000-0000-000000000000"])
+    result = main(["status", "--remote-id", "direct:linux:42:123:00000000-0000-0000-0000-000000000000"])
     assert result["state"] == "unknown"
     assert result["error"] == "Cannot query execution status: disconnected"
     assert json.loads(capsys.readouterr().out) == result
@@ -500,17 +500,16 @@ def test_cli_persisted_follow_uses_shared_loop(monkeypatch):
         state=RunState.RUNNING,
         execution=SimpleNamespace(backend=SimpleNamespace(implementation=backend),
                                   target=target, backend_id="native-id", available=True),
-        files=SimpleNamespace(stream_paths=lambda **kwargs: ("out", None)),
+        files=SimpleNamespace(outputs=SimpleNamespace(stream_paths=lambda **kwargs: ("out", None))),
     )
     monkeypatch.setattr(client, "_record", lambda args: record)
 
-    async def observe(actual_backend, actual_target, identity, callback, **kwargs):
-        assert (actual_backend, actual_target, identity, callback) == (
-            backend, target, "native-id", client._emit_output,
-        )
+    async def observe(execution, callback, **kwargs):
+        assert execution is record.execution
+        assert callback is client._emit_output
         assert asyncio.get_running_loop() is shared
         assert kwargs == {"stdout_path": "out", "stderr_path": None,
-                          "stdout_offset": 0, "stderr_offset": None}
+                          "stdout_offset": 0, "stderr_offset": None, "subscription": None}
         return {"state": "finished"}
 
     monkeypatch.setattr(backend_execution, "follow_native", observe)
@@ -523,7 +522,7 @@ def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
     from kkrunner.remote.handles import encode_handle
     from kkrunner_cli.client import main
 
-    identity = encode_handle({"kind": "slurm", "native_id": "123",
+    identity = encode_handle("slurm", {"native_id": "123",
                               "cluster": None, "name": "kkrunner:" + "a" * 32})
     seen = []
 

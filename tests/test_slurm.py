@@ -25,7 +25,8 @@ from kkrunner.client import slurm as waits
 from kkrunner.client.backend_execution import follow_native
 from kkrunner.client.output import OutputObservers
 from kkrunner.execution import FailurePhase, MpiSpec
-from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.remote.handles import encode_handle
+from kkrunner.backends.implementations.slurm.backend import decode_slurm_handle
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.targets import LocalTarget
 from tests._helpers import local_execution_request
@@ -36,7 +37,7 @@ def name(native_id="123"):
 
 
 def handle(native_id="123", cluster=None, *, job_name=None):
-    return encode_handle({"kind": "slurm", "native_id": native_id, "cluster": cluster,
+    return encode_handle("slurm", {"native_id": native_id, "cluster": cluster,
                           "name": job_name or name(native_id)})
 
 
@@ -70,9 +71,7 @@ def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatc
     assert shlex.split(kwargs["input"].splitlines()[1]) == [
         "exec", "program", "argument with spaces", "'quoted'",
     ]
-    assert decode_handle(reply["remote_id"]) == {
-        "kind": "slurm", "native_id": "123", "cluster": "test", "name": name(),
-    }
+    assert decode_slurm_handle(reply["remote_id"]) == ("test", ("123", name()))
     assert reply["state"] == "queued"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["run%output", "run.err"]
 
@@ -462,7 +461,7 @@ def test_refresh_reuses_live_slurm_recovery_status(tmp_path, monkeypatch, queue_
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     recovered, = manager.refresh((record,))
     assert recovered.state == expected
-    assert decode_handle(recovered.execution.backend_id)["native_id"] == "123"
+    assert decode_slurm_handle(recovered.execution.backend_id)[1][0] == "123"
     assert recovered.return_code == (0 if expected.is_terminal else None)
     assert calls == commands
 
@@ -644,7 +643,7 @@ def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_
     decoded = []
     queries = []
     native_reply = status_reply(state)
-    original_decode = backend.decode_handle
+    original_decode = backend.decode_slurm_handle
     failure = subprocess.CalledProcessError(1, ["scancel"])
 
     def decode(value, **kwargs):
@@ -661,7 +660,7 @@ def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_
         queries.append((ids, cluster))
         return {("123", name()): native_reply}
 
-    monkeypatch.setattr(backend, "decode_handle", decode)
+    monkeypatch.setattr(backend, "decode_slurm_handle", decode)
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     monkeypatch.setattr(slurm, "statuses", statuses)
     if raises:
@@ -806,9 +805,7 @@ def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, accounting
         "run-123", {"cluster": "test"},
         submitted_at=submitted_at,
     )
-    assert decode_handle(receipt["remote_id"]) == {
-        "kind": "slurm", "native_id": "123", "name": marker, "cluster": "test",
-    }
+    assert decode_slurm_handle(receipt["remote_id"]) == ("test", ("123", marker))
     assert markers == ["run-123"]
     if accounting:
         assert set(receipt) == {"remote_id"}
@@ -1163,3 +1160,18 @@ def test_slurm_reader_cancellation_does_not_consume_confirmed_scheduler_result()
     assert facts["state"] == "failed"
     assert facts["return_code"] == 7
     assert "output_error" in facts
+
+
+@pytest.mark.parametrize("changes", [
+    {"native_id": "42_1"}, {"native_id": 42}, {"native_id": "-1"},
+    {"name": "another-job"}, {"cluster": "a,b"}, {"cluster": 42},
+])
+def test_invalid_slurm_payload_is_rejected_before_scheduler_io(monkeypatch, changes):
+    payload = {"native_id": "42", "name": name("42"), "cluster": None}
+    payload.update(changes)
+    identity = encode_handle("slurm", payload)
+    monkeypatch.setattr(slurm, "_scheduler_output", lambda *_: pytest.fail("No scheduler I/O"))
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        SlurmBackend.status([identity])
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        SlurmBackend.cancel(identity)

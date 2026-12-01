@@ -269,7 +269,7 @@ class DirectBackend(Backend):
                     finally:
                         child.stdin.close()
 
-                session_id = uuid4().hex
+                session_id = "direct:session:" + uuid4().hex
 
                 async def accept():
                     nonlocal identity
@@ -281,7 +281,7 @@ class DirectBackend(Backend):
                         fields = read_proc_stat(f"/proc/{child.pid}/stat")
                         boot_id = read_boot_id()
                         if int(fields[2]) == child.pid and int(fields[3]) == child.pid:
-                            identity = f"direct:{child.pid}:{int(fields[19])}:{boot_id}"
+                            identity = f"direct:linux:{child.pid}:{int(fields[19])}:{boot_id}"
                     except (OSError, IndexError, ValueError):
                         pass  # Retain an opaque live-session reference.
                     if identity == session_id and sys.platform == "darwin":
@@ -296,7 +296,7 @@ class DirectBackend(Backend):
                             fields = probe.stdout.split()
                             if len(fields) >= 6 and int(fields[-1]) == child.pid:
                                 started_at = "_".join(fields[:-1]).replace(":", "-")
-                                identity = f"ps:{child.pid}:{started_at}:{child.pid}"
+                                identity = f"direct:ps:{child.pid}:{started_at}:{child.pid}"
                         except (OSError, ValueError, subprocess.CalledProcessError):
                             pass
                     launch_resources.close()

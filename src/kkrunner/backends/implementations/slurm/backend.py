@@ -18,7 +18,20 @@ from . import scheduler
 
 
 def _handle(native_id, cluster, name):
-    return encode_handle({"kind": "slurm", "native_id": native_id, "cluster": cluster, "name": name})
+    return encode_handle("slurm", {"native_id": native_id, "cluster": cluster, "name": name})
+
+
+def decode_slurm_handle(value):
+    data = decode_handle(value, "slurm")
+    native_id, name, cluster = data.get("native_id"), data.get("name"), data.get("cluster")
+    if not (isinstance(native_id, str) and re.fullmatch(r"[1-9][0-9]*", native_id)
+            and isinstance(name, str) and re.fullmatch(r"kkrunner:[0-9a-f]{32}", name)):
+        raise ValueError("Invalid remote execution id")
+    try:
+        SlurmBackend.validate_options(cluster=cluster)
+    except ValueError as exc:
+        raise ValueError("Invalid remote execution id") from exc
+    return cluster, (native_id, name)
 
 
 def _submission(request, options, name):
@@ -91,8 +104,7 @@ class SlurmBackend(Backend):
         validate_status_ids(remote_ids)
         keys, groups = [], {}
         for ref in remote_ids:
-            handle = decode_handle(ref, expected_kind="slurm")
-            cluster, identity = handle.get("cluster"), (handle["native_id"], handle["name"])
+            cluster, identity = decode_slurm_handle(ref)
             keys.append((cluster, identity))
             groups.setdefault(cluster, set()).add(identity)
         observed = {cluster: scheduler.statuses(ids, cluster) for cluster, ids in groups.items()}
@@ -100,8 +112,7 @@ class SlurmBackend(Backend):
 
     @staticmethod
     def cancel(remote_id):
-        handle = decode_handle(remote_id, expected_kind="slurm")
-        cluster, identity = handle.get("cluster"), (handle["native_id"], handle["name"])
+        cluster, identity = decode_slurm_handle(remote_id)
         try:
             scheduler._scheduler_output(scheduler.scheduler_command(
                 "scancel", cluster, "--ctld", "--job-name=" + identity[1], identity[0],

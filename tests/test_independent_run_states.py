@@ -147,8 +147,8 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
     key = "a" * 32
     if marker:
         backend.mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True))
-    handle = encode_handle({
-        "kind": "kkrunner", "receipt_id": key, "socket_path": str(tmp_path / "socket"),
+    handle = encode_handle("kkrunner", {
+        "receipt_id": key, "socket_path": str(tmp_path / "socket"),
         "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
     })
     monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)

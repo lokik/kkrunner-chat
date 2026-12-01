@@ -33,7 +33,7 @@ def linux_identity(pid):
         ticks = int(source.read().rsplit(")", 1)[1].split()[19])
     with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
         boot = source.read().strip()
-    return f"direct:{pid}:{ticks}:{boot}"
+    return f"direct:linux:{pid}:{ticks}:{boot}"
 
 
 def test_direct_output_attachment_does_not_submit(tmp_path, monkeypatch):

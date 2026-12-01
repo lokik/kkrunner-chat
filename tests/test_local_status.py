@@ -23,8 +23,7 @@ def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):
     identity = process_operations.ProcessIdentity(
         12345, 0, "linux-ticks", "00000000-0000-0000-0000-000000000001",
     ) if sys.platform.startswith("linux") else process_operations.ProcessIdentity(12345, 0, "epoch")
-    handle = encode_handle({
-        "kind": "kkrunner",
+    handle = encode_handle("kkrunner", {
         "identity": identity.to_dict(),
         "receipt_id": "a" * 32,
         "socket_path": str(tmp_path / "socket"),

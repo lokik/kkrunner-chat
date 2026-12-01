@@ -253,15 +253,16 @@ import os
 import sys
 from kkrunner.remote.handles import decode_handle, encode_handle
 
-scheduler = {"kind": "psij", "executor_name": "slurm", "native_id": "42"}
-assert decode_handle(encode_handle(scheduler)) == scheduler
+scheduler = {"executor_name": "slurm", "native_id": "42"}
+assert decode_handle(encode_handle("psij", scheduler), "psij") == scheduler
 assert "kkrunner.support.process_identity" not in sys.modules
 
 from kkrunner.support.process_identity import ProcessIdentity
 identity = ProcessIdentity(42, 123.0, "epoch")
-handle = {"kind": "kkrunner", "receipt_id": "a" * 32,
+handle = {"receipt_id": "a" * 32,
           "socket_path": "/tmp/socket", "identity": identity.to_dict()}
-assert decode_handle(encode_handle(handle)) == dict(handle, identity=identity)
+from kkrunner.backends.implementations.supervised.backend import decode_supervised_handle
+assert decode_supervised_handle(encode_handle("kkrunner", handle)) == dict(handle, identity=identity)
 assert ProcessIdentity.read(0) is None
 assert "psutil" not in sys.modules
 

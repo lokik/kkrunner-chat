@@ -137,11 +137,11 @@ def test_saved_psij_options_are_validated(options):
 
 
 @pytest.mark.parametrize("identity,exception,message", [
-    ("opaque-session", NotImplementedError, "persistent PID"),
-    ("ps:42:time:42", NotImplementedError, "persistent PID"),
-    ("direct:0:42:00000000-0000-0000-0000-000000000000", ValueError, "Invalid direct process reference"),
-    ("direct:42:bad:00000000-0000-0000-0000-000000000000", ValueError, "Invalid direct process reference"),
-    ("direct:42:137:bad", ValueError, "Invalid direct process reference"),
+    ("direct:session:opaque-session", NotImplementedError, "persistent PID"),
+    ("direct:ps:42:time:42", NotImplementedError, "persistent PID"),
+    ("direct:linux:0:42:00000000-0000-0000-0000-000000000000", ValueError, "Invalid direct process reference"),
+    ("direct:linux:42:bad:00000000-0000-0000-0000-000000000000", ValueError, "Invalid direct process reference"),
+    ("direct:linux:42:137:bad", ValueError, "Invalid direct process reference"),
 ])
 def test_direct_cancel_reference_check_agrees_with_native_validation(identity, exception, message):
     config = BackendConfig("direct")
@@ -157,7 +157,7 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
     from kkrunner.backends.contracts import Backend
     monkeypatch.setattr(Backend, "__new__", forbidden)
     direct = BackendConfig("direct")
-    native = "direct:42:137:00000000-0000-0000-0000-000000000000"
+    native = "direct:linux:42:137:00000000-0000-0000-0000-000000000000"
     assert direct.cancel_unavailable_reason(native) is None
     assert direct.reattach_unavailable_reason(native)
     assert direct.reattach_unavailable_reason(
