@@ -46,3 +46,41 @@ def test_known_producer_decision_precedes_collection(tmp_path, file_error):
     assert fields["file_state"] == (RunFileState.DONE if file_error is None else RunFileState.FAILED)
     assert fields["file_message"] == file_error
     assert fields["file_failure_phase"] == (None if file_error is None else FailurePhase.OUTPUT)
+
+
+@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
+@pytest.mark.parametrize("file_error", ["publisher lost", ""])
+def test_stale_publication_error_cannot_settle_newer_pending_exit(tmp_path, storage, file_error):
+    from kkrunner import MemoryRunStore, RunStore
+
+    record = RunRecord.new(directory=tmp_path)
+    if storage != "local":
+        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+        record = store.save(record)
+    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
+    running = running.update_files(file_state=RunFileState.WAITING)
+    pending = running.update_native(ExecutionStatus(
+        RunState.FINISHED, return_code=0, output_pending=True,
+    ))
+    error = ExecutionStatus(RunState.UNKNOWN, file_error=file_error)
+    # This reply was requested against the running snapshot, before the
+    # confirmed exit with pending output. Neither its native nor its file
+    # facts may overwrite the newer observation.
+    unchanged = pending.update_native(error, before=running)
+    assert unchanged == pending
+    assert unchanged.file_state == RunFileState.WAITING
+    assert unchanged.file_failure_phase is None
+
+    # A fresh observation of publisher loss can still settle pending output.
+    decided = unchanged.update_native(error)
+    assert decided.state == RunState.FINISHED
+    assert decided.return_code == 0
+    assert decided.file_state == RunFileState.DISCOVERING
+    assert decided.file_failure_phase == FailurePhase.OUTPUT
+    assert decided.file_message == file_error
+    fields, _ = collect_result_files(decided)
+    assert fields["file_state"] == RunFileState.FAILED
+    assert fields["file_failure_phase"] == FailurePhase.OUTPUT
+    if storage != "local":
+        assert store.get(record.id) == decided
+
