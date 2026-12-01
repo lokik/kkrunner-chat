@@ -132,16 +132,12 @@ def _record_accesses(record, *, remote):
     if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
             or files.outputs.captured_at is None):
         return _manifest_accesses(files, directory, remote=remote)
-    if remote:
-        if not files.shared_filesystem:
-            return set(), set()
-        # Shared files may be accessed through a different local mount by
-        # another client. Retain the declared target aliases conservatively.
-        reads, writes = _manifest_accesses(files, directory, remote=True)
-        return reads | writes, set()
+    if remote and not files.shared_filesystem:
+        return set(), set()
 
-    # Cache paths remain reserved during processing, without hashing their
-    # mutable contents or expanding the original wildcard declarations.
+    # Postprocessing uses local captured files. On shared filesystems
+    # protect those same members through their target aliases.
+    # Cache paths remain reserved without hashing or expanding declarations.
     selected = chain(
         (entry for entry in files.outputs.caches if not entry.is_pattern()),
         (entry for entries, captured in ((files.inputs, isinstance(files.inputs, InputFiles)),
@@ -149,7 +145,10 @@ def _record_accesses(record, *, remote):
          for entry in entries if (captured and entry.version is not None)
          or (entry.kind == "directory" and entry.availability_state == "available")),
     )
-    return reservation_references(selected), set()
+    return reservation_references(
+        (entry for entry in selected if entry.local_path is not None),
+        directory, remote=remote, unmapped=files.mapping is None,
+    ), set()
 
 
 def filesystem_namespace(record):
