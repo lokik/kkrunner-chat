@@ -315,8 +315,9 @@ rejects symlinks outside the root. Returned remote paths preserve the requested
 namespace, including symlinked roots such as macOS `/tmp`.
 
 Each result contains `path` and `status`: `ok`, `missing`, or `error`. Successful
-results include `size`, `mtime_ns` from `st_mtime_ns`, and `type` (`file`,
-`directory`, or `other`). Requested SHA-256 digests are computed only for regular
+results include `fingerprint` (device, inode, mode, size, mtime in nanoseconds,
+ctime in nanoseconds) and `type` (`file`, `directory`, or `other`). Size and
+mtime are not repeated outside the fingerprint. Requested SHA-256 digests are computed only for regular
 files. Missing exact paths remain explicit; unmatched globs produce no entries.
 OS errors retain their errno and message and are raised by the transport rather
 than treated as absence. A batch is a sequence of observations, not an atomic

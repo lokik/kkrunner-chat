@@ -83,7 +83,7 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
                 for remote, info in ((entry.remote_path, local_info[entry.local_path]),)
                 if observed[remote]["status"] == "ok" and observed[remote]["type"] == "file"
                 and info is not None and "digest" not in observed[remote]
-                and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["size"])
+                and (not stat.S_ISREG(info.st_mode) or info.st_size == FileFingerprint(*observed[remote]["fingerprint"]).size)
             ))
             if not needed:
                 break
@@ -95,7 +95,8 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
 def _file_pair_evidence(local, remote, info):
     """Return comparable local/remote identities and any captured local version."""
     local_value = None if info is None else info.st_size
-    remote_value = (remote["size"] if remote is not None and remote["status"] == "ok"
+    remote_value = (FileFingerprint(*remote["fingerprint"]).size
+                    if remote is not None and remote["status"] == "ok"
                     and remote["type"] == "file" else None)
     version = None
     if local_value is not None and remote_value is not None and (

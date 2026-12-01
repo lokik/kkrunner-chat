@@ -154,8 +154,7 @@ def query_files(sources, *, root=None, digest=False, additional_sources=None):
                     raise ValueError(f"Expanded file {resolved} is outside source root {root}") from exc
             kind = _file_kind(info.st_mode)
             fingerprint = stat_identity(info)
-            item = {"path": path, "status": "ok", "size": info.st_size,
-                    "mtime_ns": info.st_mtime_ns, "type": kind,
+            item = {"path": path, "status": "ok", "type": kind,
                     "fingerprint": list(fingerprint)}
             needs_digest = (
                 path in digest and (digest[path] is None or digest[path] == info.st_size)
