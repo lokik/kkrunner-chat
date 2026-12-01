@@ -678,7 +678,7 @@ class Run:
                 output = not submit_only and self._output_observers.enabled
                 self._call = await execution.target.open_call(
                     operation, request, backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
-                    observe_only=backend.independent_outcome, output=output,
+                    observe_only=not backend.stream_accepts_cancel, output=output,
                     local_io=local_io,
                 )
                 return await self._call.wait(acceptance=True)
@@ -710,10 +710,8 @@ class Run:
         # A subscription can cross the terminal frame, including a fast
         # submission that completes before the live follower starts. Replay
         # named streams only when their delivery has not been confirmed.
-        # Attached native pipes are live-only even when a file sink is present.
         replay = (
-            not (self._call is not None and not record.detached and not self._call.observe_only)
-            and status.state.is_terminal and not status.output_pending
+            status.state.is_terminal and not status.output_pending
             and facts.get("output_drained") is not True
             and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)
             and (follow_options["stdout_path"] or follow_options["stderr_path"])

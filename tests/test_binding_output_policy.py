@@ -19,10 +19,9 @@ from threading import get_ident
     ("kkrunner", False),
     ("kkrunner", True),
 ])
-def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, detached):
+def test_live_call_uses_subscription_without_replaying_drained_output(backend, detached):
     def exercise():
         calls = []
-        attached_pipe = backend == "direct" and not detached
 
         class Call:
             observe_only = backend != "direct"
@@ -32,10 +31,7 @@ def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, d
                     return {"remote_id": "accepted", "state": "running"}
                 assert requested is subscription
                 calls.append("subscribed")
-                facts = {"state": "finished", "return_code": 0}
-                if not attached_pipe:
-                    facts["output_drained"] = True
-                return facts
+                return {"state": "finished", "return_code": 0, "output_drained": True}
 
         class Target(TransportTarget):
             async def open_call(self, operation, request, on_output, **options):
@@ -45,7 +41,7 @@ def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, d
                 return Call()
 
             async def follow(self, *args, **kwargs):
-                pytest.fail("A live attached pipe must not replay named files")
+                pytest.fail("Confirmed delivery must not replay named files")
 
         binding = native_call_run(configured_backend(backend), Target(), detached=detached)
         subscription = binding._output_observers

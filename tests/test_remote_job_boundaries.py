@@ -1152,7 +1152,8 @@ def test_local_successful_collection_releases_staging_before_launch(tmp_path, mo
 
 @pytest.mark.parametrize("drained", [None, False, True])
 @pytest.mark.parametrize("requested", [False, True])
-def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp_path, drained, requested):
+@pytest.mark.parametrize("observe_only", [False, True])
+def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp_path, drained, requested, observe_only):
     import asyncio
     from kkrunner.backends import configured_backend
     from tests._helpers import native_call_run
@@ -1163,8 +1164,6 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
     calls = []
 
     class Call:
-        observe_only = True
-
         async def wait(self, subscription):
             facts = {"state": "finished", "return_code": 0}
             if drained is not None:
@@ -1177,8 +1176,9 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
             return await super().follow(operation, identity, on_output, **options)
 
     async def exercise():
-        binding = native_call_run(configured_backend("kkrunner"), Target(), backend_id="saved", detached=True)
+        binding = native_call_run(configured_backend("kkrunner"), Target(), backend_id="saved", detached=False)
         binding._call = Call()
+        binding._call.observe_only = observe_only
         seen = []
         if requested:
             binding.add_output_listener(lambda text, kind: seen.append(text))

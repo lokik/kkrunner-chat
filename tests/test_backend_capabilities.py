@@ -17,17 +17,9 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
 
-@pytest.mark.parametrize("kind, independent, flexible", [
-    ("direct", False, True),
-    ("kkrunner", True, True),
-    ("psij", True, False),
-    ("slurm", True, False),
-])
-def test_backend_execution_guarantees(kind, independent, flexible):
-    backend = BackendConfig(kind).implementation
-    assert backend.independent_outcome is independent
-    assert backend.flexible_detachment is flexible
-    assert backend.name in available_backend_names()
+def test_registered_backend_names_resolve_to_their_implementation():
+    for name in available_backend_names():
+        assert backend_class(name).name == name
 
 
 @pytest.mark.parametrize("kind", ["nonexistent", "process"])

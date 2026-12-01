@@ -29,6 +29,7 @@ class DirectBackend(Backend):
 
     flexible_detachment = True
     accepts_local_io = True
+    stream_accepts_cancel = True
 
     @staticmethod
     @portable
@@ -344,9 +345,9 @@ class DirectBackend(Backend):
                         stop_requested = asyncio.get_running_loop().create_future()
                         tasks.append(asyncio.create_task(read_control(stop_requested)))
                         owns_pipes = True
-                        facts = await collect_piped_process(
+                        facts = dict(await collect_piped_process(
                             child, exited, stop_requested, emit, on_exit=native_exit,
-                        )
+                        ), output_drained=True)
                         for task in reversed(tasks):
                             if task.done():
                                 task.result()
