@@ -19,7 +19,7 @@ from kkrunner.runs.base import ExecutionSpec
 from kkrunner.runs.model import WorkingDirectory
 
 
-def mapped_request(spec, *, selected_entries=None):
+def mapped_request(spec, *, selected_entries=()):
     """Exercise the actual remote manifest mapping without staging or SSH I/O."""
     from kkrunner.files.manifest import FileManifest, FileMapping
 
@@ -70,8 +70,8 @@ def test_remote_paths_are_never_guessed(tmp_path):
     assert spec.file_plan.input_file == "input.dat"
 
 
-@pytest.mark.parametrize("selection", [None, (), ("input1.dat",)])
-def test_request_protects_only_unresolved_input_patterns_and_all_cache_patterns(tmp_path, selection):
+@pytest.mark.parametrize("selection", [(), ("input1.dat",)])
+def test_request_protects_selected_inputs_and_all_cache_patterns(tmp_path, selection):
     from kkrunner import FileSpec
 
     spec = ExecutionSpec(
@@ -82,17 +82,12 @@ def test_request_protects_only_unresolved_input_patterns_and_all_cache_patterns(
         cache_files=("cache*.dat", FileSpec("cache[1]", kind="directory")),
     ),
     )
-    selected = None if selection is None else (
-        FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection
-    )
+    selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
     request = mapped_request(spec, selected_entries=selected)
     assert request["protected_files"] == [
-        *("/remote/job/" + name for name in selection or ()), "/remote/job/fixed.dat", "/remote/job/cache[1]",
+        *("/remote/job/" + name for name in selection), "/remote/job/fixed.dat", "/remote/job/cache[1]",
     ]
-    assert request["protected_patterns"] == [
-        *(["/remote/job/input*.dat"] if selection is None else []),
-        "/remote/job/cache*.dat",
-    ]
+    assert request["protected_patterns"] == ["/remote/job/cache*.dat"]
 
 
 def test_execution_spec_requires_command(tmp_path):
@@ -570,8 +565,8 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
         spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{field: io.BytesIO()}))
         files = FileManifest.from_plan(spec.file_plan)
         with pytest.raises(ValueError, match="A named file or path is required"):
-            target_request(spec, WorkingDirectory(tmp_path), files)
-        target_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
+            target_request(spec, WorkingDirectory(tmp_path), files, selected_entries=())
+        target_request(spec, WorkingDirectory(tmp_path), files, selected_entries=(), allow_live_streams=True)
         with pytest.raises(ValueError, match="Remote execution requires named files"):
             from kkrunner.client import ExecutionClient
             mapped_file_session(ExecutionClient(target=SshTarget("cluster")), spec.file_plan)
@@ -579,7 +574,7 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=io.BytesIO()))
     files = FileManifest.from_plan(spec.file_plan)
     with pytest.raises(ValueError, match="A named file or path is required"):
-        target_request(spec, WorkingDirectory(tmp_path), files, allow_live_streams=True)
+        target_request(spec, WorkingDirectory(tmp_path), files, selected_entries=(), allow_live_streams=True)
 
 
 def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path, monkeypatch):
@@ -833,7 +828,7 @@ def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, m
     stream = io.BytesIO()
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=stream))
     run = ExecutionClient(DirectBackend).create_run(spec)
-    request = target_request(spec, run.execution.directory, run.files, allow_live_streams=True)
+    request = target_request(spec, run.execution.directory, run.files, selected_entries=(), allow_live_streams=True)
 
     def execute(*, request, submit_only, local_io, follow_options):
         assert local_io() == ({"out": stream}, None)

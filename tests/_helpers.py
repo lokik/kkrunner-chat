@@ -135,8 +135,13 @@ def local_execution_request(spec):
     from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
+    from kkrunner.client.file_session import _resolve_inputs
+    from kkrunner.targets import LocalTarget
+
     directory = WorkingDirectory(spec.file_plan.directory)
-    return target_request(spec, directory, FileManifest.from_plan(spec.file_plan, directory=directory.local))
+    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
+    plan, _ = _resolve_inputs(LocalTarget(), files)
+    return target_request(spec, directory, files, selected_entries=plan.values())
 
 
 def use_test_client(manager, client):

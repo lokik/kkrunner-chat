@@ -2,7 +2,7 @@
 
 ExecutionSpec is the immutable client declaration, which may contain live file
 handles. A target command may only receive names in the target filesystem.
-Mapping from local to remote paths is supplied by the FileSession, never
+Mapping from local to remote paths is supplied by staging, never
 guessed from the file handle's local .name.
 """
 
@@ -27,7 +27,7 @@ def require_named_files(plan, files, *, allow_live_streams=False,
             raise ValueError(message)
 
 
-def target_request(spec, directory, files, *, selected_entries=None, allow_live_streams=False):
+def target_request(spec, directory, files, *, selected_entries, allow_live_streams=False):
     """Project manifest roles using the prepared working directory and file paths."""
     if directory.remote is None:
         require_named_files(spec.file_plan, files, allow_live_streams=allow_live_streams)
@@ -39,21 +39,17 @@ def target_request(spec, directory, files, *, selected_entries=None, allow_live_
     protected, staged, patterns = {}, {}, {}
     # Use the concrete materialization directly for both cleanup and argument
     # mapping. Cache declarations still protect target-side files not staged.
-    if selected_entries is not None:
-        for entry in selected_entries:
-            target = path(entry)
-            protected[target] = None
-            if directory.remote is not None:
-                staged[entry.local_path] = target
-    for entries, protect_patterns in ((files.inputs, selected_entries is None), (files.caches, True)):
-        for entry in entries:
-            # Named roles are already explicit protection candidates in the request.
-            if entry is primary or entry is stdin:
-                continue
-            if not entry.is_pattern():
-                protected[path(entry)] = None
-            elif protect_patterns:
-                patterns[path(entry)] = None
+    for entry in selected_entries:
+        target = path(entry)
+        protected[target] = None
+        if directory.remote is not None:
+            staged[entry.local_path] = target
+    for entry in files.inputs:
+        # Keep literal declarations protected even if no input was staged.
+        if entry is not primary and entry is not stdin and not entry.is_pattern():
+            protected[path(entry)] = None
+    for entry in files.caches:
+        (patterns if entry.is_pattern() else protected)[path(entry)] = None
 
     def arguments(argv):
         if not staged:
