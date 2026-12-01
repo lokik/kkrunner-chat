@@ -9,12 +9,13 @@ from __future__ import annotations
 import asyncio
 import os
 from functools import partial
+from subprocess import SubprocessError
 from time import monotonic
 
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend
 from kkrunner.backends.support.messages import status_reply
-from kkrunner.client.backend_execution import query_status_replies
+from kkrunner.client.backend_execution import _unavailable_status_replies, _validate_status_replies
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle
 from kkrunner.support.growing_file_tail import controlled_named_files
@@ -69,10 +70,11 @@ class _Waiters:
                         await self._pause(_POLL_INTERVAL)
                         continue
                 try:
-                    replies = await query_status_replies(
-                        partial(self.target.call_async, Operation.for_backend(SlurmBackend, "status")), ids,
-                    )
-                    replies = dict(zip(ids, replies))
+                    try:
+                        replies = await self.target.call_async(Operation.for_backend(SlurmBackend, "status"), ids)
+                    except (OSError, SubprocessError) as exc:
+                        replies = _unavailable_status_replies(ids, exc)
+                    replies = dict(zip(ids, _validate_status_replies(ids, replies)))
                     observed = {key: decode_job_status(reply).state for key, reply in replies.items()}
                 except Exception as exc:
                     # Invalid replies fail the whole observation; transport
@@ -107,21 +109,19 @@ class _Waiters:
                 del replies
                 if all(unknown is not None for _, unknown, _ in self.pending.values()):
                     await self._pause(_POLL_INTERVAL)
-        except asyncio.CancelledError:
-            raise
         except BaseException as exc:
             # A failing polling task must not stop the shared event loop.
+            stopped = isinstance(exc, asyncio.CancelledError)
             for future in self.pending:
                 if not future.done():
-                    future.set_exception(exc)
-            self.pending.clear()
+                    if stopped:
+                        future.set_result(status_reply(RunState.UNKNOWN, error="Slurm observation worker stopped"))
+                    else:
+                        future.set_exception(exc)
+            if stopped:
+                raise
         finally:
             del _groups[self.target]
-            for future in self.pending:
-                if not future.done():
-                    future.set_result(status_reply(
-                        RunState.UNKNOWN, error="Slurm observation worker stopped",
-                    ))
             self.pending.clear()
 
 
@@ -157,8 +157,6 @@ async def _observe_slurm(target, identities, unknown, recent_output=None):
 
 async def status_slurm(target, identities):
     """Request fresh facts, joining an outstanding poll where possible."""
-    if not identities:
-        return []
     # Reject corrupt historical identities before they can invalidate a
     # shared batch containing unrelated live executions.
     for identity in identities:

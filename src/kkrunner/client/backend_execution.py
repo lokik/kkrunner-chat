@@ -22,17 +22,6 @@ from kkrunner.support.client_loop import run_on_client_loop_sync, wait_on_client
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
-async def query_status_replies(call, identities):
-    """Invoke the native batch contract; a transport failure is not a job failure."""
-    if not identities:
-        return []
-    try:
-        replies = await call(identities)
-    except (OSError, SubprocessError) as exc:
-        return _unavailable_status_replies(identities, exc)
-    return _validate_status_replies(identities, replies)
-
-
 def _unavailable_status_replies(identities, exc):
     reply = status_reply(RunState.UNKNOWN, error=f"Cannot query execution status: {exc}")
     return [reply] * len(identities)
