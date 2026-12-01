@@ -248,3 +248,34 @@ def test_transport_failure_reports_unknown_for_every_requested_identity(monkeypa
     assert all(reply.message == "Cannot query execution status: transport unavailable" for reply in replies)
     assert calls == [ids]
 
+
+@pytest.mark.parametrize("from_start", [False, True])
+def test_read_only_live_follow_uses_saved_execution_and_streams(monkeypatch, from_start):
+    from dataclasses import replace
+    from kkrunner.files.manifest import FileEntry
+    from kkrunner.runs.observation import follow_record
+
+    record = _run("native")
+    stream = FileEntry(local_path="/local/case/out", remote_path="/work/case/out")
+    record = replace(record, files=replace(
+        record.files, outputs=replace(record.files.outputs, stdout=stream),
+    ))
+    received = []
+
+    async def follow(target, operation, identity, on_output, **options):
+        assert target is record.execution.target
+        assert operation.method == "follow"
+        assert identity == record.execution.backend_id
+        assert options == {
+            "subscription": None, "stdout_path": "/work/case/out", "stderr_path": None,
+            "stdout_offset": 0 if from_start else None, "stderr_offset": None,
+        }
+        on_output(b"output", "out")
+        return {"state": "finished", "return_code": 0}
+
+    monkeypatch.setattr(SshTarget, "follow", follow)
+    facts = follow_record(record, lambda data, kind: received.append((kind, data)), from_start=from_start)
+    assert facts == {"state": "finished", "return_code": 0}
+    assert received == [("out", b"output")]
+    assert record.state == RunState.RUNNING
+
