@@ -297,3 +297,29 @@ def test_scoped_operation_can_start_during_unrelated_store_scan(tmp_path, monkey
             resume.set()
 
     assert store.runs(active=True) == ()
+
+
+def test_remote_mutation_checks_owning_store_outside_manager_domain(tmp_path):
+    from kkrunner import RunState
+
+    manager = RunManager(RunStore(tmp_path / "primary"))
+    owner = RunManager(RunStore(tmp_path / "owner"))
+    mapping = FileMapping(tmp_path, "/work")
+    entry = FileEntry(tmp_path / "out", "/work/out")
+    files = FileManifest(outputs=OutputDeclarations((entry,)), mapping=mapping)
+
+    def record():
+        return owner.new_record(directory=tmp_path, remote_directory="/work",
+                                target=SshTarget("cluster"), files=files)
+
+    active = owner.reserve(record())
+    historical = owner.store.save(replace(
+        record(), state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
+    ))
+    with pytest.raises(DuplicateSubmissionError) as error:
+        with manager.file_mutation((FileEntry(remote_path="/work/out"),), remote_of=historical):
+            pytest.fail("A remote mutation must consult the source record's store")
+    assert error.value.conflicts == (active,)
+
+    with manager.file_mutation((FileEntry(remote_path="/work/unrelated"),), remote_of=historical):
+        assert not manager.conflicts(active)

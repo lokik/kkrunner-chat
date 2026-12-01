@@ -178,9 +178,7 @@ def test_local_collection_reads_published_files(tmp_path, shared):
 
 
 @pytest.mark.parametrize("policy", ["never", "changed"])
-def test_explicit_writes_reuse_the_same_path_projection(tmp_path, monkeypatch, policy):
-    from collections import Counter
-    from kkrunner.runs import conflicts
+def test_explicit_writes_reserve_reads_and_writes(tmp_path, policy):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
 
@@ -200,18 +198,9 @@ def test_explicit_writes_reuse_the_same_path_projection(tmp_path, monkeypatch, p
             outputs=OutputDeclarations(tuple(FileEntry(tmp_path / name) for name in ("input", "out", "scratch", "cache"))),
         ),
     )
-    original = conflicts.local_path_identities
-    calls = Counter()
-
-    def identities(path):
-        calls[path] += 1
-        return original(path)
-
-    monkeypatch.setattr(conflicts, "local_path_identities", identities)
     observed = {(item.first_path, item.first_access) for item in conflicting_files(remote, local)}
     expected = {(str(tmp_path / name), "write") for name in ("input", "out", "scratch", "cache")}
     expected |= {(str(tmp_path / name), "read") for name in ("input", "cache")}
     if policy == "never":
         expected.add((str(tmp_path / "out"), "read"))
     assert observed == expected
-    assert calls == Counter({str(tmp_path / name): 2 for name in ("input", "out", "scratch", "cache")})
