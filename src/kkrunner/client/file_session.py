@@ -193,9 +193,11 @@ def _resolve_inputs(endpoint, manifest):
         if previous is not None:
             if previous.local_path != member.local_path or previous.kind != member.kind:
                 raise ValueError(f"Input target collision: {path}")
-            required = required or not previous.optional
-            member = replace(previous, write=previous.write or member.write)
-        plan[path] = replace(member, optional=not required)
+            member = replace(previous, write=previous.write or member.write,
+                             optional=previous.optional and not required)
+        elif member.optional == required:
+            member = replace(member, optional=not required)
+        plan[path] = member
 
     for role, entry in declarations:
         syntax = entry.kind
@@ -242,10 +244,11 @@ def _resolve_inputs(endpoint, manifest):
     return plan, input_targets.intersection(plan)
 
 
-def _stage_regular_inputs(endpoint, manifest, group, remote_root, digests):
-    """Compare and transfer one group of already resolved regular files."""
+def _stage_regular_inputs(endpoint, manifest, plan, digests):
+    """Stage resolved regular files and remove absent optional members from the plan."""
     policy = FileSyncPolicy(manifest.input_sync)
-    uploads, missing = [], []
+    group = {target: entry for target, entry in plan.items() if entry.kind == "file"}
+    uploads = []
     candidates = group
     if policy == FileSyncPolicy.ALWAYS:
         candidates = {}
@@ -272,7 +275,7 @@ def _stage_regular_inputs(endpoint, manifest, group, remote_root, digests):
         if local_value is None and remote_value is None:
             if not entry.optional:
                 raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
-            missing.append(target)
+            del plan[target]
             digests.pop(target, None)
             continue
         if policy.should_transfer(local_value, remote_value):
@@ -286,12 +289,11 @@ def _stage_regular_inputs(endpoint, manifest, group, remote_root, digests):
             endpoint,
             [(os.path.realpath(source), target) for source, target in uploads],
             source_directory=Path(manifest.mapping.local_root),
-            destination_directory=remote_root,
+            destination_directory=manifest.mapping.remote_root,
             digest=[target for _, target in uploads if target in digests],
         )
         digests.update((target, digest) for target, digest in received.items()
                        if target in group and digest is not None)
-    return missing
 
 
 def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_paths, digests):
@@ -372,9 +374,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
             directories = [target for target, entry in plan.items() if entry.kind == "directory"]
             if directories:
                 endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
-            regular = {target: entry for target, entry in plan.items() if entry.kind == "file"}
-            for target in _stage_regular_inputs(endpoint, manifest, regular, remote_root, digests):
-                del plan[target]
+            _stage_regular_inputs(endpoint, manifest, plan, digests)
 
     caches = manifest.caches
     if local:
