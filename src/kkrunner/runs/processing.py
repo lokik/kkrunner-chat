@@ -190,10 +190,9 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
             try:
                 validate_collection(target, files)
             except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-                fields = collection_fields(record, collection_error=exc)
-                return publish_file_fields(record, fields, publish=publish), exc
+                files, error = None, exc
 
-            if record.file_state == RunFileState.DISCOVERING:
+            if error is None and record.file_state == RunFileState.DISCOVERING:
                 stream_decision = None
                 if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
                     stream_decision = "failed", record.message or "Output publication failed"
@@ -205,33 +204,29 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
                         local_stream_decision=stream_decision,
                     )
                 except Exception as exc:
-                    error = exc
-                if error is not None:
-                    if not isinstance(error, Exception):
-                        raise error
-                    fields = collection_fields(record, files=files, collection_error=error)
-                    return publish_file_fields(record, fields, publish=publish), error
-                record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
-                files = record.files
+                    files, error = None, exc
+                if error is None:
+                    record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+                    files = record.files
+                elif not isinstance(error, Exception):
+                    raise error
 
             # A newly confirmed no-producer outcome must not start transfer.
-            if record.failure_phase in NO_EXECUTION_FAILURES:
-                fields = collection_fields(record)
-            else:
+            if error is None and record.failure_phase not in NO_EXECUTION_FAILURES:
                 try:
                     files, error = collect_results(
                         target, files, sync=record.durable,
                         digest_regular_files=record.requires_file_digests,
                     )
                 except Exception as exc:
-                    error = exc
+                    files, error = None, exc
                 if error is not None and not isinstance(error, Exception):
                     if files is not record.files:
                         (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
                     raise error
-                fields = collection_fields(record, files=files, collection_error=error)
-                if fields["file_state"].is_finalizing:
-                    raise RuntimeError("Successful file collection did not capture its files")
+            fields = collection_fields(record, files=files, collection_error=error)
+            if fields["file_state"].is_finalizing:
+                raise RuntimeError("Successful file collection did not capture its files")
 
         record = publish_file_fields(record, fields, publish=publish)
         if error is None and record.file_state == RunFileState.FAILED:
