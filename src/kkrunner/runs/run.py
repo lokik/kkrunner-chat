@@ -659,9 +659,8 @@ class Run:
             return interrupted
         return None
 
-    def _submit_native(self, request, *, follow_options, submit_only=False):
+    def _submit_native(self, record, request, *, follow_options, submit_only=False):
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
-        record = self.record
         execution, detached = record.execution, record.detached
         request = dict(request, submission_key=execution.submission_key,
                        backend_options=dict(execution.backend.options), detached=detached)
@@ -765,7 +764,7 @@ class Run:
             interrupted = None
             try:
                 identity, status, interrupted = self._submit_native(
-                    request, submit_only=submit_only, follow_options=follow_options,
+                    before, request, submit_only=submit_only, follow_options=follow_options,
                 )
             except SubmissionNotStarted as exc:
                 # A definite rejection is a confirmed native fact too. Keep

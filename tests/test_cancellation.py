@@ -64,7 +64,7 @@ class _ControlledExecution:
         self.cancel_calls = 0
         self.observation_calls = 0
 
-    def submit(self, request, *, submit_only=False, follow_options=None):
+    def submit(self, record, request, *, submit_only=False, follow_options=None):
         self.entered.set()
         if not self.release.wait(5):
             raise TimeoutError("test did not release submit")

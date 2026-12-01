@@ -340,15 +340,16 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
     calls = []
     run = None
 
-    def submit(self, request, *, submit_only=False, follow_options=None):
-        assert run.state == kkrunner.RunState.SUBMITTING
-        assert run.record.detached
+    def submit(self, record, request, *, submit_only=False, follow_options=None):
+        assert record is run.record
+        assert record.state == kkrunner.RunState.SUBMITTING
+        assert record.detached
         assert not hasattr(self, "_detached")
         assert run.return_code is None
         assert run.failure_phase is None
         assert run.failure_message is None
         calls.append((self, None if submit_only else self._output_observers.enabled))
-        return launch(self, request, submit_only=submit_only, follow_options=follow_options)
+        return launch(self, record, request, submit_only=submit_only, follow_options=follow_options)
 
     monkeypatch.setattr(Run, "_submit_native", submit)
     client = execution_configuration(backend)

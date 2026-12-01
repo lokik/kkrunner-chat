@@ -648,7 +648,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     job = run
     observed = []
 
-    def submit(request, *, submit_only=False, follow_options=None):
+    def submit(record, request, *, submit_only=False, follow_options=None):
         return "native-1", ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     async def observe(record, *, follow_options=None):
@@ -702,7 +702,7 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
-    def submit(request, *, submit_only=False, follow_options=None):
+    def submit(record, request, *, submit_only=False, follow_options=None):
         raise ObservationUnavailable("Backend accepted no execution identity")
 
     async def observe(*args, **kwargs):

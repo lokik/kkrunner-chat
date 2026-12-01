@@ -40,7 +40,7 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         binding = native_call_run(configured_backend(backend), Target(), detached=True)
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         if "remote_id" in facts:
-            identity, status, interrupted = binding._submit_native({}, submit_only=True, follow_options=options)
+            identity, status, interrupted = binding._submit_native(binding.record, {}, submit_only=True, follow_options=options)
             assert identity == "accepted"
             assert interrupted is None
             assert status == decode_job_status(facts)
@@ -51,12 +51,12 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         )
         if rejected:
             with pytest.raises(SubmissionNotStarted) as exc:
-                binding._submit_native({}, submit_only=True, follow_options=options)
+                binding._submit_native(binding.record, {}, submit_only=True, follow_options=options)
             assert exc.value.status == decode_job_status(facts)
             assert str(exc.value) == facts.get("error", "Backend rejected submission")
         else:
             with pytest.raises(ObservationUnavailable):
-                binding._submit_native({}, submit_only=True, follow_options=options)
+                binding._submit_native(binding.record, {}, submit_only=True, follow_options=options)
         assert binding.backend_id is None
 
     exercise()
@@ -86,7 +86,7 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
             warnings.simplefilter("error", MpiNotFoundWarning)
             expected = ObservationUnavailable if accepted else SubmissionNotStarted
             with pytest.raises(expected) as error:
-                binding._submit_native({}, follow_options=options)
+                binding._submit_native(binding.record, {}, follow_options=options)
         if accepted:
             assert error.value.backend_id == "accepted"
             assert isinstance(error.value.__cause__, MpiNotFoundWarning)
@@ -118,7 +118,7 @@ def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage)
         binding = native_call_run(configured_backend(backend), Target(), detached=True)
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
         with pytest.raises(OSError) as error:
-            binding._submit_native({}, follow_options=options)
+            binding._submit_native(binding.record, {}, follow_options=options)
         assert error.value is failure
         assert binding._call is (call if stage == "acceptance" else None)
 
@@ -150,14 +150,14 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid, tmp_
         options = dict(stdout_offset=0, stderr_offset=None, stdout_path=None, stderr_path=None)
         if valid:
             identity, _, interrupted = run._submit_native(
-                {}, follow_options=options,
+                run.record, {}, follow_options=options,
             )
             assert identity == "accepted"
             assert interrupted is None
             assert calls == ["open"]
         else:
             with pytest.raises(SubmissionNotStarted) as error:
-                run._submit_native({}, follow_options=options)
+                run._submit_native(run.record, {}, follow_options=options)
             assert isinstance(error.value.__cause__, ValueError)
             assert error.value.status.failure_phase.value == "launch"
             assert calls == []
@@ -189,7 +189,7 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
     monkeypatch.setattr(run_module, "wait_on_client_loop", wait)
     binding = native_call_run(configured_backend(backend), Target(), detached=True)
     identity, status, deferred = binding._submit_native(
-        {},
+        binding.record, {},
         follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
     )
     assert identity == "accepted"

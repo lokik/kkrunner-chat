@@ -50,7 +50,7 @@ def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, d
         binding = native_call_run(configured_backend(backend), Target(), detached=detached)
         subscription = binding._output_observers
         options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
-        identity, accepted, interrupted = binding._submit_native({}, follow_options=options)
+        identity, accepted, interrupted = binding._submit_native(binding.record, {}, follow_options=options)
         binding._record_native(accepted, backend_id=identity)
         subscription.add(lambda *_: None)
         assert interrupted is None
@@ -91,7 +91,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
         binding = native_call_run(configured_backend("kkrunner"), Target(), detached=detached)
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
         identity, accepted, interrupted = binding._submit_native(
-            {}, follow_options=options,
+            binding.record, {}, follow_options=options,
         )
         assert interrupted is None
         binding._record_native(accepted, backend_id=identity)
@@ -147,7 +147,7 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
         binding.add_output_listener(lambda *_: None)
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
         identity, status, interrupted = binding._submit_native(
-            {}, follow_options=options,
+            binding.record, {}, follow_options=options,
             submit_only=submit_only,
         )
         assert identity == "accepted"
