@@ -699,7 +699,14 @@ def test_attached_live_only_backpressure(tmp_path, disconnect, _socket_path):
         async def produce():
             for _ in range(64):
                 await streams.publish("out", payload)
-            await streams.finish({"state": "finished", "return_code": 0})
+            if disconnect:
+                # The producer is still running when the owner disconnects.
+                # Pipe drainage can resume before the connection handler
+                # observes EOF; do not publish process exit before that decision.
+                await streams.stop_requested
+                await streams.finish({"state": "cancelled", "return_code": 130})
+            else:
+                await streams.finish({"state": "finished", "return_code": 0})
 
         producer = asyncio.create_task(produce())
         try:
