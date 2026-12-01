@@ -247,6 +247,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     awaitable owns the backend's native wait; a dict supplies already known
     native facts for replay. None selects client-supplied completion through
     the control channel. Only pending completion needs an owned future.
+    Return native facts with invocation-local output delivery information.
     A Direct execution can also provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
     """
@@ -264,6 +265,13 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     drained = False
     output_error = None
     sources = {}
+
+    def reply(facts):
+        if control is not None or cancel is not None:
+            facts = dict(facts, output_drained=drained)
+        if output_error is not None:
+            facts = dict(facts, output_error=output_error)
+        return facts
 
     async def emit(kind, data):
         await deliver_output(sinks[kind], data)
@@ -301,10 +309,10 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         # finally block also retires a supplied completion coroutine on error.
         validate_offsets(paths, offsets)
         if waiting is None and control is None:
-            if not output or not any(paths.values()):
-                return completion, output, None
-            drained, output_error = await read()
-            return completion, drained, output_error
+            drained = output
+            if output and any(paths.values()):
+                drained, output_error = await read()
+            return reply(completion)
         if output:
             start()
         while native_pending() or tail is not None:
@@ -346,7 +354,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                         retire_tail()
                 else:
                     raise ValueError("Unknown observation control command")
-        return (completion if waiting is None else await waiting), drained, output_error
+        return reply(completion if waiting is None else await waiting)
     finally:
         tasks = [task for task in (waiting, controls, tail) if task is not None]
         for task in tasks:
@@ -365,16 +373,9 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
                                  stdout_offset=0, stderr_offset=0, poll_interval=0.2,
                                  output=True, control=None):
     """Observe named output with pending or already known native completion."""
-    facts, drained, error = await observe_file_subscription(
+    return await observe_file_subscription(
         completion, {"out": stdout_path, "err": stderr_path},
         {"out": stdout, "err": stderr}, {"out": stdout_offset, "err": stderr_offset},
         control, output=output, poll_interval=poll_interval,
     )
-    if control is not None or error is not None:
-        facts = dict(facts)
-        if control is not None:
-            facts["output_drained"] = drained
-        if error is not None:
-            facts["output_error"] = error
-    return facts
 
