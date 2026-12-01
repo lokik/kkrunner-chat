@@ -147,7 +147,7 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
         def output_error(error):
             errors.append(error)
             if not stop.done():
-                stop.set_result(None)
+                stop.set_result(True)
 
         def native_exit(code, stopped):
             facts.append((code, stopped))
