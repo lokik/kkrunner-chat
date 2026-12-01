@@ -702,7 +702,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
 @pytest.mark.parametrize("present", (False, True))
 def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatch, present):
     from kkrunner import FileSpec
-    from kkrunner.client import file_session
+    from kkrunner.files import availability
 
     local = tmp_path / "local" / "calculation"
     local.mkdir(parents=True)
@@ -710,13 +710,13 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     if present:
         (local / "part-one.dat").write_text("input")
     calls = []
-    expand = file_session.discover_members
+    expand = availability.discover_members
 
     def observe(requests, **kwargs):
         calls.append(tuple(requests))
         return expand(requests, **kwargs)
 
-    monkeypatch.setattr(file_session, "discover_members", observe)
+    monkeypatch.setattr(availability, "discover_members", observe)
     executor, spec, _, remote_root = _text_run(
         tmp_path, declared_input_files=(
             FileSpec(local / "part-*.dat", kind="pattern", optional=True),

@@ -134,7 +134,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
 @pytest.mark.parametrize("shared", [False, True])
 def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypatch, shared):
     import os
-    from kkrunner.client import file_session
+    from kkrunner.files import availability
 
     local = tmp_path / "local"
     tree = local / "tree"
@@ -160,7 +160,7 @@ def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypa
     client = execution_configuration(target=SharedMount() if shared else LocalTarget())
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     manifest = session.files
-    original_discovery = file_session.discover_members
+    original_discovery = availability.discover_members
     discovered = False
     checked = []
 
@@ -177,7 +177,7 @@ def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypa
             return original(path)
         return check
 
-    monkeypatch.setattr(file_session, "discover_members", discover)
+    monkeypatch.setattr(availability, "discover_members", discover)
     monkeypatch.setattr(os.path, "isfile", observe(os.path.isfile))
     monkeypatch.setattr(os.path, "isdir", observe(os.path.isdir))
     plan, inputs = file_session_module._resolve_inputs(session.target, manifest)
