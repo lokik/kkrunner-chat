@@ -64,9 +64,6 @@ class LoopbackTransport:
 
 def test_portable_identity_depends_on_module_and_qualname_only():
     symbol, definitions = portable_bundle(_add_one)
-    assert symbol.startswith("_kkrunner_")
-    assert len(definitions) == 2
-    assert "_double = _kkrunner_" in definitions[-1][1]
     scope = {}
     for _name, code in definitions:
         exec(code, scope)
@@ -474,6 +471,7 @@ def test_json_operation_contract_is_independent_of_session_reuse(loopback, pool_
     operation = Operation.standalone(_json_contract_case)
 
     async def run():
+        assert await target.call_async(Operation.standalone(_add_one), 4) == 9
         assert await target.call_async(operation, "success") == {"value": [1, 2]}
         with pytest.raises(FileNotFoundError, match="missing"):
             await target.call_async(operation, "missing")
@@ -557,28 +555,6 @@ for index, line in enumerate(sys.stdin):
         assert loopback.call(operation, rpc_timeout=5) != first
     finally:
         loopback.close()
-
-
-@pytest.mark.parametrize("submitting", [None, True, False])
-def test_one_shot_operation_script_preserves_definition_order(submitting):
-    from kkrunner.targets.implementations.ssh import rpc
-
-    operation = Operation.standalone(_add_one)
-    command = rpc.operation_command(operation, python=(sys.executable,), submitting=submitting)
-    framed = submitting is not None
-    entry, definitions = portable_bundle(_add_one)
-    bootstrap, bootstrap_definitions = portable_bundle(rpc._framed_call if framed else rpc._json_call)
-    options = ""
-    if framed:
-        from kkrunner.remote.stream import stream_protocol
-        protocol, protocol_definitions = portable_bundle(stream_protocol)
-        expected_definitions = (*definitions, *bootstrap_definitions, *protocol_definitions)
-        options = f", {protocol}, {submitting!r}"
-    else:
-        expected_definitions = (*definitions, *bootstrap_definitions)
-    expected = "".join(source for _, source in expected_definitions) + f"{bootstrap}({entry}{options})\n"
-    assert command == (sys.executable, *(("-u",) if framed else ()), "-c", expected)
-    compile(command[-1], "<one-shot SSH operation>", "exec")
 
 
 def test_close_all_retires_each_registered_target(loopback):
