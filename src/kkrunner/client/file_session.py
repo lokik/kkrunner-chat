@@ -367,24 +367,24 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
             for target in _stage_regular_inputs(endpoint, manifest, regular, remote_root, digests):
                 del plan[target]
 
-    inputs = {target: entry for target, entry in plan.items() if target in input_targets}
     caches = manifest.caches
     if local:
         from kkrunner.files.availability import snapshot_paths
 
         versions = snapshot_paths(
-            {entry.local_path for entry in inputs.values()
-             if entry.kind == "file"},
+            {entry.local_path for target, entry in plan.items()
+             if target in input_targets and entry.kind == "file"},
             sync=sync, digest_regular_files=digest_inputs,
         )
         selected = ((entry, versions.get(entry.local_path))
-                    for entry in inputs.values())
+                    for target, entry in plan.items() if target in input_targets)
     else:
-        digest_paths = [target for target in inputs
-                        if target in digests and digests[target] is None]
+        digest_paths = [target for target in plan
+                        if target in input_targets and target in digests and digests[target] is None]
         # NEVER suppresses transfer, not observation of the materialized
         # set. A named input may be absent without blocking execution.
-        observation_paths = ([target for target, entry in inputs.items() if entry.kind == "file"]
+        observation_paths = ([target for target, entry in plan.items()
+                              if target in input_targets and entry.kind == "file"]
                              if verify else digest_paths)
         caches, present = _observe_staged_files(
             endpoint, manifest, plan, observation_paths, digest_paths, digests,
@@ -393,11 +393,10 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
             for target in observation_paths:
                 if target not in present:
                     del plan[target]
-                    digests.pop(target, None)
         selected = (
             (entry, FileVersion(entry.local_path, fingerprint=None, digest=digests[target])
              if entry.kind == "file" and digests.get(target) is not None else None)
-            for target, entry in inputs.items() if target in plan
+            for target, entry in plan.items() if target in input_targets
         )
 
     # Every member is literal, including names with glob metacharacters
