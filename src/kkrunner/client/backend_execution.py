@@ -33,12 +33,13 @@ def status_executions(*executions):
     first = executions[0]
     if not first.available:
         raise ValueError("Unsupported backend or transport; only local history is available")
+    identities = []
     for execution in executions:
         if execution.target != first.target or execution.backend != first.backend:
-            raise ValueError("Status batch requires one transport and backend")
+            raise ValueError("Status batch contains a different transport or backend")
         if not execution.backend_id:
             raise ValueError("Run lacks a backend identity")
-    identities = [execution.backend_id for execution in executions]
+        identities.append(execution.backend_id)
     unique = list(dict.fromkeys(identities))
     backend, target = first.backend.implementation, first.target
     if backend.name == "slurm":
