@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
-from kkrunner.files.paths import FileReference, local_path_identities, local_references, reference_projector
+from kkrunner.files.paths import FileReference, file_references, local_path_identities, local_references, reference_projector
 from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 
@@ -56,12 +56,6 @@ class FileReservation:
         local, target = _accesses(record.files, directory, phase=record.file_state,
                                   include_target=include_target)
         return cls(local, target, namespace, record.key)
-
-
-def reservation_references(entries, directory=None, *, remote=False, manifest=None):
-    """Project all names on one filesystem without expanding declarations."""
-    project = reference_projector(directory, manifest, remote=remote)
-    return frozenset(ref for entry in entries if (ref := project(entry)) is not None)
 
 
 def _accesses(files, directory, *, phase, include_target):
@@ -161,7 +155,7 @@ def referenced_paths(record, *, remote=None):
     """All recorded namespace references, without expanding globs."""
     if remote is None:
         remote = record.execution.directory.remote is not None
-    references = reservation_references(record.files.namespace_entries(), record.execution.directory,
+    references = file_references(record.files.namespace_entries(), record.execution.directory,
                                         remote=remote, manifest=record.files)
     if remote:
         return references

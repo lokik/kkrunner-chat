@@ -296,6 +296,12 @@ def reference_projector(directory, manifest, *, remote, local_root=None):
     return project
 
 
+def file_references(entries, directory=None, *, remote=False, manifest=None):
+    """Project all names on one filesystem without expanding declarations."""
+    project = reference_projector(directory, manifest, remote=remote)
+    return frozenset(ref for entry in entries if (ref := project(entry)) is not None)
+
+
 def local_references(references, identities):
     """Expand lexical local references with resolved names, never glob members."""
     selected = set()
