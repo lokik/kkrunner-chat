@@ -352,16 +352,23 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
     assert completed.project_id == "new-project"
 
 
-@pytest.mark.parametrize("error_type", [ValueError, ProcessingPending, KeyboardInterrupt, SystemExit, asyncio.CancelledError])
-def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, error_type):
+@pytest.mark.parametrize("tracking, error_type", [
+    ("untracked", ValueError), ("memory", ValueError),
+    *(("disk", error) for error in (ValueError, ProcessingPending, KeyboardInterrupt, SystemExit, asyncio.CancelledError)),
+])
+def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, tracking, error_type):
     from kkrunner.backends import DirectBackend
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    from kkrunner import MemoryRunStore
+
+    manager = (False if tracking == "untracked" else
+               RunManager(MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "runs")))
     error = error_type("processor failed after claim")
     attempts = []
 
     def fail(outcome):
-        current = manager.store.get(run.id)
+        assert outcome.state is RunState.FINISHED
+        current = manager.store.get(run.id) if manager else run.record
         assert current.file_state == RunFileState.POSTPROCESSING
         assert current.files.outputs.captured_at is not None
         attempts.append(current.files)
@@ -371,11 +378,17 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=fail,
     )
-    for attempt in (run.run, lambda: manager.retry_postprocessing(run.id, fail)):
+    operations = [run.run]
+    if manager:
+        operations.append(lambda: manager.retry_postprocessing(run.id, fail))
+    for attempt in operations:
         with pytest.raises(error_type) as caught:
             attempt()
         assert caught.value is error
-        saved = manager.store.get(run.id)
+        saved = manager.store.get(run.id) if manager else run.record
+        if attempt == run.run:
+            assert run.result is None
+        assert saved.failure_phase is None
         assert saved.state == RunState.FINISHED
         assert saved.return_code == 0
         assert saved.files == attempts[-1]
@@ -390,9 +403,17 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
             assert saved.file_message is None
             assert saved.finished_at is None
         assert saved.is_active == (not isinstance(error, Exception))
-    assert len(attempts) == 2 and attempts[0] == attempts[1]
-    assert manager.retry_postprocessing(run.id, lambda outcome: None) is None
-    assert manager.store.get(run.id).file_state == RunFileState.POSTPROCESSED
+    if manager:
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        assert manager.retry_postprocessing(run.id, lambda outcome: outcome.return_code) == 0
+        completed = manager.store.get(run.id)
+        assert manager.refresh((saved,)) == (completed,)
+        assert run.refresh() is RunState.FINISHED
+        assert run.record == completed
+        assert completed.file_state == RunFileState.POSTPROCESSED
+        assert completed.file_failure_phase is None and completed.file_message is None
+    else:
+        assert len(attempts) == 1
 
 
 @pytest.mark.parametrize("file_state", [RunFileState.READY, RunFileState.POSTPROCESSING])

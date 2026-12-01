@@ -76,10 +76,11 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
         with pytest.raises(ValueError, match="invalid input"):
             run.run()
     assert run.backend_id is None
-    assert run.state == RunState.NEW
+    assert run.refresh() == RunState.NEW
     assert run.file_state == RunFileState.FAILED
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
     assert run.record.file_message == "invalid input"
+    assert run.record.message is None
     if tracked:
         record = manager.store.get(run.id)
         assert record.file_state == RunFileState.FAILED
