@@ -631,7 +631,7 @@ def test_refresh_resolves_unavailable_native_configuration(
 
 @pytest.mark.parametrize("memory", [False, True])
 @pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
-@pytest.mark.parametrize("operation", ["refresh", "complete", "collect"])
+@pytest.mark.parametrize("operation", ["refresh", "refresh_confirmed", "complete", "collect"])
 def test_settles_cancelled_processing_only_after_owner_releases(
     tmp_path, monkeypatch, memory, phase, operation,
 ):
@@ -661,12 +661,28 @@ def test_settles_cancelled_processing_only_after_owner_releases(
             return manager.complete(cancelled, ExecutionStatus(RunState.CANCELLED))
         if operation == "collect":
             return manager.collect_files(cancelled)
-        return manager.refresh((ready,))[0]
+        if operation == "refresh":
+            return manager.refresh((ready,))[0]
+        # An already confirmed pending completion is resolved in the
+        # ownership scope, not also by the preliminary refresh pass.
+        reads = []
+        get = store.get
+
+        def read(run_id):
+            reads.append(run_id)
+            return get(run_id)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "get", read)
+            settled, duplicate = manager.refresh((cancelled, cancelled))
+        assert settled is duplicate
+        assert reads == [record.id]
+        return settled
 
     owner = store.observation_lock(cancelled)
     assert owner.acquire(blocking=False)
     try:
-        if operation == "refresh":
+        if operation.startswith("refresh"):
             assert settle() == cancelled
         else:
             with pytest.raises(RuntimeError, match="live client"):
