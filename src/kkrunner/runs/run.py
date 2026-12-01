@@ -104,15 +104,71 @@ class Run:
         callback=None, output_listener=None, preprocess=None,
         metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
-        """Create an unstarted Run using a new execution client."""
-        from kkrunner.client.execution_client import ExecutionClient
+        """Create an unstarted Run directly from its backend and target configuration."""
+        from uuid import uuid4
 
-        return ExecutionClient(backend, target=target).create_run(
-            spec,
-            tracked=tracked, detached=detached, process_result=process_result,
-            callback=callback, output_listener=output_listener,
-            preprocess=preprocess, metadata=metadata, processing_required=processing_required,
-            run_id=run_id, project_id=project_id,
+        from kkrunner.client.execution_request import require_named_files
+        from kkrunner.files.manifest import FileManifest
+        from kkrunner.runs.base import ExecutionSpec
+        from kkrunner.runs.manager import RunManager
+        from kkrunner.runs.model import WorkingDirectory
+        from kkrunner.backends import configured_backend
+        from kkrunner.targets import configured_target, require_persistable_target
+
+        backend = configured_backend(backend)
+        target = configured_target(target)
+        default_detached = backend.implementation.default_detached
+
+        if not isinstance(spec, ExecutionSpec):
+            spec = ExecutionSpec(spec)
+
+        if isinstance(tracked, RunManager):
+            manager = tracked
+        elif tracked is True:
+            manager = RunManager.get_default()
+        elif tracked is False:
+            manager = None
+        else:
+            raise TypeError("tracked must be bool or a RunManager")
+
+        if detached is None:
+            detached = default_detached
+        if type(detached) is not bool:
+            raise TypeError("detached must be None or bool")
+        if (detached != default_detached
+                and not backend.implementation.flexible_detachment):
+            raise ValueError("Detached policy is fixed by the selected backend")
+
+        if manager is not None:
+            if manager.store is None:
+                raise ValueError("A tracked Run requires a RunManager with a store")
+            require_persistable_target(target)
+        elif project_id is not None:
+            raise ValueError("Project membership requires a tracked Run")
+        if processing_required is False and process_result is not None:
+            raise ValueError("A result callback requires processing_required=True")
+
+        submission_key = uuid4().hex if manager is not None else None
+
+        plan = spec.file_plan
+        directory = WorkingDirectory(plan.directory)
+        files = FileManifest.from_plan(plan, directory=directory.local)
+        if not target.is_local:
+            require_named_files(plan, files, message="Remote execution requires named files")
+        mapping = plan.mapping.canonicalized(target)
+        record = RunRecord.new(
+            files=files, metadata=metadata,
+            processing_required=process_result is not None if processing_required is None else processing_required,
+            directory=directory, target=target, backend=backend,
+            run_id=run_id, project_id=project_id, submission_key=submission_key,
+            detached=detached,
+        )
+        return Run(
+            manager=manager, record=record, spec=spec,
+            submission_mapping=mapping,
+            process_result=process_result, callback=callback,
+            preprocess=preprocess,
+            output_listener=output_listener,
         )
 
     @property
