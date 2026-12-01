@@ -712,8 +712,8 @@ def test_start_and_replay_use_distinct_stream_offsets(tmp_path):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
-    from dataclasses import replace
     from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.paths import discovered_paths
 
     local = str(tmp_path / "renamed[1]")
     target = "/remote/original[1]"
@@ -723,35 +723,28 @@ def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
     def unexpected(path):
         pytest.fail("A directory member must use the declaration mapping, not the workspace mapping")
 
-    member = declaration.discovered_member(root + "/nested/data[1].dat", "file",
-                                           remote=remote, map_other=unexpected)
-    assert (member.local_path, member.remote_path) == (
+    assert discovered_paths(declaration, root + "/nested/data[1].dat",
+                            remote=remote, map_other=unexpected) == (
         local + "/nested/data[1].dat", target + "/nested/data[1].dat",
     )
-    assert member.kind == "file"
-    assert not member.is_pattern()
-    assert member.optional and member.write
-    assert declaration.discovered_member(root, "directory", remote=remote, map_other=unexpected) == replace(declaration, kind="directory")
+    assert discovered_paths(declaration, root, remote=remote, map_other=unexpected) == (local, target)
     with pytest.raises(ValueError):
-        declaration.discovered_member(root + "/../outside", "file",
-                                      remote=remote, map_other=unexpected)
+        discovered_paths(declaration, root + "/../outside", remote=remote, map_other=unexpected)
     with pytest.raises(ValueError):
-        declaration.discovered_member(root + "-sibling/data", "file",
-                                      remote=remote, map_other=unexpected)
+        discovered_paths(declaration, root + "-sibling/data", remote=remote, map_other=unexpected)
 
 
 def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
     from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.paths import discovered_paths
 
     path = str(tmp_path / "data[1].dat")
     target = "/remote/data[1].dat"
     declaration = FileEntry(tmp_path / "*.dat", "/remote/*.dat", kind="pattern")
-    local = declaration.discovered_member(path, "file", map_other=lambda _: target)
-    remote = declaration.discovered_member(target, "file", remote=True, map_other=lambda _: path)
-    assert local == remote
-    assert local.kind == "file"
-    assert not local.is_pattern()
-    assert declaration.discovered_member(path, "file").remote_path is None
+    assert discovered_paths(declaration, path, map_other=lambda _: target) == (path, target)
+    assert discovered_paths(declaration, target, remote=True,
+                            map_other=lambda _: tmp_path / "nested" / ".." / "data[1].dat") == (path, target)
+    assert discovered_paths(declaration, path) == (path, None)
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])

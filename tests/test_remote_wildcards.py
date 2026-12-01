@@ -539,9 +539,8 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
 
 
 def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
-    from kkrunner.client import SshTarget
-    from kkrunner.files import FileMapping
-    from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.manifest import FileEntry, FileMapping
+    from kkrunner.files.paths import discovered_paths
     from kkrunner.files.queries import discover_members
 
     root = tmp_path.resolve() / "local"
@@ -549,20 +548,15 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
     directory.mkdir(parents=True)
     source = directory / "file[1].dat"
     source.write_text("input")
-    from kkrunner.files.manifest import FileMapping
     mapping = FileMapping(root, "/remote")
     pattern = FileEntry(local_path=str(directory / "*.dat"), remote_path="/remote/nested/*.dat", kind="pattern")
     def expand():
         members, = discover_members([(pattern.local_path, "pattern")],
                                     root=root, reject_file_aliases=True)
-        return tuple(pattern.discovered_member(path, kind, map_other=mapping.map_local) for path, kind in members)
+        return [(discovered_paths(pattern, path, map_other=mapping.map_local), kind)
+                for path, kind in members]
 
-    matches = expand()
-    assert matches[0].kind == "file"
-    assert not matches[0].is_pattern()
-    assert [(entry.local_path, entry.remote_path) for entry in matches] == [
-        (str(source), "/remote/nested/file[1].dat"),
-    ]
+    assert expand() == [((str(source), "/remote/nested/file[1].dat"), "file")]
 
     alias = directory / "alias.dat"
     alias.symlink_to(source)

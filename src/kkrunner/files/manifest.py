@@ -88,35 +88,6 @@ class FileEntry:
         return self.local_path, self.is_pattern()
 
 
-    def discovered_member(self, path, kind, *, remote=False, map_other=None):
-        """Map one discovered member, retaining literal names and declaration semantics.
-
-        Directory members follow their declaration's two roots, even if the
-        directory has a different recorded name on the other filesystem.
-        Wildcard members follow the workspace mapping. Local-only discovery
-        has no opposite-side mapping.
-        """
-        import os
-        from pathlib import Path, PurePosixPath
-
-        path = os.fspath(path)
-        root = self.remote_path if remote else self.local_path
-        if self.kind == "tree":
-            path_type = PurePosixPath if remote else Path
-            relative = path_type(path).relative_to(root)
-            if ".." in relative.parts:
-                raise ValueError(f"Directory member outside declaration: {path}")
-            if map_other is not None:
-                other_root = self.local_path if remote else self.remote_path
-                other_type = Path if remote else PurePosixPath
-                other = os.fspath(other_type(other_root).joinpath(*relative.parts))
-            else:
-                other = None
-        else:
-            other = map_other(path) if map_other is not None else None
-        local, target = (other, path) if remote else (path, other)
-        return replace(self, local_path=local, remote_path=target,
-                       kind=kind, remote_baseline=None)
 
 
 class FileSyncPolicy(str, Enum):
