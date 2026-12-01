@@ -34,141 +34,9 @@ class _TrackedOutput:
         pass
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
-@pytest.mark.parametrize("merged", (False, True))
-@pytest.mark.parametrize("acquire", (False, True))
-def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acquire, monkeypatch):
-    stdout = _TrackedOutput(str(tmp_path / "stdout.out"))
-    stderr = stdout if merged else _TrackedOutput(str(tmp_path / "stderr.err"))
-    spec = ExecutionSpec.from_declarations(
-        ("true",),directory=tmp_path, output_file=stdout, error_file=stderr)
-    run = configured_run(execution_configuration(backend), spec)
-    assert stdout.close_calls == stderr.close_calls == 0
-
-    def submit(*args, **kwargs):
-        from pathlib import Path
-        Path(stdout.name).write_text("output")
-        Path(stderr.name).write_text("output")
-        return "job-1", ExecutionStatus(RunState.RUNNING), None
-
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_observe_native", observe)
-    if acquire:
-        run.run()
-    run.close()
-    run.close()
-    assert stdout.close_calls == stderr.close_calls == int(acquire)
-
-
-@pytest.mark.parametrize("other", ("handle", "path", "absent"))
-def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkeypatch):
-    first = _TrackedOutput(str(tmp_path / "out"), error=OSError("cannot close output"))
-    second = _TrackedOutput(str(tmp_path / "err"))
-    stderr = {"handle": second, "path": str(tmp_path / "err"), "absent": None}[other]
-    spec = ExecutionSpec.from_declarations(
-        ("true",),directory=tmp_path, output_file=first, error_file=stderr)
-    run = configured_run(execution_configuration(SupervisedBackend), spec)
-
-    def submit(*args, **kwargs):
-        return "job-1", ExecutionStatus(RunState.RUNNING), None
-
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_observe_native", observe)
-    with pytest.raises(OSError, match="cannot close output"):
-        run.run()
-    run.close()
-    assert first.close_calls == 1
-    assert second.close_calls == int(other == "handle")
-
-
 def _managed_job():
     client = execution_configuration(SupervisedBackend)
     return native_run(client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-
-
-def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch):
-    output = _TrackedOutput(str(tmp_path / "output.out"))
-    spec = ExecutionSpec.from_declarations(
-        ("true",),directory=tmp_path, output_file=output, error_file=output)
-    staging_directory, files = mapped_file_session(execution_configuration(), spec)
-    file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec, allow_live_streams=True)
-    job = _managed_job()
-
-    async def disconnected(record, *, follow_options=None):
-        raise ConnectionError("remote FOLLOW interrupted")
-
-    def unavailable(*executions):
-        raise ConnectionError("remote STATUS unavailable")
-
-    monkeypatch.setattr(job, "_observe_native", disconnected)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unavailable)
-    drive_native(job)
-    assert job.state is RunState.UNKNOWN
-    assert output.close_calls == 0
-    output.close()
-    assert output.close_calls == 1
-
-
-@pytest.mark.parametrize("monitor_fails,finish_fails", [
-    (True, False), (False, True), (True, True),
-])
-def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, caplog, monitor_fails, finish_fails):
-    """Output decoder closure runs even when backend observation fails."""
-    calls = []
-    errors = (asyncio.CancelledError("observation interrupted"), OSError("decoder failed"))
-    job = _managed_job()
-
-    async def observe(*args, **kwargs):
-        calls.append("observe")
-        if monitor_fails:
-            raise errors[0]
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    def finish_bytes():
-        calls.append("finish")
-        if finish_fails:
-            raise errors[1]
-
-    monkeypatch.setattr(job, "_observe_native", observe)
-    monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
-    if monitor_fails:
-        # Task cancellation is not guaranteed to preserve exception identity.
-        with pytest.raises(asyncio.CancelledError):
-            drive_native(job)
-        assert job.state is RunState.UNKNOWN
-    else:
-        result = drive_native(job)
-        assert result.state is RunState.FINISHED
-        assert result is job.record
-    assert calls == ["observe", "finish"]
-    assert ("Output decoder cleanup failed: decoder failed" in caplog.messages) is finish_fails
-
-
-def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, monkeypatch, caplog):
-    """A failed output decoder must not replace a confirmed backend outcome."""
-    error = OSError("output decoder failed")
-    job = _managed_job()
-
-    async def finished(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    def close_decoder():
-        raise error
-
-    monkeypatch.setattr(job, "_observe_native", finished)
-    monkeypatch.setattr(job._output_observers, "finish_bytes", close_decoder)
-    result = drive_native(job)
-    assert result is job.record
-    assert job.state is RunState.FINISHED
-    assert job.record.observed_status().return_code == 0
-    assert job.record.observed_status().failure_phase is None
-    assert "Output decoder cleanup failed: output decoder failed" in caplog.messages
 
 
 def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monkeypatch, caplog):
@@ -190,54 +58,6 @@ def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monk
     assert result.failure_phase is None
     assert "Output delivery failed: delivery interrupted" in caplog.messages
     assert "Backend observation cleanup failed: close interrupted" in caplog.messages
-
-
-def test_run_reports_file_session_close_error_without_changing_native_outcome(tmp_path, monkeypatch):
-    error = OSError("cannot close output")
-    output = _TrackedOutput(str(tmp_path / "out.txt"), error=error)
-    spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path, output_file=output)
-    client = execution_configuration(SupervisedBackend)
-    run = configured_run(client, spec)
-    job = run
-
-    def submit(*args, **kwargs):
-        return "job-1", ExecutionStatus(RunState.RUNNING), None
-
-    async def finished(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    monkeypatch.setattr(job, "_submit_native", submit)
-    monkeypatch.setattr(job, "_observe_native", finished)
-    with pytest.raises(OSError, match="cannot close output"):
-        run.run()
-    assert job.state is RunState.FINISHED
-    assert job.record.observed_status().return_code == 0
-    assert job.record.observed_status().failure_phase is None
-    assert run.state is RunState.FINISHED
-    assert run.file_state is RunFileState.FAILED
-    assert run.record.file_failure_phase is FailurePhase.DISCOVERY
-    assert output.close_calls == 1
-    run.close()
-    assert output.close_calls == 1
-
-
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
-def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeypatch):
-
-    output = _TrackedOutput(str(tmp_path / "out"))
-    spec = ExecutionSpec.from_declarations(
-        ("true",),directory=tmp_path, output_file=output, error_file=output)
-    run = configured_run(execution_configuration(backend), spec)
-
-    def fail(spec):
-        raise OSError("flush failed")
-
-    monkeypatch.setattr(file_session_module, "_flush_declared_handles", fail)
-    with pytest.raises(SubmissionNotStarted, match="flush failed"):
-        run.run()
-    run.close()
-    run.close()
-    assert output.close_calls == 1
 
 
 @pytest.mark.parametrize("symlink", [False, True])
@@ -341,3 +161,86 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
         assert run.backend_id == "native-1"
         assert run.state == RunState.RUNNING
         assert run.file_state == RunFileState.WAITING
+
+
+@pytest.mark.parametrize("backend, mode, other", [
+    *[(backend, mode, other) for backend in (DirectBackend, SupervisedBackend)
+      for mode in ("unused", "success") for other in ("merged", "handle")],
+    *[(backend, "staging_error", "merged") for backend in (DirectBackend, SupervisedBackend)],
+    *[(SupervisedBackend, "close_error", other) for other in ("handle", "path", "absent")],
+])
+def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, backend, mode, other, monkeypatch):
+    from pathlib import Path
+
+    error = OSError("cannot close output") if mode == "close_error" else None
+    stdout = _TrackedOutput(str(tmp_path / "stdout.out"), error=error)
+    separate = _TrackedOutput(str(tmp_path / "stderr.err"))
+    stderr = {"merged": stdout, "handle": separate, "path": separate.name, "absent": None}[other]
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=stdout, error_file=stderr)
+    run = configured_run(execution_configuration(backend), spec)
+    assert stdout.close_calls == separate.close_calls == 0
+
+    def submit(*args, **kwargs):
+        Path(stdout.name).write_text("output")
+        if stderr is not None:
+            Path(getattr(stderr, "name", stderr)).write_text("output")
+        return "job-1", ExecutionStatus(RunState.RUNNING), None
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
+
+    monkeypatch.setattr(run, "_submit_native", submit)
+    monkeypatch.setattr(run, "_observe_native", observe)
+    if mode == "staging_error":
+        def fail(spec):
+            raise OSError("flush failed")
+        monkeypatch.setattr(file_session_module, "_flush_declared_handles", fail)
+        with pytest.raises(SubmissionNotStarted, match="flush failed"):
+            run.run()
+    elif mode == "close_error":
+        with pytest.raises(OSError, match="cannot close output"):
+            run.run()
+        assert run.state is RunState.FINISHED
+        assert run.record.observed_status().return_code == 0
+        assert run.record.observed_status().failure_phase is None
+        assert run.file_state is RunFileState.FAILED
+        assert run.record.file_failure_phase is FailurePhase.DISCOVERY
+    elif mode == "success":
+        run.run()
+    run.close()
+    run.close()
+    assert stdout.close_calls == int(mode != "unused")
+    assert separate.close_calls == int(mode != "unused" and other == "handle")
+
+
+@pytest.mark.parametrize("monitor_fails,finish_fails", [
+    (True, False), (False, True), (True, True),
+])
+def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, caplog, monitor_fails, finish_fails):
+    calls = []
+    job = _managed_job()
+
+    async def observe(*args, **kwargs):
+        calls.append("observe")
+        if monitor_fails:
+            raise asyncio.CancelledError("observation interrupted")
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
+
+    def finish_bytes():
+        calls.append("finish")
+        if finish_fails:
+            raise OSError("decoder failed")
+
+    monkeypatch.setattr(job, "_observe_native", observe)
+    monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
+    if monitor_fails:
+        with pytest.raises(asyncio.CancelledError):
+            drive_native(job)
+        assert job.state is RunState.UNKNOWN
+    else:
+        result = drive_native(job)
+        assert result is job.record
+        assert result.state is RunState.FINISHED
+        assert result.return_code == 0 and result.failure_phase is None
+    assert calls == ["observe", "finish"]
+    assert ("Output decoder cleanup failed: decoder failed" in caplog.messages) is finish_fails

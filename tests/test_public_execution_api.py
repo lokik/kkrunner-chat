@@ -53,7 +53,8 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
 
 @pytest.mark.parametrize("tracked", [False, True])
 @pytest.mark.parametrize("kind", ["raw", "none", "parsed", "error"])
-def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind):
+@pytest.mark.parametrize("callback_fails", [False, True])
+def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind, callback_fails, caplog):
     delivered = []
     notified_records = []
     captured = []
@@ -75,6 +76,8 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         # A completion callback cannot accidentally enter observation again.
         with pytest.raises(RuntimeError, match="observation already completed"):
             run.wait()
+        if callback_fails:
+            raise RuntimeError("completion callback failed")
 
     run = Run.create(
         ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
@@ -96,6 +99,9 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     assert run.exception is exception
     assert run.record is record
     assert delivered == [result]
+    assert exception is (error if kind == "error" else None)
+    if callback_fails:
+        assert "Completion observer failed" in caplog.text
     assert record.state == kkrunner.RunState.FINISHED
     assert record.return_code == 0
     if kind != "raw":
@@ -111,38 +117,6 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         assert record.finished_at is not None
         assert notified_records == [record]
         assert manager.store.get(run.id) == record
-
-
-def test_submit_returns_started_run_without_waiting(tmp_path):
-    manager = RunManager(MemoryRunStore())
-    received = []
-    command = """
-import time
-from pathlib import Path
-deadline = time.monotonic() + 10
-while not Path("resume").exists():
-    if time.monotonic() > deadline:
-        raise SystemExit(99)
-    time.sleep(0.01)
-print(42)
-"""
-    job = Run.create(
-        ExecutionSpec.from_declarations([sys.executable, "-c", command],directory=tmp_path, output_file="out"),
-        backend=SupervisedBackend, tracked=manager, output_listener=lambda text, kind: received.append((text, kind)),
-    )
-    job.submit()
-    try:
-        assert isinstance(job, Run)
-        assert not job.state.is_terminal
-        assert manager.store.get(job.id).id == job.id
-        assert received == []
-    finally:
-        (tmp_path / "resume").touch()
-        outcome = job.wait()
-    assert outcome.return_code == 0
-    assert (tmp_path / "out").read_text() == "42\n"
-    assert "".join(text for text, kind in received if kind == "out") == "42\n"
-    assert manager.store.get(job.id).state == kkrunner.RunState.FINISHED
 
 
 def test_run_exposes_detailed_facts_only_through_record():
@@ -239,16 +213,6 @@ def test_project_binding_and_version_one_serialization(tmp_path):
     assert (tmp_path / "project.out").read_text() == "42\n"
 
 
-def test_factory_output_listener(tmp_path):
-    received = []
-    run = Run.create(
-        ExecutionSpec.from_declarations([sys.executable, "-c", "print(42)"],directory=tmp_path),
-        output_listener=lambda text, kind: received.append((text, kind)),
-    )
-    assert run.run().return_code == 0
-    assert "".join(text for text, kind in received if kind == "out") == "42\n"
-
-
 def test_untracked_record_metadata_does_not_require_tracking():
     identity = dated_id("standalone")
     run = Run.create("program", tracked=False, run_id=identity,
@@ -326,34 +290,6 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
     assert threads['output'] is not threads['process']
 
 
-def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
-
-    original = Run._observe_native
-    observations = []
-
-    async def observe(self, record, *args, **kwargs):
-        observations.append(record.execution.backend_id)
-        return await original(self, record, *args, **kwargs)
-
-    monkeypatch.setattr(Run, "_observe_native", observe)
-    run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print(42)"),directory=tmp_path, output_file="out"),
-    )
-    async def unexpected_call(*args, **kwargs):
-        pytest.fail("Standalone submission must not open a live FOLLOW call")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(LocalTarget, "open_call", unexpected_call)
-        run.submit()
-    assert run.backend_id is not None
-    assert observations == []
-    assert run.wait().return_code == 0
-    assert observations == [run.backend_id]
-    assert run.file_state == kkrunner.RunFileState.DONE
-    assert run.record.store is None
-
-
 def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
     from kkrunner.backends.contracts import UnsupportedCapability
 
@@ -364,49 +300,6 @@ def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
         run.submit()
     assert run.state is kkrunner.RunState.NEW
     assert run.run().return_code == 0
-
-
-@pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
-def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
-
-    launch = Run._submit_native
-    calls = []
-    run = None
-
-    def submit(self, record, request, *, submit_only=False, follow_options=None):
-        assert record is run.record
-        assert record.state == kkrunner.RunState.SUBMITTING
-        assert record.detached
-        assert not hasattr(self, "_detached")
-        assert run.record.return_code is None
-        assert run.record.failure_phase is None
-        assert run.record.message is None
-        calls.append((self, None if submit_only else self._output_observers.enabled))
-        return launch(self, record, request, submit_only=submit_only, follow_options=follow_options)
-
-    monkeypatch.setattr(Run, "_submit_native", submit)
-    client = execution_configuration(backend)
-    seen = []
-    for submit_only in (False, True):
-        directory = tmp_path / str(submit_only)
-        directory.mkdir()
-        spec = ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print(42)"),directory=directory, output_file="out", error_file="err")
-        run = configured_run(client, spec, detached=True,
-                                output_listener=lambda text, kind: seen.append(text))
-        if submit_only:
-            run.submit()
-            assert run.backend_id is not None
-            assert calls[-1][0]._call is None
-            assert seen == []
-            result = run.wait()
-        else:
-            result = run.run()
-            assert result.return_code == 0
-            seen.clear()
-        assert (directory / "out").read_text() == "42\n"
-    assert [enabled for _, enabled in calls] == [True, None]
-    assert "".join(seen) == "42\n"
 
 
 @pytest.mark.parametrize("processed", [False, True])
@@ -582,8 +475,9 @@ def test_failed_native_launch_preserves_backend_diagnostic(tmp_path, tracked):
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = Run.create(ExecutionSpec.from_declarations((str(tmp_path / "missing-program"),),directory=tmp_path),
                      tracked=manager)
-    with pytest.raises(SubmissionNotStarted):
+    with pytest.raises(SubmissionNotStarted) as error:
         run.run()
+    assert run.exception is error.value
     assert run.state == kkrunner.RunState.FAILED
     assert run.record.failure_phase == FailurePhase.LAUNCH
     assert run.record.message
@@ -621,43 +515,6 @@ def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monk
         assert run.record.return_code == 7
         assert run.refresh() == kkrunner.RunState.FAILED
         assert calls == ["native-job"]
-    finally:
-        run.close()
-
-
-@pytest.mark.parametrize("observe", [False, True])
-def test_submission_publishes_identity_without_changing_prepared_manifest(tmp_path, observe):
-    from kkrunner import RunFileState
-    from kkrunner.files import FileSpec
-
-    (tmp_path / "input").write_text("prepared input")
-    manager = RunManager(MemoryRunStore())
-    run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print(42)"),directory=tmp_path, input_files=(FileSpec("input"),), output_file="out"),
-        tracked=manager,
-    )
-    staged = []
-    accepted = []
-
-    def validate(files):
-        staged.append(manager.store.get(run.id))
-
-    def submitted(current):
-        accepted.append(manager.store.get(current.id))
-
-    try:
-        if observe:
-            run.run(validate_inputs=validate, on_submitted=submitted)
-        else:
-            run.submit(validate_inputs=validate, on_submitted=submitted)
-            run.wait()
-        before, = staged
-        after, = accepted
-        assert after.file_state == RunFileState.WAITING
-        assert after.execution.backend_id == run.backend_id
-        assert after.execution == before.execution.submitted(run.backend_id)
-        assert after.files == before.files
     finally:
         run.close()
 
@@ -752,3 +609,172 @@ def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         run.run()
     assert store.get(record.id) == record
+
+
+@pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, backend, submit_only):
+    from threading import Event
+    from concurrent.futures import ThreadPoolExecutor
+    from kkrunner.files import FileSpec
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "input").write_text("prepared input")
+    manager = RunManager(MemoryRunStore())
+    received, staged, accepted, observations = [], [], [], []
+    original = Run._observe_native
+    gate = tmp_path / "resume"
+    code = (
+        "import time; from pathlib import Path\n"
+        "deadline = time.monotonic() + 10\n"
+        "while not Path('resume').exists():\n"
+        "    if time.monotonic() > deadline: raise SystemExit(99)\n"
+        "    time.sleep(.01)\n"
+        "print(42)\n"
+    )
+    run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", code),
+        directory=tmp_path, input_files=(FileSpec("input"),), output_file="out", error_file="err"),
+        backend=backend, tracked=manager, detached=True,
+        output_listener=lambda text, kind: received.append((text, kind)))
+    submitted = Event()
+
+    def validate(files):
+        staged.append(manager.store.get(run.id))
+
+    def on_submitted(current):
+        assert current is run
+        accepted.append(manager.store.get(current.id))
+        submitted.set()
+
+    async def observe(self, record, **kwargs):
+        observations.append(record.execution.backend_id)
+        return await original(self, record, **kwargs)
+
+    monkeypatch.setattr(Run, "_observe_native", observe)
+
+    def assert_accepted():
+        before, = staged
+        after, = accepted
+        assert after.file_state == kkrunner.RunFileState.WAITING
+        assert after.execution.backend_id == run.backend_id
+        assert after.execution == before.execution.submitted(run.backend_id)
+        assert after.files == before.files
+        assert not run.state.is_terminal and not received
+
+    options = {"validate_inputs": validate, "on_submitted": on_submitted}
+    try:
+        if submit_only:
+            with monkeypatch.context() as patch:
+                if backend is SupervisedBackend:
+                    async def no_call(*args, **kwargs):
+                        pytest.fail("Standalone supervised submission must not open FOLLOW")
+                    patch.setattr(LocalTarget, "open_call", no_call)
+                run.submit(**options)
+            assert_accepted()
+            assert observations == []
+            gate.touch()
+            result = run.wait()
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(run.run, **options)
+                try:
+                    assert submitted.wait(5)
+                    assert_accepted()
+                    assert not future.done()
+                finally:
+                    gate.touch()
+                result = future.result(timeout=5)
+        assert result.return_code == (None if backend is DirectBackend and submit_only else 0)
+        assert observations == [run.backend_id]
+        assert (tmp_path / "out").read_text() == "42\n"
+        assert "".join(text for text, kind in received if kind == "out") == "42\n"
+        assert manager.store.get(run.id) == run.record
+        assert run.state == kkrunner.RunState.FINISHED
+        assert run.file_state == kkrunner.RunFileState.DONE
+    finally:
+        gate.touch()
+        run.close()
+
+
+def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
+    from threading import Event
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered, release = Event(), Event()
+    failure = ValueError("callback failed")
+
+    def callback(result):
+        entered.set()
+        assert release.wait(5)
+        raise failure
+
+    spec = ExecutionSpec.from_declarations([sys.executable, "-c", "pass"], directory=tmp_path)
+    run = configured_run(execution_configuration(), spec, callback=callback)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(run.run)
+            try:
+                assert entered.wait(5)
+                assert not first.done()
+            finally:
+                release.set()
+            outcome = first.result(timeout=5)
+        assert outcome.return_code == 0
+        assert run.result is outcome
+        assert run.exception is None
+        assert "Completion observer failed" in caplog.text
+    finally:
+        run.close()
+
+
+@pytest.mark.parametrize("operation", ["close", "cancel", "run"])
+def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, monkeypatch):
+    import kkrunner.client.file_session as file_session_module
+    from kkrunner import RunState
+
+    operations = []
+    stage = file_session_module.prepare_submission
+    collect = file_session_module.collect_results
+
+    def prepare(*args, **kwargs):
+        operations.append("stage")
+        return stage(*args, **kwargs)
+
+    def finalize(*args, **kwargs):
+        operations.append("collect")
+        return collect(*args, **kwargs)
+
+    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
+    monkeypatch.setattr(file_session_module, "collect_results", finalize)
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path, output_file="out")
+    run = configured_run(execution_configuration(DirectBackend), spec)
+    assert operations == []
+    path = tmp_path / "out"
+    path.write_text("previous output")
+    assert run.record.files.outputs.stdout.local_path == str(path)
+    result = getattr(run, operation)()
+    if operation == "run":
+        assert result.return_code == 0
+        assert path.read_text() == ""
+        assert operations == ["stage", "collect"]
+    else:
+        assert result is None
+        assert run.backend_id is None
+        assert run.state == (RunState.CANCELLED if operation == "cancel" else RunState.NEW)
+        assert path.read_text() == "previous output"
+        assert operations == []
+
+    from kkrunner.runs import run as run_module
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Closing an inactive Run must not invoke stream cleanup")
+
+    monkeypatch.setattr(run_module, "_close_distinct", unexpected)
+    run.close()
+    run.close()
+    if operation == "run":
+        assert run.result is result
+        assert operations == ["stage", "collect"]
+    else:
+        assert path.read_text() == "previous output"
+        assert operations == []

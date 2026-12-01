@@ -67,7 +67,8 @@ def submitted_request(backend, request, *, detached, submission_key=None):
     return result
 
 
-def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
+@pytest.mark.parametrize("submission_key", [None, "test-run"])
+def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path, submission_key):
     local_root, remote_root = tmp_path / "local", tmp_path / "remote"
     directory = local_root / "calculation"
     directory.mkdir(parents=True)
@@ -95,10 +96,10 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     staging_directory, part_files = mapped_file_session(client, spec)
     request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     manifest = staged_files
-    request = submitted_request(client.backend, request, detached=True, submission_key="test-run")
+    request = submitted_request(client.backend, dict(request, submission_key="stale"), detached=True, submission_key=submission_key)
     remote_directory = remote_root / "calculation"
     assert request["backend_options"] == {"executor_name": "slurm", "url": None}
-    assert request["submission_key"] == "test-run"
+    assert request["submission_key"] == submission_key
     assert request["argv"] == ["program"]
     assert request["mpi_uses_stdin"] is True
     assert request["mpi"] == json.loads(json.dumps(asdict(spec.mpi)))
@@ -121,20 +122,6 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     assert manifest.mapping.local_root == str(local_root)
     assert manifest.mapping.remote_root == str(remote_root)
     assert manifest.inputs
-
-
-def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
-    root, remote_root = tmp_path / "local", tmp_path / "remote"
-    directory = root / "work"
-    directory.mkdir(parents=True)
-    remote_root.mkdir()
-    client = execution_configuration(BackendConfig("psij"), target=_LoopbackSshTransport())
-    spec = ExecutionSpec.from_declarations(
-        argv=("program",),directory=directory, mapping=FileMapping(local_root=root, remote_root=remote_root))
-    staging_directory, part_files = mapped_file_session(client, spec)
-    request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
-    complete = submitted_request(client.backend, request, detached=True)
-    assert complete["submission_key"] is None
 
 
 def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):

@@ -50,36 +50,6 @@ def test_output_observer_failure_is_reported_but_does_not_fail_process(tmp_path)
     assert "".join(received) == "ok\n"
 
 
-@pytest.mark.parametrize("parser_fails", [False, True])
-def test_completion_callback_failure_does_not_replace_execution_result(tmp_path, parser_fails):
-    error = ValueError("parser failed")
-    notified = []
-
-    def fail(_):
-        raise error
-
-    def callback(result):
-        notified.append(result)
-        raise RuntimeError("callback failed")
-
-    runner = configured_run(execution_configuration(DirectBackend),
-        _local_spec(tmp_path), process_result=fail if parser_fails else None, callback=callback,
-    )
-    if parser_fails:
-        with pytest.raises(ValueError) as caught:
-            runner.run()
-        assert caught.value is error
-        assert runner.exception is error
-        assert runner.file_state == RunFileState.FAILED
-        assert runner.record.file_failure_phase == FailurePhase.POSTPROCESSING
-    else:
-        assert runner.run().return_code == 0
-        assert runner.exception is None
-        assert runner.file_state == RunFileState.DONE
-    assert runner.state == RunState.FINISHED
-    assert notified == [runner.result]
-
-
 class _UnknownExecution:
 
 
