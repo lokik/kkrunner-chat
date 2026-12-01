@@ -80,20 +80,20 @@ def _historical_files(files, *, include_outputs=True):
         paths.update((entry.local_path, (entry.remote_path, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
-    recorded_outputs = {}
     result_paths = set()
-    for entry in files.outputs.collected():
-        if entry.kind == "file" and entry.local_path is not None:
-            result_paths.add(entry.local_path)
-            if include_outputs and not captured:
-                paths[entry.local_path] = entry.remote_path, True
-        if (version := entry.version) is not None:
+    outputs = (entry for entry in files.outputs.collected()
+               if entry.kind == "file" and entry.local_path is not None)
+    if captured and include_outputs:
+        # Preserve historical transfer order without a second pathname map.
+        outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
+    for entry in outputs:
+        path = entry.local_path
+        result_paths.add(path)
+        if entry.version is not None:
             # Even excluded outputs can provide the final identity of an input.
-            versions[entry.local_path] = version
-            if include_outputs and captured:
-                recorded_outputs[entry.local_path] = entry.remote_path
-    paths.update((path, (recorded_outputs[path], False))
-                 for path in sorted(recorded_outputs, key=Path))
+            versions[path] = entry.version
+        if include_outputs and (not captured or entry.version is not None):
+            paths[path] = entry.remote_path, not captured
 
     missing = {}
     for path, (remote, declared) in paths.items():

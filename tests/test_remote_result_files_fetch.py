@@ -2874,3 +2874,34 @@ def test_excluded_output_evidence_still_protects_historical_input(tmp_path):
     assert missing == {str(path): "/remote/input"}
     assert versions == {str(path): final}
     assert result_paths == {str(path)}
+
+
+def test_captured_history_selects_final_source_without_reordering_inputs(tmp_path):
+    from kkrunner.runs.files import _historical_files
+
+    first, shared, last = (tmp_path / name for name in ("z-input", "b-shared", "a-output"))
+    shared.write_text("before")
+    before = FileVersion.capture(shared, require_digest=True)
+    shared.write_text("final result")
+    final = FileVersion.capture(shared, require_digest=True)
+    shared.unlink()
+    files = FileManifest(
+        inputs=InputFiles((
+            FileEntry(first, "/remote/input", version=FileVersion.capture(first)),
+            FileEntry(shared, "/remote/original", version=before),
+        )),
+        outputs=OutputFiles((
+            FileEntry(shared, "/remote/final", version=final),
+            FileEntry(last, "/remote/other", version=FileVersion.capture(last)),
+            FileEntry(shared, "/remote/unpublished"),
+        ), stdout=FileEntry(shared, "/remote/stream", version=before),
+            captured_at="2026-11-30T12:00:00+00:00"),
+    )
+    missing, versions, result_paths = _historical_files(files)
+    assert list(missing.items()) == [
+        (str(first), "/remote/input"),
+        (str(shared), "/remote/final"),
+        (str(last), "/remote/other"),
+    ]
+    assert versions[str(shared)] == final
+    assert result_paths == {str(shared), str(last)}
