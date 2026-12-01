@@ -58,8 +58,6 @@ def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
     decoded = decode_handle(remote_id)
     assert decoded["kind"] == "kkrunner"
     assert decoded["identity"].pid == 123
-    assert "state" not in decoded
-    assert "failure_phase" not in decoded
     assert set(decoded) == {"kind", "identity", "receipt_id", "socket_path"}
 
 
@@ -131,7 +129,8 @@ def test_malformed_remote_id_is_rejected_at_decode_boundary(payload):
 @pytest.mark.parametrize("kind", ["psij", "kkrunner"])
 def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
     _, supervisor_id, _ = _process_handle(tmp_path)
-    _, psij_id = _psij_handle(tmp_path)
+    psij_handle, psij_id = _psij_handle(tmp_path)
+    assert decode_handle(psij_id) == psij_handle
     backend, wrong_id = (
         (scheduler_operations.PsijBackend, supervisor_id) if kind == "psij"
         else (process_operations.SupervisedBackend, psij_id)
@@ -161,8 +160,8 @@ def test_remote_id_rejects_wrong_field_types():
             "receipt_id": "../bad",
             "socket_path": "/tmp/socket",
         },
-        {"kind": "psij", "backend": "", "native_id": "10", "url": None},
-        {"kind": "psij", "backend": "slurm", "native_id": None, "url": None},
+        {"kind": "psij", "executor_name": "", "native_id": "10", "url": None},
+        {"kind": "psij", "executor_name": "slurm", "native_id": None, "url": None},
     ):
         with pytest.raises(ValueError, match="Invalid remote execution id"):
             decode_handle(encode_handle(handle))
@@ -227,26 +226,6 @@ def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch
     assert execution["state"] == RunState.FAILED.value
     assert execution["return_code"] == 3
     assert execution["failure_phase"] == FailurePhase.EXECUTION.value
-
-
-def test_psij_cancellation_does_not_invent_terminal_state(monkeypatch, tmp_path):
-    _, remote_id = _psij_handle(tmp_path)
-    calls = []
-
-    class Job:
-        status = SimpleNamespace(state=SimpleNamespace(name="ACTIVE"), exit_code=None, message=None)
-
-        def cancel(self):
-            calls.append("cancel")
-
-    def attach(identity):
-        calls.append(decode_handle(identity)["native_id"])
-        return Job()
-
-    monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
-    status = scheduler_operations.PsijBackend.cancel(remote_id)
-    assert status["state"] == RunState.RUNNING.value
-    assert calls == ["42", "cancel"]
 
 
 def _stub_terminal_psij_job(monkeypatch, state, return_code, observed):

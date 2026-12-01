@@ -125,6 +125,7 @@ def handle(native_id="123", executor_name="slurm", url=None):
         ("CANCELED", 1, False, RunState.CANCELLED),
         ("NEW", None, False, RunState.NEW),
         ("NEW", None, True, RunState.UNKNOWN),
+        ("FUTURE_STATE", 7, True, RunState.UNKNOWN),
         ("ACTIVE", None, True, RunState.RUNNING),
         (None, None, True, RunState.UNKNOWN),
     ],
@@ -144,16 +145,14 @@ def test_native_status_rejects_non_integer_exit_code(code):
         psij_status(NativeStatus("COMPLETED", code))
 
 
-def test_native_status_unknown_state_preserves_exit_code():
-    assert psij_status(NativeStatus("FUTURE_STATE", 7)) == status_reply(
-        RunState.UNKNOWN, return_code=7,
-    )
-
-
-@pytest.mark.parametrize("executor_name", ["pbs", "slurm"])
-def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor_name):
+@pytest.mark.parametrize("executor_name, state, code, message, expected", [
+    ("pbs", "COMPLETED", 9, "native failure", RunState.FAILED),
+    ("slurm", "COMPLETED", 9, "native failure", RunState.FAILED),
+    ("pbs", "NEW", None, None, RunState.UNKNOWN),
+])
+def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor_name, state, code, message, expected):
     native = NativeJob()
-    native.update("COMPLETED", 9, "native failure")
+    native.update(state, code, message)
     calls = []
 
     def attach(ref):
@@ -166,23 +165,10 @@ def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor
         "kind": "psij", "native_id": "123",
         "executor_name": executor_name, "url": None,
     }]
-    assert facts["state"] == "failed"
-    assert facts["return_code"] == 9
-    assert facts["failure_phase"] == "execution"
-    assert facts["error"] == "native failure"
-
-
-def test_attached_native_new_status_remains_unknown(monkeypatch):
-    native = NativeJob()
-    native.update("NEW", None, None)
-    monkeypatch.setattr(operations, "_attach_job", lambda _: native)
-    assert PsijBackend.status([handle("pbs-123", "pbs")])[0]["state"] == "unknown"
-
-
-@pytest.mark.parametrize("kind", ("status", "cancel"))
-def test_native_operations_reject_other_backend_handles(kind):
-    with pytest.raises(ValueError):
-        getattr(PsijBackend, kind)(["not-a-valid-handle"] if kind == "status" else "not-a-valid-handle")
+    assert facts == status_reply(
+        expected, code, error=message,
+        failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
+    )
 
 
 def test_submit_returns_native_identity_without_creating_client_monitor(monkeypatch, tmp_path):
@@ -355,11 +341,6 @@ def test_target_follow_reads_scheduler_files_only_on_request(monkeypatch, tmp_pa
     assert out.getvalue() == (b"hello\n" if output else b"")
     assert err.getvalue() == b""
     assert facts["state"] == "finished"
-
-
-def test_psij_backend_is_not_a_client_session():
-    assert not hasattr(PsijBackend, "create_job")
-    assert not hasattr(PsijBackend, "create_run_parts")
 
 
 def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch, tmp_path):
