@@ -79,7 +79,7 @@ def test_direct_local_detached_outlives_creating_python_process(tmp_path):
     script = """
 from pathlib import Path
 import sys
-from kkrunner import ExecutionSpec, Run
+from kkrunner import ExecutionSpec, FilePlan
 from kkrunner.client import ExecutionClient
 from kkrunner.backends import DirectBackend
 root, marker = sys.argv[1:]
@@ -165,8 +165,9 @@ def test_supervised_job_never_owns_client_manifest(tmp_path):
     job, _ = create_native_run_parts(ExecutionClient(SupervisedBackend), 
         ExecutionSpec((sys.executable, "-c", "print('ok')"), file_plan=FilePlan(directory=str(tmp_path))),
     )
-    assert not hasattr(job, "set_manifest")
-    assert not hasattr(job, "files")
+    assert job.files is job.record.files
+    assert not hasattr(job._binding, "set_manifest")
+    assert not hasattr(job._binding, "files")
 
 
 @pytest.mark.parametrize("tracked", [False, True])

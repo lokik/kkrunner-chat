@@ -20,11 +20,13 @@ def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
     job, files = create_native_run_parts(client, spec, submission_key="kkrunner-run-id")
     requests = []
 
-    async def call(target, operation, request):
+    def call(target, operation, request):
+        assert operation.method == "submit"
+        assert target == client.target
         requests.append(request)
         return {"remote_id": "native", "state": "running"}
 
-    monkeypatch.setattr(SshTarget, "call_async", call)
+    monkeypatch.setattr(SshTarget, "call", call)
     request = prepare_native_submission(
         job, {"directory": "/scratch/work", "submission_key": "stale"},
     )
