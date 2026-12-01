@@ -515,8 +515,8 @@ def test_materialized_download_shares_aliases_and_partial_receipts(
     def get_files(target, pairs, *, results, expected_digests, digest, **kwargs):
         assert pairs == [(source, first), (str(remote / "second"), second)]
         assert expected_digests == {first: version.digest}
-        assert kwargs.get("overwrite", True) is overwrite
-        assert kwargs.get("best_effort", False) is not overwrite
+        assert kwargs["overwrite"] is overwrite
+        assert kwargs["best_effort"] is not overwrite
         results[first] = version
         raise failure
 

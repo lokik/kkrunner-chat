@@ -60,19 +60,13 @@ def download_result_files(target, transfers, *, source_directory, destination_di
     received = {}
     expected_digests = {path: expected for path, (_, expected, _) in transfers.items()
                         if expected is not None}
-    options = dict(results=received, digest=digest)
-    if not overwrite:
-        options["overwrite"] = False
-    if expected_digests:
-        options["expected_digests"] = expected_digests
-    if best_effort:
-        options["best_effort"] = True
     error = batch_error = None
     try:
         transport.get_files(
             target, [(remote, path) for path, (remote, _, _) in transfers.items()],
             source_directory=source_directory, destination_directory=destination_directory,
-            **options,
+            results=received, digest=digest, overwrite=overwrite,
+            expected_digests=expected_digests, best_effort=best_effort,
         )
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:
