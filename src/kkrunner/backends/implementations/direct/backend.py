@@ -339,9 +339,7 @@ class DirectBackend(Backend):
                         owns_pipes = True
                         facts = await collect_piped_process(
                             child, exited, stop_requested, emit,
-                            on_exit=lambda code, stopped: process_exit_reply(
-                                code, cancelled=cancelled and stopped,
-                            ),
+                            on_exit=lambda code, stopped: process_exit_reply(code, cancelled=cancelled and stopped),
                         )
                         if control_task.done():
                             control_task.result()
