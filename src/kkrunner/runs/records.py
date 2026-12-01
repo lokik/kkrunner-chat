@@ -202,7 +202,20 @@ class RunRecord:
         def update(latest):
             changes = _native_changes(observed, latest, status, backend_id=backend_id)
             native = changes.get("state", latest.state)
-            if latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
+            if (latest.state == RunState.NEW and native == RunState.CANCELLED
+                    and latest.file_state == RunFileState.NEW
+                    and latest.execution.backend_id is None and backend_id is None):
+                # No producer or staging owner exists. Settle unused declarations
+                # directly rather than pretending output has been published.
+                from kkrunner.files.transport import requires_file_transfer
+                from kkrunner.runs.processing import skipped_collection_fields
+
+                changes.update(skipped_collection_fields(
+                    latest.files, transfers_files=requires_file_transfer(
+                        latest.execution.target, shared_filesystem=latest.files.shared_filesystem,
+                    ),
+                ))
+            elif latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.
                 if native.is_terminal:
