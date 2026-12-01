@@ -26,27 +26,35 @@ def operation_payload(args, kwargs, **header):
 
 def operation_result(payload):
     """Decode a target reply independently of SSH process/connection failures."""
+    return operation_reply_value(decode_operation_reply(payload))
+
+
+def decode_operation_reply(payload):
+    """Decode and validate the envelope without raising reported application errors."""
     try:
         reply = json.loads(payload)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeError) as exc:
         raise RemoteOperationError("Invalid backend operation reply") from exc
-    return operation_reply_value(reply)
-
-
-def operation_reply_value(reply):
-    """Validate an already decoded reply and return its value or raise its error."""
     if not isinstance(reply, dict) or reply.get("version") != 1:
         raise RemoteOperationError("Invalid backend operation reply")
     if "error" not in reply:
         if "result" not in reply:
             raise RemoteOperationError("Backend operation reply has no result")
+    else:
+        error = reply["error"]
+        if (
+            "result" in reply or not isinstance(error, dict)
+            or not isinstance(error.get("type"), str) or not isinstance(error.get("message"), str)
+        ):
+            raise RemoteOperationError("Invalid backend operation error")
+    return reply
+
+
+def operation_reply_value(reply):
+    """Interpret a validated reply, raising only the reported application error."""
+    if "error" not in reply:
         return reply["result"]
     error = reply["error"]
-    if (
-        "result" in reply or not isinstance(error, dict)
-        or not isinstance(error.get("type"), str) or not isinstance(error.get("message"), str)
-    ):
-        raise RemoteOperationError("Invalid backend operation error")
     message = error["message"]
     if error.get("submission_started") is False:
         raise SubmissionNotStarted(message)
