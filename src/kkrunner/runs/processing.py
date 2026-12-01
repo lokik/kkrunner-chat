@@ -60,19 +60,12 @@ class ProcessingPending(RuntimeError):
     """Execution finished, but this observer does not own result processing."""
 
 
-def verify_processing_files(record):
-    """Verify provenance under file ownership, without creating a new baseline."""
-    from kkrunner.files.versions import FileState
-
-    manifest = record.files
-    if failed := manifest.outputs.first_failed_file:
-        raise OSError(failed.availability_message or "Output artifacts unavailable")
-    if manifest.outputs.state is not FileState.CURRENT:
-        raise ValueError("Postprocessing requires unchanged captured artifacts")
+class CapturedResultUnavailable(RuntimeError):
+    """The selected captured result cannot be read from its original files."""
 
 
-def captured_outcome(record):
-    """Expose confirmed native facts and only captured named files."""
+def captured_outcome(record, *, include_error=True):
+    """Expose confirmed native facts and selected captured named files."""
     from kkrunner.runs.base import ExecutionOutcome
     from kkrunner.files.versions import current_input_file
 
@@ -80,25 +73,66 @@ def captured_outcome(record):
         return ExecutionOutcome(state=record.state, return_code=record.return_code)
 
     return ExecutionOutcome(files=record.files, input_file=current_input_file(record.files),
+                            include_error=include_error,
                             state=record.state, return_code=record.return_code)
+
+
+def verify_processing_files(outputs, *, require_complete=True):
+    """Verify one selected output collection without creating a new baseline."""
+    from kkrunner.files.versions import FileState
+
+    if require_complete and (failed := outputs.first_failed_file):
+        raise OSError(failed.availability_message or "Output files unavailable")
+    if (state := outputs.state) is not FileState.CURRENT:
+        raise ValueError(f"Postprocessing requires unchanged captured files ({state.value})")
+
+
+def read_captured_result(record, process_result, *, primary_only=False):
+    """Read captured files without publishing any execution or file state."""
+    from dataclasses import replace
+    from kkrunner.files.versions import current_input_file
+
+    outputs = record.files.outputs
+    if (not record.state.is_terminal or record.failure_phase in NO_EXECUTION_FAILURES
+            or outputs.captured_at is None):
+        raise CapturedResultUnavailable("Captured output is unavailable: no authoritative file snapshot")
+    if primary_only:
+        stdout = outputs.stdout
+        if stdout is None or stdout.local_path is None or stdout.version is None:
+            raise CapturedResultUnavailable("output result file is unavailable")
+        outputs = replace(outputs, entries=(), caches=(), stderr=None, failed_declarations=())
+
+    try:
+        verify_processing_files(outputs, require_complete=not primary_only)
+    except (OSError, ValueError) as exc:
+        if primary_only:
+            raise CapturedResultUnavailable(f"historical output is unavailable: {exc}") from exc
+        raise
+    outcome = captured_outcome(record, include_error=not primary_only)
+    result = process_result(outcome)
+    try:
+        verify_processing_files(outputs, require_complete=not primary_only)
+    except (OSError, ValueError) as exc:
+        raise CapturedResultUnavailable(
+            "historical output disappeared or changed during parsing" if primary_only
+            else "Historical files changed during postprocessing"
+        ) from exc
+    if (primary_only or outcome.input_file is not None) and current_input_file(record.files) != outcome.input_file:
+        raise CapturedResultUnavailable(
+            "historical input changed during parsing" if primary_only
+            else "Original input changed during postprocessing"
+        )
+    return result
 
 
 def complete_processing(record, process_result, *, publish=None):
     """Execute and publish one claimed attempt, without reclassifying a write error."""
-    from kkrunner.files.versions import FileState, current_input_file
-
     if record.file_state == RunFileState.DONE:
         # The claim settled a cancelled calculation without starting processing.
         return record, None, None
     result = error = None
     try:
-        verify_processing_files(record)
-        outcome = captured_outcome(record)
-        result = process_result(outcome)
-        if record.files.outputs.state is not FileState.CURRENT:
-            raise RuntimeError("Historical files changed during postprocessing")
-        if outcome.input_file is not None and current_input_file(record.files) != outcome.input_file:
-            raise RuntimeError("Original input changed during postprocessing")
+        result = read_captured_result(record, process_result)
     except BaseException as exc:
         fields, result, error = failed_file_fields(record, exc), None, exc
     else:
