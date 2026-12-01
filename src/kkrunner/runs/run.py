@@ -662,17 +662,26 @@ class Run:
     def _submit_native(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
         execution = self.execution
-        operation, request, local_io = backend_execution.prepare_native_submission(
-            execution, request, detached=detached, follow_options=follow_options,
-            submit_only=submit_only, local_io=local_io,
-        )
+        request = dict(request, submission_key=execution.submission_key,
+                       backend_options=dict(execution.backend.options), detached=detached)
+        backend = execution.backend.implementation
+        method = ("stream" if backend.name == "direct" else "submit_and_follow"
+                  if backend.name == "kkrunner" and not submit_only else "submit")
+        if method == "stream" and local_io is not None:
+            try:
+                local_io = local_io(detached)
+            except Exception as exc:
+                status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
+                raise SubmissionNotStarted(str(exc), status=status) from exc
+        operation = Operation.for_backend(backend, method)
         interrupted = None
-        if operation.method != "submit":
+        if method != "submit":
             async def open_submission():
                 output = not submit_only and (output_requested is None or output_requested.enabled)
                 self._call = await execution.target.open_call(
                     operation, request, backend_execution.output_receiver(on_output, follow_options),
-                    observe_only=operation.method != "stream", output=output, local_io=local_io,
+                    observe_only=method != "stream", output=output,
+                    local_io=local_io if method == "stream" else None,
                 )
                 return await self._call.submission()
 
@@ -775,7 +784,7 @@ class Run:
             interrupted = None
             try:
                 identity, status, interrupted = self._submit_native(
-                    dict(request, submission_key=before.execution.submission_key),
+                    request,
                     self._output_observers.emit_bytes, detached=before.detached,
                     output_requested=None if submit_only else self._output_observers,
                     submit_only=submit_only, local_io=local_io, follow_options=follow_options,
