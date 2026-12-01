@@ -271,11 +271,13 @@ class Run:
                     close_error = exc
             record = confirmed = self._record
             if record.is_active and record.state.is_terminal:
-                confirmed, file_error = finish_files(
-                    record, publish=self._set_file_state, close_error=close_error,
-                )
-                if record.file_state.is_finalizing:
-                    receipt = confirmed
+                file_error = close_error
+                if record.file_completion_pending:
+                    confirmed, file_error = finish_files(
+                        record, publish=self._set_file_state, close_error=close_error,
+                    )
+                    if record.file_state.is_finalizing:
+                        receipt = confirmed
                 if (file_error is None and confirmed.file_state == RunFileState.READY
                         and self._process_result is not None):
                     claimed = self._set_file_state(RunFileState.POSTPROCESSING)
@@ -288,8 +290,10 @@ class Run:
                         error is None or close_error is None or record.file_state.is_finalizing):
                     error = file_error
                 if file_error is None:
-                    if confirmed.file_state == RunFileState.WAITING:
+                    if confirmed.file_state in (RunFileState.NEW, RunFileState.WAITING):
                         pending = ProcessingPending("Backend output is still being published")
+                    elif confirmed.file_state == RunFileState.PREPROCESSING:
+                        pending = ProcessingPending("Interrupted preprocessing requires refresh()")
                     elif confirmed.file_state.is_finalizing:
                         pending = ProcessingPending("File collection requires an available target")
                     elif confirmed.file_state == RunFileState.POSTPROCESSING:
@@ -563,10 +567,10 @@ class Run:
             self._claim_observation()
         record = self._record
         try:
-            if record.native_observation_pending:
+            if record.is_active and record.native_observation_pending:
                 if record.execution.backend_id is None:
                     raise RuntimeError("Run has not been submitted")
-                if record.is_active and not record.execution.available:
+                if not record.execution.available:
                     raise ValueError("Unsupported backend or transport; only local history is available")
         except BaseException:
             self._release_observation()
