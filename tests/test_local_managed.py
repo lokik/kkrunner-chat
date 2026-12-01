@@ -29,7 +29,7 @@ from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.backends.config import BackendConfig
 

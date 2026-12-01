@@ -248,7 +248,7 @@ def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch
 @pytest.mark.parametrize("operation", ("update", "refresh"))
 def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypatch, operation):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))

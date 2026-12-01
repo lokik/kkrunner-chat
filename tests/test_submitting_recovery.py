@@ -229,7 +229,7 @@ def test_invalid_recovered_status_preserves_identity_before_ack(tmp_path, monkey
 def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, monkeypatch, with_status):
     from kkrunner.backends import SlurmBackend
     from kkrunner.backends.support.messages import status_reply
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs.model import WorkingDirectory
 
@@ -321,7 +321,8 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
     tmp_path, monkeypatch, with_status, retrieve_ended,
 ):
     from kkrunner import RunFileState
-    from kkrunner.client import SshTarget, file_session
+    from kkrunner.client import file_session
+    from kkrunner.targets import SshTarget
     from kkrunner.files import FileMapping
     from kkrunner.files.availability import snapshot_result_files
 

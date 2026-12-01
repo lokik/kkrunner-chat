@@ -11,7 +11,7 @@ from ._helpers import dated_id
 
 from kkrunner import RunFileState
 from kkrunner import RunState
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files import FileManifest
 from kkrunner.runs import ExecutionMetadata, FailurePhase, RunRecord, WorkingDirectory

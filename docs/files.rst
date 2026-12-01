@@ -200,7 +200,7 @@ for a live Run, independently of whether it is tracked.
 
 .. code-block:: python
 
-   from kkrunner.client import snapshot_file
+   from kkrunner.client.file_access import snapshot_file
 
    # Given a saved RunRecord (load it from the store if necessary):
    current_bytes = snapshot_file(record, "progress.dat")

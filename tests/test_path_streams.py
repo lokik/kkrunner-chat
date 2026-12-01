@@ -11,7 +11,7 @@ from kkrunner import ExecutionSpec, Run
 
 from kkrunner.files import FileMapping
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 
 
 def test_raw_local_paths_and_stdin_are_materialized_at_submission(tmp_path):

@@ -259,7 +259,7 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
         assert manager.reserve(second).state == RunState.SUBMITTING
 
 def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     transport = SshTarget("cluster")

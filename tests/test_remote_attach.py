@@ -14,7 +14,7 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.backends import SupervisedBackend, PsijBackend
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping, FileManifest
 from kkrunner.runs.base import ExecutionSpec, RunState
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory

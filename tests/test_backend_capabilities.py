@@ -11,7 +11,7 @@ from kkrunner.backends import (
     DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, backend_class, configured_backend,
 )
 from kkrunner.backends.contracts import UnsupportedCapability
-from kkrunner.client import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command

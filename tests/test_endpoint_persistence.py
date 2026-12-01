@@ -8,7 +8,7 @@ from kkrunner import RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.runs.manager import RunManager
 
 

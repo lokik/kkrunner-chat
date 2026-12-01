@@ -19,7 +19,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
-from kkrunner.client import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation

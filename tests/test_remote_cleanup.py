@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import inspect_remote_files, delete_remote_files
+from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup

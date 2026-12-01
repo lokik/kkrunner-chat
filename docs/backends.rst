@@ -214,12 +214,11 @@ processing may continue after that job exits.
 Target identity and reuse
 -----------------------------
 
-:class:`~kkrunner.client.SshTarget` and
-:class:`~kkrunner.client.LocalTarget` contain immutable connection settings. :class:`~kkrunner.backends.BackendConfig` stores
-the separate backend selection. :class:`~kkrunner.client.ClientPool` keys clients
-by both values and reconstructs supported clients after restart. Per-run launch
-policy belongs in ``FileMapping`` and must not split the transport's identity.
-Close explicitly owned pools when their application scope ends.
+:class:`~kkrunner.targets.SshTarget` and
+:class:`~kkrunner.targets.LocalTarget` contain immutable connection settings. :class:`~kkrunner.backends.BackendConfig` stores
+the separate backend selection. Reuse a target and backend configuration
+independently when constructing runs. Recorded execution metadata stores both
+values for recovery. Per-run file mapping does not change the transport identity.
 
 .. _backend-recovery:
 

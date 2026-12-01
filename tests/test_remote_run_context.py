@@ -8,7 +8,7 @@ from kkrunner import FilePlan
 import pytest
 
 from kkrunner import RunFileState
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping, OutputDeclarations
 from kkrunner.client.file_session import map_submission
 from kkrunner.files.manifest import FileManifest, FileMapping

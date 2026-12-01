@@ -15,7 +15,7 @@ from kkrunner.runs import CorruptRunRecord
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import FileMapping, OutputDeclarations
 from kkrunner import Run
 from kkrunner.files import FileEntry, FileManifest

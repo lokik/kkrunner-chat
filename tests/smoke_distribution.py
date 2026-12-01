@@ -12,7 +12,7 @@ from pathlib import Path
 import kkrunner
 from kkrunner import Run, ExecutionSpec, ProcessingPending, RunManager, RunState, RunFileState
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.projects import ProjectRepository
 

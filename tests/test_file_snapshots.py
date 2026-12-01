@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from kkrunner import RunFileState, RunState, RunStore
-from kkrunner.client import LocalTarget, SshTarget, snapshot_file
+from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.client.file_access import snapshot_file
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping

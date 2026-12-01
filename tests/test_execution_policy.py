@@ -11,7 +11,7 @@ from ._helpers import mapped_file_session, native_run, save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
-from kkrunner.client import LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.client.execution_request import target_request
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
@@ -228,7 +228,7 @@ def test_file_path_strict_contract_preserves_optional_none(tmp_path):
 
 @pytest.mark.parametrize("value", [object(), 1])
 def test_remote_session_requires_named_primary_streams(tmp_path, value):
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
 
     client = execution_configuration(DirectBackend, target=SshTarget("example.org"))
     spec = ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), input_file=value))

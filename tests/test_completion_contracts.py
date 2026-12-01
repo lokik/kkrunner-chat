@@ -1096,7 +1096,7 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
 def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch, historical_input):
     from kkrunner.runs import DuplicateSubmissionError
     from kkrunner.files import FileMapping
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
     from kkrunner.files import transport as file_transport
 
     local, remote = tmp_path / "local", tmp_path / "remote"

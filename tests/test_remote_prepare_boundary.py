@@ -14,7 +14,7 @@ import asyncio
 import pytest
 
 from kkrunner import ExecutionSpec, RunState, RunStore, FileSpec
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.files import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
@@ -234,7 +234,7 @@ def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict
 
 
 def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch):
-    from kkrunner.client import LocalTarget
+    from kkrunner.targets import LocalTarget
 
     local = tmp_path / "local"
     target = tmp_path / "target"
