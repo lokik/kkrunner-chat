@@ -10,7 +10,7 @@ from pathlib import Path
 
 from kkrunner.files.fingerprints import FileFingerprint, file_fingerprint
 from kkrunner.files.paths import normalized_local_path
-from kkrunner.files.queries import file_digest
+from kkrunner.files.queries import file_digest, observe_file_contents
 
 _STABLE_CAPTURE_ATTEMPTS = 2
 
@@ -103,12 +103,11 @@ class FileVersion:
                 return previous
             elif digest:
                 for _ in range(_STABLE_CAPTURE_ATTEMPTS if require_digest else 1):
-                    content_digest = file_digest(resolved)
-                    after = file_fingerprint(resolved)
-                    if after == fingerprint and content_digest is not None:
+                    after, content_digest = observe_file_contents(resolved, fingerprint)
+                    if content_digest is not None:
                         return cls(path=resolved, fingerprint=fingerprint, digest=content_digest)
-                    fingerprint = after
-                    if content_digest is None or not stat_module.S_ISREG(fingerprint.mode):
+                    fingerprint = FileFingerprint(*after)
+                    if not stat_module.S_ISREG(fingerprint.mode):
                         break
                 if require_digest:
                     raise FileVersionCaptureError(f"Cannot capture stable contents of {resolved}")
@@ -159,14 +158,11 @@ class FileVersion:
             if self.digest is None:
                 return FileState.OVERWRITTEN
 
-            digest = file_digest(self.path)
-            after = file_fingerprint(self.path)
+            _, digest = observe_file_contents(self.path, before)
         except FileNotFoundError:
             return FileState.MISSING
         except OSError:
             return FileState.UNAVAILABLE
-        if before != after:
-            return FileState.OVERWRITTEN
         return FileState.CURRENT if digest == self.digest else FileState.OVERWRITTEN
 
 

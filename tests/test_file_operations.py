@@ -228,3 +228,35 @@ def test_failed_directory_refresh_discards_positive_observations(tmp_path):
     (directory / "new.dat").write_text("new")
     assert ops.listdir(directory) == ("new.dat",)
     assert ops.exists(directory)
+
+
+def test_refresh_version_reuses_verified_contents_and_cached_metadata(tmp_path, monkeypatch):
+    import os
+    from kkrunner.files import queries
+
+    ops = FileOperations()
+    path = tmp_path / "potential"
+    path.write_bytes(b"old")
+    previous = ops.capture_version(path, require_digest=True)
+    old_stat = ops.stat(path)
+    os.utime(path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns + 1_000_000_000))
+    open_file = queries.open_regular_file
+    reads = []
+
+    def observe(source):
+        reads.append(source)
+        return open_file(source)
+
+    monkeypatch.setattr(queries, "open_regular_file", observe)
+    current = ops.capture_version(previous, require_digest=True, refresh=True)
+    assert current == previous
+    assert current.fingerprint != previous.fingerprint
+    assert ops.fingerprint(path) == current.fingerprint
+    assert ops.capture_version(current, require_digest=True, refresh=True) is current
+    assert reads == [str(path)]
+
+    path.write_bytes(b"new")
+    changed = ops.capture_version(current, require_digest=True, refresh=True)
+    assert changed != current
+    assert ops.fingerprint(path) == changed.fingerprint
+    assert reads == [str(path), str(path)]

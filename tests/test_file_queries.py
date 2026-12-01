@@ -173,10 +173,10 @@ def test_directory_members_portable_over_ssh(tmp_path):
 def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeypatch, change):
     path = tmp_path / "input.dat"
     path.write_bytes(b"old")
-    original = queries.file_digest
+    original = queries.open_regular_file
 
     def changed_during_hash(source):
-        digest = original(source)
+        opened = original(source)
         if change == "resize":
             path.write_bytes(b"new contents")
         elif change == "replace":
@@ -187,9 +187,9 @@ def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeyp
             replacement.replace(path)
         else:
             path.unlink()
-        return digest
+        return opened
 
-    monkeypatch.setattr(queries, "file_digest", changed_during_hash)
+    monkeypatch.setattr(queries, "open_regular_file", changed_during_hash)
     reply, = queries.query_files([str(path)], digest=True)
     assert "digest" not in reply
     if change == "disappear":
@@ -199,6 +199,40 @@ def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeyp
         with pytest.raises(OSError, match="changed while observing") as error:
             queries.checked_files([reply])
         assert error.value.errno == errno.EAGAIN
+
+
+@pytest.mark.parametrize("operation", ["capture", "state", "query", "digest"])
+def test_digest_cannot_describe_an_unrelated_opened_file(tmp_path, monkeypatch, operation):
+    from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError
+    from dataclasses import replace
+
+    path, other = tmp_path / "original", tmp_path / "other"
+    path.write_bytes(b"old")
+    other.write_bytes(b"new")
+    captured = FileVersion.capture(path, require_digest=True)
+    original_open = os.open
+
+    def substituted(name, flags, *args, **kwargs):
+        if os.fspath(name) == str(path):
+            name = other
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", substituted)
+    if operation == "capture":
+        with pytest.raises(FileVersionCaptureError, match="stable contents"):
+            FileVersion.capture(path, require_digest=True)
+        assert not FileVersion.capture(path).available
+    elif operation == "state":
+        assert replace(captured, fingerprint=None).state() is FileState.OVERWRITTEN
+    elif operation == "query":
+        reply, = queries.query_files([str(path)], digest=True)
+        assert reply["status"] == "error"
+        assert reply["error"]["errno"] == errno.EAGAIN
+        assert "digest" not in reply
+    else:
+        with pytest.raises(OSError) as exc:
+            queries.file_digest(path)
+        assert exc.value.errno == errno.EAGAIN
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
@@ -227,12 +261,12 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
     first.write_bytes(b"first")
     second.write_bytes(b"second")
     paths = tuple(map(str, (first, missing, second, first, missing, denied, denied)))
-    digest, stat_file = queries.file_digest, os.stat
+    open_file, stat_file = queries.open_regular_file, os.stat
     calls, stats = [], []
 
     def observe(path):
         calls.append(path)
-        return digest(path)
+        return open_file(path)
 
     def inspect(path, *args, **kwargs):
         path = os.fspath(path)
@@ -242,7 +276,7 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
             raise PermissionError(errno.EACCES, "denied", path)
         return stat_file(path, *args, **kwargs)
 
-    monkeypatch.setattr(queries, "file_digest", observe)
+    monkeypatch.setattr(queries, "open_regular_file", observe)
     monkeypatch.setattr(queries.os, "stat", inspect)
     def sources():
         yield paths[0]
@@ -257,7 +291,7 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
     assert results[1] == {"path": str(missing), "status": "missing"}
     assert results[3]["status"] == "error"
     assert results[3]["error"]["errno"] == errno.EACCES
-    assert results[2]["digest"] == digest(second)
+    assert results[2]["digest"] == queries.file_digest(second)
 
 
 def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):

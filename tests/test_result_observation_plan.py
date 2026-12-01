@@ -193,22 +193,23 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
 
 def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     from pathlib import Path
-    from kkrunner.files import versions
+    from kkrunner.files import queries
 
     local, remote = tmp_path / "source", tmp_path / "target"
     local.write_text("same")
     remote.write_text("same")
     entry = FileEntry(local, remote)
-    original = versions.file_digest
+    original = queries.file_digest
+    open_file = queries.open_regular_file
     reads = []
 
     def rewrite(path):
-        digest = original(path)
+        opened = open_file(path)
         if Path(path) == local:
             reads.append(path)
             if len(reads) == 1:
                 local.write_text("different")
-        return digest
+        return opened
 
     def observe(target, paths, *, digest=False):
         return query_files(paths, digest=digest)
@@ -218,7 +219,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
         remote.write_bytes(local.read_bytes())
         return {str(remote): original(remote)}
 
-    monkeypatch.setattr(versions, "file_digest", rewrite)
+    monkeypatch.setattr(queries, "open_regular_file", rewrite)
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     session = file_fixture(SshTarget("cluster"),

@@ -92,74 +92,72 @@ def test_strict_capture_cannot_disable_digest(tmp_path):
 
 
 def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
-    from kkrunner.files import versions
+    from kkrunner.files import queries
 
     path = tmp_path / "result"
     path.write_bytes(b"old")
     original = FileVersion.capture(path)
-    digest = versions.file_digest
-    calls = []
-    fingerprints = []
-    fingerprint = versions.file_fingerprint
+    open_file, stat_file = queries.open_regular_file, os.stat
+    calls, stats = [], []
 
-    def observe(path):
-        calls.append(path)
-        return digest(path)
+    def observe(source):
+        calls.append(os.fspath(source))
+        return open_file(source)
 
-    def stat(path):
-        fingerprints.append(path)
-        return fingerprint(path)
+    def inspect(source, *args, **kwargs):
+        if source == path or source == str(path):
+            stats.append(source)
+        return stat_file(source, *args, **kwargs)
 
-    monkeypatch.setattr(versions, "file_digest", observe)
-    monkeypatch.setattr(versions, "file_fingerprint", stat)
+    monkeypatch.setattr(queries, "open_regular_file", observe)
+    monkeypatch.setattr(os, "stat", inspect)
     assert original.current() is original
     assert not calls
-    assert fingerprints == [path]
+    assert len(stats) == 1
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
 
-    fingerprints.clear()
     refreshed = original.current()
     assert refreshed == original
-    assert calls == [path]
-    assert fingerprints == [path, path]
+    assert refreshed.fingerprint != original.fingerprint
+    assert calls == [str(path)]
     calls.clear()
+    stats.clear()
     assert refreshed.current() is refreshed
     assert not calls
+    assert len(stats) == 1
 
     path.write_bytes(b"new contents")
-    fingerprints.clear()
     refreshed = refreshed.current()
     assert refreshed.available
     assert refreshed != original
-    assert calls == [path]
-    assert fingerprints == [path, path]
+    assert calls == [str(path)]
 
 
 def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
-    from kkrunner.files import versions
+    from kkrunner.files import queries
 
     path = tmp_path / "data"
     path.write_bytes(b"old")
-    digest = versions.file_digest
-    changed = False
+    open_file = queries.open_regular_file
+    calls = []
 
-    def rewrite_once(path):
-        nonlocal changed
-        result = digest(path)
-        if not changed:
-            changed = True
+    def rewrite_once(source):
+        result = open_file(source)
+        calls.append(source)
+        if len(calls) == 1:
             path.write_bytes(b"new contents")
         return result
 
-    monkeypatch.setattr(versions, "file_digest", rewrite_once)
+    monkeypatch.setattr(queries, "open_regular_file", rewrite_once)
     captured = FileVersion.capture(path, require_digest=True)
-    assert captured.digest == digest(path)
+    assert calls == [str(path), str(path)]
+    assert captured.digest == queries.file_digest(path)
     assert captured.is_current()
 
 
 def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
-    from kkrunner.files import versions
+    from kkrunner.files import queries, versions
 
     tree = tmp_path / "tree"
     tree.mkdir()
@@ -168,7 +166,7 @@ def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
     def unexpected(path):
         pytest.fail("A directory has no file content version")
 
-    monkeypatch.setattr(versions, "file_digest", unexpected)
+    monkeypatch.setattr(queries, "open_regular_file", unexpected)
     with pytest.raises(versions.FileVersionCaptureError):
         FileVersion.capture(tree, require_digest=True)
     assert not FileVersion.capture(tree).available
@@ -182,30 +180,42 @@ def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
 ])
 def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operation, stage, error, expected):
     from dataclasses import replace
-    from kkrunner.files import versions
+    from kkrunner.files import queries, versions
 
     path = tmp_path / "data"
     path.write_bytes(b"data")
     captured = FileVersion.capture(path, require_digest=True)
     fingerprint = versions.file_fingerprint
-    digest = versions.file_digest
+    open_file, stat_file = queries.open_regular_file, os.stat
     failure = error("test failure")
     events = []
+    opened = False
 
-    def observe(path):
-        events.append("after" if events else "before")
-        if events[-1] == stage:
+    def observe(source):
+        events.append("before")
+        if stage == "before":
             raise failure
-        return fingerprint(path)
+        return fingerprint(source)
 
-    def read(path):
+    def read(source):
+        nonlocal opened
         events.append("digest")
         if stage == "digest":
             raise failure
-        return digest(path)
+        result = open_file(source)
+        opened = True
+        return result
+
+    def inspect(source, *args, **kwargs):
+        if opened and (source == path or source == str(path)):
+            events.append("after")
+            if stage == "after":
+                raise failure
+        return stat_file(source, *args, **kwargs)
 
     monkeypatch.setattr(versions, "file_fingerprint", observe)
-    monkeypatch.setattr(versions, "file_digest", read)
+    monkeypatch.setattr(queries, "open_regular_file", read)
+    monkeypatch.setattr(os, "stat", inspect)
     if operation == "state":
         assert replace(captured, fingerprint=None).state() is expected
     elif operation == "strict":
@@ -222,38 +232,38 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
 
 def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch):
     from dataclasses import replace
-    from kkrunner.files import versions
+    from kkrunner.files import queries
 
     path = tmp_path / "data"
     path.write_bytes(b"old")
     original = FileVersion.capture(path, require_digest=True)
     without_fingerprint = replace(original, fingerprint=None)
     path.write_bytes(b"new contents")
-    digest = versions.file_digest
+    open_file = queries.open_regular_file
     calls = []
 
-    def observe(path):
-        calls.append(path)
-        return digest(path)
+    def observe(source):
+        calls.append(os.fspath(source))
+        return open_file(source)
 
-    monkeypatch.setattr(versions, "file_digest", observe)
+    monkeypatch.setattr(queries, "open_regular_file", observe)
     assert original.state() is FileState.OVERWRITTEN
     assert calls == []
     # Remote provenance may carry only a digest, not a local fingerprint.
     assert without_fingerprint.state() is FileState.OVERWRITTEN
-    assert calls == [path]
+    assert calls == [str(path)]
 
     # Equal size alone does not establish content identity.
     path.write_bytes(b"new")
     calls.clear()
     assert original.state() is FileState.OVERWRITTEN
-    assert calls == [path]
+    assert calls == [str(path)]
 
 
 @pytest.mark.parametrize("digest", [False, True])
 @pytest.mark.parametrize("changed", [False, True])
 def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypatch, digest, changed):
-    from kkrunner.files import FileEntry, FileManifest, versions
+    from kkrunner.files import FileEntry, FileManifest, queries
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files.versions import FileVersionCaptureError
 
@@ -269,7 +279,7 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
         pytest.fail("Final capture must reuse the entry's publication evidence")
 
     if not changed or not digest:
-        monkeypatch.setattr(versions, "file_digest", unexpected)
+        monkeypatch.setattr(queries, "open_regular_file", unexpected)
     if changed:
         if digest:
             path.write_bytes(b"replaced after publication")
