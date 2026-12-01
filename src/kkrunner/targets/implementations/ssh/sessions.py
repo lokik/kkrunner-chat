@@ -78,9 +78,8 @@ class _Session:
             reply = json.loads(line)
         except (ValueError, UnicodeError) as exc:
             raise ConnectionError("Invalid remote Python session response") from exc
-        if not isinstance(reply, dict) or reply.get("version") != 1 or reply.get("loaded") is not True:
-            raise ConnectionError("Remote Python session could not install function definitions: "
-                                  + str(reply.get("error") if isinstance(reply, dict) else reply))
+        if not isinstance(reply, dict) or reply.get("version") != 1:
+            raise ConnectionError("Invalid remote Python session response")
         self.loaded.update(name for name, _ in missing)
         return reply
 
