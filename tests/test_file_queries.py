@@ -310,12 +310,11 @@ def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
     assert results[0] == {
         "path": str(regular),
         "status": "ok",
-        "size": 8,
-        "mtime_ns": regular.stat().st_mtime_ns,
         "fingerprint": list(queries.stat_identity(regular.stat())),
         "type": "file",
         "digest": hashlib.sha256(b"contents").hexdigest(),
     }
+    assert results[0]["fingerprint"][3:5] == [8, regular.stat().st_mtime_ns]
     assert results[1]["type"] == "directory"
     assert results[2]["type"] == "file"  # stat follows links
     assert results[3:] == [{"path": str(path), "status": "missing"} for path in paths[3:]]
@@ -358,7 +357,7 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         transport = factory()
         results = query_target_files(transport, paths)
         assert [item["path"] for item in results] == list(map(str, paths))
-        assert all(item["status"] == "ok" and item["size"] == 4 for item in results)
+        assert all(item["status"] == "ok" and item["fingerprint"][3] == 4 for item in results)
         for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
             assert query_target_files(transport, source) == results[:1]
         assert query_target_files(transport, iter(paths)) == results
@@ -370,7 +369,7 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         )
         assert missing["status"] == "missing" and "digest" not in missing
         assert directory["type"] == "directory" and "digest" not in directory
-        assert (regular["size"], regular["mtime_ns"]) == (4, paths[0].stat().st_mtime_ns)
+        assert regular["fingerprint"][3:5] == [4, paths[0].stat().st_mtime_ns]
         assert regular["digest"] == hashlib.sha256(b"data").hexdigest()
 
     check()
@@ -388,7 +387,7 @@ def test_ssh_combines_globs_and_metadata_in_one_request(tmp_path):
 
     items = query_target_files(Observed(), ["*.dat", "*.txt"], root=tmp_path)
     assert len(items) == 3
-    assert all(item["mtime_ns"] == os.stat(item["path"]).st_mtime_ns for item in items)
+    assert all(item["fingerprint"][4] == os.stat(item["path"]).st_mtime_ns for item in items)
     assert len(calls) == 1
     assert calls[0][1] == "-c"
     from kkrunner.targets.implementations.ssh.source import portable_bundle

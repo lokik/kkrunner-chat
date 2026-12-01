@@ -452,9 +452,13 @@ def test_ssh_file_download_reports_transport_io_failure(tmp_path, method):
 def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeypatch):
     calls = []
     path = "folder name/result.out"
-    item = {"path": path, "status": status, "size": 10, "mtime_ns": 1729000000250000000, "type": "file"}
+    item = {"path": path, "status": status}
     if status == "ok":
-        item["digest"] = "1234abcd"
+        import stat
+        item.update(type="file", fingerprint=[1, 2, stat.S_IFREG | 0o644, 10,
+                                              1729000000250000000, 1729000000250000000])
+        if digest:
+            item["digest"] = "1234abcd"
     elif status == "error":
         item["error"] = {"errno": 13, "message": "permission denied"}
 
