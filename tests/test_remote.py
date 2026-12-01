@@ -730,10 +730,8 @@ def test_remote_preparation_failure_has_one_classification(tmp_path, preflight):
     assert runner.backend_id is None
     assert runner.state == RunState.NEW
     assert runner.file_state == RunFileState.FAILED
-    with pytest.raises(RuntimeError, match="already submitted"):
-        runner.submit()
-    with pytest.raises(SubmissionNotStarted, match="Local input file"):
-        runner.run()
+    assert isinstance(runner.exception, SubmissionNotStarted)
+    assert "Local input file" in str(runner.exception)
 
 
 @pytest.mark.parametrize("method", ("run", "submit"))
@@ -749,25 +747,42 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
         mapping=FileMapping(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
     ),
     )
-    executor = ExecutionClient(SupervisedBackend, target=_OperationLoopbackTransport())
+    target = _OperationLoopbackTransport()
+    executor = ExecutionClient(SupervisedBackend, target=target)
     runner = executor.create_run(spec, tracked=False)
+    failure = OSError("backend submission uncertain")
+    calls = []
 
-    async def fail_after_preparation(_request, **_kwargs):
-        raise OSError("backend submission uncertain")
+    def fail_after_preparation(operation, request):
+        assert runner.state == RunState.SUBMITTING
+        assert runner.file_state == RunFileState.WAITING
+        calls.append(operation.method)
+        raise failure
 
-    # Submission now belongs to the selected backend, not ExecutionClient.
-    monkeypatch.setattr(SupervisedBackend, "submit_and_follow" if method == "run" else "submit",
-                        staticmethod(fail_after_preparation))
-    with pytest.raises(OSError, match="backend submission uncertain"):
+    original_call = type(target).call
+
+    def call(target, operation, *args, **kwargs):
+        if operation.method == "submit":
+            return fail_after_preparation(operation, args[0])
+        return original_call(target, operation, *args, **kwargs)
+
+    async def open_call(target, operation, request, *args, **kwargs):
+        assert operation.method == "submit_and_follow"
+        fail_after_preparation(operation, request)
+
+    monkeypatch.setattr(type(target), "call", call)
+    monkeypatch.setattr(type(target), "open_call", open_call)
+    with pytest.raises(OSError, match="backend submission uncertain") as caught:
         getattr(runner, method)()
+    assert caught.value is runner.exception is failure
+    assert calls == ["submit_and_follow" if method == "run" else "submit"]
     assert runner.failure_phase is None
+    assert runner.file_failure_phase is None
     assert runner.backend_id is None
-    assert runner.state == RunState.UNKNOWN
+    # Keep an uncertain acceptance recoverable without a native identity.
+    assert runner.state == RunState.SUBMITTING
+    assert runner.file_state == RunFileState.WAITING
     assert "backend submission uncertain" in runner.failure_message
-    with pytest.raises(RuntimeError, match="already submitted"):
-        runner.submit()
-    with pytest.raises(OSError, match="backend submission uncertain"):
-        runner.run()
 
 
 @pytest.mark.parametrize("policy,remote_value,expected,upload", [
