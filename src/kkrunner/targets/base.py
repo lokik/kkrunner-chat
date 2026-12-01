@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import posixpath
-from dataclasses import asdict
 from functools import cached_property
 from pathlib import Path
 
@@ -35,8 +34,8 @@ class Target:
 
     def to_dict(self):
         """Return the immutable connection settings used for persistence."""
-        from . import require_persistable_target
-        return asdict(require_persistable_target(self))
+        from . import target_to_dict
+        return target_to_dict(self)
 
     async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):

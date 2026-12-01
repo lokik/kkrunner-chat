@@ -338,7 +338,7 @@ def test_durable_unlink_propagates_directory_barrier_failure(tmp_path, monkeypat
 
 
 def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch):
-    from kkrunner.files.availability import snapshot_file_entries
+    from kkrunner.files.availability import snapshot_paths
 
     nested = tmp_path / "nested"
     nested.mkdir()
@@ -350,9 +350,9 @@ def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch)
                         lambda path: events.append(("file", Path(path))))
     monkeypatch.setattr(run_files_module, "fsync_directory",
                         lambda path: events.append(("directory", Path(path))))
-    entries = tuple(FileEntry(path) for path in paths)
-    versions = snapshot_file_entries(entries, sync=True)
-    assert {version.path for version in versions} == set(paths)
+    names = tuple(map(str, paths)) + (str(paths[0]),)
+    versions = snapshot_paths(names, sync=True)
+    assert {version.path for version in versions.values()} == set(paths)
     assert events == ([("file", path) for path in sorted(paths)] +
                       [("directory", tmp_path), ("directory", nested)])
 
@@ -361,7 +361,7 @@ def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch)
 
     monkeypatch.setattr(run_files_module, "fsync_directory", fail)
     with pytest.raises(OSError, match="directory sync failed"):
-        snapshot_file_entries(entries, sync=True)
+        snapshot_paths(names, sync=True)
 
 
 def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypatch):
@@ -399,12 +399,17 @@ def test_durable_write_does_not_clean_consumed_temporary_name_on_barrier_failure
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_store_save_validates_target_once_before_creating_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["local", "ssh", "old-target"])
+def test_store_save_validates_target_once_before_creating_history(tmp_path, monkeypatch, kind):
     from kkrunner.runs import RunRecord
     import kkrunner.targets as targets
 
     store = RunStore(tmp_path / "runs")
-    record = RunRecord.new(directory=tmp_path)
+    settings = {"kind": kind}
+    if kind != "local":
+        settings["host"] = "cluster"
+    target = targets.target_from_dict(settings)
+    record = RunRecord.new(directory=tmp_path, target=target)
     validate = targets.require_persistable_target
     calls = []
 
@@ -417,6 +422,20 @@ def test_store_save_validates_target_once_before_creating_history(tmp_path, monk
     saved = store.save(record)
     assert calls == [record.execution.target]
     assert store.get(saved.id) == saved
+
+
+def test_store_rejects_custom_target_even_with_serialization_override(tmp_path):
+    from kkrunner.runs import RunRecord
+
+    class CustomTarget(LocalTarget):
+        def to_dict(self):
+            pytest.fail("A custom target must not encode persistent settings")
+
+    store = RunStore(tmp_path / "runs")
+    record = RunRecord.new(directory=tmp_path, target=CustomTarget())
+    with pytest.raises(TypeError, match="Persistent runs require"):
+        store.save(record)
+    assert not store.directory.exists()
 
 
 def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path, monkeypatch):

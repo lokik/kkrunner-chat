@@ -293,14 +293,13 @@ class RunRecord:
 
     def to_dict(self):
         """Serialize the record without its runtime store reference."""
-        from kkrunner.targets import require_persistable_target
-        require_persistable_target(self.execution.target)
+        from kkrunner.targets import target_to_dict
         data = {item.name: getattr(self, item.name) for item in fields(self)
                 if item.name != "store"}
         data["schema_version"] = _RUN_RECORD_SCHEMA_VERSION
         execution = self.execution
         data["execution"] = {
-            "transport": execution.target.to_dict(),
+            "transport": target_to_dict(execution.target),
             "directory": asdict(execution.directory),
             "backend": asdict(execution.backend),
             "backend_id": execution.backend_id,
