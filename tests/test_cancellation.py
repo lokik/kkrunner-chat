@@ -101,14 +101,15 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
     return job, execution, request
 
 
-@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
-def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend):
+@pytest.mark.parametrize("backend, detached", [("direct", False), ("direct", True), ("kkrunner", True)])
+def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend, detached):
     path = tmp_path / "input"
     path.write_text("data")
     run = ExecutionClient(backend).create_run(
         ExecutionSpec(("true",), file_plan=FilePlan(
             directory=tmp_path, input_file=path, output_files=("missing.out", "*.result"),
         )),
+        detached=detached,
         process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"),
     )
     def unexpected(*args, **kwargs):
@@ -127,7 +128,7 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     assert run.files.captured_at is None
     assert all(entry.availability_state == "skipped" for entry in run.files.outputs.entries)
     assert run.cancel() is None
-    for start in (run.run, run.submit):
+    for start in ((run.run, run.submit) if detached else (run.run,)):
         with pytest.raises(asyncio.CancelledError):
             start()
     assert run.record == cancelled
