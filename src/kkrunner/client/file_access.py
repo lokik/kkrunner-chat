@@ -54,7 +54,7 @@ def plan_result_downloads(mapping, files, versions, *, overwrite=False):
 
 def download_result_files(target, transfers, *, source_directory, destination_directory,
                           overwrite, mark, digest=True, best_effort=False):
-    """Publish each concrete receipt once, including interrupted batches."""
+    """Publish transport-verified receipts, including interrupted batches."""
     if not transfers:
         return
     received = {}
@@ -65,7 +65,8 @@ def download_result_files(target, transfers, *, source_directory, destination_di
     if conditions:
         options["conditions"] = conditions
         if not digest:
-            options["digest"] = tuple(conditions)
+            options["digest"] = tuple(path for path, (_, expected) in conditions.items()
+                                      if expected is not None)
     if best_effort:
         options["best_effort"] = True
     error = None
@@ -75,23 +76,19 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             source_directory=source_directory, destination_directory=destination_directory,
             **options,
         )
-        if received.keys() != transfers.keys():
-            raise OSError("Incomplete result publication receipt")
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:
             raise
         for path in transfers:
             received.setdefault(path, str(exc))
     finally:
-        for destination, (_, expected, aliases) in transfers.items():
+        for destination, (_, _, aliases) in transfers.items():
             if destination not in received:
                 continue
             result = received[destination]
             for path in aliases:
                 try:
                     if isinstance(result, FileVersion):
-                        if expected is not None and expected != result.digest:
-                            raise FileVersionCaptureError(f"Published output changed before capture: {path}")
                         mark(path, "available", version=result)
                     else:
                         mark(path, "failed", result)

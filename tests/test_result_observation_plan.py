@@ -475,9 +475,8 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
-@pytest.mark.parametrize("wrong_digest", [False, True])
 def test_materialized_download_shares_aliases_and_partial_receipts(
-        tmp_path, monkeypatch, overwrite, wrong_digest):
+        tmp_path, monkeypatch, overwrite):
     from kkrunner.client.file_access import (
         download_result_files, plan_result_downloads,
     )
@@ -504,7 +503,7 @@ def test_materialized_download_shares_aliases_and_partial_receipts(
         assert pairs == [(source, first), (str(remote / "second"), second)]
         assert conditions[first] == (overwrite, version.digest)
         assert kwargs.get("best_effort", False) is not overwrite
-        results[first] = FileVersion(first, None, "b" * 64) if wrong_digest else version
+        results[first] = version
         raise failure
 
     monkeypatch.setattr(transport, "get_files", get_files)
@@ -525,11 +524,65 @@ def test_materialized_download_shares_aliases_and_partial_receipts(
         assert second not in results
     else:
         assert results.pop(second) == ("failed", str(failure), None)
-    if wrong_digest:
-        assert results == {path: ("failed", f"Published output changed before capture: {path}", None)
-                           for path in (first, alias)}
+    assert results == {first: ("available", None, version), alias: ("available", None, version)}
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("changed", [False, True])
+def test_shared_download_checks_alias_digest_before_publication(tmp_path, overwrite, changed):
+    from contextlib import nullcontext
+    from kkrunner.client.file_access import download_result_files, plan_result_downloads
+    from kkrunner.files.versions import FileVersion
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (local / "actual").mkdir(parents=True)
+    (local / "alias").symlink_to(local / "actual", target_is_directory=True)
+    remote.mkdir()
+    first = local / "actual" / "result[1]"
+    alias = local / "alias" / first.name
+    second = local / "second"
+    alias.write_text("original")
+    version = FileVersion.capture(alias, require_digest=True)
+    alias.unlink()
+    source = remote / first.name
+    source.write_text("changed" if changed else "original")
+    (remote / second.name).write_text("independent")
+    requests = {str(first): str(source), str(alias): str(source),
+                str(second): str(remote / second.name)}
+    mapping = FileMapping(local, remote)
+    transfers, errors = plan_result_downloads(
+        mapping, requests, {str(alias): version}, overwrite=overwrite,
+    )
+    assert not errors
+    results = {}
+
+    def mark(path, state, message=None, *, version=None):
+        results[path] = state, message, version
+
+    with (pytest.raises(OSError, match="overwritten") if overwrite and changed else nullcontext()):
+        download_result_files(
+            _OperationLoopbackTransport(), transfers,
+            source_directory=remote, destination_directory=local,
+            overwrite=overwrite, best_effort=not overwrite, mark=mark,
+            digest=False,
+        )
+
+    assert second.read_text() == "independent"
+    assert results[str(second)][0] == "available"
+    assert results[str(second)][2].digest is None
+    if changed:
+        assert not first.exists() and not alias.exists()
+        if overwrite:
+            assert str(first) not in results and str(alias) not in results
+        else:
+            assert results[str(first)] == results[str(alias)]
+            assert results[str(alias)][0] == "failed"
+            assert "overwritten" in results[str(alias)][1]
     else:
-        assert results == {first: ("available", None, version), alias: ("available", None, version)}
+        assert first.read_text() == "original"
+        assert results[str(first)] == results[str(alias)]
+        assert results[str(alias)][2].digest == version.digest
 
 
 @pytest.mark.parametrize("aliases", [False, True])
