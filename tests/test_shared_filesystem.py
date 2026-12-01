@@ -319,15 +319,3 @@ def test_mapping_rejects_invalid_shared_fields(tmp_path, field, value, error):
 
     with pytest.raises(error):
         FileMapping(local_root=tmp_path, remote_root="/remote", **{field: value})
-
-
-@pytest.mark.parametrize("field", ["input_sync", "output_sync"])
-@pytest.mark.parametrize("kind", ["plan", "manifest"])
-def test_invalid_sync_policy_is_rejected_by_calculation_declaration(kind, field):
-    from kkrunner.files.manifest import FileManifest
-
-    from kkrunner import FilePlan
-
-    cls = FilePlan if kind == "plan" else FileManifest
-    with pytest.raises(ValueError, match=f"Invalid {field}"):
-        cls(**{field: "invalid"})

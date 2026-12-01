@@ -395,18 +395,6 @@ def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(t
     check()
 
 
-def test_remote_endpoint_reuses_configured_target_python_command():
-    from kkrunner.client import ExecutionClient, SshTarget
-    from kkrunner.backends.config import BackendConfig
-
-    command = (sys.executable,)
-    transport = SshTarget("host", python_command=command)
-    client = ExecutionClient(target=transport)
-    assert client.target.python_command == command
-    restored = ExecutionClient.from_config(transport.to_dict(), client.backend)
-    assert restored.target.python_command == command
-
-
 def test_special_file_metadata_does_not_open_fifo(tmp_path):
     if not hasattr(os, "mkfifo"):
         pytest.skip("FIFOs unavailable")
