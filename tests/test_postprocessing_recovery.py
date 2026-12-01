@@ -108,57 +108,75 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing
         assert latest.file_message is None
 
 
-@pytest.mark.parametrize("input_change", ("overwritten", "missing"))
-def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path, input_change):
-    """Captured output remains retryable when the original input is stale."""
-    from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
+@pytest.mark.parametrize("input_change", ["overwritten", "missing"])
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("route", ["live", "retry"])
+def test_processing_preserves_the_original_input_snapshot(tmp_path, input_change, when, route):
+    """A stale original input is omitted; an input offered to the parser must remain valid."""
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.runs.run import Run
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "result.out"
     source = tmp_path / "original.inp"
     output.write_bytes(b"captured result")
     source.write_bytes(b"original input")
+    files = FileManifest(
+        input_path=source, inputs_materialized=True,
+        inputs=(FileEntry(source, version=FileVersion.capture(source)),),
+        outputs=OutputFiles(stdout=FileEntry(output)),
+    )
     record = manager.store.save(manager.new_record(
-        directory=tmp_path,
-        files=FileManifest(
-            inputs_materialized=True, inputs=(FileEntry(local_path=str(source), version=FileVersion.capture(source)),),
-            outputs=OutputFiles(stdout=FileEntry(local_path=str(output))),
-        ),
-        metadata={"example": {"task": "DOS".upper()}},
-        processing_required=True,
+        directory=tmp_path, files=files, processing_required=True,
     ))
-    prepared = save_snapshot(
-        record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
+    record = save_snapshot(
+        record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.READY, files=capture_result_files(files),
+        execution=record.execution.submitted("existing-backend"),
     )
-    if input_change == "missing":
-        source.unlink()
-    else:
-        source.write_bytes(b"changed input")
-    failed = save_snapshot(
-        prepared,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING,
-        files=capture_result_files(prepared.files),
-    )
-    assert failed.files.outputs.versions_by_path()
-    assert input_versions(failed.files) == input_versions(record.files)
-    assert all(item.state() is FileState.CURRENT for item in failed.files.outputs.versions_by_path().values())
-    assert any(item.state() is not FileState.CURRENT for item in input_versions(failed.files))
+    if route == "retry":
+        record = record.update_files(file_state=RunFileState.FAILED,
+                                     file_failure_phase=FailurePhase.POSTPROCESSING,
+                                     file_message="earlier failure")
+
+    def change():
+        if input_change == "missing":
+            source.unlink()
+        else:
+            source.write_bytes(b"replacement input")
+
     seen = []
 
     def parse(outcome):
         seen.append(outcome)
+        assert outcome.input_file == (str(source) if when == "during" else None)
+        assert outcome.output_file == str(output)
+        if when == "during":
+            change()
         return output.read_bytes()
 
-    assert manager.retry_postprocessing(failed.id, parse) == b"captured result"
+    if route == "live":
+        run = Run(manager=manager, record=record, process_result=parse)
+
+        attempt = run.wait
+    else:
+        def attempt():
+            return manager.retry_postprocessing(record.id, parse)
+
+    if when == "before":
+        change()
+        assert attempt() == b"captured result"
+    else:
+        with pytest.raises(RuntimeError, match="Original input changed during postprocessing"):
+            attempt()
     assert len(seen) == 1
-    assert seen[0].input_file is None
-    assert seen[0].output_file == str(output)
-    current = manager.store.get(failed.id)
-    assert current.state is RunState.FINISHED
-    assert current.files == failed.files
+    current = manager.store.get(record.id)
+    assert current.state == RunState.FINISHED
+    assert current.files == record.files
+    assert current.file_state == (RunFileState.POSTPROCESSED if when == "before" else RunFileState.FAILED)
+    if when == "during":
+        assert current.file_failure_phase == FailurePhase.POSTPROCESSING
+
 
 def test_historical_retry_releases_global_locks_before_file_validation(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
