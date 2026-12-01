@@ -15,6 +15,9 @@ def test_endpoint_transport_host():
     remote = ExecutionClient(target=SshTarget("cluster"))
     assert local.target.host is None
     assert remote.target.host == "cluster"
+    assert remote.target == SshTarget("cluster", python_command=("python3",))
+    assert remote.target != SshTarget("cluster.example.org")
+    assert local.target != remote.target
 
 
 def test_run_store_roundtrips_transport_and_backend_independently(tmp_path):
@@ -109,6 +112,7 @@ def test_default_psij_configuration_survives_client_reconstruction():
     live = ExecutionClient(PsijBackend, target=SshTarget("cluster"))
     restored = ExecutionClient.from_config(live.target.to_dict(), live.backend)
     assert live.backend.name == "psij"
+    assert live.backend == BackendConfig("psij", {"executor_name": "slurm"})
     assert isinstance(restored, ExecutionClient)
     assert restored.backend.implementation is PsijBackend
     assert restored.target == live.target
