@@ -300,7 +300,7 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, tmp_pat
     assert facts["file_state"] == "waiting"
 
 
-@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only", "replace-during-replay"])
+@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only", "replace-during-replay", "replace-before-open", "same-content"])
 def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatch, streams):
     from kkrunner import RunState, RunFileState
     from kkrunner.runs.observation import follow_record
@@ -323,6 +323,23 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
     other.write_bytes(b"overwritten non-stream result")
     if streams == "stale":
         err.write_bytes(b"overwritten stderr")
+    if streams == "same-content":
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"stderr")
+        replacement.replace(err)
+    if streams == "replace-before-open":
+        from kkrunner.runs import observation
+
+        original = observation.open_regular_file
+
+        def open_replaced(path):
+            if path == str(err):
+                replacement = tmp_path / "replacement"
+                replacement.write_bytes(b"newerr")
+                replacement.replace(err)
+            return original(path)
+
+        monkeypatch.setattr(observation, "open_regular_file", open_replaced)
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
         files=FileManifest(
@@ -344,7 +361,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
 
     def replay():
         return follow_record(record, receive, from_start=True)
-    if streams == "stale":
+    if streams in ("stale", "replace-before-open"):
         with pytest.raises(ValueError, match="Captured output has changed"):
             replay()
         assert seen == []
@@ -355,6 +372,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
             "stderr-only": [(b"stderr", "err")],
             "shared": [(b"stdout", "out")],
             "separate": [(b"stdout", "out"), (b"stderr", "err")],
+            "same-content": [(b"stdout", "out"), (b"stderr", "err")],
             "replace-during-replay": [(b"stdout", "out"), (b"stderr", "err")],
             "uncaptured": [(b"stdout", "out")],
         }[streams]
