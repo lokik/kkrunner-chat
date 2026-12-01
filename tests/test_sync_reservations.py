@@ -98,7 +98,8 @@ def test_shared_filesystem_reserves_local_producer_paths(tmp_path):
 
 
 @pytest.mark.parametrize("policy", ["never", "changed"])
-def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
+@pytest.mark.parametrize("phase", ["DISCOVERING", "COLLECTING"])
+def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy, phase):
     from kkrunner import RunFileState, RunState
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -110,12 +111,14 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
         files=FileManifest(
             inputs=(FileEntry(source / "inp", "/work/inp", write=True),),
             outputs=OutputFiles((FileEntry(source / "out", "/work/out", write=True),
-                     FileEntry(source / "scratch", "/work/scratch", collect=False, write=True)),
-                     caches=(FileEntry(source / "cache", "/work/cache", write=True),)),
+                     FileEntry(source / "scratch", "/work/scratch", collect=False, write=True),
+                     FileEntry(remote_path="/work/remote-output")),
+                     caches=(FileEntry(source / "cache", "/work/cache", write=True),
+                             FileEntry(remote_path="/work/remote-cache"))),
             mapping=FileMapping(source, "/work"), output_sync=policy,
         ),
     )
-    collecting = replace(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING)
+    collecting = replace(record, state=RunState.FINISHED, file_state=RunFileState[phase])
 
     def remote(path, *, write):
         entry = FileEntry(destination / path, "/work/" + path)
@@ -127,8 +130,8 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
             ),
         )
 
-    # The producer is no longer using its target inputs or uncollected scratch.
-    for path in ("inp", "scratch"):
+    # The producer no longer uses target inputs, scratch or remote-only results.
+    for path in ("inp", "scratch", "remote-output", "remote-cache"):
         assert submission_conflicts(record, remote(path, write=True))
         assert not submission_conflicts(collecting, remote(path, write=True))
         assert not conflicting_files(collecting, remote(path, write=True))
@@ -163,7 +166,11 @@ def test_local_collection_reads_published_files(tmp_path, shared):
     if shared:
         record = manager.new_record(
             directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-            files=FileManifest(outputs=OutputFiles((output,)), mapping=FileMapping(tmp_path, "/work", shared_filesystem=True)),
+            files=FileManifest(
+                outputs=OutputFiles((output, FileEntry(remote_path="/work/remote-output")),
+                                    caches=(FileEntry(remote_path="/work/remote-cache"),)),
+                mapping=FileMapping(tmp_path, "/work", shared_filesystem=True),
+            ),
         )
     else:
         record = manager.new_record(directory=tmp_path, files=FileManifest(outputs=OutputFiles((output,))))
@@ -179,6 +186,13 @@ def test_local_collection_reads_published_files(tmp_path, shared):
                                mapping=FileMapping(tmp_path / "other", "/work", shared_filesystem=True)),
         )
         assert submission_conflicts(collecting, other)
+        for name in ("remote-output", "remote-cache"):
+            writer = replace(other, files=replace(other.files, outputs=OutputFiles(
+                (FileEntry(remote_path="/work/" + name),),
+            )))
+            assert submission_conflicts(record, writer)
+            assert not submission_conflicts(collecting, writer)
+            assert not submission_conflicts(writer, collecting)
 
 
 @pytest.mark.parametrize("policy", ["never", "changed"])

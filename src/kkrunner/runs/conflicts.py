@@ -83,8 +83,12 @@ def _manifest_accesses(files, directory=None, *, remote=False, collecting=False)
     if collecting:
         inputs = () if remote and separate else files.inputs
         download = separate and not remote and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER)
-        groups = ((inputs, True, False, False),
-                  (chain(outputs.collected(), outputs.caches), not download, download, False))
+        # Only results with a local destination can be discovered, collected
+        # or retained for postprocessing. Remote-only cleanup references
+        # are no longer producer reservations.
+        results = (entry for entry in chain(outputs.collected(), outputs.caches)
+                   if entry.local_path is not None)
+        groups = ((inputs, True, False, False), (results, not download, download, False))
     else:
         separate_local = separate and not remote and files.mapping is not None
         produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
