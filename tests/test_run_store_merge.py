@@ -1,3 +1,5 @@
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from kkrunner.files import OutputFiles
 from dataclasses import replace
 
@@ -13,7 +15,7 @@ from kkrunner.runs.manager import RunManager
 
 
 def _record(manager, tmp_path):
-    return manager.store.save(manager.new_record(
+    return manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=LocalTarget(), metadata={"test": {"task": "DOS"}}, processing_required=True
     ))
 
@@ -88,7 +90,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
         input_path=source, inputs_materialized=True, inputs=(FileEntry(source, version=baseline),),
         outputs=OutputFiles((FileEntry(output),)),
     )
-    record = store.save(manager.new_record(directory=tmp_path, files=manifest))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING)
 
     with store.observation_lock(record):
@@ -112,7 +114,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_bytes(b"historical contents")
-    original = manager.store.save(manager.new_record(
+    original = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
         metadata={"test": {"task": "DOS"}},
@@ -195,7 +197,7 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path, repeat
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(directory=tmp_path, target=SshTarget("cluster"),
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=SshTarget("cluster"),
                                 remote_directory="~/work"))
     stale = save_snapshot(record, state=RunState.SUBMITTING,
                                execution=record.execution.submitted("native"))
@@ -214,7 +216,7 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote/work",
     ))
     submitting = save_snapshot(record, state=RunState.SUBMITTING)
@@ -242,7 +244,7 @@ def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = str(tmp_path / "out")
-    stale = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path,
+    stale = save_snapshot(manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output))))), state=RunState.RUNNING,
         file_state=RunFileState.WAITING)
     current = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -252,7 +254,7 @@ def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
 def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
         outputs=OutputFiles((FileEntry(str(tmp_path / "missing")),)),
     )))
     collecting = save_snapshot(record, state=RunState.FINISHED, return_code=0,
@@ -288,7 +290,7 @@ def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
     for store in (MemoryRunStore(), RunStore(tmp_path / "runs")):
         owner = RunManager(store)
         peer = RunManager(store)
-        record = owner.reserve(owner.new_record(directory=tmp_path))
+        record = reserve_submitting(owner, RunRecord.new(store=owner.store, directory=tmp_path))
         with store.observation_lock(record):
             with pytest.raises(RuntimeError, match="live client"):
                 peer.mark_failed(record)
@@ -308,7 +310,7 @@ def test_historical_retrieval_cannot_change_active_collection(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
-    record = manager.store.save(manager.new_record(directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(path)))))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(path)))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     with pytest.raises(RuntimeError, match="not finished"):
@@ -366,7 +368,7 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     from kkrunner.runs import FailurePhase
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     failed = save_snapshot(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
                                 file_state=RunFileState.DISCOVERING, message="known failure")
     saved = manager.collect_files(failed.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
@@ -385,7 +387,7 @@ def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):
     manager = RunManager(store)
     peer = RunManager(RunStore(store.directory))
     directory = tmp_path / "tree"
-    active = manager.reserve(manager.new_record(directory=tmp_path, files=FileManifest(
+    active = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
         inputs=(FileEntry(directory / "input"),),
     )))
     with pytest.raises(DuplicateSubmissionError):
@@ -405,11 +407,11 @@ def test_remote_file_mutation_only_conflicts_in_target_namespace(tmp_path):
     manager = RunManager(RunStore(tmp_path / "history"))
     mapping = FileMapping(tmp_path, "/work", filesystem_id="cluster-disk")
     path = "/work/tree/input"
-    active = manager.reserve(manager.new_record(
+    active = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
         files=FileManifest(inputs=(FileEntry(remote_path=path),), mapping=mapping),
     ))
-    historical = manager.new_record(
+    historical = RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/work", target=SshTarget("alias"),
         files=FileManifest(mapping=mapping),
     )
@@ -424,14 +426,14 @@ def test_remote_file_mutation_only_conflicts_in_target_namespace(tmp_path):
     # The cleanup's own scope is not an extra saved run referencing its files.
     unrelated = FileEntry(remote_path="/work/other")
     peer = RunManager(manager.store)
-    proposed = peer.new_record(
+    proposed = RunRecord.new(store=peer.store,
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
         files=FileManifest(outputs=OutputFiles((unrelated,)), mapping=mapping),
     )
     with manager.file_mutation((unrelated,), remote_of=historical):
         assert peer.file_reference_records() == (active,)
         with pytest.raises(DuplicateSubmissionError):
-            peer.reserve(proposed)
+            reserve_submitting(peer, proposed)
     assert peer.conflicts(proposed) == ()
 
 
@@ -446,8 +448,8 @@ def test_file_mutation_reserves_only_selected_files_until_scope_ends(tmp_path, f
     manager = RunManager(store)
     peer = RunManager(RunStore(store.directory))
     path = tmp_path / "out"
-    proposed = peer.new_record(directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(path),))))
-    unrelated = peer.new_record(directory=tmp_path, files=FileManifest(
+    proposed = RunRecord.new(store=peer.store, directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(path),))))
+    unrelated = RunRecord.new(store=peer.store, directory=tmp_path, files=FileManifest(
         outputs=OutputFiles((FileEntry(tmp_path / "unrelated"),)),
     ))
 
@@ -474,7 +476,7 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "result"
     output.write_text("answer")
-    original = manager.store.save(manager.new_record(
+    original = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output))),
         processing_required=False,
     ))
@@ -493,7 +495,7 @@ def test_manual_release_preserves_native_update_during_file_transaction(tmp_path
     from kkrunner import MemoryRunStore
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.reserve(manager.new_record(directory=tmp_path))
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     original = store.update
 
@@ -612,7 +614,7 @@ def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage
 
     store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
     first, second = RunManager(store), RunManager(store)
-    record = first.reserve(first.new_record(directory=tmp_path))
+    record = reserve_submitting(first, RunRecord.new(store=first.store, directory=tmp_path))
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     with store.observation_lock(running):
         pending = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
@@ -652,7 +654,7 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     manager = RunManager(store)
     output = tmp_path / "out"
     output.write_text("answer")
-    record = store.save(manager.new_record(
+    record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
     ))
     completed = save_snapshot(
@@ -742,7 +744,7 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
     files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version)))
-    record = store.save(manager.new_record(directory=tmp_path, files=files))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.COLLECTING)
     fields = collection_fields(record)
@@ -776,7 +778,7 @@ def test_first_native_acceptance_preserves_current_working_directory(tmp_path, m
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = store.save(manager.new_record(
+    record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="~/work",
     ))
     stale = save_snapshot(record, state=RunState.SUBMITTING)
@@ -801,7 +803,7 @@ def test_record_transactions_keep_the_callers_target(tmp_path, memory):
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     target = SshTarget("cluster")
-    initial = store.save(RunManager(store).new_record(directory=tmp_path, target=target))
+    initial = store.save(RunRecord.new(store=store, directory=tmp_path, target=target))
     caller = SshTarget("cluster")
     marker = object()
     caller.runtime_cache["marker"] = marker

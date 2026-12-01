@@ -1,5 +1,7 @@
 """Native Slurm submission, batch status, recovery and observation."""
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from kkrunner import FilePlan
 import asyncio
 import io
@@ -441,7 +443,7 @@ def test_refresh_reuses_live_slurm_recovery_status(tmp_path, monkeypatch, queue_
     from kkrunner.runs.manager import RunManager
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.reserve(manager.new_record(
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig("slurm"), submission_key="recover-live",
     ))
     marker = slurm.submission_marker("recover-live")

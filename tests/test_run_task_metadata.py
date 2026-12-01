@@ -1,3 +1,4 @@
+from kkrunner.runs.records import RunRecord
 import json
 
 import pytest
@@ -15,7 +16,7 @@ def test_record_persists_immutable_json_metadata(tmp_path):
         "test": {"task": "SPLEED", "input_definition": "ARPES"},
         "items": [{"value": 42}, ("text", True, None, 1.5)],
     }
-    record = manager.new_record(directory=tmp_path, metadata=source, processing_required=True)
+    record = RunRecord.new(store=manager.store, directory=tmp_path, metadata=source, processing_required=True)
     updated = replace(record, state=RunState.RUNNING)
     source["items"][0]["value"] = 99
     source["test"]["task"] = "changed"

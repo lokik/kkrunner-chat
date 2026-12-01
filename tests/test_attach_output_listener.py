@@ -1,5 +1,6 @@
 """Output listeners on reopened jobs must be installed before observation."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
 from tests._helpers import open_native_run_parts, drive_native
@@ -54,7 +55,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch)
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, backend=client.backend,
         target=client.target, files=files,
     )
@@ -111,7 +112,7 @@ def test_failed_attachment_does_not_claim_observation_ownership(tmp_path, monkey
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch)
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, backend=client.backend,
         target=client.target, files=files,
     )

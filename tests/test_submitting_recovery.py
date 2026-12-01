@@ -1,3 +1,5 @@
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import recover_submission
 
@@ -41,7 +43,7 @@ class _RecoveringExecutor:
 
 
 def _record(manager, client, tmp_path):
-    return manager.new_record(
+    return RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "shared.out")))),
         submission_key="submission-key",
@@ -105,17 +107,17 @@ def test_unresolved_or_recovered_submission_keeps_duplicate_protection(
     client = _RecoveringExecutor(recovered)
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
-    uncertain = manager.reserve(_record(manager, client, tmp_path))
+    uncertain = reserve_submitting(manager, _record(manager, client, tmp_path))
     replacement = _record(manager, client, tmp_path)
 
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(replacement)
+        reserve_submitting(manager, replacement)
     assert client.recovery_calls == []
     assert manager.store.get(uncertain.id) == uncertain
 
     manager.refresh((uncertain,))
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(replacement)
+        reserve_submitting(manager, replacement)
 
     stored = manager.store.get(uncertain.id)
     assert stored.state == expected_state
@@ -132,7 +134,7 @@ def test_recovery_waits_for_owner_not_elapsed_time(tmp_path, monkeypatch):
     use_test_native(monkeypatch, client)
     record = _record(manager, client, tmp_path)
     with manager.store.observation_lock(record):
-        reserved = manager.reserve(record)
+        reserved = reserve_submitting(manager, record)
         assert peer.refresh((reserved,)) == (reserved,)
         assert client.recovery_calls == []
 
@@ -148,7 +150,7 @@ def test_recovered_identity_survives_failed_status_query(tmp_path, monkeypatch):
     client = _RecoveringExecutor("late-job")
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
-    reserved = manager.reserve(_record(manager, client, tmp_path))
+    reserved = reserve_submitting(manager, _record(manager, client, tmp_path))
 
     def fail_status(*executions):
         saved = manager.store.get(reserved.id)
@@ -174,7 +176,7 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
     client = execution_configuration(backend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
-    record = manager.reserve(manager.new_record(
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key=key,
     ))
@@ -201,7 +203,7 @@ def test_invalid_recovered_status_preserves_identity_before_ack(tmp_path, monkey
     client = _RecoveringExecutor("late-job")
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
-    record = manager.reserve(_record(manager, client, tmp_path))
+    record = reserve_submitting(manager, _record(manager, client, tmp_path))
     acknowledged = []
 
     def recover(*args, **kwargs):
@@ -240,7 +242,7 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
         outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"), stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err")),
         mapping=FileMapping(str(tmp_path), "/scratch/case"),
     )
-    record = manager.reserve(manager.new_record(
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=WorkingDirectory(str(tmp_path), "/scratch/case"),
         target=client.target, backend=client.backend, files=files,
         submission_key="submission-key",
@@ -292,7 +294,7 @@ def test_unresolved_submission_reads_history_only_in_ownership_scope(tmp_path, m
     client = _RecoveringExecutor(None)
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
-    record = manager.reserve(_record(manager, client, tmp_path))
+    record = reserve_submitting(manager, _record(manager, client, tmp_path))
     reads = []
     get = manager.store.get
 
@@ -330,7 +332,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     output = tmp_path / "out"
-    record = manager.reserve(manager.new_record(
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/remote/job",
         target=client.target, backend=client.backend,
         submission_key="submission-key",
@@ -409,7 +411,7 @@ def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_p
     client = execution_configuration(SupervisedBackend)
 
     def reserve(key):
-        return manager.reserve(manager.new_record(
+        return reserve_submitting(manager, RunRecord.new(store=manager.store,
             directory=tmp_path, target=client.target, backend=client.backend,
             submission_key=key,
         ))

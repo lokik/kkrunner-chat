@@ -1,5 +1,6 @@
 """Administrative project reassignment for completed run records."""
 from __future__ import annotations
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner.files import OutputFiles
@@ -21,7 +22,7 @@ from kkrunner.runs.manager import RunManager
 
 def _run(store, directory, *, project_id, state=RunState.FINISHED):
     manager = RunManager(store)
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=directory, project_id=project_id,
         metadata={"ase2sprkkr": {"task": "SCF"}},
     )
@@ -146,7 +147,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
     manager = RunManager(projects.run_store)
     output = tmp_path / "stdout"
     output.write_text("answer")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
     ))
@@ -190,7 +191,7 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
     manager = RunManager(project_repository=projects)
     output = tmp_path / "stdout"
     output.write_text("answer")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
     ))

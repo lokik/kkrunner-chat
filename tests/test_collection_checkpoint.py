@@ -30,7 +30,7 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     output = tmp_path / "out"
     if historical:
         output.write_text("result")
-        record = manager.store.save(manager.new_record(
+        record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, files=FileManifest(
                 outputs=OutputFiles(stdout=FileEntry(output, availability_state="pending")),
             ),

@@ -1,5 +1,6 @@
 """Public result-file terminology and client ownership."""
 
+from kkrunner.runs.records import RunRecord
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
@@ -129,7 +130,7 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
     files = capture_result_files(FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))))
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.store.save(manager.new_record(directory=tmp_path, target=LocalTarget(), files=files))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=LocalTarget(), files=files))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
                                 execution=record.execution.submitted("historical"))
     output.unlink()
@@ -162,7 +163,7 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         (LocalTarget(), None),
         (SshTarget("cluster"), FileMapping(str(tmp_path), "/work", shared_filesystem=True)),
     ):
-        record = manager.new_record(
+        record = RunRecord.new(store=manager.store,
             directory=tmp_path, remote_directory=None if mapping is None else "/work",
             target=target,
             files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(destination))), mapping=mapping),

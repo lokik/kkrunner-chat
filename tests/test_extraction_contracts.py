@@ -1,5 +1,6 @@
 """Independent self-review probes; assertions express the intended contract."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -29,7 +30,7 @@ def manager_at(tmp_path):
 
 def test_save_cannot_replace_immutable_metadata(tmp_path):
     manager = manager_at(tmp_path)
-    record = manager.new_record(directory=tmp_path, metadata={"owner": {"id": 1}})
+    record = RunRecord.new(store=manager.store, directory=tmp_path, metadata={"owner": {"id": 1}})
     manager.store.save(record)
     with pytest.raises(ValueError):
         manager.store.save(replace(record, metadata={"owner": {"id": 2}}))
@@ -38,7 +39,7 @@ def test_save_cannot_replace_immutable_metadata(tmp_path):
 
 def test_nested_execution_is_validated(tmp_path):
     manager = manager_at(tmp_path)
-    record = manager.new_record(directory=tmp_path)
+    record = RunRecord.new(store=manager.store, directory=tmp_path)
     manager.store.save(record)
     path = manager.store._path(record)
     data = json.loads(path.read_text())
@@ -103,8 +104,8 @@ def test_cancel_and_failed_submit_do_not_deadlock(monkeypatch):
 def test_local_publication_conflict_is_independent_of_backend(tmp_path, transport, backend):
     manager = manager_at(tmp_path)
     files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "same.out"))))
-    first = manager.new_record(directory=tmp_path, files=files)
-    second = manager.new_record(
+    first = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
+    second = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=files,
         target=transport,
@@ -117,8 +118,8 @@ def test_local_publication_conflict_is_independent_of_backend(tmp_path, transpor
 def test_stdin_is_part_of_read_manifest(tmp_path):
     manager = manager_at(tmp_path)
     spec = ExecutionSpec(["reader"], file_plan=FilePlan(stdin=tmp_path / "data", directory=tmp_path))
-    reader = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    writer = manager.new_record(
+    reader = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    writer = RunRecord.new(store=manager.store,
         directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "data")),)))
     )
     assert submission_conflicts(reader, writer)

@@ -1,5 +1,6 @@
 """Tests for command/file targets."""
 
+from kkrunner.runs.records import RunRecord
 import asyncio
 import hashlib
 import json
@@ -1009,7 +1010,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     monkeypatch.setattr(SshTarget, "_exchange_stream", observe)
     target = SshTarget("loopback", pool_size=0, compression=None, python_command=(sys.executable,))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
             outputs=OutputFiles(tuple(FileEntry(str(path), str(remote / path.name)) for path in (bad, good))),

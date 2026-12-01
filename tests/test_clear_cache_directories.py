@@ -1,5 +1,6 @@
 """Clearing a promoted directory cache must retain file safety checks."""
 
+from kkrunner.runs.records import RunRecord
 from kkrunner import FilePlan
 import pytest
 
@@ -52,11 +53,11 @@ def test_directory_discovery_recognizes_optional_output(tmp_path):
 def test_directory_reservation_conflicts_with_child_file(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     directory = tmp_path / "Fe.tau.dir"
-    output = manager.new_record(
+    output = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles((FileEntry(str(directory), kind="directory", optional=True),))),
     )
-    reader = manager.new_record(
+    reader = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(inputs=(FileEntry(str(directory / "P1E1")),)),
     )

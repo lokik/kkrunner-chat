@@ -27,7 +27,7 @@ def test_run_store_roundtrips_transport_and_backend_independently(tmp_path):
     manager = RunManager(store)
     transport = SshTarget("cluster", options=("-v",), compression="zstd")
     backend = BackendConfig("psij", {"executor_name": "slurm"})
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, target=transport, backend=backend,
         metadata={"example": {"task": "DOS", "dataset": "case"}},
         processing_required=True,
@@ -42,7 +42,7 @@ def test_run_store_roundtrips_transport_and_backend_independently(tmp_path):
 def test_record_reconstructs_local_supervised_configuration_after_restart(tmp_path):
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, target=LocalTarget(), backend=BackendConfig("kkrunner"),
         metadata={"example": {"task": "DOS"}}, processing_required=True,
     )
@@ -57,7 +57,7 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
     transport = SshTarget("cluster")
     backend = BackendConfig("kkrunner")
     manager = RunManager(store)
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, target=transport, backend=backend, remote_directory="/remote/job",
         metadata={"example": {"task": "DOS"}}, processing_required=True,
     )

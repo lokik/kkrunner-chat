@@ -1,3 +1,4 @@
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -170,7 +171,7 @@ def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
     from kkrunner.runs.processing import collection_fields
 
     manager = _manager(tmp_path)
-    record = manager.new_record(directory=tmp_path, processing_required=True)
+    record = RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True)
     record = manager.store.save(replace(
         record, state=RunState.CANCELLED, file_state=file_state,
         files=capture_result_files(record.files),
@@ -193,7 +194,7 @@ def test_refresh_batches_status_queries(tmp_path, monkeypatch, valid):
     manager = _manager(tmp_path)
     records = []
     for identity in ("first", "second", "first"):
-        record = manager.store.save(manager.new_record(directory=tmp_path))
+        record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
         records.append(save_snapshot(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
         ))
@@ -251,7 +252,7 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
 
     monkeypatch.setattr(type(client.target), "call", counted_call)
     for identity, executor in (("first", "pbs"), ("unreachable", "slurm"), ("last", "pbs")):
-        record = manager.store.save(manager.new_record(
+        record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path / identity, target=client.target,
             backend=BackendConfig("psij", {"executor_name": executor}),
         ))
@@ -284,7 +285,7 @@ def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
 
     manager = _manager(tmp_path)
     client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
     record = record.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
@@ -332,7 +333,7 @@ def test_refresh_reclassifies_saved_new_snapshot(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
     use_test_native(monkeypatch, executor)
-    stale = manager.store.save(manager.new_record(
+    stale = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=executor.target, backend=executor.backend,
     ))
     current = stale.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
@@ -345,10 +346,10 @@ def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path, m
     manager = _manager(tmp_path)
     executor = _Executor()
     use_test_native(monkeypatch, executor)
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, target=executor.target, backend=executor.backend,
     )
-    stale = manager.reserve(record, preprocessing=True)
+    stale = manager.reserve(record)
     with manager.store.observation_lock(stale):
         submitting = stale.begin_submission()
     queued = submitting.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
@@ -362,13 +363,13 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeyp
     manager = _manager(tmp_path)
     executor = _Executor()
     use_test_native(monkeypatch, executor)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=executor.target, backend=executor.backend,
     ))
     stale = save_snapshot(record, state=RunState.SUBMITTING)
     current = save_snapshot(stale, state=RunState.QUEUED,
                                  execution=stale.execution.submitted("native"))
-    other = manager.store.save(manager.new_record(
+    other = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path / "other", target=executor.target, backend=executor.backend,
     ))
     other = save_snapshot(other, state=RunState.QUEUED, execution=other.execution.submitted("other"))
@@ -402,7 +403,7 @@ def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memor
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.new_record(directory=tmp_path, processing_required=True)
+    record = RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True)
     ready = store.save(replace(
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.READY,
@@ -434,7 +435,7 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     manager = _manager(tmp_path)
     executor = _Executor()
     use_test_native(monkeypatch, executor)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=executor.target, backend=executor.backend,
         processing_required=True,
     ))
@@ -473,7 +474,7 @@ def test_refresh_without_native_identity_resolves_collection_history_once(tmp_pa
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     stale = record.update_native(ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH))
     assert stale.execution.backend_id is None
     assert stale.file_state == RunFileState.DISCOVERING
@@ -507,7 +508,7 @@ def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monke
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     stale = replace(record, created_at=record.created_at[:10] + "T00:00:00+00:00")
     with monkeypatch.context() as patch:
         patch.setattr(store, "get", lambda *_: pytest.fail("Validate identities before reading"))
@@ -537,7 +538,7 @@ def test_sync_refresh_without_pending_work_never_enters_client_loop(tmp_path, mo
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("No pending work needs the client loop"))
     assert manager.refresh() == ()
-    record = store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
     current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                             file_state=RunFileState.READY, files=capture_result_files(record.files))
     assert manager.refresh() == (current,)
@@ -564,7 +565,7 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.reserve(manager.new_record(directory=tmp_path), preprocessing=True)
+    record = manager.reserve(RunRecord.new(store=manager.store, directory=tmp_path))
     caller = get_ident()
     recover = manager.recover_preprocessing
     calls = []
@@ -607,7 +608,7 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
     manager = RunManager(MemoryRunStore())
     client = execution_configuration(SupervisedBackend, target=target)
     use_test_native(monkeypatch, client)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=target, backend=client.backend,
     ))
     record = save_snapshot(record, state=RunState.QUEUED,
@@ -654,7 +655,7 @@ def test_refresh_resolves_unavailable_native_configuration(
     backend = BackendConfig("retired-backend" if unavailable == "backend" else "direct")
     target = (target_from_dict({"kind": "retired-transport", "host": "cluster"})
               if unavailable == "target" else LocalTarget())
-    record = store.save(manager.new_record(directory=tmp_path, target=target, backend=backend))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=target, backend=backend))
     stale = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     stale = stale.update_files(file_state=RunFileState.WAITING)
     status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
@@ -686,7 +687,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
     ready = save_snapshot(
         record, state=RunState.FINISHED, file_state=phase,
         files=capture_result_files(record.files),
@@ -752,7 +753,7 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     manager = _manager(tmp_path)
     client = _Executor()
     use_test_native(monkeypatch, client)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         processing_required=True,
     ))

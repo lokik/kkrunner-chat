@@ -1,4 +1,5 @@
 """Cancellation of direct jobs using identity persisted across client restarts."""
+from kkrunner.runs.records import RunRecord
 import os
 import signal
 import subprocess
@@ -134,7 +135,7 @@ def test_restart_manager_cancels_saved_direct_job(tmp_path):
     child = _start_child()
     try:
         manager = RunManager(RunStore(tmp_path / "runs"))
-        record = manager.store.save(manager.new_record(
+        record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path,
             target=LocalTarget(),
             backend=BackendConfig("direct"),

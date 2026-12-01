@@ -1,5 +1,7 @@
 """Direct execution can recover liveness without claiming an exit code."""
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
@@ -102,7 +104,7 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     manager = RunManager(RunStore(tmp_path / "runs"))
     stdout = tmp_path / "missing.out"
     manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(stdout))))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig("direct"),
         files=manifest, processing_required=True,
     ))
@@ -114,15 +116,15 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     process.terminate()
     process.wait(timeout=5)
 
-    competing = manager.new_record(
+    competing = RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig("direct"), files=manifest,
     )
     from kkrunner.runs import DuplicateSubmissionError
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(competing)
+        reserve_submitting(manager, competing)
     assert manager.store.get(record.id).state == RunState.RUNNING
     manager.refresh((record,))
-    reserved = manager.reserve(competing)
+    reserved = reserve_submitting(manager, competing)
     assert reserved.state == RunState.SUBMITTING
     completed = manager.store.get(record.id)
     assert completed.state == RunState.FINISHED
@@ -135,7 +137,7 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
 
 def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING)
     unknown = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None)))
     assert unknown.state == RunState.FINISHED
@@ -150,7 +152,7 @@ def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
 
 def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
     record = save_snapshot(record, state=RunState.RUNNING)
     from kkrunner.execution import ExecutionStatus
     pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None))
@@ -167,7 +169,7 @@ def test_liveness_observation_preserves_known_exit_outcome(tmp_path, code, expec
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
     record = save_snapshot(record, state=expected, file_state=RunFileState.DISCOVERING, return_code=code)
     observed = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None))
     assert observed.return_code == code
@@ -193,7 +195,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
         )),
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     )
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=str(remote), target=endpoint.target,
         backend=endpoint.backend, files=manifest, processing_required=True,
     ))
@@ -219,7 +221,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
 @pytest.mark.parametrize("backend", ("direct", "kkrunner", "psij"))
 def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, backend):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig(backend),
     ))
     record = save_snapshot(
@@ -243,12 +245,12 @@ def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "output.txt"))))
-    original = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig("direct"), files=manifest))
+    original = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=BackendConfig("direct"), files=manifest))
     original = save_snapshot(
         original, state=RunState.RUNNING,
         execution=original.execution.submitted(_linux_ref(process.pid)),
     )
-    replacement = manager.new_record(directory=tmp_path, backend=BackendConfig("direct"), files=manifest)
+    replacement = RunRecord.new(store=manager.store, directory=tmp_path, backend=BackendConfig("direct"), files=manifest)
     with manager.store.observation_lock(original):
         process.terminate()
         process.wait(timeout=5)
@@ -257,11 +259,11 @@ def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
         assert pending.is_active
         assert pending.return_code is None
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(replacement)
+            reserve_submitting(manager, replacement)
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(replacement)
+        reserve_submitting(manager, replacement)
     manager.refresh((pending,))
-    assert manager.reserve(replacement).state == RunState.SUBMITTING
+    assert reserve_submitting(manager, replacement).state == RunState.SUBMITTING
     assert manager.store.get(original.id).state == RunState.FINISHED
 
 
@@ -274,7 +276,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(
         local_path=str(local / "stdout"), remote_path=str(remote / "stdout"),
     )))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=str(remote),
         target=SshTarget("example"), backend=BackendConfig("direct"),
         files=manifest,

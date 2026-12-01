@@ -81,14 +81,6 @@ class RunManager:
         with self._try_file_ownership(run, required=True) as (record, _):
             return run_files.retrieve_result_files(record, reserve=self._scoped_reservation)
 
-    def new_record(self, **kwargs):
-        """Build a prospective tracked record without registering it."""
-        from kkrunner.targets import require_persistable_target
-
-        record = RunRecord.new(store=self.store, **kwargs)
-        require_persistable_target(record.execution.target)
-        return record
-
     def _recover_submitting(self, record, *, retrieve_ended=False):
         """Return the current record and whether submission recovery handled this refresh."""
         with ExitStack() as ownership:
@@ -201,17 +193,14 @@ class RunManager:
         )
         return tuple(conflicts) if all_details else tuple(other for other, _ in conflicts)
 
-    def reserve(self, record, *, preprocessing=False):
-        """Reserve atomically; raise on conflicts without refreshing other runs."""
+    def reserve(self, record):
+        """Reserve preprocessing atomically, before the native submission boundary."""
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
         if self.store is None:
             raise ValueError("Reservation requires a run store")
         if record.store is not None and record.store.lock_key != self.store.lock_key:
             raise ValueError("Cannot reserve a record owned by another store")
-
-        state = RunState.NEW if preprocessing else RunState.SUBMITTING
-        file_state = RunFileState.PREPROCESSING if preprocessing else RunFileState.WAITING
 
         if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
             raise ValueError("Only a new run can be reserved; use attach()")
@@ -227,7 +216,7 @@ class RunManager:
                     raise ValueError("A tracked run must belong to an existing project")
                 project_id = self.project_repository.project(project_id).id
             return self.store.save(
-                replace(record, state=state, file_state=file_state, updated_at=_now(),
+                replace(record, file_state=RunFileState.PREPROCESSING, updated_at=_now(),
                         project_id=project_id, store=self.store),
             )
 

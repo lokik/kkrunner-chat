@@ -1,5 +1,6 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
+from kkrunner.runs.records import RunRecord
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
@@ -108,7 +109,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     # Discovery on the local mount must retain the target names of newly
     # selected members, just as staging does. A peer can use another mount.
     manager = RunManager()
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=local, remote_directory=str(remote), target=SshTarget("cluster"), files=files,
         processing_required=True,
     )
@@ -119,7 +120,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         member, = [entry for entry in (*files.outputs.entries, *files.outputs.caches)
                    if entry.local_path == str(local / name)]
         assert member.remote_path == str(remote / name)
-        writer = manager.new_record(
+        writer = RunRecord.new(store=manager.store,
             directory=tmp_path / "peer", remote_directory=str(remote), target=SshTarget("peer"),
             files=FileManifest(
                 outputs=OutputFiles((FileEntry(remote_path=remote / name),)),
@@ -234,7 +235,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
         outputs=OutputFiles(stdout=FileEntry(str(output), "/work/result.out")),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     )
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/work", target=client.target,
         backend=client.backend, files=files,
     ))
@@ -269,7 +270,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
                         lambda *args: pytest.fail("No separate shared file copy"))
     assert manager.retrieve_result_files(finished) == finished
 
-    missing = manager.store.save(manager.new_record(
+    missing = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/work", target=client.target,
         backend=client.backend, files=files,
     ))
@@ -298,7 +299,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     ))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
         files=files,
     ))

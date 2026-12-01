@@ -1,3 +1,5 @@
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run, configured_command
 from kkrunner.client.backend_execution import recover_submission, acknowledge_native
 
@@ -27,7 +29,7 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
@@ -84,7 +86,7 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
     use_test_native(monkeypatch, client)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
@@ -122,7 +124,7 @@ def test_unavailable_submission_recovery_does_not_construct_client(tmp_path, mon
 
     config = BackendConfig(backend, {"executor_name": "pbs"} if backend == "psij" else {})
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("unreachable"),
         backend=config, submission_key=None,
     ))
@@ -139,7 +141,7 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
     use_test_native(monkeypatch, client)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
@@ -167,7 +169,7 @@ def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, mo
     )
     client = execution_configuration(SupervisedBackend)
     use_test_native(monkeypatch, client)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
@@ -198,7 +200,7 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
     manager = RunManager(RunStore(tmp_path / "runs"))
 
     def ended(host):
-        record = manager.store.save(manager.new_record(
+        record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, remote_directory="/work",
             target=SshTarget(host), backend=BackendConfig(SupervisedBackend.name),
         ))
@@ -239,7 +241,7 @@ def test_recovery_uses_saved_target_directory_without_file_staging(tmp_path, mon
 
     target = SshTarget("cluster")
     client = execution_configuration(SupervisedBackend, target=target)
-    record = RunManager().new_record(
+    record = RunRecord.new(store=None,
         directory=tmp_path, remote_directory="/remote/home/work",
         target=target, backend=client.backend, submission_key="submission",
     )
@@ -264,7 +266,7 @@ def test_recovery_uses_saved_target_directory_without_file_staging(tmp_path, mon
 def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monkeypatch):
     client = execution_configuration(SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    execution = manager.new_record(
+    execution = RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="saved-key",
     ).execution
@@ -292,7 +294,7 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
 def test_recovered_completion_uses_saved_identities_for_both_receipts(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
-    record = manager.reserve(manager.new_record(
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
     ))
@@ -384,7 +386,7 @@ def test_no_eligible_historical_receipts_need_no_client_loop(
 
     store = MemoryRunStore()
     manager = RunManager(store)
-    record = store.save(manager.new_record(
+    record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig(backend), submission_key=None,
     ))
     execution = record.execution if identity is None else record.execution.submitted(identity)
@@ -418,7 +420,7 @@ def test_sync_acknowledgement_dispatches_only_supported_saved_identity(
     from threading import get_ident
 
     client = execution_configuration("kkrunner" if supported else "direct")
-    execution = RunManager().new_record(
+    execution = RunRecord.new(store=None,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="submission",
     ).execution.submitted("native")

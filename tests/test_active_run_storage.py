@@ -1,5 +1,6 @@
 """Storage layout keeps active reservation checks independent of history."""
 
+from kkrunner.runs.records import RunRecord
 from kkrunner import FilePlan
 import json
 from dataclasses import replace
@@ -15,7 +16,7 @@ from kkrunner.runs import records as records_module
 
 
 def _record(store, directory, name, state, created):
-    record = RunManager(store).new_record(
+    record = RunRecord.new(store=store,
         directory=directory,
         files=FileManifest.from_plan(
             ExecutionSpec(argv=(), file_plan=FilePlan(directory=directory, output_file=name + ".out")).file_plan,
@@ -256,7 +257,7 @@ def test_point_operations_never_enumerate_dated_history(tmp_path, monkeypatch):
     store = RunStore(tmp_path / "runs")
     old = store.save(_record(store, tmp_path, "old", RunState.FINISHED,
                              "2025-01-01T10:00:00+00:00"))
-    proposed = RunManager(store).new_record(directory=tmp_path)
+    proposed = RunRecord.new(store=store, directory=tmp_path)
     assert proposed.id.startswith(proposed.created_at[:10].replace("-", "") + "-")
     monkeypatch.setattr(store, "_day_directories",
                         lambda: pytest.fail("Point lookup scanned history"))
@@ -282,7 +283,7 @@ def test_old_marked_layout_is_rejected_without_migration(tmp_path):
     store.directory.mkdir()
     (store.directory / ".active-layout").write_text("1\n")
     with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
-        store.save(RunManager(store).new_record(directory=tmp_path))
+        store.save(RunRecord.new(store=store, directory=tmp_path))
     assert not store._layout_marker.exists()
 
 

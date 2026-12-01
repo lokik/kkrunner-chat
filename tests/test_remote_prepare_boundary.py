@@ -243,7 +243,7 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
     )
     reserved = manager.reserve(replace(
         owner.record, files=files, execution=replace(owner.execution, directory=directory),
-    ), preprocessing=True)
+    ))
     run = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
 
     def unexpected(*args, **kwargs):

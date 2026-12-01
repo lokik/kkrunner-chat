@@ -1,3 +1,4 @@
+from kkrunner.runs.records import RunRecord
 from kkrunner.files import OutputFiles
 from kkrunner import FilePlan
 import argparse
@@ -76,7 +77,7 @@ def test_client_cancel_uses_authoritative_history(tmp_path, monkeypatch, capsys,
     from ._helpers import save_snapshot
 
     store = RunStore(tmp_path / "runs")
-    record = store.save(RunManager(store).new_record(directory=tmp_path))
+    record = store.save(RunRecord.new(store=store, directory=tmp_path))
     # Simulate another observer completing the run after the CLI reads it.
     if finished:
         current = save_snapshot(record, state=RunState.FINISHED, return_code=0,

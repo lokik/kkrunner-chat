@@ -13,6 +13,11 @@ def execution_configuration(backend=None, *, target=None, backend_options=None):
                            target=configured_target(target))
 
 
+def reserve_submitting(manager, record):
+    """Prepare a fixture at the real post-preprocessing submission boundary."""
+    return manager.reserve(record).begin_submission()
+
+
 def configured_run(config, spec, **options):
     from kkrunner import Run
     return Run.create(spec, backend=config.backend, target=config.target, **options)

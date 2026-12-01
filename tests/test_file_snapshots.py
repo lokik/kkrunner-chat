@@ -1,3 +1,4 @@
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -49,7 +50,7 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
         inputs=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
         mapping=mapping,
     )
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=local, remote_directory=str(target) if remote else None,
         target=transport, backend=BackendConfig("kkrunner"), files=files,
     )
@@ -94,7 +95,7 @@ def test_snapshot_validates_declarations_and_submission(tmp_path):
         snapshot_file(run, "*.dat")
     with pytest.raises(ValueError, match="concrete file"):
         snapshot_file(run, None)
-    new = manager.new_record(
+    new = RunRecord.new(store=manager.store,
         directory=local, target=run.execution.target, backend=run.execution.backend,
         files=run.files, remote_directory=run.execution.directory.remote,
     )
