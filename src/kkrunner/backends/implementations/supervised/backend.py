@@ -169,7 +169,7 @@ class SupervisedBackend(Backend):
             if (facts["state"] == RunState.FAILED.value
                     and facts.get("failure_phase") == FailurePhase.LAUNCH.value):
                 if any(offset not in (None, 0) for offset in offsets.values()):
-                    raise ValueError("Offset is beyond the spool of a calculation that never started")
+                    return dict(facts, output_error="Offset is beyond the spool of a calculation that never started")
                 return facts
             # Availability is an observation fact, not a native failure.
             # Do not throw away the receipt and force the caller to query it again.

@@ -1650,3 +1650,39 @@ def test_supervisor_follow_cleanup_preserves_received_facts(_socket_path, monkey
             await asyncio.wait_for(closed.wait(), 2)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("offset", [None, 0, 1])
+def test_retired_supervisor_launch_failure_preserves_native_receipt(tmp_path, monkeypatch, offset):
+    from kkrunner.backends.implementations.supervised import backend
+
+    facts = {"state": "failed", "return_code": 127, "failure_phase": "launch",
+             "error": "Executable not found"}
+    handle = {"socket_path": str(tmp_path / "retired")}
+    monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: handle)
+    queried = []
+
+    def status(value):
+        queried.append(value)
+        return facts
+
+    monkeypatch.setattr(backend, "_status", status)
+    # A previous calculation's file must never be replayed after launch failure.
+    path = tmp_path / "out"
+    path.write_bytes(b"old output")
+
+    async def exercise():
+        sink = io.BytesIO()
+        reply = await backend.SupervisedBackend.follow(
+            "saved", sink, io.BytesIO(), stdout_path=path,
+            stdout_offset=offset, stderr_offset=None,
+        )
+        expected = dict(facts)
+        if offset == 1:
+            expected["output_error"] = "Offset is beyond the spool of a calculation that never started"
+        assert reply == expected
+        assert sink.getvalue() == b""
+        assert queried == [handle]
+        assert "output_error" not in facts
+
+    asyncio.run(exercise())
