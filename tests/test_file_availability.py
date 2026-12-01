@@ -579,11 +579,11 @@ def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
 
 def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baseline(tmp_path):
     stream = FileEntry(tmp_path / "out", availability_state="available")
-    cache = FileEntry(tmp_path / "cache", "/remote/cache", availability_state="available",
-                      remote_baseline=(10, 20))
+    cache = FileEntry(tmp_path / "cache", "/remote/cache", availability_state="available")
     output = FileEntry(tmp_path / "output", availability_state="available")
     files = FileManifest(
-                         outputs=OutputDeclarations((output,), caches=(cache,), stdout=stream, stderr=stream).freeze())
+                         outputs=OutputDeclarations((output,), caches=(cache,), stdout=stream, stderr=stream,
+                                                    cache_baselines=((cache.remote_path, (10, 20)),)).freeze())
     assert files.with_outputs(files.outputs.settle_pending_files()) is files
     assert files.with_outputs(files.outputs.settle_pending_files("irrelevant")) is files
     assert files.with_outputs(files.outputs.retry_failed_files()) is files
@@ -595,7 +595,7 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     assert updated.outputs.caches is files.outputs.caches
     assert updated.outputs.entries is files.outputs.entries
     assert updated.outputs.caches[0] is cache
-    assert updated.outputs.caches[0].remote_baseline == (10, 20)
+    assert updated.outputs.cache_baselines is files.outputs.cache_baselines
     assert files.outputs.stdout.availability_state == "available"
 
 
@@ -936,8 +936,9 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     remote.mkdir()
     entry = lambda name, **kwargs: FileEntry(local / name, **kwargs)
     files = FileManifest(input_path=local / "main", inputs=(entry("main"), entry("input"), entry("stdin")), stdin_path=local / "stdin",
-                         outputs=OutputDeclarations((entry("output"), entry("scratch", collect=False)), caches=(entry("cache", remote_path=remote / "cache", remote_baseline=(10, 20)),
-                                 FileEntry(remote_path=remote / "remote-only", remote_baseline=(30, 40))), stdout=entry("stdout"), stderr=entry("stderr")),)
+                         outputs=OutputDeclarations((entry("output"), entry("scratch", collect=False)), caches=(entry("cache", remote_path=remote / "cache"),
+                                 FileEntry(remote_path=remote / "remote-only")), stdout=entry("stdout"), stderr=entry("stderr"),
+                                 cache_baselines=((str(remote / "cache"), (10, 20)), (str(remote / "remote-only"), (30, 40)))),)
     mapping = FileMapping(local, remote)
     from kkrunner.runs.model import WorkingDirectory
     from kkrunner.client.file_session import map_submission
@@ -948,7 +949,7 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
         item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
         for item in files.namespace_entries()
     )
-    assert tuple(item.remote_baseline for item in mapped.outputs.caches) == ((10, 20), (30, 40))
+    assert mapped.outputs.cache_baselines is files.outputs.cache_baselines
     skipped = mapped.with_outputs(mapped.outputs.settle_pending_files())
     assert skipped.inputs is mapped.inputs
     assert skipped.outputs.entries[1] == mapped.outputs.entries[1]
@@ -1062,15 +1063,12 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
 
     local = tmp_path / "local"
     declaration = FileEntry(local, "/remote/cache", kind="tree")
-    root = FileEntry(remote_path="/remote/cache", kind="directory", remote_baseline=("directory",))
-    existing = FileEntry(remote_path="/remote/cache/kept", remote_baseline=(1, 2))
-    disappeared = FileEntry(remote_path="/remote/cache/gone", remote_baseline=(3, 4))
-    from kkrunner.files.availability import bind_cache_baselines
-
-    files = FileManifest(outputs=OutputDeclarations(caches=bind_cache_baselines((declaration, root, existing, disappeared))))
-    declaration = files.outputs.caches[0]
-    assert declaration.remote_baseline == root.remote_baseline
-    assert files.outputs.caches == (declaration, existing, disappeared)
+    existing = FileEntry(remote_path="/remote/cache/kept")
+    disappeared = FileEntry(remote_path="/remote/cache/gone")
+    baselines = (("/remote/cache", ("directory",)), (existing.remote_path, (1, 2)),
+                 (disappeared.remote_path, (3, 4)))
+    files = FileManifest(outputs=OutputDeclarations(caches=(declaration, existing, disappeared),
+                                                    cache_baselines=baselines))
     result = record_result_patterns(
         files, [("cache", declaration, [("/remote/cache", "directory"),
                                        ("/remote/cache/kept", kind),
@@ -1080,11 +1078,10 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
     by_path = {entry.remote_path: entry for entry in result.outputs.caches}
     assert len(result.outputs.caches) == len(by_path) == 4
     assert by_path[existing.remote_path].local_path == str(local / "kept")
-    assert by_path[existing.remote_path].remote_baseline == existing.remote_baseline
     assert by_path[existing.remote_path].kind == kind
     assert by_path[disappeared.remote_path] is disappeared
-    assert by_path["/remote/cache/new"].remote_baseline is None
-    assert by_path["/remote/cache"].remote_baseline == ("directory",)
+    assert result.outputs.cache_baselines is baselines
+    assert "/remote/cache/new" not in dict(result.outputs.cache_baselines)
 
 
 
@@ -1118,19 +1115,15 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
 
 
 
-def test_exact_cache_baseline_is_consumed_without_expansion(tmp_path):
-    from dataclasses import replace
+def test_exact_cache_baseline_survives_without_expansion(tmp_path):
     from kkrunner.files.availability import record_result_patterns
 
     declaration = FileEntry(tmp_path / "cache.dat", "/remote/cache.dat")
-    initial = FileEntry(remote_path=declaration.remote_path, remote_baseline=(1, 2))
-    from kkrunner.files.availability import bind_cache_baselines
-
-    bound = replace(declaration, remote_baseline=initial.remote_baseline)
-    files = FileManifest(outputs=OutputDeclarations(caches=bind_cache_baselines((declaration, initial))))
-    assert files.outputs.caches == (bound,)
+    baselines = ((declaration.remote_path, (1, 2)),)
+    files = FileManifest(outputs=OutputDeclarations(caches=(declaration,), cache_baselines=baselines))
     result = record_result_patterns(files, (), remote_to_local=lambda path: tmp_path / "cache.dat")
-    assert result.outputs.caches == (bound,)
+    assert result.outputs.caches == (declaration,)
+    assert result.outputs.cache_baselines is baselines
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])
@@ -1178,39 +1171,24 @@ def test_output_files_reject_unresolved_collectable_declarations(tmp_path):
 
 
 
-def test_cache_observation_is_not_a_literal_pattern_identity(tmp_path):
-    from kkrunner.files.availability import bind_cache_baselines
+def test_cache_observation_names_preserve_literal_cleanup_membership(tmp_path):
+    from kkrunner.files.availability import retain_cache_members
 
-    # A glob spelling can itself be the name of a concrete remote file.
     pattern = FileEntry(tmp_path / "data[1]", "/remote/data[1]", kind="pattern")
-    observed = FileEntry(remote_path="/remote/data[1]", remote_baseline=(1, 2))
-    assert bind_cache_baselines((pattern, observed)) == (pattern, observed)
-    literal = FileEntry(tmp_path / "data[1]", "/remote/data[1]")
-    bound, = bind_cache_baselines((literal, observed))
-    assert bound.remote_baseline == observed.remote_baseline
-
-
-def test_raw_cache_signatures_bind_without_temporary_references(tmp_path):
-    from kkrunner.files.availability import bind_cache_baselines
-
-    root = FileEntry(tmp_path / "tree", "/remote/tree", kind="tree")
     literal = FileEntry(tmp_path / "cache", "/remote/cache")
-    pattern = FileEntry(tmp_path / "data[1]", "/remote/data[1]", kind="pattern")
-    retained = FileEntry(remote_path="/remote/gone", remote_baseline=(3, 4))
-    old = FileEntry(remote_path="/remote/data[1]", remote_baseline=(1, 2))
-    signatures = {root.remote_path: ("directory",), literal.remote_path: (5, 6),
-                  pattern.remote_path: (7, 8), "/remote/tree/empty": ("directory",)}
-    bound_root, bound_literal, unchanged_pattern, gone, observed, empty = bind_cache_baselines(
-        (root, literal, pattern, retained, old), signatures,
-    )
-    assert bound_root.remote_baseline == ("directory",)
-    assert bound_literal.remote_baseline == (5, 6)
-    assert unchanged_pattern is pattern
-    assert gone is retained
-    assert observed == FileEntry(remote_path=pattern.remote_path, remote_baseline=(7, 8))
-    assert empty == FileEntry(remote_path="/remote/tree/empty", kind="directory",
-                              remote_baseline=("directory",))
-    assert signatures[literal.remote_path] == (5, 6)
+    root = FileEntry(tmp_path / "tree", "/remote/tree", kind="tree")
+    gone = FileEntry(remote_path="/remote/gone")
+    signatures = {pattern.remote_path: (1, 2), literal.remote_path: (3, 4),
+                  root.remote_path: ("directory",), gone.remote_path: (5, 6),
+                  "/remote/tree/empty": ("directory",)}
+    entries = retain_cache_members((root, literal, pattern, gone), signatures)
+    assert entries[:4] == (root, literal, pattern, FileEntry(remote_path=pattern.remote_path))
+    assert entries[4] is gone
+    assert entries[5] == FileEntry(remote_path="/remote/tree/empty", kind="directory")
+    # Discovery resolves a literal name without reconstructing the observation.
+    selected = FileEntry(tmp_path / "data[1]", pattern.remote_path)
+    resolved = retain_cache_members((root, literal, selected, *entries[3:]), signatures)
+    assert resolved == (root, literal, selected, gone, entries[5])
 
 
 def test_output_boundary_rejects_unexpanded_caches(tmp_path):
@@ -1223,12 +1201,12 @@ def test_output_boundary_rejects_unexpanded_caches(tmp_path):
 
 
 def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
-    root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree",
-                     remote_baseline=("directory",))
-    failed = FileManifest(outputs=OutputDeclarations(caches=(root,)).settle_pending_files("discovery failed"))
+    root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree")
+    failed = FileManifest(outputs=OutputDeclarations(caches=(root,),
+        cache_baselines=((root.remote_path, ("directory",)),)).settle_pending_files("discovery failed"))
     assert len(failed.outputs.failed_declarations) == 1
-    assert failed.outputs.caches == (FileEntry(remote_path="/remote/cache", kind="directory",
-                                      remote_baseline=("directory",)),)
+    assert failed.outputs.caches == (FileEntry(remote_path="/remote/cache", kind="directory"),)
+    assert failed.outputs.cache_baselines == ((root.remote_path, ("directory",)),)
     assert tuple(failed.namespace_entries()) == failed.outputs.caches
     assert failed.with_outputs(failed.outputs.retry_failed_files()) is failed
 
@@ -1349,19 +1327,18 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
     ignored = FileEntry(tmp_path / "scratch", kind=kind, collect=False)
     remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern",
                               availability_state="failed", availability_message="older error")
-    root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree",
-                     remote_baseline=("directory",))
-    remote_root = FileEntry(remote_path="/remote/retained", remote_baseline=(1, 2))
+    root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree")
+    remote_root = FileEntry(remote_path="/remote/retained")
     files = FileManifest(outputs=OutputDeclarations(
         (literal, published, declaration, ignored, remote_failed), (root, remote_root),
-        failed_declarations=(previous,)))
+        failed_declarations=(previous,), cache_baselines=((root.remote_path, ("directory",)),
+                                                          (remote_root.remote_path, (1, 2)))))
     failed = files.with_outputs(files.outputs.settle_pending_files("discovery error"))
     assert failed.outputs.entries[0].availability_message == "discovery error"
     assert failed.outputs.entries[1] is published
     assert failed.outputs.entries[2] is ignored
     assert len(failed.outputs.entries) == 3
-    assert failed.outputs.caches[0] == FileEntry(remote_path=root.remote_path, kind="directory",
-                                        remote_baseline=root.remote_baseline)
+    assert failed.outputs.caches[0] == FileEntry(remote_path=root.remote_path, kind="directory")
     assert failed.outputs.caches[1] is remote_root
     old, diagnostic, remote, cache = failed.outputs.failed_declarations
     assert old is previous and remote is remote_failed

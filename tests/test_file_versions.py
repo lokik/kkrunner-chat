@@ -345,9 +345,8 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     baselines = {"/remote/cache.dat": (1, 2, 3, 4, 5, 6),
                  "/remote/old-cache.dat": (2, 3, 4, 5, 6, 7),
                  "/remote/tree": ("directory",)}
-    caches = tuple(replace(entry, remote_baseline=baselines.get(entry.remote_path)) for entry in caches)
-    files = FileManifest(
-                         outputs=OutputFiles(caches=caches, stdout=FileEntry(output, availability_state="available", version=version)))
+    files = FileManifest(outputs=OutputFiles(caches=caches, cache_baselines=tuple(baselines.items()),
+                         stdout=FileEntry(output, availability_state="available", version=version)))
     if failure == "transfer":
         files = files.with_outputs(files.outputs.publish_results(availability={
             str(tmp_path / "cache.dat"): ("failed", "download failed"),
@@ -361,16 +360,15 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
         completed = snapshot_result_files(files, sync=False)
         assert completed.outputs.captured_at is not None
         assert tuple(completed.outputs.versions_by_path().values()) == (version,)
-        assert completed.outputs.caches == tuple(replace(entry, remote_baseline=None) for entry in files.outputs.caches)
-        assert not any(entry.remote_baseline is not None for entry in completed.outputs.caches)
+        assert completed.outputs.caches is files.outputs.caches
+        assert completed.outputs.cache_baselines == ()
         assert [(entry.local_path, entry.remote_path) for entry in completed.namespace_entries()] == [
             (entry.local_path, entry.remote_path) for entry in files.namespace_entries()
         ]
         assert snapshot_result_files(completed, sync=False) is completed
 
     assert files.outputs.captured_at is None
-    assert {entry.remote_path: entry.remote_baseline for entry in files.outputs.caches
-            if entry.remote_baseline is not None} == baselines
+    assert dict(files.outputs.cache_baselines) == baselines
 
 
 def test_input_version_is_owned_by_its_concrete_file(tmp_path):
@@ -551,9 +549,10 @@ def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tm
     path = tmp_path / "out"
     path.write_text("result")
     output = FileEntry(path, availability_state="available")
-    remote_cache = FileEntry(remote_path="/remote/old-cache", remote_baseline=(1, 2))
+    remote_cache = FileEntry(remote_path="/remote/old-cache")
     unchanged = FileEntry(tmp_path / "cache", availability_state="available")
-    files = FileManifest(outputs=OutputFiles((output,), (remote_cache, unchanged)))
+    files = FileManifest(outputs=OutputFiles((output,), (remote_cache, unchanged),
+                         cache_baselines=((remote_cache.remote_path, (1, 2)),)))
     original_replace = model.replace
     updates = []
 
@@ -567,7 +566,8 @@ def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tm
     assert updates == [OutputFiles, FileManifest]
     assert captured.outputs.captured_at is not None
     assert captured.outputs.entries[0].version.is_current()
-    assert captured.outputs.caches[0].remote_baseline is None
+    assert captured.outputs.cache_baselines == ()
+    assert captured.outputs.caches[0] is remote_cache
     assert captured.outputs.caches[0].remote_path == remote_cache.remote_path
     assert captured.outputs.caches[1] is unchanged
     assert files.outputs.caches[0] is remote_cache
@@ -617,20 +617,21 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
     path.write_text("contents")
     signature = tuple(file_fingerprint(path))
     caches = (
-        FileEntry(path, "/work/cache", remote_baseline=signature),
-        FileEntry(remote_path="/work/tree", kind="directory", remote_baseline=("directory",)),
+        FileEntry(path, "/work/cache"),
+        FileEntry(remote_path="/work/tree", kind="directory"),
     )
     store = RunStore(tmp_path / "runs")
     record = store.save(RunManager(store).new_record(
-        directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(caches=caches)),
+        directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(caches=caches,
+            cache_baselines=(("/work/cache", signature), ("/work/tree", ("directory",))))),
     ))
     encoded = json.loads(json.dumps(record.to_dict()))
-    assert [entry["remote_baseline"] for entry in encoded["files"]["outputs"]["caches"]] == [
-        list(signature), ["directory"],
+    assert encoded["files"]["outputs"]["cache_baselines"] == [
+        ["/work/cache", list(signature)], ["/work/tree", ["directory"]],
     ]
-    assert store.get(record.id).files.outputs.caches == caches
+    assert store.get(record.id).files.outputs == record.files.outputs
     with pytest.raises(TypeError, match="tuple"):
-        FileEntry(path, "/work/cache", remote_baseline=list(signature))
-    encoded["files"]["outputs"]["caches"][0]["remote_baseline"] = "invalid"
+        OutputDeclarations(cache_baselines=(("/work/cache", list(signature)),))
+    encoded["files"]["outputs"]["cache_baselines"][0][1] = "invalid"
     with pytest.raises(TypeError, match="array"):
         FileManifest.from_dict(encoded["files"])

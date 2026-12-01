@@ -204,7 +204,7 @@ def _resolve_inputs(endpoint, manifest):
                 plan[path] = replace(previous, write=write, optional=optional)
         elif entry.kind != kind:
             plan[path] = replace(entry, local_path=local_path, remote_path=remote_path,
-                                 kind=kind, remote_baseline=None, optional=not required)
+                                 kind=kind, optional=not required)
         else:
             plan[path] = replace(entry, optional=not required) if entry.optional == required else entry
 
@@ -338,7 +338,7 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
             endpoint, observation_paths, digest=digest,
         )
     else:
-        return caches, set()
+        return manifest.outputs, set()
 
     present, signatures = set(), {}
     for item in observations:
@@ -356,11 +356,13 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
             signatures[path] = tuple(item["fingerprint"])
         elif kind == "directory" and path in tree_directories:
             signatures[path] = ("directory",)
+    outputs = manifest.outputs
     if capture_caches:
-        from kkrunner.files.availability import bind_cache_baselines
+        from kkrunner.files.availability import retain_cache_members
 
-        caches = bind_cache_baselines(caches, signatures)
-    return caches, present
+        outputs = replace(outputs, caches=retain_cache_members(caches, signatures),
+                          cache_baselines=tuple(signatures.items()))
+    return outputs, present
 
 
 def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True):
@@ -386,7 +388,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
                 endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
             _stage_regular_inputs(endpoint, manifest, plan, digests)
 
-    caches = manifest.outputs.caches
+    outputs = manifest.outputs
     if local:
         from kkrunner.files.availability import snapshot_paths
 
@@ -405,7 +407,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
         observation_paths = ([target for target, entry in plan.items()
                               if target in input_targets and entry.kind == "file"]
                              if verify else digest_paths)
-        caches, present = _observe_staged_files(
+        outputs, present = _observe_staged_files(
             endpoint, manifest, plan, observation_paths, digest_paths, digests,
         )
         if verify:
@@ -425,7 +427,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
                             availability_message=None, version=version)
                     for entry, version in selected)
     return replace(manifest, inputs=InputFiles(members),
-                   outputs=replace(manifest.outputs, caches=caches))
+                   outputs=outputs)
 
 
 def _flush_declared_handles(plan):
@@ -495,7 +497,7 @@ def _published_locally(entry):
 
 
 def _collect_result_group(target, mapping, entries, *, policy, kind,
-                          mark, versions, digest_regular_files):
+                          mark, versions, baselines, digest_regular_files):
     """Select, observe and publish one role's materialized results."""
     output = kind == "output"
     regular, directories = {}, {}
@@ -546,7 +548,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
         create = synchronize
         if synchronize and not output:
             create = [path for path, entry in directories.items()
-                      if entry.remote_baseline != ("directory",)]
+                      if baselines.get(entry.remote_path) != ("directory",)]
         existing = ensure_directories(directories, root=root, create=create)
 
     downloads = {}
@@ -566,7 +568,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
         else:
             signature = (tuple(item["fingerprint"])
                          if item["status"] == "ok" and item["type"] == "file" else None)
-            available = transfer = signature is not None and signature != entry.remote_baseline
+            available = transfer = signature is not None and signature != baselines.get(remote)
         if transfer:
             downloads[local] = remote
         else:
@@ -616,7 +618,8 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
             _collect_result_group(
                 target, manifest.mapping, entries, policy=policy, kind=kind,
                 mark=partial(mark, capture=kind == "output"),
-                versions=versions, digest_regular_files=digest_regular_files,
+                versions=versions, baselines=dict(manifest.outputs.cache_baselines) if kind == "cache" else {},
+                digest_regular_files=digest_regular_files,
             )
     except BaseException as exc:
         error = exc

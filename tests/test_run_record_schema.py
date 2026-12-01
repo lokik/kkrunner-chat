@@ -62,10 +62,11 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     )
     path = tmp_path / "input.dat"
     path.write_text("input")
-    cache = FileEntry(remote_path="/remote/cache", remote_baseline=(1, 2, 3, 4, 5, 6))
+    cache = FileEntry(remote_path="/remote/cache")
+    baselines = ((cache.remote_path, (1, 2, 3, 4, 5, 6)),)
     record = replace(record, files=FileManifest(
         inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
-        outputs=OutputDeclarations(caches=(cache,)),
+        outputs=OutputDeclarations(caches=(cache,), cache_baselines=baselines),
     ))
     saved = store.save(record)
     data = saved.to_dict()
@@ -77,7 +78,8 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert "cache_baselines" not in data["files"]
     assert "initial_caches" not in data["files"]
     assert "caches" not in data["files"]
-    assert data["files"]["outputs"]["caches"][0]["remote_baseline"] == cache.remote_baseline
+    assert data["files"]["outputs"]["cache_baselines"] == baselines
+    assert "remote_baseline" not in data["files"]["outputs"]["caches"][0]
     assert set(data["files"]["inputs"]) == {"entries"}
     assert data["files"]["inputs"]["entries"][0]["version"]["path"] == str(path)
     assert data["files"]["inputs"]["entries"][0]["version"]["digest"] == record.files.inputs.versions[0].digest
@@ -274,15 +276,17 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     from dataclasses import asdict
 
     output = FileEntry(tmp_path / "result")
-    cache = FileEntry(tmp_path / "cache", "/remote/cache", remote_baseline=(1, 2))
+    cache = FileEntry(tmp_path / "cache", "/remote/cache")
+    baselines = ((cache.remote_path, (1, 2)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    declared = FileManifest(outputs=OutputDeclarations((output,), (cache,), stdout=stream, stderr=stream))
+    declared = FileManifest(outputs=OutputDeclarations((output,), (cache,), stdout=stream, stderr=stream,
+                                                     cache_baselines=baselines))
     data = asdict(declared)
     assert "stdout" not in data and "stderr" not in data
     assert FileManifest.from_dict(json.loads(json.dumps(data))) == declared
     frozen = declared.with_outputs(declared.outputs.freeze())
-    assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream)
-    assert frozen.outputs.caches[0].remote_baseline == (1, 2)
+    assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines)
+    assert frozen.outputs.cache_baselines == baselines
     with pytest.raises(TypeError):
         FileManifest(stdout=stream)
     assert "caches" not in asdict(frozen)

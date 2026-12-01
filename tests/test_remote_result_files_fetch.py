@@ -1569,14 +1569,15 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     for name in ("stdout", "first.dat", "cache.dat"):
         (remote / name).write_text(name)
     target = SshTarget("loopback")
-    initial = (FileEntry(remote_path=remote / "bad-existing.dat", remote_baseline=(1, 2)),) if fail_kind == "cache" else ()
+    initial = (FileEntry(remote_path=remote / "bad-existing.dat"),) if fail_kind == "cache" else ()
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
             outputs=OutputDeclarations((FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
                      FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending")) if fail_kind == "output"
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),), caches=((FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
-                    if fail_kind == "cache" else ()) + initial, stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
+                    if fail_kind == "cache" else ()) + initial, stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
+                    cache_baselines=tuple((entry.remote_path, (1, 2)) for entry in initial)),
             mapping=FileMapping(local, remote),
         ),
     )

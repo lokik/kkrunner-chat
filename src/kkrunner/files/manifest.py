@@ -36,8 +36,6 @@ class FileEntry:
     collect: bool = True
     write: bool = False
     version: Optional[FileVersion] = None
-    # Pre-launch observation of this cache's target pathname, not local provenance.
-    remote_baseline: Optional[tuple] = None
 
     def __post_init__(self):
         if self.local_path is not None:
@@ -65,11 +63,6 @@ class FileEntry:
             object.__setattr__(self, "availability_state", availability.value)
         if self.availability_message is not None and self.availability_state != FileAvailabilityState.FAILED:
             raise ValueError("An availability error belongs to a failed file")
-        if self.remote_baseline is not None:
-            if self.remote_path is None:
-                raise ValueError("A remote baseline requires a remote path")
-            if type(self.remote_baseline) is not tuple:
-                raise TypeError("remote_baseline must be a tuple or None")
         if self.version is not None:
             if not isinstance(self.version, FileVersion):
                 raise TypeError("FileEntry.version must be a FileVersion or None")
@@ -244,9 +237,15 @@ class OutputDeclarations:
     stdout: Optional[FileEntry] = None
     stderr: Optional[FileEntry] = None
     failed_declarations: tuple[FileEntry, ...] = field(default=(), kw_only=True)
+    # Pre-launch remote observations, independent of declaration and alias identity.
+    cache_baselines: tuple[tuple[str, tuple], ...] = field(default=(), kw_only=True)
     captured_at = None
 
     def __post_init__(self):
+        if type(self.cache_baselines) is not tuple or any(
+                type(item) is not tuple or len(item) != 2 or not isinstance(item[0], str)
+                or type(item[1]) is not tuple for item in self.cache_baselines):
+            raise TypeError("Cache baselines must be a tuple of pathname/signature tuples")
         if type(self.failed_declarations) is not tuple:
             raise TypeError("OutputDeclarations.failed_declarations must be a tuple")
         if any(entry.kind not in ("pattern", "tree")
@@ -293,7 +292,7 @@ class OutputDeclarations:
         if isinstance(self, OutputFiles):
             return self
         return OutputFiles(self.entries, self.caches, stdout=self.stdout, stderr=self.stderr,
-                           failed_declarations=self.failed_declarations)
+                           failed_declarations=self.failed_declarations, cache_baselines=self.cache_baselines)
 
     @property
     def first_failed_file(self):
@@ -342,6 +341,7 @@ class OutputDeclarations:
     def _map_results(self, transform, *, captured_at=None, retire_failed=False):
         """Update results and their lifecycle facts in one reconstruction."""
         diagnostics = [] if retire_failed and not isinstance(self, OutputFiles) else None
+        baselines = dict(self.cache_baselines) if diagnostics is not None else {}
 
         def mapped(entry, role):
             if entry is None:
@@ -351,14 +351,12 @@ class OutputDeclarations:
             if (diagnostics is not None and entry.collect and entry.kind in ("pattern", "tree")
                     and entry.availability_state == "failed"):
                 diagnostics.append(entry)
-                if entry.remote_baseline is None:
+                baseline = baselines.get(entry.remote_path) if role == "cache" and not entry.is_pattern() else None
+                if baseline is None:
                     return None
                 # Preserve observed target roots for explicit cleanup.
                 return FileEntry(remote_path=entry.remote_path,
-                                 kind="directory" if entry.remote_baseline == ("directory",) else "file",
-                                 remote_baseline=entry.remote_baseline)
-            if captured_at is not None and role == "cache" and entry.remote_baseline is not None:
-                entry = replace(entry, remote_baseline=None)
+                                 kind="directory" if baseline == ("directory",) else "file")
             return entry
 
         def mapped_collection(entries, role):
@@ -379,7 +377,7 @@ class OutputDeclarations:
             return self
         changes = dict(entries=entries, caches=caches, stdout=stdout, stderr=stderr)
         if captured_at is not None:
-            changes["captured_at"] = captured_at
+            changes.update(captured_at=captured_at, cache_baselines=())
         return replace(self, **changes,
                        failed_declarations=(*self.failed_declarations, *diagnostics)
                        if diagnostics else self.failed_declarations)
@@ -587,10 +585,6 @@ class FileManifest:
             fields = dict(value)
             if fields.get("version") is not None:
                 fields["version"] = FileVersion.from_dict(fields["version"])
-            if (baseline := fields.get("remote_baseline")) is not None:
-                if not isinstance(baseline, (list, tuple)):
-                    raise TypeError("Recorded remote baseline must be an array or None")
-                fields["remote_baseline"] = tuple(baseline)
             return FileEntry(**fields)
 
         def entries(values):
@@ -609,6 +603,13 @@ class FileManifest:
             for name in ("entries", "caches", "failed_declarations"):
                 if name in outputs:
                     outputs[name] = entries(outputs[name])
+            if "cache_baselines" in outputs:
+                observations = outputs["cache_baselines"]
+                if not isinstance(observations, (list, tuple)) or any(
+                        not isinstance(item, (list, tuple)) or len(item) != 2
+                        or not isinstance(item[1], (list, tuple)) for item in observations):
+                    raise TypeError("Recorded cache baselines must be pathname/signature arrays")
+                outputs["cache_baselines"] = tuple((path, tuple(signature)) for path, signature in observations)
             for name in ("stdout", "stderr"):
                 if outputs.get(name) is not None:
                     outputs[name] = entry(outputs[name])
