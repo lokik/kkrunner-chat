@@ -1,8 +1,10 @@
 """SSH framing, control channel and subprocess cleanup."""
 
 import asyncio
+import logging
 from contextlib import suppress
 
+from kkrunner.backends.contracts import decode_job_status
 from kkrunner.execution import RunState
 from kkrunner.remote.stream import StreamProtocolError, read_stream_frames
 
@@ -17,17 +19,31 @@ def open_framed_call(process, on_output, *, observe_only=False, output=True, sub
         writer.write(command + b"\n")
         await writer.drain()
 
-    def close_control():
+    receipt = asyncio.get_running_loop().create_future()
+
+    async def retire(task):
         writer = process.stdin
         if writer is not None and not writer.is_closing():
             writer.close()
+        if not task.done():
+            # Only SSH owns the cooperative EOF grace period.
+            await asyncio.wait((task,), timeout=3)
 
-    return Call(lambda started: follow_framed_command(process, on_output, on_started=started),
-                send, close_control=close_control, observe_only=observe_only,
+    async def invoke(started):
+        try:
+            return await follow_framed_command(process, on_output, on_started=started,
+                                               receipt=receipt)
+        except Exception as exc:
+            if not receipt.done():
+                raise
+            logging.getLogger(__name__).warning("SSH transport failed after native receipt: %s", exc)
+            return receipt.result()
+
+    return Call(invoke, send, retire=retire, receipt=receipt, observe_only=observe_only,
                 output=output, submitting=submitting)
 
 
-async def follow_framed_command(process, on_output, *, on_started=None):
+async def follow_framed_command(process, on_output, *, on_started=None, receipt=None):
     """Read calculation frames and diagnostics, then reap the SSH command.
 
     Cancelling this coroutine terminates only the transport observer. The
@@ -45,6 +61,8 @@ async def follow_framed_command(process, on_output, *, on_started=None):
         async for kind, data in read_stream_frames(process.stdout):
             if kind == "terminal":
                 terminal = data
+                if receipt is not None and decode_job_status(data).state.is_terminal:
+                    receipt.set_result(data)
             elif kind == "started":
                 if on_started is None:
                     raise StreamProtocolError("Unexpected execution-start frame")

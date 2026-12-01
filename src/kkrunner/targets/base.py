@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import posixpath
 from functools import cached_property
@@ -59,9 +60,25 @@ class Target:
             output=enabled, **options,
         )
         try:
-            return await call.wait(subscription, completion=completion)
-        finally:
+            facts = await call.wait(subscription, completion=completion)
+        except BaseException:
+            try:
+                await call.close()
+            except (Exception, asyncio.CancelledError):
+                import logging
+                logging.getLogger(__name__).warning("Observation cleanup failed", exc_info=True)
+            raise
+        try:
             await call.close()
+        except (Exception, asyncio.CancelledError):
+            # A confirmed terminal receipt is independent of transport cleanup.
+            from kkrunner.backends.contracts import decode_job_status
+
+            if not decode_job_status(facts).state.is_terminal:
+                raise
+            import logging
+            logging.getLogger(__name__).warning("Observation cleanup interrupted after native receipt", exc_info=True)
+        return facts
 
     def run(self, argv, *, cwd=None, input=None, check=True):
         raise NotImplementedError

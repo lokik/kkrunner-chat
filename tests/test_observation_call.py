@@ -386,11 +386,12 @@ def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monk
     async def exercise():
         closed = []
 
-        def close_control():
+        async def retire(task):
+            assert task.done()
             if not closed:
                 closed.append(True)
 
-        call = _call(close_control=close_control if transport == "ssh" else None)
+        call = _call(retire=retire if transport == "ssh" else None)
         if outcome == "finished":
             call._task.set_result({"state": "finished"})
         elif outcome == "failed":
@@ -431,14 +432,31 @@ def test_failed_control_close_still_retires_invocation():
             finally:
                 released.set()
 
-        def close_control():
+        async def retire(task):
             raise OSError("control close failed")
 
-        call = Call(invoke, AsyncMock(), close_control=close_control)
+        call = Call(invoke, AsyncMock(), retire=retire)
         await entered.wait()
         with pytest.raises(OSError, match="control close failed"):
             await call.close()
         assert released.is_set()
         assert call._task.cancelled()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("cleanup_error", [OSError, asyncio.CancelledError])
+def test_target_follow_preserves_confirmed_result_during_cleanup(cleanup_error):
+    from types import SimpleNamespace
+    from kkrunner.targets import Target
+
+    async def exercise():
+        facts = {"state": "finished", "return_code": 7}
+        call = SimpleNamespace(wait=AsyncMock(return_value=facts),
+                               close=AsyncMock(side_effect=cleanup_error()))
+        target = Target()
+        target.open_call = AsyncMock(return_value=call)
+        assert await target.follow(None, "saved", lambda *_: None) is facts
+        call.close.assert_awaited_once()
 
     asyncio.run(exercise())
