@@ -209,7 +209,9 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
                 except Exception as exc:
                     files, error = None, exc
                 if error is None:
-                    record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+                    record = publish_file_fields(
+                        record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish,
+                    )
                     files = record.files
                 elif not isinstance(error, Exception):
                     raise error
@@ -224,8 +226,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
                 except Exception as exc:
                     files, error = None, exc
                 if error is not None and not isinstance(error, Exception):
-                    if files is not record.files:
-                        (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+                    publish_file_fields(record, dict(files=files, file_state=RunFileState.COLLECTING), publish=publish)
                     raise error
             fields = collection_fields(record, files=files, collection_error=error)
             if fields["file_state"].is_finalizing:
