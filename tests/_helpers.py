@@ -2,12 +2,13 @@
 
 import asyncio
 
-def native_call_run(backend, target):
+def native_call_run(backend, target, *, spec=None, submission_key=None):
     """Use a real Run for native operation tests without staging any files."""
     from kkrunner import Run
     from kkrunner.runs.records import RunRecord
 
-    return Run(record=RunRecord.new(directory=".", target=target, backend=backend))
+    return Run(record=RunRecord.new(directory=".", target=target, backend=backend,
+                                    submission_key=submission_key), spec=spec)
 
 
 def live_cancel(function):
@@ -204,13 +205,7 @@ def native_observation(job, *, starting=False):
 
 def drive_native(job, *, request=None, submit_only=False):
     """Synchronous test driver for one native operation, not a second Run API."""
-    from functools import partial
-    from kkrunner.client.execution_request import local_call_io
-
-    local_io = (partial(local_call_io, job.spec.file_plan, job.execution.directory)
-                if request is not None and job.spec is not None and job.execution.target.is_local
-                and hasattr(job.execution.backend.implementation, "stream") else None)
-    job._execute_native(request=request, submit_only=submit_only, local_io=local_io,
+    job._execute_native(request=request, submit_only=submit_only,
                         follow_options=native_observation(job, starting=request is not None))
     return job.record
 
