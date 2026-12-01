@@ -128,12 +128,12 @@ class SupervisorStreams:
                         drain_writer = writer
                     else:
                         writer.transport.abort()
-            except (ConnectionError, OSError):
+            except OSError:
                 writer.transport.abort()
         if drain_writer is not None:
             try:
                 await drain_writer.drain()
-            except (ConnectionError, OSError):
+            except OSError:
                 drain_writer.transport.abort()
 
     def sync(self):
@@ -175,16 +175,17 @@ class SupervisorStreams:
             )
         except OSError:
             # Losing the initial socket is observer loss, not launch failure.
-            writer.transport.abort()
+            pass
         except BaseException:
             writer.close()
             raise
-        if reader.at_eof() or writer.is_closing():
-            writer.transport.abort()
-            if owner:
-                self.request_stop()
-            return
-        self._start_connection(reader, writer, connection=follower)
+        else:
+            if not reader.at_eof() and not writer.is_closing():
+                self._start_connection(reader, writer, connection=follower)
+                return
+        writer.transport.abort()
+        if owner:
+            self.request_stop()
 
     def _start_connection(self, reader, writer, *, connection=None):
         # A connection accepted just before server.close() can arrive here
@@ -385,11 +386,8 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
             await frames.aclose()
     finally:
         if relay is not None:
-            if not relay.done():
-                relay.cancel()
-                await asyncio.gather(relay, return_exceptions=True)
-            elif not relay.cancelled():
-                relay.exception()
+            relay.cancel()
+            await asyncio.gather(relay, return_exceptions=True)
         if not writer.is_closing():
             writer.close()
         try:
