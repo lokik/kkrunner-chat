@@ -9,7 +9,6 @@ from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotSta
 from tests._helpers import native_call_run
 
 
-@pytest.mark.parametrize("backend", ["direct", "kkrunner", "psij", "slurm"])
 @pytest.mark.parametrize("facts", [
     {"state": "running", "remote_id": "accepted"},
     {"state": "failed", "remote_id": "accepted", "failure_phase": "execution"},
@@ -23,43 +22,63 @@ from tests._helpers import native_call_run
     {"state": "failed", "remote_id": "accepted", "failure_phase": "submission"},
     {"state": "unknown"},
 ])
-def test_submission_confirmation_preserves_identity_and_certainty(backend, facts):
+def test_submission_confirmation_preserves_identity_and_certainty(facts):
+    from kkrunner.client.backend_execution import confirm_submission
+
+    if "remote_id" in facts:
+        identity, status = confirm_submission(facts)
+        assert identity == "accepted"
+        assert status == decode_job_status(facts)
+    elif facts.get("failure_phase") in ("launch", "submission"):
+        with pytest.raises(SubmissionNotStarted) as exc:
+            confirm_submission(facts)
+        assert exc.value.status == decode_job_status(facts)
+        assert str(exc.value) == facts.get("error", "Backend rejected submission")
+    else:
+        with pytest.raises(ObservationUnavailable) as exc:
+            confirm_submission(facts)
+        assert exc.value.backend_id is None
+
+
+@pytest.mark.parametrize("backend, submit_only", [
+    ("direct", True), ("kkrunner", True), ("kkrunner", False), ("psij", True), ("slurm", True),
+])
+@pytest.mark.parametrize("certainty", ["accepted", "rejected", "unknown"])
+def test_submission_dispatch_preserves_confirmation(backend, submit_only, certainty):
+    facts = {
+        "accepted": {"state": "failed", "remote_id": "accepted", "failure_phase": "launch"},
+        "rejected": {"state": "failed", "failure_phase": "submission", "error": "rejected"},
+        "unknown": {"state": "failed", "failure_phase": "execution"},
+    }[certainty]
+    calls = []
+
     class Call:
         async def wait(self, *, acceptance=False):
             assert acceptance
             return facts
 
     class Target(TransportTarget):
-        async def open_call(self, *args, **kwargs):
+        async def open_call(self, operation, *args, **kwargs):
+            calls.append(operation.method)
             return Call()
 
-        def call(self, *args, **kwargs):
+        def call(self, operation, *args, **kwargs):
+            calls.append(operation.method)
             return facts
 
-    def exercise():
-        binding = native_call_run(configured_backend(backend), Target(), detached=True)
-        options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-        if "remote_id" in facts:
-            identity, status, interrupted = binding._submit_native(binding.record, {}, submit_only=True, follow_options=options)
-            assert identity == "accepted"
-            assert interrupted is None
-            assert status == decode_job_status(facts)
-            assert binding.backend_id is None
-            return
-        rejected = facts["state"] == "failed" and (
-            facts.get("failure_phase") in ("launch", "submission")
-        )
-        if rejected:
-            with pytest.raises(SubmissionNotStarted) as exc:
-                binding._submit_native(binding.record, {}, submit_only=True, follow_options=options)
-            assert exc.value.status == decode_job_status(facts)
-            assert str(exc.value) == facts.get("error", "Backend rejected submission")
-        else:
-            with pytest.raises(ObservationUnavailable):
-                binding._submit_native(binding.record, {}, submit_only=True, follow_options=options)
-        assert binding.backend_id is None
-
-    exercise()
+    run = native_call_run(configured_backend(backend), Target(), detached=True)
+    options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
+    if certainty == "accepted":
+        identity, status, interrupted = run._submit_native(run.record, {}, submit_only=submit_only, follow_options=options)
+        assert identity == "accepted"
+        assert status == decode_job_status(facts)
+        assert interrupted is None
+    else:
+        expected = SubmissionNotStarted if certainty == "rejected" else ObservationUnavailable
+        with pytest.raises(expected):
+            run._submit_native(run.record, {}, submit_only=submit_only, follow_options=options)
+    assert calls == ["stream" if backend == "direct" or not submit_only else "submit"]
+    assert run.backend_id is None
 
 
 @pytest.mark.parametrize("accepted", [False, True])
