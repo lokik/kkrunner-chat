@@ -44,10 +44,14 @@ def test_directory_refresh_updates_cache(tmp_path, refresh):
     (tmp_path / ".hidden").write_text("secret")
     (tmp_path / "a.out").write_bytes(b"a")
     assert ops.listdir(tmp_path, refresh=refresh) == (".hidden", "a.out")
+    before = ops.fingerprint(tmp_path)
 
     (tmp_path / "b.out").write_bytes(b"b")
+    os.utime(tmp_path, ns=(before.mtime_ns, before.mtime_ns + 1_000_000_000))
+    assert ops.fingerprint(tmp_path) == before
     assert ops.listdir(tmp_path) == (".hidden", "a.out")
     assert ops.listdir(tmp_path, refresh=True) == (".hidden", "a.out", "b.out")
+    assert ops.fingerprint(tmp_path) != before
     assert ops.listdir(tmp_path) == (".hidden", "a.out", "b.out")
 
 
@@ -88,21 +92,6 @@ def test_directory_observation_does_not_capture_tree_contents(tmp_path):
     assert ops.exists(directory)
     assert not ops.capture_version(directory).available
     assert ops.listdir(directory) == ("file.dat",)
-
-
-def test_refresh_listdir_invalidates_directory_fingerprint(tmp_path):
-    ops = FileOperations()
-    directory = tmp_path / "results"
-    directory.mkdir()
-    (directory / "file.dat").write_bytes(b"first")
-    before = ops.fingerprint(directory)
-    assert ops.listdir(directory) == ("file.dat",)
-
-    (directory / "other.dat").touch()
-    os.utime(directory, ns=(before.mtime_ns, before.mtime_ns + 1_000_000_000))
-    assert ops.fingerprint(directory) == before
-    assert ops.listdir(directory, refresh=True) == ("file.dat", "other.dat")
-    assert ops.fingerprint(directory) != before
 
 
 @pytest.mark.parametrize("check", ["refresh", "strict", "best_effort"])

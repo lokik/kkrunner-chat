@@ -51,6 +51,7 @@ def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(
     durability.durable_write_json(path, {"state": "running"})
     preparation = [] if existing else [("fsync", "directory")]
     assert events == preparation + [("fsync", "file"), ("replace", "state.json"), ("fsync", "directory")]
+    assert path.read_text() == '{"state": "running"}'
     assert list(tmp_path.iterdir()) == [path]
 
 
@@ -60,26 +61,42 @@ def test_durable_write_creates_missing_parent_directories(tmp_path):
     assert path.read_text() == '{"state": "running"}'
 
 
-def test_durable_write_replaces_existing_snapshot(tmp_path):
-    path = tmp_path / "receipt.json"
-    durability.durable_write_json(path, {"state": "running"})
-    durability.durable_write_json(path, {"state": "finished"})
-    assert path.read_text() == '{"state": "finished"}'
-    assert list(tmp_path.iterdir()) == [path]
-
-
-def test_durable_write_propagates_directory_barrier_failure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage, existing", [
+    ("file_fsync", True), ("replace", True),
+    ("directory_fsync", True), ("directory_fsync", False),
+])
+def test_durable_write_propagates_failure_at_publication_boundary(tmp_path, monkeypatch, stage, existing):
     path = tmp_path / "state.json"
-    path.write_text("old")
+    if existing:
+        path.write_text("old")
+    unlink = Path.unlink
 
-    def fail_directory_fsync(_directory):
-        raise OSError("directory fsync failed")
+    def remove(self, *args, **kwargs):
+        if self.parent == tmp_path:
+            assert self.exists(), "publication already consumed this name"
+        return unlink(self, *args, **kwargs)
 
-    monkeypatch.setattr(durability, "fsync_directory", fail_directory_fsync)
-    with pytest.raises(OSError, match="directory fsync failed"):
+    def fail(*args):
+        raise OSError(stage + " failed")
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    if stage == "file_fsync":
+        monkeypatch.setattr(durability.os, "fsync", fail)
+    elif stage == "replace":
+        monkeypatch.setattr(durability.os, "replace", fail)
+    else:
+        real_fsync_directory = durability.fsync_directory
+
+        def fail_after_publication(directory):
+            if path.exists():
+                fail(directory)
+            real_fsync_directory(directory)
+
+        monkeypatch.setattr(durability, "fsync_directory", fail_after_publication)
+    with pytest.raises(OSError, match=stage + " failed"):
         durability.durable_write_text(path, "new")
-    assert path.read_text() == "new"
-    assert not tuple(tmp_path.glob(".*.tmp"))
+    assert path.read_text() == ("new" if stage == "directory_fsync" else "old")
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("nested", (False, True))
@@ -197,34 +214,6 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     else:
         assert not any(event[0] == "sync" for event in events)
     assert len(finalized.files.outputs.versions_by_path()) == 1
-
-
-def test_durable_write_propagates_file_fsync_errors(tmp_path, monkeypatch):
-    path = tmp_path / "state.json"
-    path.write_text("old")
-
-    def fail_file_fsync(_descriptor):
-        raise OSError("file fsync failed")
-
-    monkeypatch.setattr(durability.os, "fsync", fail_file_fsync)
-    with pytest.raises(OSError, match="file fsync failed"):
-        durability.durable_write_text(path, "new")
-    assert path.read_text() == "old"
-    assert not tuple(tmp_path.glob(".*.tmp"))
-
-
-def test_durable_write_propagates_replace_errors(tmp_path, monkeypatch):
-    path = tmp_path / "state.json"
-    path.write_text("old")
-
-    def fail_replace(_source, _destination):
-        raise OSError("replace failed")
-
-    monkeypatch.setattr(durability.os, "replace", fail_replace)
-    with pytest.raises(OSError, match="replace failed"):
-        durability.durable_write_text(path, "new")
-    assert path.read_text() == "old"
-    assert not tuple(tmp_path.glob(".*.tmp"))
 
 
 def test_durable_replace_syncs_both_parent_directories(tmp_path, monkeypatch):
@@ -416,27 +405,6 @@ def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypa
         durability.durable_write_text(path, "new")
     assert temporary.read_text() == "another writer's data"
     assert not path.exists()
-
-
-def test_durable_write_does_not_clean_consumed_temporary_name_on_barrier_failure(tmp_path, monkeypatch):
-    path = tmp_path / "state.json"
-    unlink = Path.unlink
-
-    def remove(self, *args, **kwargs):
-        if self.parent == tmp_path:
-            assert self.exists(), "publication already consumed this name"
-        return unlink(self, *args, **kwargs)
-
-    def fail_directory(directory):
-        if directory == path.parent:
-            raise OSError("directory barrier failed")
-
-    monkeypatch.setattr(Path, "unlink", remove)
-    monkeypatch.setattr(durability, "fsync_directory", fail_directory)
-    with pytest.raises(OSError, match="directory barrier failed"):
-        durability.durable_write_text(path, "new")
-    assert path.read_text() == "new"
-    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("kind", ["local", "ssh", "old-target"])
