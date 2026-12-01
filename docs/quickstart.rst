@@ -117,8 +117,10 @@ can be used when a file belongs elsewhere. A single path is accepted for
 as a process count, a launcher or an explicit MpiSpec.
 
 ``outcome`` is an immutable snapshot of confirmed execution facts and captured
-named paths. Stopping observation before execution ends returns native facts
-without result paths. It contains no application-specific parsed result. Required
+named paths. The original immutable file manifest is available as
+``outcome.files``, including to the result processor before parsing. It is not
+a copy of the file membership. Stopping observation before execution ends
+returns native facts without a file snapshot. Required
 outputs must exist after a successful command; declare optional outputs with
 :class:`~kkrunner.FileSpec` as described in :doc:`files`.
 

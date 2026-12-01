@@ -205,6 +205,7 @@ def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
     ),
     ))
     outcome = run.run()
+    assert outcome.files is run.files
     assert outcome.input_file == (None if primary is None else str(tmp_path / primary))
     assert outcome.input_file == run.files.input_file
     assert outcome.output_file == run.files.output_file == str(tmp_path / "stdout.log")

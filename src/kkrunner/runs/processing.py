@@ -170,13 +170,8 @@ def captured_outcome(record):
             current = version is not None and version.is_current()
         if current:
             input_file = path
-    stdout, stderr = files.outputs.stdout, files.outputs.stderr
-    return ExecutionOutcome(
-        input_file=input_file,
-        output_file=stdout.local_path if stdout is not None and stdout.version is not None else None,
-        error_file=stderr.local_path if stderr is not None and stderr.version is not None else None,
-        state=record.state, return_code=record.return_code,
-    )
+    return ExecutionOutcome(files=files, input_file=input_file,
+                            state=record.state, return_code=record.return_code)
 
 
 def complete_processing(record, process_result, *, publish=None):

@@ -1264,6 +1264,7 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ))
+    assert outcome.files is files
     assert outcome.output_file == (str(stdout) if layout != "none" and "stdout" in captured else None)
     error_path = stdout if layout == "merged" else stderr
     assert outcome.error_file == (str(error_path) if layout != "none" and error_path.name in captured else None)
@@ -1933,6 +1934,7 @@ def test_unfinished_observation_does_not_expose_declared_files(tmp_path, monkeyp
     run._finish()
     assert run.exception is None
     assert run.result.state == RunState.RUNNING
+    assert run.result.files is None
     assert run.result.input_file is run.result.output_file is run.result.error_file is None
 
 
