@@ -628,7 +628,16 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         calls.append(tuple(paths))
         return original(target, paths, **kwargs)
 
+    receipts = {}
+    original_download = transport.get_files
+
+    def download(*args, **kwargs):
+        result = original_download(*args, **kwargs)
+        receipts.update(result)
+        return result
+
     monkeypatch.setattr(transport, "query_target_files", observe)
+    monkeypatch.setattr(transport, "get_files", download)
     collected, error = file_session_module.collect_results(
         _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
         sync=False,
@@ -638,4 +647,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     for entry in collected.outputs:
         assert entry.availability_state == "available"
         assert entry.version.is_current()
+        assert entry.version.path == Path(entry.local_path)
         assert Path(entry.local_path).read_text() == "result"
+        if entry.local_path in receipts:
+            assert entry.version is receipts[entry.local_path]
+    assert set(receipts) == ({str(first)} if aliases else {str(first), str(second)})
