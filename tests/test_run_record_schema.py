@@ -40,7 +40,13 @@ def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
 
 
 @pytest.mark.parametrize("backend_id", (None, "backend-42"))
-def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id):
+@pytest.mark.parametrize("backend_name", ("direct", "psij", "slurm", "kkrunner"))
+def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id, backend_name):
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.targets import SshTarget
+
+    target = LocalTarget() if backend_name == "direct" else SshTarget("cluster")
+    directory = WorkingDirectory(str(tmp_path), None if target.is_local else "/work")
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"
     record = RunRecord(
@@ -49,7 +55,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         file_state=RunFileState.WAITING,
         created_at=created_at,
         updated_at=created_at,
-        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id),
+        execution=ExecutionMetadata(target, directory, backend_id, backend=BackendConfig(backend_name)),
         files=FileManifest(),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
