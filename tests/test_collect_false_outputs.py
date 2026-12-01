@@ -15,7 +15,7 @@ import pytest
 from kkrunner import ExecutionSpec, FileSpec
 from ._helpers import local_execution_request
 from kkrunner.files.availability import discover_result_files, prepare_target_outputs
-from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
+from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.files.snapshots import matching_file
 from kkrunner.runs.conflicts import FileReference, FileReservation
 from kkrunner.runs.records import RunRecord
@@ -42,8 +42,6 @@ def test_file_spec_collect_is_part_of_identity_and_validated():
     assert len({FileSpec("a", collect=False), FileSpec("a")}) == 2
     with pytest.raises(TypeError, match="collect"):
         FileSpec("a", collect=0)
-    with pytest.raises(TypeError, match="collect"):
-        FileEntry(local_path="/tmp/a", collect=0)
 
 
 def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):

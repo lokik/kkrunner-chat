@@ -147,7 +147,7 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
     from kkrunner.client.file_session import validate_collection
     from kkrunner.targets import SshTarget
 
-    entry = FileEntry(tmp_path / "result", collect=kind != "uncollected")
+    entry = FileEntry(tmp_path / "result")
     files = FileManifest(
         outputs=OutputFiles(
             declarations=(entry,) if kind == "output" else (),
