@@ -3,8 +3,10 @@
 import os
 
 from kkrunner.backends.support.messages import status_reply
+from kkrunner.files.fingerprints import FileFingerprint
+from kkrunner.files.paths import open_regular_file
 from kkrunner.files.streams import select_stream_paths
-from kkrunner.support.growing_file_tail import close_output_sources, output_sizes, read_output_chunks
+from kkrunner.support.growing_file_tail import close_output_sources, read_output_chunks
 
 
 def record_facts(record, *, status=None):
@@ -53,17 +55,21 @@ def follow_record(record, on_output, *, from_start=False):
             paths = select_stream_paths({
                 kind: os.path.abspath(entry.local_path) for kind, entry in entries.items()
             })
-            # Validate the entire replay selection before emitting any bytes.
-            for kind, path in paths.items():
-                if not entries[kind].version.is_current():
-                    raise ValueError(f"Captured output has changed or is unavailable: {path}")
-            sources = {}
+            sources, limits = {}, {}
             try:
-                # Pin all validated paths before the first callback. A replay
-                # must not follow a replacement path or a later append.
+                # Pin and verify the whole selection before emitting bytes.
                 for kind, path in paths.items():
-                    sources[kind] = open(path, "rb", buffering=0)
-                limits = output_sizes(paths, sources)
+                    version = entries[kind].version
+                    current = version.current()
+                    if current != version or current.fingerprint is None:
+                        raise ValueError(f"Captured output has changed or is unavailable: {path}")
+                    try:
+                        sources[kind], info = open_regular_file(path)
+                    except (OSError, ValueError) as exc:
+                        raise ValueError(f"Captured output has changed or is unavailable: {path}") from exc
+                    if FileFingerprint.from_stat(info) != current.fingerprint:
+                        raise ValueError(f"Captured output has changed or is unavailable: {path}")
+                    limits[kind] = info.st_size
                 offsets = dict.fromkeys(paths, 0)
                 while any(offsets[kind] < size for kind, size in limits.items()):
                     copied = False
