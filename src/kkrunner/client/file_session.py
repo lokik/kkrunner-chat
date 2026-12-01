@@ -25,7 +25,7 @@ from kkrunner.files.manifest import (
 )
 from kkrunner.files.paths import rooted_literal_pattern
 from kkrunner.files.queries import (
-    checked_files, discover_members, ensure_directories, query_files,
+    discover_members, ensure_directories,
 )
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -316,11 +316,11 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
                     cache_sources[rooted_literal_pattern(target, remote_root)] = None
                     if entry.kind == "directory":
                         tree_directories.add(target)
-        observations = checked_files(endpoint.call(
-            Operation.standalone(query_files), list(cache_sources), root=remote_root,
+        observations = file_transport.query_target_files(
+            endpoint, cache_sources, root=remote_root,
             additional_sources=[rooted_literal_pattern(path, remote_root) for path in observation_paths],
             digest=dict.fromkeys(digest_paths) if digest_paths else False,
-        ))
+        )
     elif observation_paths:
         digest = (True if len(digest_paths) == len(observation_paths)
                   else dict.fromkeys(digest_paths) if digest_paths else False)
