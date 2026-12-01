@@ -2038,74 +2038,8 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
         assert aliases == [local / aliases[0].name]
 
 
-@pytest.mark.parametrize("role", ("input", "output"))
-def test_historical_version_paths_are_literal(tmp_path, role):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    path = local / "file[1].dat"
-    path.write_text("original")
-    version = FileVersion.capture(path, require_digest=True)
-    path.unlink()
-    (remote / path.name).write_text("original")
-    (remote / "file1.dat").write_text("unrelated")
-    target = SshTarget("loopback")
-    record = RunRecord(
-        id="20261013-literal-version", state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
-        files=FileManifest(
-            mapping=FileMapping(local, remote),
-            inputs=InputFiles((FileEntry(path, remote / path.name, version=version),)) if role == "input" else (),
-            outputs=OutputFiles((FileEntry(path, remote / path.name, version=version),) if role == "output" else ()),
-        ),
-    )
-    transfers, errors = plan_result_downloads(record.files.mapping, {path: str(remote / path.name)}, {})
-    assert not errors
-    assert transfers == {str(path): (str(remote / path.name), None, [path])}
-
-
-@pytest.mark.parametrize("remote_content", ("input", "output"))
-def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remote_content):
-    from kkrunner import RunStore
-    from kkrunner.runs import RunManager
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    path = local / "result.dat"
-    path.write_text("input")
-    before = FileVersion.capture(path, require_digest=True)
-    path.write_text("output")
-    after = FileVersion.capture(path, require_digest=True)
-    path.unlink()
-    (remote / path.name).write_text("input")
-    final_source = remote / "captured-output.dat"
-    final_source.write_text(remote_content)
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
-        directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(
-            outputs=OutputFiles((FileEntry(path, final_source, version=after),),
-                                captured_at="2026-10-13T08:00:00+00:00", materialized=True),
-            inputs=InputFiles((FileEntry(path, remote / path.name, version=before),)),
-            mapping=FileMapping(local, remote),
-        ),
-    ))
-    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                           execution=record.execution.submitted("historical"))
-    restored = manager.retrieve_result_files(record)
-    if remote_content == "output":
-        assert path.read_text() == "output"
-        assert restored.files.outputs.entries[0].availability_state == "available"
-    else:
-        assert not path.exists()
-        assert restored.files.outputs.entries[0].availability_state == "failed"
-
-
 @pytest.mark.parametrize("remote_content", ("original", "changed"))
-@pytest.mark.parametrize("overlap", [False, True])
+@pytest.mark.parametrize("overlap", ["none", "outputs", "input"])
 def test_historical_retrieval_uses_final_canonical_version(tmp_path, remote_content, overlap):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
@@ -2115,31 +2049,42 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path, remote_cont
     remote.mkdir()
     path = local / "result.dat"
     path.write_text("original")
-    version = FileVersion.capture(local / "sub" / ".." / path.name, require_digest=True)
-    versions = (version,)
-    if overlap:
-        # Both spellings identify the same lexical path; the final version wins.
-        path.write_text("changed")
-        versions += (FileVersion.capture(path, require_digest=True),)
-    path.unlink()
+    before = FileVersion.capture(local / "sub" / ".." / path.name, require_digest=True)
     source = remote / "captured-result.dat"
+    initial = FileEntry(before.path, source, version=before)
+    inputs, outputs = (), (initial,)
+    if overlap != "none":
+        path.write_text("changed")
+        after = FileVersion.capture(path, require_digest=True)
+        final = FileEntry(path, source, version=after)
+        if overlap == "input":
+            (remote / path.name).write_text("original")
+            inputs = InputFiles((FileEntry(path, remote / path.name, version=before),))
+            outputs = (final,)
+        else:
+            outputs += (final,)
+    path.unlink()
     source.write_text(remote_content)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(v.path, source, version=v) for v in versions),
-                                captured_at="2026-10-13T08:00:00+00:00", materialized=True),
+            inputs=inputs,
+            outputs=OutputFiles(outputs, captured_at="2026-10-13T08:00:00+00:00", materialized=True),
             mapping=FileMapping(local, remote),
         ),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            execution=record.execution.submitted("historical"))
-    manager.retrieve_result_files(record)
-    if remote_content == ("changed" if overlap else "original"):
+    restored = manager.retrieve_result_files(record)
+    valid = remote_content == ("original" if overlap == "none" else "changed")
+    if valid:
         assert path.read_text() == remote_content
     else:
         assert not path.exists()
+    assert restored.files.inputs == record.files.inputs
+    if overlap == "input":
+        assert restored.files.outputs.entries[0].availability_state == ("available" if valid else "failed")
 
 
 def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, monkeypatch):
