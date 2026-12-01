@@ -229,12 +229,22 @@ def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
 @pytest.mark.parametrize("error", [OSError("unreachable"), CalledProcessError(255, ["ssh"])])
 def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch, error):
     manager = _manager(tmp_path)
+    from kkrunner.backends.config import BackendConfig
+
     client = execution_configuration("psij")
-    use_test_native(monkeypatch, client)
-    records = []
-    for identity in ("first", "unreachable", "last"):
+    records, queries = [], []
+    call = type(client.target).call
+
+    def counted_call(target, operation, *args, **kwargs):
+        if operation.method == "status":
+            queries.append(args[0])
+        return call(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(type(client.target), "call", counted_call)
+    for identity, executor in (("first", "pbs"), ("unreachable", "slurm"), ("last", "pbs")):
         record = manager.store.save(manager.new_record(
-            directory=tmp_path / identity, target=client.target, backend=client.backend,
+            directory=tmp_path / identity, target=client.target,
+            backend=BackendConfig("psij", {"executor_name": executor}),
         ))
         records.append(save_snapshot(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
@@ -254,6 +264,7 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
     ]
     assert "Cannot query execution status" in refreshed[1].message
     assert refreshed[2].return_code == 0
+    assert queries == [["first", "unreachable", "last"]]
 
 def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
