@@ -272,14 +272,14 @@ class Run:
                 confirmed, file_error = finish_files(
                     record, publish=self._set_file_state, close_error=close_error,
                 )
+                if record.file_state.is_finalizing:
+                    receipt = confirmed
                 if (file_error is None and confirmed.file_state == RunFileState.READY
                         and self._process_result is not None):
                     claimed = self._set_file_state(RunFileState.POSTPROCESSING)
                     confirmed, result, file_error = complete_processing(
                         claimed, self._process_result, publish=self._set_file_state,
                     )
-                if record.file_state.is_finalizing:
-                    receipt = confirmed
                 # A non-finalizing stream-close failure must not hide an
                 # existing observation error.
                 if file_error is not None and (

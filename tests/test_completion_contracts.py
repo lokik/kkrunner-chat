@@ -1700,7 +1700,8 @@ def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED])
-def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypatch, phase):
+@pytest.mark.parametrize("committed", [False, True])
+def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypatch, phase, committed):
     from kkrunner import ExecutionSpec
     from kkrunner.runs import run as run_module
 
@@ -1715,13 +1716,21 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
     original = RunRecord.update_files
 
     def publish(record, **fields):
-        updated = original(record, **fields)
         if fields.get("file_state") == phase:
+            if committed:
+                original(record, **fields)
             raise failure
-        return updated
+        return original(record, **fields)
 
     def acknowledge(record, *, submission=False, result=False, **kwargs):
         if result:
+            from kkrunner.runs.files import receipt_ready_to_acknowledge
+
+            assert receipt_ready_to_acknowledge(record)
+            assert record.file_state == RunFileState.READY
+            owner = manager.store.observation_lock(record)
+            assert owner.acquire(blocking=False)
+            owner.release()
             acknowledged.append(record)
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
@@ -1730,14 +1739,21 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
         run.run()
     assert caught.value is failure
     saved = manager.store.get(run.id)
-    assert saved.file_state == phase
-    assert saved.files.outputs.captured_at is not None
+    previous = {
+        RunFileState.READY: RunFileState.COLLECTING,
+        RunFileState.POSTPROCESSING: RunFileState.READY,
+        RunFileState.POSTPROCESSED: RunFileState.POSTPROCESSING,
+    }[phase]
+    assert saved.file_state == (phase if committed else previous)
+    assert (saved.files.outputs.captured_at is not None) == (committed or phase != RunFileState.READY)
     assert saved == run.record
     assert len(processed) == (1 if phase == RunFileState.POSTPROCESSED else 0)
     # The processor may have run, but no application result is confirmed.
     assert run.result is None
-    # Submission acknowledgement is separate; only the result ACK is forbidden.
-    assert not acknowledged
+    # Only an unconfirmed collection publication prevents result ACK.
+    assert len(acknowledged) == (0 if phase == RunFileState.READY else 1)
+    if acknowledged:
+        assert acknowledged[0].files == saved.files
 
 
 @pytest.mark.parametrize("terminal", [False, True])
