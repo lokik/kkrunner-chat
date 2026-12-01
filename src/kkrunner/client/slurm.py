@@ -59,15 +59,18 @@ class _Waiters:
                 ids = list(dict.fromkeys(item[0] for item in self.pending.values()))
                 # Deferring individual jobs would not save the shared squeue query.
                 was_queued = all(observed.get(identity) == RunState.QUEUED for identity in ids)
-                if (all(unknown is not None for _, unknown, _ in self.pending.values())
-                        and all(identity in observed for identity in ids)):
+                if all(unknown is not None and identity in observed
+                       for identity, unknown, _ in self.pending.values()):
                     elapsed = monotonic() - last_query
-                    all_active = all(
-                        observed[identity] != RunState.UNKNOWN and recent is not None and recent()
-                        for identity, _, recent in self.pending.values()
-                    )
-                    if elapsed < (max_delay if all_active else queued_delay if was_queued else 0):
-                        await self._pause(_POLL_INTERVAL)
+                    delay = _POLL_INTERVAL
+                    if elapsed >= delay:
+                        all_active = all(
+                            observed[identity] != RunState.UNKNOWN and recent is not None and recent()
+                            for identity, _, recent in self.pending.values()
+                        )
+                        delay = max_delay if all_active else queued_delay if was_queued else delay
+                    if elapsed < delay:
+                        await self._pause(min(_POLL_INTERVAL, delay - elapsed))
                         continue
                 try:
                     try:
@@ -107,8 +110,6 @@ class _Waiters:
                 observed = {identity: observed[identity] for identity, _, _ in self.pending.values()
                             if identity in observed}
                 del replies
-                if all(unknown is not None for _, unknown, _ in self.pending.values()):
-                    await self._pause(_POLL_INTERVAL)
         except BaseException as exc:
             # A failing polling task must not stop the shared event loop.
             stopped = isinstance(exc, asyncio.CancelledError)
@@ -147,8 +148,7 @@ async def _observe_slurm(target, identities, unknown, recent_output=None):
     # unknown results for a completion waiter.
     group.pending.update((future, (identity, unknown, recent_output))
                          for future, identity in zip(futures, identities))
-    if unknown is None:
-        group.idle.set()
+    group.idle.set()
     try:
         return await asyncio.gather(*futures)
     finally:
