@@ -32,17 +32,20 @@ def test_reservation_never_refreshes_conflicting_history(tmp_path, monkeypatch, 
 
 def test_interrupted_reservation_does_not_refresh(tmp_path, monkeypatch):
     manager = RunManager(MemoryRunStore())
-    record = manager.new_record(directory=tmp_path)
+    files = FileManifest.from_plan(FilePlan(directory=tmp_path, output_file="out"))
+    record = manager.new_record(directory=tmp_path, files=files)
 
-    def interrupted(*args):
+    def interrupted(*args, **kwargs):
         raise KeyboardInterrupt("reservation interrupted")
 
     def unexpected(*args):
         pytest.fail("An interrupted reservation must not refresh history")
 
-    monkeypatch.setattr(manager, "_check_conflicts", interrupted)
-    monkeypatch.setattr(manager, "refresh", unexpected)
-    with pytest.raises(KeyboardInterrupt, match="reservation interrupted"):
-        manager.reserve(record, preprocessing=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.store, "runs", interrupted)
+        patch.setattr(manager, "refresh", unexpected)
+        with pytest.raises(KeyboardInterrupt, match="reservation interrupted"):
+            manager.reserve(record, preprocessing=True)
     with pytest.raises(FileNotFoundError):
         manager.store.get(record.id)
+    assert manager.reserve(record, preprocessing=True).store is manager.store
