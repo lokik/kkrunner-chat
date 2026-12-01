@@ -113,6 +113,7 @@ def test_failed_output_pump_terminates_child_without_wrapper(tmp_path, monkeypat
         argv=(sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"),
         file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=None),
     ))
+    run.add_output_listener(lambda *_: None)
     result = run.run()
     assert run.state is RunState.FAILED
     assert run.failure_phase.value == "execution"
