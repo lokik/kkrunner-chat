@@ -157,7 +157,7 @@ def test_sync_cancel_terminal_history_never_enters_client_loop(tmp_path, monkeyp
         return get(run_id)
 
     monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Terminal cancellation needs no event loop"))
     assert manager.cancel(record) == current
     assert reads == [record.id]
@@ -185,7 +185,7 @@ def test_sync_cancel_resolves_once_and_publishes_on_caller_thread(tmp_path, monk
         return update(*args, **kwargs)
 
     monkeypatch.setattr(store, "update", publish)
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Cancellation needs no event loop"))
 
     def read(run_id):
