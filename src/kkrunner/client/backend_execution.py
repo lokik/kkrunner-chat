@@ -30,8 +30,6 @@ def _unavailable_status_replies(identities, exc):
 def _validate_status_replies(identities, replies):
     if not isinstance(replies, (list, tuple)) or len(replies) != len(identities):
         raise ValueError("Backend status batch cardinality mismatch")
-    if any(not isinstance(reply, dict) or "state" not in reply for reply in replies):
-        raise ValueError("Invalid backend status reply")
     return replies
 
 
