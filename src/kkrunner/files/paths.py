@@ -38,8 +38,11 @@ def file_path(value, directory=None, *, required=False):
 
 
 @portable
-def open_regular_file(path, source_directory=None):
-    """Open a regular binary file and return its initial descriptor stat."""
+def open_regular_file(path, source_directory=None, *, observed_mode=None):
+    """Open a regular file, reusing an existing pathname mode if provided.
+
+    The returned descriptor stat is always fresh and must describe a regular file.
+    """
     import os
     import stat
     from pathlib import Path
@@ -54,7 +57,7 @@ def open_regular_file(path, source_directory=None):
             path.relative_to(root.resolve())
         except ValueError as exc:
             raise ValueError(f"Source {path} is outside mapped root {root}") from exc
-    if not stat.S_ISREG(path.stat().st_mode):
+    if not stat.S_ISREG(path.stat().st_mode if observed_mode is None else observed_mode):
         raise ValueError(f"Source is not a regular file: {path}")
     # Nonblocking open also avoids waiting on a FIFO substituted after stat.
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)

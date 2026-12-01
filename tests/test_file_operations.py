@@ -263,9 +263,9 @@ def test_refresh_version_reuses_verified_contents_and_cached_metadata(tmp_path, 
     open_file = queries.open_regular_file
     reads = []
 
-    def observe(source):
+    def observe(source, **kwargs):
         reads.append(source)
-        return open_file(source)
+        return open_file(source, **kwargs)
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
     current = ops.capture_version(previous, require_digest=True, refresh=True)
@@ -293,8 +293,8 @@ def test_failed_best_effort_capture_does_not_cache_disappeared_file(tmp_path, mo
         assert ops.exists(path)
     open_file = queries.open_regular_file
 
-    def remove_after_open(source):
-        opened = open_file(source)
+    def remove_after_open(source, **kwargs):
+        opened = open_file(source, **kwargs)
         path.unlink()
         return opened
 

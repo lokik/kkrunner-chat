@@ -780,10 +780,10 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
 
     open_file = queries.open_regular_file
 
-    def observe(path):
+    def observe(path, **kwargs):
         from pathlib import Path
         assert Path(path) != existing, "Recovery must not hash an existing result"
-        return open_file(path)
+        return open_file(path, **kwargs)
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
     restored = manager.retrieve_result_files(record)

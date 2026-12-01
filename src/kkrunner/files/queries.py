@@ -29,7 +29,7 @@ def observe_file_contents(path, before=None):
 
     path = os.path.expanduser(os.fsdecode(path))
     try:
-        stream, info = open_regular_file(path)
+        stream, info = open_regular_file(path, observed_mode=None if before is None else before[2])
     except ValueError as exc:
         raise OSError(errno.EINVAL, str(exc), path) from exc
     with stream:
@@ -48,12 +48,12 @@ def observe_file_contents(path, before=None):
 
 @portable
 @depends_on(observe_file_contents)
-def file_digest(path, *, missing_ok=False):
-    """SHA-256 of stable regular-file contents; optionally return None if missing."""
+def file_digest(path, *, missing_ok=False, before=None):
+    """SHA-256 of stable contents, optionally tied to an existing fingerprint."""
     import errno
 
     try:
-        _, digest = observe_file_contents(path)
+        _, digest = observe_file_contents(path, before)
     except FileNotFoundError:
         if missing_ok:
             return None
@@ -106,7 +106,7 @@ def expand_file_patterns(sources, *, root=None):
 
 
 @portable
-@depends_on(_sources, observe_file_contents, _file_kind, stat_identity, expand_file_patterns)
+@depends_on(_sources, file_digest, _file_kind, stat_identity, expand_file_patterns)
 def query_files(sources, *, root=None, digest=False, additional_sources=None):
     """Return one JSON-safe observation per distinct path, in first-seen order.
 
@@ -119,7 +119,6 @@ def query_files(sources, *, root=None, digest=False, additional_sources=None):
     include additional sources; every observation then has a "matched" flag
     indicating membership in the primary sources, independent of overlap.
     """
-    import errno
     import os
     from pathlib import Path
 
@@ -163,10 +162,7 @@ def query_files(sources, *, root=None, digest=False, additional_sources=None):
                 if isinstance(digest, dict) else digest
             )
             if needs_digest and kind == "file":
-                _, content_digest = observe_file_contents(path, fingerprint)
-                if content_digest is None:
-                    raise OSError(errno.EAGAIN, "File changed while observing contents", path)
-                item["digest"] = content_digest
+                item["digest"] = file_digest(path, before=fingerprint)
         except FileNotFoundError:
             item = {"path": path, "status": "missing"}
         except OSError as exc:
