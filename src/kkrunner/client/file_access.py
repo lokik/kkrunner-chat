@@ -109,25 +109,23 @@ def snapshot_file(run, file, *, destination=None):
     if not local and not target.available:
         raise ValueError("Unsupported transport; only local history is available")
     path, entry, destination = snapshot_request(files, execution.directory.local, file, destination)
-    if local:
-        if files.mapping is not None:
-            files.mapping.validate()
-            root = Path(files.mapping.local_root)
-            path = root / relative_local_path(path, root)
-        return transport.snapshot_file(target, path, destination=destination,
-                                       shared_filesystem=files.shared_filesystem)
-    if files.mapping is None:
-        raise ValueError("Remote file access requires a committed file mapping")
     mapping = files.mapping
-    mapping.validate()
-    remote = entry.remote_path if entry.local_path == path else None
-    root = mapping.remote_root
-    remote = mapping.map_local(path, recorded=remote)
-    normalized = posixpath.normpath(remote)
-    if not posixpath.isabs(normalized):
-        raise ValueError(f"Remote snapshot path must be absolute: {remote}")
+    source_root = None
+    if mapping is not None:
+        mapping.validate()
+        if local:
+            root = Path(mapping.local_root)
+            path = root / relative_local_path(path, root)
+        else:
+            source_root = mapping.remote_root
+            path = mapping.map_local(path, recorded=entry.remote_path if entry.local_path == path else None)
+            if not posixpath.isabs(path):
+                raise ValueError(f"Remote snapshot path must be absolute: {path}")
+    elif not local:
+        raise ValueError("Remote file access requires a committed file mapping")
     return transport.snapshot_file(
-        target, normalized, destination=destination, source_directory=root,
+        target, path, destination=destination, source_directory=source_root,
+        shared_filesystem=files.shared_filesystem,
     )
 
 
@@ -170,4 +168,4 @@ def delete_remote_files(run, expected):
     A transport timeout does not establish whether the remote deletion
     occurred. Inspect the paths again before making another request.
     """
-    return _remote_cleanup(run, tuple(expected), expected=expected)
+    return _remote_cleanup(run, expected, expected=expected)

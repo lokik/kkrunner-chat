@@ -267,6 +267,22 @@ def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
     assert snapshot_file(run, "result.dat") == (b"shared result" if shared else b"remote result")
 
 
+@pytest.mark.parametrize("relative", [False, True])
+def test_snapshot_recorded_remote_name_is_absolute_and_resolved_on_target(tmp_path, relative):
+    _, record, _, remote = running_run(tmp_path, remote=True)
+    (remote / "result.dat").write_bytes(b"recorded")
+    name = "result.dat" if relative else str(remote / "unused" / ".." / "result.dat")
+    entry = replace(record.files.outputs[0], remote_path=name)
+    record = replace(record, files=replace(record.files, outputs=replace(
+        record.files.outputs, entries=(entry,),
+    )))
+    if relative:
+        with pytest.raises(ValueError, match="Remote snapshot path must be absolute"):
+            snapshot_file(record, "result.dat")
+    else:
+        assert snapshot_file(record, "result.dat") == b"recorded"
+
+
 def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
     manager, run, local, _ = running_run(tmp_path, remote=True)
     source = local / "result.dat"
