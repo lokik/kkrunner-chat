@@ -174,11 +174,6 @@ async def status_slurm(target, identities):
         return await asyncio.gather(*futures)
 
 
-async def wait_slurm(target, identity, *, recent_output=None):
-    with _observe_slurm(target, [identity], 0, recent_output) as (native,):
-        return await native
-
-
 async def follow_slurm(target, identity, on_output, *, subscription=None, **options):
     """Keep native scheduler coordination separate from optional file delivery."""
     last_output = float("-inf")
