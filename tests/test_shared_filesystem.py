@@ -179,7 +179,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
         mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount() if shared else LocalTarget()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     with pytest.raises(FileNotFoundError, match="Required output file is missing"):
@@ -307,7 +307,7 @@ def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, 
         mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True) if shared else None,
     ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount() if shared else LocalTarget()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
     assert staged_files.inputs.versions[0].is_current()
