@@ -341,10 +341,7 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digests):
             signatures[path] = ("directory",)
     outputs = manifest.outputs
     if capture_caches:
-        from kkrunner.files.availability import retain_cache_members
-
-        outputs = replace(outputs, caches=retain_cache_members(caches, signatures),
-                          cache_baselines=tuple(signatures.items()))
+        outputs = replace(outputs, cache_baselines=tuple(signatures.items()))
     return outputs, present
 
 

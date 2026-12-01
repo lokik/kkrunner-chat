@@ -166,26 +166,6 @@ def _result_availability(kind, entry, state, required, *, remote=False):
     return state, None
 
 
-def retain_cache_members(entries, signatures):
-    """Retain observed remote-only names for cleanup, not as comparison evidence.
-
-    Literal declarations and resolved members already identify their target
-    names. A glob expression never identifies a literal observed name.
-    """
-    from kkrunner.files.manifest import FileEntry
-
-    named, observed = [], {}
-    for entry in entries:
-        if entry.local_path is None and entry.remote_path in signatures and not entry.is_pattern():
-            observed[entry.remote_path] = entry
-        else:
-            named.append(entry)
-    selected = {entry.remote_path for entry in named if not entry.is_pattern()}
-    return (*named, *(observed.get(path) or FileEntry(
-        remote_path=path, kind="directory" if signature == ("directory",) else "file",
-    ) for path, signature in signatures.items() if path not in selected))
-
-
 def materialize_member(declaration, local, target, kind, *, required,
                        previous=None, availability=None, write=None):
     """Select a concrete member without observing or transferring its contents.
@@ -195,23 +175,15 @@ def materialize_member(declaration, local, target, kind, *, required,
     """
     write = declaration.write if write is None else write
     if previous is not None:
-        optional = previous.optional and not required
-        write = previous.write or write
-        return previous if (optional, write) == (previous.optional, previous.write) else replace(
-            previous, optional=optional, write=write)
-    if availability is None:
-        availability = declaration.availability_state
-        message = declaration.availability_message
+        declaration = previous
+        changes = dict(optional=previous.optional and not required, write=previous.write or write)
     else:
-        message = None
-    if (local, target, kind, not required, write, availability, message) == (
-            declaration.local_path, declaration.remote_path, declaration.kind,
-            declaration.optional, declaration.write, declaration.availability_state,
-            declaration.availability_message):
-        return declaration
-    return replace(declaration, local_path=local, remote_path=target, kind=kind,
-                   optional=not required, write=write, availability_state=availability,
-                   availability_message=message)
+        changes = dict(local_path=local, remote_path=target, kind=kind,
+                       optional=not required, write=write)
+        if availability is not None:
+            changes.update(availability_state=availability, availability_message=None)
+    return declaration if all(getattr(declaration, key) == value for key, value in changes.items()) else replace(
+        declaration, **changes)
 
 
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
@@ -321,11 +293,15 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 entry = replace(entry, optional=False)
             yield entry
 
-    caches = resolved_entries("cache", files.outputs.caches)
+    caches = tuple(resolved_entries("cache", files.outputs.caches))
+    if remote:
+        from kkrunner.files.manifest import cache_baseline_members
+
+        caches += cache_baseline_members(caches, files.outputs.cache_baselines)
     outputs = tuple(resolved_entries("output", files.outputs.entries))
     return replace(files, outputs=replace(
         files.outputs, entries=outputs,
-        caches=retain_cache_members(caches, dict(files.outputs.cache_baselines)) if remote else tuple(caches),
+        caches=caches,
         failed_declarations=(*files.outputs.failed_declarations, *diagnostics),
         materialized=True,
     ))

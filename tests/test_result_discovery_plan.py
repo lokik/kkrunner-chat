@@ -337,3 +337,27 @@ def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_pat
             ("output", declaration, [(str(remote / "part-one"), "file")]),
         ], remote_to_local=lambda path: local / Path(path).name)
     assert files.outputs.entries == (literal, declaration)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_cache_baseline_does_not_change_declarations_but_preserves_cleanup(tmp_path, failed):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    declaration = FileEntry(local / "cache-*", remote / "cache-*", kind="pattern")
+    old = str(remote / "cache-old")
+    baseline = ((old, (1, 2, 3)),)
+    files = FileManifest(outputs=OutputFiles(caches=(declaration,), cache_baselines=baseline))
+    assert files.outputs.caches == (declaration,)
+    assert {entry.remote_path for entry in files.namespace_entries() if not entry.is_pattern()} == {old}
+    if failed:
+        result = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery failed")))
+        assert not result.outputs.caches
+        assert {entry.remote_path for entry in result.namespace_entries()} == {old}
+    else:
+        new = str(remote / "cache-new")
+        result = record_result_patterns(files, [("cache", declaration, [(new, "file")])],
+                                        remote_to_local=lambda path: local / Path(path).name)
+        assert result.outputs.materialized
+        assert {entry.remote_path for entry in result.outputs.caches} == {old, new}
+        captured = result.with_outputs(result.outputs.publish_results(captured_at="now"))
+        assert not captured.outputs.cache_baselines
+        assert {entry.remote_path for entry in captured.namespace_entries()} == {old, new}

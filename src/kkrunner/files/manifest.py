@@ -199,6 +199,16 @@ class FileMapping:
         return local
 
 
+def cache_baseline_members(entries, baselines):
+    """Concrete target-only cleanup names not already represented by members."""
+    if not baselines:
+        return ()
+    known = {entry.remote_path for entry in entries if not entry.is_pattern()}
+    return tuple(FileEntry(remote_path=path,
+                           kind="directory" if signature == ("directory",) else "file")
+                 for path, signature in baselines if path not in known)
+
+
 @dataclass(frozen=True)
 class OutputFiles:
     """Output roles and cache membership, frozen once terminal discovery succeeds."""
@@ -321,7 +331,6 @@ class OutputFiles:
         updates = updates or {}
         unmatched = {path for path, facts in updates.items() if "version" in facts}
         diagnostics = [] if pending is not None and pending[0] == "failed" and not self.materialized else None
-        baselines = dict(self.cache_baselines) if diagnostics is not None else {}
 
         def mapped(entry, role):
             if entry is None:
@@ -347,12 +356,7 @@ class OutputFiles:
             if (diagnostics is not None and entry.collect and entry.kind in ("pattern", "tree")
                     and entry.availability_state == "failed"):
                 diagnostics.append(entry)
-                baseline = baselines.get(entry.remote_path) if role == "cache" and not entry.is_pattern() else None
-                if baseline is None:
-                    return None
-                # Preserve observed target roots for explicit cleanup.
-                return FileEntry(remote_path=entry.remote_path,
-                                 kind="directory" if baseline == ("directory",) else "file")
+                return None
             return entry
 
         def mapped_collection(entries, role):
@@ -602,4 +606,7 @@ class FileManifest:
 
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
-        return chain(self.inputs, self.outputs.entries, self.outputs.caches, self.outputs.stream_entries)
+        outputs = self.outputs
+        return chain(self.inputs, outputs.entries, outputs.caches, outputs.stream_entries,
+                     () if outputs.materialized else
+                     cache_baseline_members(outputs.caches, outputs.cache_baselines))
