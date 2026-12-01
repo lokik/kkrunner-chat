@@ -102,29 +102,30 @@ def follow_record(record, on_output, *, from_start=False):
     )
 
 
-def apply_file_observation(record, *, collect=False,
-                            retrieve_ended=False, read_busy=False):
-    """Apply confirmed file facts under one ownership scope.
-
-    Cancellation only publishes known facts. Refresh may additionally
-    collect files and acknowledge their receipt after releasing ownership.
-    """
+def apply_file_observation(record, *, collect=False, retrieve_ended=False, publish=None):
+    """Settle confirmed files, claiming stored ownership only when needed."""
     if not record.file_completion_pending:
         return record
+    if record.store is None:
+        return finish_observed_files(
+            record, collect=collect, retrieve_ended=retrieve_ended, publish=publish,
+        )
     with ExitStack() as ownership:
-        latest, owned = ownership.enter_context(try_file_ownership(record, read_busy=read_busy))
+        latest, owned = ownership.enter_context(try_file_ownership(record, read_busy=False))
         if owned is None:
-            return record if latest is None else latest
+            return record
         if not latest.file_completion_pending:
             return latest
         return finish_observed_files(
             latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
         )
 
-def finish_observed_files(record, ownership, *, collect=True, retrieve_ended=False):
-    """Finish under file ownership, then acknowledge newly settled collection."""
-    current, _ = finish_files(record, collect=collect, retrieve_ended=retrieve_ended)
-    ownership.close()
+
+def finish_observed_files(record, ownership=None, *, collect=True, retrieve_ended=False, publish=None):
+    """Finish and acknowledge newly settled collection after releasing any ownership."""
+    current, _ = finish_files(record, collect=collect, retrieve_ended=retrieve_ended, publish=publish)
+    if ownership is not None:
+        ownership.close()
     if collect and record.file_state.is_finalizing:
         run_files.acknowledge_receipts(current, result=True)
     return current
