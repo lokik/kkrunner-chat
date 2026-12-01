@@ -109,8 +109,13 @@ def discovered_paths(declaration, path, *, remote=False, map_other=None):
             None if target is None else os.fspath(target))
 
 
-def has_file_magic(path):
-    """Return whether *path* contains shell-style wildcard characters."""
+def has_file_magic(path, *, literal_root=None):
+    """Return whether a pathname contains wildcard syntax outside its literal root."""
+    if literal_root is not None:
+        try:
+            path = Path(os.fsdecode(path)).relative_to(literal_root)
+        except ValueError:
+            pass
     return glob.has_magic(os.fspath(path))
 
 
