@@ -555,7 +555,7 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatc
     from kkrunner.client.file_access import plan_result_downloads
     transfers, errors = plan_result_downloads(run.files.mapping, {path: entry.remote_path}, {})
     assert not errors
-    assert transfers == {path: (FileEntry(path, str(recorded)), None, [path])}
+    assert transfers == {path: (str(recorded), None, [path])}
 
 
 def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):
