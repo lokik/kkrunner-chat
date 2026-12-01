@@ -1109,6 +1109,9 @@ def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independe
             await all_registered()
             with pytest.raises(ValueError, match="Invalid remote execution id"):
                 await waits.status_slurm(target, ["corrupt-handle"])
+            with pytest.raises(ValueError, match="Invalid remote execution id"):
+                await asyncio.wait_for(waits.wait_slurm(target, "corrupt-handle"), 1)
+            assert len(waits._groups[target].pending) == 3
             requests[0].cancel()
             with pytest.raises(asyncio.CancelledError):
                 await requests[0]
