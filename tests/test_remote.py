@@ -2263,6 +2263,8 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
     assert {version.path for version in staged_files.input_versions} == {local / "kept.dat"}
     assert isinstance(staged_files.inputs, InputFiles)
     assert {entry.local_path for entry in staged_files.inputs.entries} == {str(local / "kept.dat")}
+    assert all(entry.optional for entry in staged_files.inputs.entries)
+    assert not (remote / "missing.dat").exists()
 
 
 def test_observed_transfers_keep_the_actual_batch(tmp_path, monkeypatch, transfer_log):
