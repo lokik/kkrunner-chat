@@ -694,3 +694,36 @@ def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, m
     assert not manager.conflicts(candidate)
     assert not store.runs()
     assert manager.reserve(candidate).store is store
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_attach_transfers_file_ownership_only_on_success(tmp_path, monkeypatch, memory):
+    from kkrunner import MemoryRunStore
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.execution import ExecutionStatus
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    client = ExecutionClient(SupervisedBackend)
+    record = store.save(manager.new_record(directory=tmp_path, target=client.target,
+                                           backend=client.backend))
+    active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                           execution=record.execution.submitted("job"))
+
+    def interrupted(*args):
+        raise KeyboardInterrupt("status interrupted")
+
+    monkeypatch.setattr(client, "status", interrupted)
+    with pytest.raises(KeyboardInterrupt, match="status interrupted"):
+        manager.attach(active, client=client)
+
+    monkeypatch.setattr(client, "status", lambda *args: (ExecutionStatus(RunState.RUNNING),))
+    attached = manager.attach(active, client=client)
+    try:
+        with pytest.raises(RuntimeError, match="live client"):
+            manager.attach(active, client=client)
+    finally:
+        attached.close()
+
+    reopened = manager.attach(active, client=client)
+    reopened.close()

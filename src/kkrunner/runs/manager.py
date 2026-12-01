@@ -115,7 +115,7 @@ class RunManager:
             if (not self._needs_submission_recovery(record) or not record.is_active
                     or record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
                 return record, False
-            if not owned or not record.execution.available:
+            if owned is None or not record.execution.available:
                 return record, True
             from kkrunner.client.backend_execution import require_submission_recovery
 
@@ -160,7 +160,7 @@ class RunManager:
     def recover_preprocessing(self, record):
         """Recover abandoned preprocessing without consulting an execution backend."""
         with self._try_file_ownership(record) as (latest, owned):
-            if not owned or latest.file_state != RunFileState.PREPROCESSING:
+            if owned is None or latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return latest.update_files(
                 files=latest.files.skip_pending_files(),
@@ -309,25 +309,16 @@ class RunManager:
             raise busy_error
         raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
 
-    def _read_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None):
-        """Acquire ownership and read history in one blocking operation."""
+    @contextmanager
+    def _try_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None,
+                            transfer=False):
+        """Read under file ownership; a successful attach transfers the lock."""
         store, owner = self._claim_client_files(record, required=required, busy_error=busy_error)
         try:
             latest = resolve_record(record, store) if owner is not None or read_busy else None
-            return latest, owner
-        except BaseException:
-            if owner is not None:
-                owner.release()
-            raise
-
-    @contextmanager
-    def _try_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None):
-        """Acquire ownership and read current history under the requested contention policy."""
-        latest, owner = self._read_file_ownership(
-            record, read_busy=read_busy, required=required, busy_error=busy_error,
-        )
-        try:
-            yield latest, owner is not None
+            yield latest, owner
+            if transfer:
+                owner = None
         finally:
             if owner is not None:
                 owner.release()
@@ -355,7 +346,7 @@ class RunManager:
                 and record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING))):
             return record
         with self._try_file_ownership(record, read_busy=read_busy) as (latest, owned):
-            if not owned:
+            if owned is None:
                 return record if latest is None else latest
             if (latest.state == RunState.CANCELLED
                     and latest.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
@@ -614,8 +605,7 @@ class RunManager:
         """Open a tracked Run without starting execution or output observation."""
         from kkrunner.client.backend_execution import ExecutionBinding
         from kkrunner.runs.run import Run
-        record, owner = self._read_file_ownership(run, required=True)
-        try:
+        with self._try_file_ownership(run, required=True, transfer=True) as (record, owner):
             if not record.is_active:
                 raise RuntimeError("Run files are already finalized; use explicit retry")
             if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
@@ -628,14 +618,10 @@ class RunManager:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             client = self.client_for(record) if client is None else client
             status, = client.status(record.execution)
-            attached = Run(
+            # Successful construction transfers ownership to Run until wait() or close().
+            return Run(
                 ExecutionBinding(client.backend, client.target), client=client, manager=self, record=record,
                 process_result=process_result, callback=callback,
                 observation_lock=owner, initial_status=status, output_listener=output_listener,
             )
-        except BaseException:
-            owner.release()
-            raise
-        # Ownership was transferred to Run. The caller explicitly observes
-        # and finalizes it with wait(); no background work starts.
-        return attached
+
