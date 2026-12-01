@@ -11,7 +11,7 @@ from pathlib import Path
 import stat
 from subprocess import SubprocessError
 
-from kkrunner.client.backend_execution import receipt_identity
+from kkrunner.client import backend_execution
 from kkrunner.client.file_access import download_result_files, plan_result_downloads
 from kkrunner.files.manifest import InputFiles
 from kkrunner.files.transport import requires_file_transfer
@@ -31,35 +31,19 @@ def receipt_ready_to_acknowledge(run):
     return run.file_failure_phase != FailurePhase.DOWNLOAD
 
 
-def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
+def acknowledge_receipts(record, *, submission=False, result=False):
     """Reconcile eligible receipts on the calling thread, without a client loop."""
     execution = record.execution
     if execution.backend_id is None or not execution.available:
         return False
-    submission = submission and receipt_identity(execution, "acknowledge_submission") is not None
-    result = (result and receipt_identity(execution, "acknowledge") is not None
-              and receipt_ready_to_acknowledge(record))
-    if not (submission or result):
-        return False
-    try:
-        if client is None:
-            client = client_for(record)
-    except (OSError, SubprocessError, RuntimeError):
-        return False
-    except ValueError:
-        if submission:
-            raise
-        return False
-    if client is None:
-        return False
     if submission:
         try:
-            client.acknowledge_submission(execution)
+            backend_execution.acknowledge_native(execution, "acknowledge_submission")
         except (OSError, SubprocessError, RuntimeError):
             pass
-    if result:
+    if result and receipt_ready_to_acknowledge(record):
         try:
-            return client.acknowledge(execution)
+            return backend_execution.acknowledge_native(execution, "acknowledge")
         except (OSError, SubprocessError, RuntimeError, ValueError):
             return False
     return False

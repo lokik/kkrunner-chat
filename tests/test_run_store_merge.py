@@ -661,7 +661,7 @@ def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage
     def no_native_query(*args, **kwargs):
         pytest.fail("Recorded producer decision needs no backend query")
 
-    monkeypatch.setattr(second, "client_for", no_native_query)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", no_native_query)
     final = second.collect_files(decided)
     assert final.state == RunState.FINISHED and final.return_code == 0
     assert final.file_state == (RunFileState.DONE if error is None else RunFileState.FAILED)

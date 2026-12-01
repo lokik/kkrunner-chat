@@ -88,7 +88,7 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
     mapping = None if spec is None else spec.file_plan.mapping.canonicalized(client.target)
-    return Run(execution, client=client, record=record, spec=spec,
+    return Run(execution, record=record, spec=spec,
                submission_mapping=mapping, initial_status=initial_status, **options)
 
 
@@ -145,17 +145,36 @@ def local_execution_request(spec):
     return target_request(spec, directory, files, selected_entries=plan.values())
 
 
-def use_test_client(manager, client):
-    """Inject a test double only for its saved configuration."""
-    original = manager.client_for
+def use_test_native(monkeypatch, client):
+    """Inject native operation fakes for one saved backend/target configuration."""
+    from kkrunner.client import backend_execution as native
 
-    def client_for(record):
-        if (record.execution.target == client.target
-                and record.execution.backend == client.backend):
-            return client
-        return original(record)
+    def matches(execution):
+        return execution.target == client.target and execution.backend == client.backend
 
-    manager.client_for = client_for
+    status, recover, acknowledge = native.status_executions, native.recover_submission, native.acknowledge_native
+
+    def query(*executions):
+        if executions and all(matches(execution) for execution in executions):
+            return client.status(*executions)
+        return status(*executions)
+
+    def recovery(execution, **options):
+        if matches(execution):
+            native.require_submission_recovery(execution.backend, execution.submission_key)
+            return client.recover_submission(execution, **options)
+        return recover(execution, **options)
+
+    def receipt(execution, operation):
+        if matches(execution):
+            if native.receipt_identity(execution, operation) is None or not execution.target.available:
+                return False
+            return getattr(client, operation)(execution)
+        return acknowledge(execution, operation)
+
+    monkeypatch.setattr(native, "status_executions", query)
+    monkeypatch.setattr(native, "recover_submission", recovery)
+    monkeypatch.setattr(native, "acknowledge_native", receipt)
 
 
 def save_snapshot(record, **fields):
@@ -179,8 +198,8 @@ def drive_native(job, *, request=None, submit_only=False):
     from kkrunner.client.execution_request import local_call_io
 
     local_io = (partial(local_call_io, job.spec.file_plan, job.execution.directory)
-                if request is not None and job.spec is not None and job.client.target.is_local
-                and hasattr(job.client.backend.implementation, "stream") else None)
+                if request is not None and job.spec is not None and job.execution.target.is_local
+                and hasattr(job.execution.backend.implementation, "stream") else None)
     job._execute_native(request=request, submit_only=submit_only, local_io=local_io,
                         follow_options=native_observation(job, starting=request is not None))
     return job.record

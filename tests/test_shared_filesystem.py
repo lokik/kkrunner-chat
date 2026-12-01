@@ -192,8 +192,8 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(target=SshTarget("cluster"))
-    from ._helpers import use_test_client
-    use_test_client(manager, client)
+    from ._helpers import use_test_native
+    use_test_native(monkeypatch, client)
     output = tmp_path / "result.out"
     files = FileManifest(
         outputs=OutputDeclarations(stdout=FileEntry(str(output), "/work/result.out")),

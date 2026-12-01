@@ -34,7 +34,8 @@ def test_reusable_client_and_named_streams(tmp_path, capsys):
     assert capsys.readouterr().out == ""
     run = client.create_run([sys.executable, "-c", "pass"])
     try:
-        assert run.client is client
+        assert run.execution.target is client.target
+    assert run.execution.backend == client.backend
         assert run.record.store is None
         with pytest.raises(RuntimeError, match="Run has not been submitted"):
             run.wait()
@@ -87,8 +88,8 @@ print(42)
 def test_create_without_explicit_client():
     run = Run.create(sys.executable)
     assert run.spec.argv == (sys.executable,)
-    assert isinstance(run.client.target, LocalTarget)
-    assert run.client.backend.implementation is DirectBackend
+    assert isinstance(run.execution.target, LocalTarget)
+    assert run.execution.backend.implementation is DirectBackend
     assert run.record.store is None
     run.close()
 
@@ -448,8 +449,8 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     backend = SupervisedBackend if stale_submission else DirectBackend
     client = ExecutionClient(backend)
     manager = RunManager(MemoryRunStore())
-    from ._helpers import use_test_client
-    use_test_client(manager, client)
+    from ._helpers import use_test_native
+    use_test_native(monkeypatch, client)
     spec = ExecutionSpec(
         (sys.executable, "-c", "print('new')"),
         file_plan=FilePlan(directory=tmp_path, output_file="out"),

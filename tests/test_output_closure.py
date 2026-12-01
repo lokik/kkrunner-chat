@@ -117,7 +117,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
         raise ConnectionError("remote STATUS unavailable")
 
     monkeypatch.setattr(job._binding, "_observe", disconnected)
-    monkeypatch.setattr(job.client, "status", unavailable)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unavailable)
     drive_native(job)
     assert job.state is RunState.UNKNOWN
     assert output.close_calls == 0

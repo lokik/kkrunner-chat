@@ -1,7 +1,7 @@
 """Behavioral contracts introduced by the extraction, without application imports."""
 
 from kkrunner import FilePlan
-from ._helpers import use_test_client
+from ._helpers import use_test_native
 
 from ._helpers import save_snapshot
 
@@ -68,8 +68,7 @@ def test_refresh_reads_current_postprocessing_outcome_without_backend(tmp_path, 
     assert completed.state == RunState.FINISHED
     assert completed.file_state == (RunFileState.FAILED if fails else RunFileState.POSTPROCESSED)
 
-    monkeypatch.setattr(manager, "client_for",
-                        lambda _: pytest.fail("Postprocessing is not backend state"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("Postprocessing is not backend state"))
     assert manager.refresh((stale,)) == (completed,)
 
 
@@ -212,7 +211,7 @@ def test_required_processing_can_be_supplied_after_restart(tmp_path, monkeypatch
     def unexpected_backend(*args, **kwargs):
         pytest.fail("Prepared local files must not require an execution client")
 
-    monkeypatch.setattr(other, "client_for", unexpected_backend)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected_backend)
     assert other.retry_postprocessing(
         run.id, lambda outcome: int(Path(outcome.output_file).read_text())
     ) == 42
@@ -310,7 +309,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(DirectBackend)
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     output = tmp_path / "stdout.txt"
     output.write_text("42")
     record = manager.store.save(manager.new_record(
@@ -410,7 +409,7 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
 
     from kkrunner.client.backend_execution import ExecutionBinding
     monkeypatch.setattr(ExecutionBinding, "__init__", unexpected_job)
-    monkeypatch.setattr(ExecutionClient, "status", unexpected_job)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected_job)
     completed = manager.collect_files(failed)
     assert completed.return_code == 0
     assert completed.file_state == RunFileState.DONE

@@ -2,7 +2,7 @@ import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles, OutputDeclarations
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
-from ._helpers import use_test_client
+from ._helpers import use_test_native
 
 from subprocess import CalledProcessError
 
@@ -51,7 +51,7 @@ def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatc
         calls.append(execution.backend_id)
 
     monkeypatch.setattr(client, "acknowledge", acknowledge)
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
@@ -158,7 +158,7 @@ def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch
                           files=capture_result_files(record.files))
     cancelled = ready.update_native(ExecutionStatus(RunState.CANCELLED))
     assert cancelled.file_state == file_state
-    run = Run(None, client=ExecutionClient(DirectBackend), manager=manager, record=cancelled,
+    run = Run(None, manager=manager, record=cancelled,
               process_result=processed.append if processor else None, callback=notified.append)
     run._claim_observation()
 
@@ -203,7 +203,7 @@ def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path,
         from kkrunner.runs.run import Run
 
         client = ExecutionClient(DirectBackend)
-        run = Run(None, client=client, manager=manager, record=ready,
+        run = Run(None, manager=manager, record=ready,
                   process_result=processed.append)
         run._claim_observation()
         try:
@@ -396,7 +396,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
         return True
 
     monkeypatch.setattr(client, "acknowledge", acknowledge)
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
@@ -494,7 +494,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     acknowledgements = []
     client = ExecutionClient(SupervisedBackend)
     monkeypatch.setattr(client, "acknowledge", lambda execution: acknowledgements.append(execution.backend_id) or True)
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     path = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
@@ -549,6 +549,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     client = ExecutionClient(SupervisedBackend)
     monkeypatch.setattr(client, "acknowledge_submission", Mock(return_value=None))
     monkeypatch.setattr(client, "acknowledge", lambda execution: None)
+    use_test_native(monkeypatch, client)
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = client.create_run(ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path, output_file=output_file)), tracked=manager,
         process_result=process_result,
@@ -693,7 +694,7 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
         from kkrunner.backends.contracts import ObservationUnavailable
         reserved.append(manager.store.get(run.id).execution)
         # Recovery must use the committed configuration, not a new client config.
-        monkeypatch.setattr(run.client, "backend", None)
+        monkeypatch.setattr(run._binding, "backend", None)
         raise ObservationUnavailable("client could not start observer", backend_id="native-1")
 
     monkeypatch.setattr(run._binding, "submit", accepted_but_reply_lost)
@@ -1080,7 +1081,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
                         lambda *a, **k: pytest.fail("Conflicting or already available files must not be downloaded"))
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     entry = FileEntry(str(path), str(source))
     manifest = FileManifest(
         inputs=(entry,) if historical_input else (),
@@ -1118,7 +1119,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
     def unexpected(*args, **kwargs):
         pytest.fail("No backend receipt exists to acknowledge")
 
-    monkeypatch.setattr(manager, "client_for", unexpected)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig(backend)))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
@@ -1132,7 +1133,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
 def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="b" * 32,
@@ -1161,7 +1162,7 @@ def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypat
 def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(SupervisedBackend)
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     calls = []
 
     def acknowledge(execution):
@@ -1200,7 +1201,7 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("No backend status request is needed for supplied terminal facts")
 
-    monkeypatch.setattr(manager, "client_for", unexpected)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     pending = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.WAITING
@@ -1910,7 +1911,7 @@ def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, mo
     if historical:
         completed = manager.collect_files(record)
     else:
-        run = Run(None, client=ExecutionClient(DirectBackend), manager=manager, record=record,
+        run = Run(None, manager=manager, record=record,
                   process_result=lambda _: pytest.fail("Confirmed cancellation forbids processing"))
         run._claim_observation()
         run._finish()

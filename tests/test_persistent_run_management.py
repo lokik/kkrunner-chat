@@ -37,7 +37,7 @@ def test_cancel_unknown_preserves_native_reply_without_client(tmp_path, monkeypa
         return {"state": state.value, "return_code": None}
 
     monkeypatch.setattr(LocalTarget, "call", invoke)
-    monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *args: pytest.fail("No status query is needed"))
     latest = manager.cancel(record.id)
     assert seen == [(record.execution.target, "cancel", "opaque-42")]
     assert latest.state == state

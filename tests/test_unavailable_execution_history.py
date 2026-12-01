@@ -44,7 +44,8 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     manager.store.update(loaded, lambda current: replace(current, message="updated"))
     assert json.loads(path.read_text())["execution"][component] == settings
     with pytest.raises(ValueError, match="Unsupported"):
-        manager.client_for(loaded)
+        from kkrunner.client.backend_execution import status_executions
+        status_executions(loaded.execution)
 
     unrelated = manager.new_record(directory=tmp_path / "unrelated")
     assert manager.reserve(unrelated).state == RunState.SUBMITTING

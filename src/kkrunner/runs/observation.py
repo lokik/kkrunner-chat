@@ -31,13 +31,10 @@ def status_record(record):
     execution = record.execution
     if execution.backend_id is None or not execution.available:
         return record_facts(record)
-    from kkrunner.backends.contracts import decode_job_status
-    from kkrunner.client.backend_execution import query_native_status
+    from kkrunner.client.backend_execution import status_executions
 
-    reply, = query_native_status(
-        execution.backend.implementation, execution.target, [execution.backend_id],
-    )
-    return record_facts(record, status=decode_job_status(reply))
+    status, = status_executions(execution)
+    return record_facts(record, status=status)
 
 
 def follow_record(record, on_output, *, from_start=False):
