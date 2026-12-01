@@ -46,7 +46,9 @@ def test_active_queries_and_conflicts_do_not_scan_dated_history(tmp_path, monkey
         pytest.fail("Active-only queries must not scan dated shards")
 
     monkeypatch.setattr(store, "_day_directories", unexpected_history_scan)
+    before = set(store.directory.rglob("*"))
     assert store.runs(active=True) == (running,)
+    assert set(store.directory.rglob("*")) == before
     assert store.get(running.id) == running
     running = store.update(running, lambda current: replace(current, message="observed"))
     assert store.get(running.id) == running
@@ -85,12 +87,15 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path):
     assert store.runs(active=False) == (newer,)
 
 
-def test_old_layout_is_not_migrated(tmp_path):
+@pytest.mark.parametrize("legacy_marker", [False, True])
+def test_old_layout_is_not_migrated(tmp_path, legacy_marker):
     store = RunStore(tmp_path / "runs")
     record = _record(store, tmp_path, "running", RunState.UNKNOWN,
                      "2025-01-02T10:00:00+00:00")
     path = store.directory / "2025-01-02" / f"{record.id}.json"
     path.parent.mkdir(parents=True)
+    if legacy_marker:
+        (store.directory / ".active-layout").write_text("1\n")
     path.write_text(json.dumps(record.to_dict()))
     original = path.read_bytes()
 
@@ -108,20 +113,6 @@ def test_old_layout_is_not_migrated(tmp_path):
     assert not store._layout_marker.exists()
     assert path.read_bytes() == original
     assert _records(store) == {path}
-
-
-def test_first_active_query_does_not_read_or_modify_history(tmp_path, monkeypatch):
-    store = RunStore(tmp_path / "runs")
-    old = _record(store, tmp_path, "old", RunState.FINISHED,
-                  "2025-01-01T10:00:00+00:00")
-    store.save(old)
-    store = RunStore(store.directory)
-    original = set(store.directory.rglob("*"))
-
-    monkeypatch.setattr(store, "_day_directories",
-                        lambda **kw: pytest.fail("Active query scanned history"))
-    assert store.runs(active=True) == ()
-    assert set(store.directory.rglob("*")) == original
 
 
 @pytest.mark.parametrize("operation", ["update", "reassign"])
@@ -185,45 +176,6 @@ def test_interrupted_reopening_does_not_hide_active_reservation(tmp_path, monkey
     assert len(_records(peer)) == 1
 
 
-def test_full_history_still_detects_duplicate_active_and_archived_id(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    running = store.save(_record(store, tmp_path, "same", RunState.RUNNING,
-                                 "2025-01-01T10:00:00+00:00"))
-    archived = replace(running, state=RunState.FINISHED, file_state=RunFileState.DONE)
-    path = store._path(archived)
-    path.parent.mkdir()
-    path.write_text(json.dumps(archived.to_dict()))
-    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
-        store.get(running.id)
-    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
-        store.runs()
-    original = path.read_bytes()
-    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
-        store.update(running, lambda current: archived)
-    assert path.read_bytes() == original
-    with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
-        store.get(running.id)
-
-
-def test_history_orders_combined_active_and_archived_records_within_day(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    records = [
-        store.save(_record(store, tmp_path, name, state, f"2025-01-02T{hour:02d}:00:00+00:00"))
-        for name, state, hour in (
-            ("late", RunState.RUNNING, 17),
-            ("middle", RunState.FINISHED, 12),
-            ("early", RunState.RUNNING, 8),
-            ("first", RunState.FINISHED, 6),
-        )
-    ]
-    late, middle, early, first = records
-    assert store.runs() == (first, early, middle, late)
-    assert store.runs(newest=True, limit=3) == (late, middle, early)
-    assert store.runs(active=True) == (early, late)
-    assert store.runs(active=True, newest=True, limit=1) == (late,)
-    assert store.runs(active=False, newest=True) == (middle, first)
-
-
 @pytest.mark.parametrize("by_id", [False, True])
 def test_manager_forget_reads_history_once_under_ownership(tmp_path, monkeypatch, by_id):
     store = RunStore(tmp_path / "runs")
@@ -276,15 +228,6 @@ def test_point_operations_never_enumerate_dated_history(tmp_path, monkeypatch):
     assert store.forget(old) == old
     with pytest.raises(FileNotFoundError):
         store.get(old.id)
-
-
-def test_old_marked_layout_is_rejected_without_migration(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    store.directory.mkdir()
-    (store.directory / ".active-layout").write_text("1\n")
-    with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
-        store.save(RunRecord.new(store=store, directory=tmp_path))
-    assert not store._layout_marker.exists()
 
 
 @pytest.mark.parametrize("newest", [False, True])

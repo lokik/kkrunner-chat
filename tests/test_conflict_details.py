@@ -10,25 +10,6 @@ from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
 
 
-def test_file_conflict_details_include_access_and_path(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "shared.out")),), stdout_index=0)),
-    )
-    second = RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "shared.out")),), stdout_index=0)),
-    )
-    details = conflicting_files(first, second)
-    assert submission_conflicts(first, second)
-    assert len(details) == 1
-    item = details[0]
-    assert item.namespace == "local"
-    assert item.first_path == item.second_path == str(tmp_path / "shared.out")
-    assert item.first_access == item.second_access == "write"
-
-
 def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
     from kkrunner.runs import DuplicateSubmissionError
 
@@ -57,81 +38,62 @@ def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_empty_reservation_does_not_read_active_history(tmp_path, monkeypatch, memory):
-    from kkrunner.runs.memory_store import MemoryRunStore
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0)),
-    ))
-    candidate = RunRecord.new(store=manager.store, directory=tmp_path)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("An empty file footprint must not enumerate active records")
-
-    monkeypatch.setattr(store, "runs", unexpected)
-    assert manager.conflicts(candidate) == ()
-    reserved = reserve_submitting(manager, candidate)
-    assert store.get(reserved.id) == reserved
-
-
-def test_remote_only_footprint_still_checks_active_history(tmp_path):
+def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, memory):
+    from kkrunner import MemoryRunStore
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    remote = RunRecord.new(store=store, directory=tmp_path, remote_directory="/work",
+        target=SshTarget("cluster"), files=FileManifest(
+            outputs=OutputFiles((FileEntry(remote_path="/work/out", collect=False),)),
+            mapping=FileMapping(tmp_path, "/work")))
+    active = reserve_submitting(manager, remote)
+    assert manager.conflicts(RunRecord.new(store=store, directory=tmp_path,
+        remote_directory="/work", target=remote.execution.target, files=remote.files)) == (active,)
+    empty = RunRecord.new(store=store, directory=tmp_path)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "runs", lambda *a, **k: pytest.fail("Empty footprint scanned history"))
+        assert manager.conflicts(empty) == ()
+        assert store.get(reserve_submitting(manager, empty).id).id == empty.id
+        patch.setattr(store, "submission_lock", lambda *a, **k: pytest.fail("Empty operation locked store"))
+        with manager.preprocessing_reservation(FilePlan(directory=tmp_path)), manager.file_mutation(()):
+            pass
 
-    def record():
-        return RunRecord.new(store=manager.store,
-            directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-            files=FileManifest(
-                outputs=OutputFiles((FileEntry(remote_path="/work/out", collect=False),)),
-                mapping=FileMapping(str(tmp_path), "/work"),
-            ),
-        )
 
-    active = reserve_submitting(manager, record())
-    assert manager.conflicts(record()) == (active,)
-
-
-@pytest.mark.parametrize("first_write,second_write,expected", [
-    (False, False, False), (True, False, True),
-    (False, True, True), (True, True, True),
+@pytest.mark.parametrize("first_write, second_write, same_path", [
+    (True, True, True), (True, False, True), (False, True, True),
+    (False, False, True), (True, True, False),
 ])
 @pytest.mark.parametrize("remote", [False, True])
-def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write, second_write, expected, remote):
-    from kkrunner.files.manifest import FileMapping
-    from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
-    from kkrunner.targets import SshTarget
-
+def test_conflict_decision_details_and_reservation_share_access_rules(tmp_path, first_write, second_write, same_path, remote):
     from kkrunner import MemoryRunStore
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
     from kkrunner.runs import DuplicateSubmissionError
+    from kkrunner.runs.conflicts import FileConflict
 
     manager = RunManager(MemoryRunStore())
     records = []
     for index, write in enumerate((first_write, second_write)):
-        local = tmp_path / str(index)
-        target_path = "/work/result.dat" if remote else None
-        entry = FileEntry((local if remote else tmp_path / "shared") / "result.dat", target_path)
-        mapping = FileMapping(local, "/work") if remote else None
-        files = FileManifest(
-            inputs=() if write else (entry,),
-            outputs=OutputFiles((entry,) if write else ()),
-            mapping=mapping, input_sync="never",
-        )
-        records.append(RunRecord.new(
-            store=manager.store, directory=local, files=files,
-            target=SshTarget("cluster") if remote else None,
-            remote_directory="/work" if remote else None,
-        ))
+        root = tmp_path / str(index)
+        name = "result.dat" if same_path or index == 0 else "other.dat"
+        entry = FileEntry((root if remote else tmp_path / "shared") / name,
+                          "/work/" + name if remote else None)
+        files = FileManifest(inputs=() if write else (entry,), outputs=OutputFiles((entry,) if write else ()),
+                             mapping=FileMapping(root, "/work") if remote else None, input_sync="never")
+        records.append(RunRecord.new(store=manager.store, directory=root, files=files,
+                                    target=SshTarget("cluster") if remote else None,
+                                    remote_directory="/work" if remote else None))
     left, right = records
+    expected = same_path and (first_write or second_write)
+    path = "/work/result.dat" if remote else str(tmp_path / "shared/result.dat")
     details = conflicting_files(left, right)
-    assert bool(details) == submission_conflicts(left, right) == expected
-    assert submission_conflicts(right, left) == expected
-    if expected:
-        assert {detail.namespace for detail in details} == {"target" if remote else "local"}
-        assert all(detail.first_access == "write" or detail.second_access == "write" for detail in details)
+    assert details == ((FileConflict("target" if remote else "local", path,
+                                    "write" if first_write else "read", path,
+                                    "write" if second_write else "read"),) if expected else ())
+    assert submission_conflicts(left, right) == submission_conflicts(right, left) == expected
     active = reserve_submitting(manager, left)
     if expected:
         with pytest.raises(DuplicateSubmissionError) as error:
@@ -139,20 +101,6 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
         assert error.value.conflicts == (active,)
     else:
         assert reserve_submitting(manager, right).state.value == "submitting"
-
-
-def test_unrelated_output_files_have_no_conflict_details(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "first.out")),), stdout_index=0)),
-    )
-    second = RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "second.out")),), stdout_index=0)),
-    )
-    assert not submission_conflicts(first, second)
-    assert conflicting_files(first, second) == ()
 
 
 @pytest.mark.parametrize("path,reference,directory,expected", (
@@ -222,31 +170,6 @@ def test_reservations_preserve_literal_and_expanded_path_semantics(
         assert error.value.conflicts == (active,)
     else:
         reserve_submitting(manager, second)
-
-
-def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-
-    def record(name):
-        local = tmp_path / name
-        return RunRecord.new(store=manager.store,
-            directory=local, remote_directory="/work", target=SshTarget("cluster"),
-            files=FileManifest(
-                outputs=OutputFiles((FileEntry(str(local / "result"), "/work/result"),), stdout_index=0),
-                mapping=FileMapping(str(local), "/work"),
-            ),
-        )
-
-    first, second = record("first"), record("second")
-    assert submission_conflicts(first, second)
-    details = conflicting_files(first, second)
-    assert len(details) == 1
-    assert details[0].namespace == "target"
-    assert details[0].first_path == details[0].second_path == "/work/result"
-    assert details[0].first_access == details[0].second_access == "write"
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -591,68 +514,67 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
     assert not manager.conflicts(writer)
 
 
-@pytest.mark.parametrize("directory, path", [(None, "/work/tree[1]"), ("/work", "tree[1]")])
-def test_remote_mutation_reserves_paths_in_target_namespace(tmp_path, directory, path):
-    from kkrunner import MemoryRunStore
+@pytest.mark.parametrize("location", ["local", "remote_absolute", "remote_relative"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_destructive_scope_protects_only_selected_namespace_in_both_directions(tmp_path, location, fails):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import nullcontext
     from kkrunner.files import FileMapping
-    from kkrunner.runs import DuplicateSubmissionError
     from kkrunner.targets import SshTarget
+    from kkrunner.runs import DuplicateSubmissionError
 
-    store = MemoryRunStore()
-    manager = RunManager(store)
-    owner = RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory=directory, target=SshTarget("cluster"),
-        files=FileManifest(mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs")),
-    )
+    store = RunStore(tmp_path / "runs")
+    manager, peer = RunManager(store), RunManager(RunStore(store.directory))
+    remote = location != "local"
+    owner = RunRecord.new(store=store, directory=tmp_path,
+        remote_directory="/work" if location == "remote_relative" else None,
+        target=SshTarget("alias") if remote else None,
+        files=FileManifest(mapping=FileMapping(tmp_path, "/work", filesystem_id="fs") if remote else None))
+    path = "tree[1]" if location == "remote_relative" else "/work/tree[1]" if remote else str(tmp_path / "tree[1]")
+    entry = FileEntry(remote_path=path, kind="directory") if remote else FileEntry(path, kind="directory")
 
-    def writer(filesystem_id, name):
-        return RunRecord.new(store=manager.store,
-            directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-            files=FileManifest(
-                outputs=OutputFiles((FileEntry(remote_path=name),)),
-                mapping=FileMapping(str(tmp_path), "/work", filesystem_id=filesystem_id),
-            ),
-        )
+    def record(name, *, read=False, same_namespace=True):
+        target = SshTarget("cluster") if remote else None
+        member = FileEntry(remote_path="/work/" + name) if remote else FileEntry(tmp_path / name)
+        files = FileManifest(inputs=(member,) if read else (), outputs=OutputFiles(() if read else (member,)),
+            mapping=FileMapping(tmp_path, "/work", filesystem_id="fs" if same_namespace else "other") if remote else None)
+        return RunRecord.new(store=peer.store, directory=tmp_path, remote_directory="/work" if remote else None,
+                             target=target, files=files)
 
-    matching = writer("cluster-fs", "/work/tree[1]/result")
-    with manager.file_mutation((FileEntry(remote_path=path, kind="directory"),), remote_of=owner):
-        assert len(manager.conflicts(matching)) == 1
-        assert manager.file_reference_records() == ()
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(manager, matching)
-        assert not manager.conflicts(writer("cluster-fs", "/work/tree1/result"))
-        assert not manager.conflicts(writer("other-fs", "/work/tree[1]/result"))
+    def scope():
+        return manager.file_mutation((entry,), remote_of=owner) if remote else manager.file_mutation((entry,))
 
-    assert not manager.conflicts(matching)
-    if directory is None:
+    reader = record("tree[1]/input", read=True)
+    writer = record("tree[1]/result")
+    unrelated = record("tree1/result")
+    active = reserve_submitting(peer, reader)
+    with pytest.raises(DuplicateSubmissionError) as error:
+        with scope():
+            pytest.fail("Cannot mutate a parent of active input")
+    assert error.value.conflicts == (active,)
+    peer.forget(active, force=True)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(OSError, match="mutation failed") if fails else nullcontext():
+            with scope():
+                assert peer.file_reference_records() == ()
+                for candidate in (reader, writer):
+                    with pytest.raises(DuplicateSubmissionError):
+                        pool.submit(peer.reserve, candidate).result(timeout=5)
+                assert pool.submit(peer.reserve, unrelated).result(timeout=5).id == unrelated.id
+                assert peer.file_reference_records() == peer.store.runs()
+                if remote:
+                    assert not peer.conflicts(record("tree[1]/result", same_namespace=False))
+                    # An unrelated local pathname is not a target namespace.
+                    local = RunRecord.new(directory=tmp_path, files=FileManifest(
+                        outputs=OutputFiles((FileEntry(tmp_path / "tree[1]/result"),))))
+                    assert not peer.conflicts(local)
+                if fails:
+                    raise OSError("mutation failed")
+        assert pool.submit(peer.reserve, writer).result(timeout=5).id == writer.id
+    if location == "remote_absolute":
         with pytest.raises(ValueError, match="target working directory"):
             with manager.file_mutation((FileEntry(remote_path="relative"),), remote_of=owner):
-                pytest.fail("A relative path requires a known root")
-
-
-def test_scoped_mutation_conflicts_with_tracked_access_in_both_directions(tmp_path):
-    from kkrunner.runs import DuplicateSubmissionError
-
-    # Different managers of the same store see the same tracked reservations,
-    # and share the existing process-local operation scopes.
-    first = RunManager(RunStore(tmp_path / "runs"))
-    second = RunManager(RunStore(tmp_path / "runs"))
-    entry = FileEntry(tmp_path / "input")
-    def reader():
-        return RunRecord.new(store=first.store, directory=tmp_path, files=FileManifest(inputs=(entry,)))
-
-    with second.file_mutation((entry,)):
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(first, reader())
-        reserve_submitting(first, RunRecord.new(store=first.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles((FileEntry(tmp_path / "unrelated"),), stdout_index=0)),
-        ))
-
-    active = reserve_submitting(first, reader())
-    with pytest.raises(DuplicateSubmissionError) as error:
-        with second.file_mutation((entry,)):
-            pytest.fail("A tracked reader must exclude a destructive operation")
-    assert error.value.conflicts == (active,)
+                pytest.fail("Relative mutation requires a target working directory")
 
 
 @pytest.mark.parametrize("materialized", [False, True])
@@ -708,21 +630,6 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
             remote_expected = expected and filesystem == "shared"
             assert submission_conflicts(record, remote_writer) is remote_expected
             assert submission_conflicts(remote_writer, record) is remote_expected
-
-
-@pytest.mark.parametrize("preprocessing", [False, True])
-def test_empty_scoped_operations_need_no_store_transaction(tmp_path, monkeypatch, preprocessing):
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A file operation without accesses must not acquire store locks")
-
-    monkeypatch.setattr(store, "submission_lock", unexpected)
-    scope = (manager.preprocessing_reservation(FilePlan(directory=tmp_path))
-             if preprocessing else manager.file_mutation(()))
-    with scope:
-        assert manager.file_reference_records() == ()
 
 
 @pytest.mark.parametrize("remote", [False, True])

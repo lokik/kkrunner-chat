@@ -23,36 +23,6 @@ from kkrunner.targets.implementations.ssh.rpc import operation_command
 WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"), submitting=True)[-1]
 
 
-def test_explicit_persistence(tmp_path):
-    direct = execution_configuration(DirectBackend)
-    spec = ExecutionSpec((sys.executable, "-c", "print(42)"), file_plan=FilePlan(directory=str(tmp_path)))
-    assert configured_run(direct, spec).record.store is None
-
-    manager = RunManager(RunStore(tmp_path / "records"))
-    tracked = configured_run(direct, spec, tracked=manager)
-    assert tracked.manager is manager
-    assert tracked.record.execution.submission_key
-    assert tracked.record.execution.backend_id is None
-
-    # A backend's natural recovery capability never forces tracked records.
-    untracked_supervised = configured_run(execution_configuration(SupervisedBackend), spec, tracked=False)
-    assert untracked_supervised.record.store is None
-    assert untracked_supervised.record.execution.submission_key is None
-
-
-def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "print('hello')"),
-        file_plan=FilePlan(directory=str(tmp_path), output_file="out.txt"),
-    )
-    manager = RunManager(RunStore(tmp_path / "records"))
-    run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager)
-    assert run.run().return_code == 0
-    assert run.state == RunState.FINISHED
-    assert manager.store.get(run.id).state == RunState.FINISHED
-    assert (tmp_path / "out.txt").read_text().strip() == "hello"
-
-
 @pytest.mark.parametrize("detached", [False, True])
 def test_one_shot_supervisor_acknowledges_consumed_result(tmp_path, monkeypatch, detached):
     state_directory = tmp_path / "mailbox"
@@ -160,24 +130,37 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
     assert (remote / "stdout.txt").read_text() == "out\n"
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_single_submission_path_with_and_without_store(tmp_path, tracked):
-    manager = RunManager(RunStore(tmp_path / "stored"))
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "print('finished')"),
-        file_plan=FilePlan(output_file=str(tmp_path / "out.txt"), directory=str(tmp_path)),
-    )
-    run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager if tracked else False)
+@pytest.mark.parametrize("tracking", ["none", "memory", "disk"])
+@pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
+@pytest.mark.parametrize("detached", [False, True])
+def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, monkeypatch, tracking, backend, detached):
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs.records import RunRecord
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+    manager = False if tracking == "none" else RunManager(
+        MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "stored"))
+    spec = ExecutionSpec((sys.executable, "-c", "print('finished')"),
+                         file_plan=FilePlan(directory=tmp_path, output_file="out.txt"))
+    run = configured_run(execution_configuration(backend), spec, tracked=manager, detached=detached)
+    identity = run.id
+    assert run.detached is detached and run.record.detached is detached
+    assert RunRecord.from_dict(run.record.to_dict()).detached is detached
+    assert bool(run.record.execution.submission_key) == bool(manager)
+    assert run.backend_id is None and run.record.store is None
+    if manager:
+        assert run.manager is manager and not manager.store.runs()
     result = run.run()
     assert result.return_code == 0
     assert run.backend_id is not None
-    assert run.state == RunState.FINISHED
+    assert run.state == RunState.FINISHED and run.record.id == identity
     assert (tmp_path / "out.txt").read_text() == "finished\n"
-    if tracked:
-        assert manager.store.get(run.id).state == RunState.FINISHED
+    if manager:
+        assert manager.store.get(run.id) == run.record and run.record.store is manager.store
     else:
-        assert run.id == run.record.id
         assert run.record.store is None
+    run.close()
+    assert (tmp_path / "out.txt").read_text() == "finished\n"
 
 
 def test_detached_local_delivers_named_output_on_request(tmp_path):

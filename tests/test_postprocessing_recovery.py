@@ -60,7 +60,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     assert completed.file_failure_phase is None
     assert completed.file_message is None
 
-@pytest.mark.parametrize("competing", ["mark_failed", "refresh", "retry"])
+@pytest.mark.parametrize("competing", ["forget", "refresh", "retry"])
 def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing):
     from kkrunner.files import FileEntry, FileManifest
 
@@ -83,10 +83,11 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing
         current = manager.store.get(failed.id)
         assert current.file_state == RunFileState.POSTPROCESSING
         if competing == "refresh":
+            assert current.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)) == current
             current.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
-        elif competing == "mark_failed":
+        elif competing == "forget":
             with pytest.raises(RuntimeError, match="live client"):
-                manager.mark_failed(current)
+                manager.forget(current, force=True)
         else:
             with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
                 manager.retry_postprocessing(failed.id, lambda _: pytest.fail("Competing processor"))

@@ -1,6 +1,6 @@
 from kkrunner.runs import observation as run_observation
 from tests._helpers import named_outputs
-from kkrunner.files import FileManifest, FileMapping
+from kkrunner.files import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from kkrunner.files import OutputFiles
@@ -38,6 +38,15 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, memory):
     assert running.update_native(ExecutionStatus(RunState.RUNNING)) == current
     assert store.get(record.id) == current
     assert current.execution.backend_id == "123"
+    from kkrunner.execution import FailurePhase
+    before = RunRecord.new(directory=tmp_path).update_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
+    for changes in ({"state": RunState.QUEUED}, {"return_code": 7},
+                    {"failure_phase": FailurePhase.EXECUTION}, {"message": "new diagnostic"}):
+        latest = replace(before, **changes)
+        assert latest.update_native(ExecutionStatus(RunState.UNKNOWN), before=before) is latest
+    latest = before.update_files(file_state=RunFileState.WAITING)
+    queued = latest.update_native(ExecutionStatus(RunState.QUEUED), before=before)
+    assert queued.state == RunState.QUEUED and queued.file_state == RunFileState.WAITING
 
 
 _EXIT_CASES = [
@@ -175,71 +184,6 @@ def test_record_decodes_native_and_file_failure_phases_at_history_boundary(tmp_p
     assert restored.file_state is RunFileState.FAILED
 
 
-@pytest.mark.parametrize("repeat_identity", [False, True])
-def test_stale_status_cannot_replace_reserved_working_directory(tmp_path, repeat_identity):
-    from dataclasses import replace
-    from kkrunner.runs import WorkingDirectory
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=SshTarget("cluster"),
-                                remote_directory="/home/user/work",
-                                files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work"))))
-    stale = save_snapshot(record, state=RunState.SUBMITTING,
-                               execution=record.execution.submitted("native"))
-    recovered = save_snapshot(stale, state=RunState.RUNNING)
-    stale = replace(stale, execution=replace(stale.execution,
-        directory=WorkingDirectory(str(tmp_path), "~/work")))
-    status = ExecutionStatus(RunState.RUNNING)
-    if repeat_identity:
-        result = stale.update_native(status, backend_id="native")
-    else:
-        result = stale.update_native(status)
-    assert result.execution == recovered.execution
-
-
-def test_submission_acceptance_binds_identity_without_replacing_configuration(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote/work",
-        files=FileManifest(mapping=FileMapping(tmp_path, "/remote/work")),
-    ))
-    submitting = save_snapshot(record, state=RunState.SUBMITTING)
-    status = ExecutionStatus(RunState.RUNNING)
-    running = submitting.update_native(status, backend_id="native")
-    assert running.execution == submitting.execution.submitted("native")
-    assert running.execution.submitted("native") is running.execution
-    for invalid in ("different", "", None):
-        with pytest.raises(ValueError, match="assigned backend identity"):
-            running.execution.submitted(invalid)
-    numeric = submitting.execution.submitted(42)
-    assert numeric.backend_id == "42"
-    assert numeric.submitted(42) is numeric
-    assert running.update_native(status) == running
-    with pytest.raises(ValueError, match="assigned backend identity"):
-        running.update_native(status, backend_id="different")
-    with pytest.raises(ValueError, match="assigned backend identity"):
-        submitting.update_native(status, backend_id="different")
-    assert manager.store.get(running.id) == running
-
-
-def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.execution import ExecutionStatus
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = str(tmp_path / "out")
-    stale = save_snapshot(manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(output),), stdout_index=0)))), state=RunState.RUNNING,
-        file_state=RunFileState.WAITING)
-    current = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
-
-
 def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -273,52 +217,17 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
     assert ended.finished_at == released.finished_at
 
 
-def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
-    import pytest
-    from kkrunner import MemoryRunStore
-    from kkrunner.execution import ExecutionStatus
-
-    for store in (MemoryRunStore(), RunStore(tmp_path / "runs")):
-        owner = RunManager(store)
-        peer = RunManager(store)
-        record = reserve_submitting(owner, RunRecord.new(store=owner.store, directory=tmp_path))
-        with store.observation_lock(record):
-            with pytest.raises(RuntimeError, match="live client"):
-                peer.forget(record, force=True)
-            ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-            assert ended.state == RunState.FINISHED
-            assert ended.file_state == RunFileState.DISCOVERING
-            assert ended.is_active
-            assert ended.files == record.files
-            assert ended.finished_at is None
-        assert peer.collect_files(ended).file_state == RunFileState.DONE
-
-
-def test_historical_retrieval_cannot_change_active_collection(tmp_path):
-    import pytest
-    from kkrunner.files import FileEntry, FileManifest
+@pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.DISCOVERING),
+                                                (RunState.RUNNING, RunFileState.FAILED)])
+def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp_path, state, file_state):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    path = tmp_path / "out"
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=named_outputs(stdout=FileEntry(path)))))
-    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.DISCOVERING)
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        files=FileManifest(outputs=named_outputs(stdout=FileEntry(tmp_path / "out")))))
+    record = save_snapshot(record, state=state, return_code=0 if state.is_terminal else None, file_state=file_state)
+    assert record.is_active == (file_state == RunFileState.DISCOVERING)
     with pytest.raises(RuntimeError, match="not finished"):
         manager.retrieve_result_files(record)
     assert manager.store.get(record.id) == record
-
-
-def test_released_reservation_does_not_allow_historical_retrieval_of_running_job(tmp_path):
-    import pytest
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
-                                file_state=RunFileState.WAITING)
-    with manager.store.observation_lock(record):
-        released = record.update_files(file_state=RunFileState.FAILED,
-                                       file_message="file lifecycle failed")
-    assert released.state == RunState.RUNNING
-    assert not released.is_active
-    with pytest.raises(RuntimeError, match="not finished"):
-        manager.retrieve_result_files(released)
 
 
 @pytest.mark.parametrize("file_only_change", [False, True])
@@ -359,97 +268,6 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     assert saved.return_code is None
     assert saved.message == "known failure"
     assert saved.file_state == RunFileState.DONE
-
-
-def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):
-    import pytest
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import DuplicateSubmissionError
-
-    store = RunStore(tmp_path / "history")
-    manager = RunManager(store)
-    peer = RunManager(RunStore(store.directory))
-    directory = tmp_path / "tree"
-    active = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-        inputs=(FileEntry(directory / "input"),),
-    )))
-    with pytest.raises(DuplicateSubmissionError):
-        with peer.file_mutation((FileEntry(directory, kind="directory"),)):
-            pytest.fail("Cannot delete an active input's parent")
-    with peer.file_mutation((FileEntry(tmp_path / "unrelated"),)):
-        pass
-    assert store.runs() == (active,)
-
-
-def test_remote_file_mutation_only_conflicts_in_target_namespace(tmp_path):
-    import pytest
-    from kkrunner.files import FileEntry, FileManifest, FileMapping
-    from kkrunner.runs import DuplicateSubmissionError
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager(RunStore(tmp_path / "history"))
-    mapping = FileMapping(tmp_path, "/work", filesystem_id="cluster-disk")
-    path = "/work/tree/input"
-    active = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(inputs=(FileEntry(remote_path=path),), mapping=mapping),
-    ))
-    historical = RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("alias"),
-        files=FileManifest(mapping=mapping),
-    )
-    with pytest.raises(DuplicateSubmissionError):
-        with manager.file_mutation((FileEntry(remote_path="/work/tree", kind="directory"),),
-                                   remote_of=historical):
-            pytest.fail("Aliased target namespace must be protected")
-    with manager.file_mutation((FileEntry(tmp_path / "tree", kind="directory"),)):
-        pass
-    assert manager.store.runs() == (active,)
-
-    # The cleanup's own scope is not an extra saved run referencing its files.
-    unrelated = FileEntry(remote_path="/work/other")
-    peer = RunManager(manager.store)
-    proposed = RunRecord.new(store=peer.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(outputs=OutputFiles((unrelated,)), mapping=mapping),
-    )
-    with manager.file_mutation((unrelated,), remote_of=historical):
-        assert peer.file_reference_records() == (active,)
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(peer, proposed)
-    assert peer.conflicts(proposed) == ()
-
-
-@pytest.mark.parametrize("fails", [False, True])
-def test_file_mutation_reserves_only_selected_files_until_scope_ends(tmp_path, fails):
-    from concurrent.futures import ThreadPoolExecutor
-    from contextlib import nullcontext
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import DuplicateSubmissionError
-
-    store = RunStore(tmp_path / "history")
-    manager = RunManager(store)
-    peer = RunManager(RunStore(store.directory))
-    path = tmp_path / "out"
-    proposed = RunRecord.new(store=peer.store, directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(path),))))
-    unrelated = RunRecord.new(store=peer.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(tmp_path / "unrelated"),)),
-    ))
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with pytest.raises(OSError, match="mutation failed") if fails else nullcontext():
-            with manager.file_mutation((FileEntry(path),)):
-                # Neither the disk submission lock nor the global in-memory
-                # lock may remain held while a file operation is running.
-                assert pool.submit(peer.reserve, unrelated).result(timeout=5).id == unrelated.id
-                with pytest.raises(DuplicateSubmissionError):
-                    pool.submit(peer.reserve, proposed).result(timeout=5)
-                assert store.runs() == (peer.store.get(unrelated.id),)
-                assert peer.file_reference_records() == store.runs()
-                if fails:
-                    raise OSError("mutation failed")
-        assert pool.submit(peer.reserve, proposed).result(timeout=5).id == proposed.id
-    assert {record.id for record in store.runs()} == {unrelated.id, proposed.id}
 
 
 def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
@@ -599,41 +417,49 @@ def test_record_transition_validation_is_independent_of_storage(tmp_path, storag
         assert store.get(record.id) == record
 
 
-@pytest.mark.parametrize("storage", ["memory", "disk"])
-@pytest.mark.parametrize("error", [None, "publisher disconnected"])
-def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage, error, monkeypatch):
+@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
+@pytest.mark.parametrize("error", [None, "publisher disconnected", ""])
+def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery(tmp_path, storage, error, monkeypatch):
+    from contextlib import nullcontext
     from kkrunner import MemoryRunStore
     from kkrunner.execution import FailurePhase
+    from kkrunner.runs.processing import finish_files
 
-    store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
-    first, second = RunManager(store), RunManager(store)
-    record = reserve_submitting(first, RunRecord.new(store=first.store, directory=tmp_path))
+    store = None if storage == "local" else MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+    record = RunRecord.new(directory=tmp_path)
+    if store is not None:
+        record = reserve_submitting(RunManager(store), record)
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    with store.observation_lock(running):
+    running = running.update_files(file_state=RunFileState.WAITING)
+    with store.observation_lock(running) if store is not None else nullcontext():
         pending = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
         assert pending.file_state == RunFileState.WAITING
-        decided = pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error=error))
+        if error is not None:
+            loss = ExecutionStatus(RunState.UNKNOWN, file_error=error)
+            assert pending.update_native(loss, before=running) == pending
+            decided = pending.update_native(loss)
+        else:
+            decided = pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         assert decided.file_state == RunFileState.DISCOVERING
         assert decided.is_active and decided.finished_at is None
         assert decided.files == running.files
         assert decided.file_message == error
-        assert decided.file_failure_phase == (FailurePhase.OUTPUT if error else None)
+        assert decided.file_failure_phase == (FailurePhase.OUTPUT if error is not None else None)
         assert not decided.native_observation_pending
-        assert pending.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True)) == decided
-        # A late contrary publication decision must not replace the first final decision.
-        assert pending.update_native(ExecutionStatus(RunState.FINISHED, file_error=None if error else "late error")) == decided
-
-    def no_native_query(*args, **kwargs):
-        pytest.fail("Recorded producer decision needs no backend query")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", no_native_query)
-    final = second.collect_files(decided)
+        assert decided.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True), before=pending) == decided
+        assert decided.update_native(ExecutionStatus(RunState.FINISHED, file_error=None if error is not None else "late error"), before=pending) == decided
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *a, **k: pytest.fail("Recorded producer decision needs no backend query"))
+    if store is None:
+        final, _ = finish_files(decided)
+    else:
+        final = RunManager(store).collect_files(decided)
+        assert store.get(record.id) == final
     assert final.state == RunState.FINISHED and final.return_code == 0
     assert final.file_state == (RunFileState.DONE if error is None else RunFileState.FAILED)
     assert final.file_failure_phase == (None if error is None else FailurePhase.OUTPUT)
     assert final.file_message == error
-    assert final.failure_phase is None
-    assert not final.is_active
+    assert final.failure_phase is None and not final.is_active
     assert final.finished_at is not None
 
 
@@ -763,29 +589,33 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_first_native_acceptance_preserves_current_working_directory(tmp_path, memory):
-    from dataclasses import replace
+def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_path, memory):
     from kkrunner import MemoryRunStore
     from kkrunner.runs import WorkingDirectory
     from kkrunner.targets import SshTarget
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=SshTarget("cluster"), remote_directory="/home/user/work",
-        files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work")),
-    ))
+    record = store.save(RunRecord.new(store=store, directory=tmp_path,
+        target=SshTarget("cluster"), remote_directory="/home/user/work",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work"))))
     current = save_snapshot(record, state=RunState.SUBMITTING)
-    stale = replace(current, execution=replace(
-        current.execution, directory=WorkingDirectory(str(tmp_path), "~/work"),
-    ))
+    stale = replace(current, execution=replace(current.execution,
+        directory=WorkingDirectory(str(tmp_path), "~/work")))
     status = ExecutionStatus(RunState.RUNNING)
     accepted = stale.update_native(status, backend_id=42)
     assert accepted.execution == current.execution.submitted("42")
     assert accepted.state == RunState.RUNNING
-    # Repeated acceptance must compare the normalized native identity, not
-    # replace the current execution configuration with the caller's snapshot.
+    assert accepted.execution.submitted(42) is accepted.execution
     assert stale.update_native(status, backend_id=42) == accepted
+    stale_accepted = replace(stale, execution=stale.execution.submitted("42"))
+    assert stale_accepted.update_native(status) == accepted
+    assert stale_accepted.update_native(status, backend_id="42") == accepted
+    for invalid in ("different", "", None):
+        with pytest.raises(ValueError, match="assigned backend identity"):
+            accepted.execution.submitted(invalid)
+    for reference in (accepted, stale):
+        with pytest.raises(ValueError, match="assigned backend identity"):
+            reference.update_native(status, backend_id="different")
     assert store.get(record.id) == accepted
 
 

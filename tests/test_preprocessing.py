@@ -206,36 +206,58 @@ def test_memory_preprocessing_conflicts_with_disk_without_disk_history(tmp_path)
     assert memory.get(run.id).state == RunState.FINISHED
 
 
-@pytest.mark.parametrize("memory_manager", [False, True])
-def test_save_only_reservation_is_memory_only(tmp_path, memory_manager):
+@pytest.mark.parametrize("mode", ["disk", "memory", "unbound", "project"])
+def test_scoped_preprocessing_is_temporary_conflict_checked_and_never_observable(tmp_path, monkeypatch, mode):
     from kkrunner import MemoryRunStore
+    from kkrunner.files import availability
+    from kkrunner.projects import ProjectRepository
+    from kkrunner.runs.conflicts import FileReservation
 
-    disk = RunStore(tmp_path / "runs")
-    memory = MemoryRunStore()
-    save = RunManager(memory, conflict_stores=(disk,)) if memory_manager else RunManager(disk)
+    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
+    tracked = RunManager(disk)
+    save = {
+        "disk": lambda: RunManager(disk),
+        "memory": lambda: RunManager(memory, conflict_stores=(disk,)),
+        "unbound": lambda: RunManager(conflict_stores=(disk,)),
+        "project": lambda: RunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=disk)),
+    }[mode]()
     other = RunManager(RunStore(tmp_path / "independent"))
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
-    )
+    plan = FilePlan(directory=tmp_path, input_files=(FileSpec("input[1]", kind="file", write=True),
+        FileSpec("*.aux", kind="pattern", write=True)), output_file="stdout[1].log")
     reader = RunRecord.new(store=other.store, directory=tmp_path, files=FileManifest.from_plan(
-        ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, input_file="input")).file_plan))
-    with save.preprocessing_reservation(spec.file_plan):
-        assert not memory.runs()
-        assert not disk.runs()
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(other, reader)
-        with pytest.raises(DuplicateSubmissionError):
-            with other.preprocessing_reservation(spec.file_plan):
-                pytest.fail("Conflicting save-only operation entered")
-        (tmp_path / "input").write_text("prepared")
-    assert not other.conflicts(reader)
-    assert not memory.runs()
-    assert not disk.runs()
-    with pytest.raises(ValueError, match="bad input"):
-        with save.preprocessing_reservation(spec.file_plan):
-            raise ValueError("bad input")
-    assert not other.conflicts(reader)
+        FilePlan(directory=tmp_path, input_file="input[1]")))
+    abandoned = tracked.reserve(RunRecord.new(directory=tmp_path, files=FileManifest.from_plan(plan)))
+    assert save.conflicts(reader) == (abandoned,)
+    with pytest.raises(DuplicateSubmissionError):
+        with save.preprocessing_reservation(plan):
+            pytest.fail("Conflicting preprocessing must not enter")
+    assert disk.get(abandoned.id) == abandoned
+    settled, = tracked.refresh((abandoned,))
+    assert settled.file_state == RunFileState.FAILED
+    monkeypatch.setattr(availability, "sync_file_data",
+                        lambda *a: pytest.fail("Reservation synchronized files"))
+    for fails in (False, True, False):
+        from contextlib import nullcontext
+        with pytest.raises(ValueError, match="bad input") if fails else nullcontext():
+            with save.preprocessing_reservation(plan):
+                scope, = other.conflicts(reader)
+                assert isinstance(scope, FileReservation)
+                assert disk.runs() == (settled,) and not memory.runs() and not other.store.runs()
+                assert save.file_reference_records() == (settled,)
+                if save.store is not None:
+                    assert save.refresh() == ()
+                with pytest.raises(DuplicateSubmissionError):
+                    reserve_submitting(other, reader)
+                with pytest.raises(DuplicateSubmissionError):
+                    with other.preprocessing_reservation(plan):
+                        pytest.fail("Conflicting save-only operation entered")
+                for name in ("input[1]", "stdout[1].log", "one.aux"):
+                    (tmp_path / name).write_text(name)
+                if fails:
+                    raise ValueError("bad input")
+        assert not other.conflicts(reader)
+    assert (tmp_path / "input[1]").read_text() == "input[1]"
+    assert disk.runs() == (settled,) and not memory.runs()
     reserve_submitting(other, reader)
 
 
@@ -257,24 +279,6 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
     monkeypatch.setattr(file_session_module, "prepare_submission", observe)
     run.run()
     assert run.state == RunState.FINISHED
-
-
-def test_save_only_is_not_an_observable_run(tmp_path):
-    from kkrunner import MemoryRunStore
-    from kkrunner.runs.conflicts import FileReservation
-    manager = RunManager(MemoryRunStore())
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
-    )
-    proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    with manager.preprocessing_reservation(spec.file_plan):
-        active, = manager.conflicts(proposed)
-        assert isinstance(active, FileReservation)
-        assert manager.refresh() == ()
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(manager, proposed)
-    assert not manager.conflicts(proposed)
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -304,24 +308,6 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
     assert recovered.file_failure_phase == FailurePhase.PREPROCESSING
     assert not manager.conflicts(proposed)
     reserve_submitting(manager, proposed)
-
-
-def test_scoped_save_does_not_accumulate_history_or_locks(tmp_path):
-    from kkrunner import MemoryRunStore
-    store = MemoryRunStore()
-    manager = RunManager(store)
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
-    )
-    proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    for _ in range(10):
-        with manager.preprocessing_reservation(spec.file_plan):
-            assert not store.runs()
-            (active,) = manager.conflicts(proposed)
-        assert not manager.conflicts(proposed)
-        assert active not in manager.conflicts(proposed)
-    assert not store.runs()
 
 
 def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkeypatch):
@@ -403,111 +389,6 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
         save_snapshot(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
 
 
-def test_unbound_project_manager_can_reserve_save_only_files(tmp_path):
-    from kkrunner.projects import ProjectRepository
-
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=store))
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
-    )
-    with manager.preprocessing_reservation(spec.file_plan):
-        assert not store.runs()
-        (tmp_path / "input").write_text("prepared")
-    assert not store.runs()
-
-
-
-def test_save_only_without_default_store_respects_conflict_store(tmp_path):
-    disk = RunStore(tmp_path / "runs")
-    tracked = RunManager(disk)
-    save = RunManager(conflict_stores=(disk,))
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
-    )
-    proposed = RunRecord.new(store=save.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    active = reserve_submitting(tracked, RunRecord.new(store=tracked.store, directory=tmp_path, files=proposed.files))
-    assert save.conflicts(proposed) == (active,)
-    bound = RunRecord.new(store=tracked.store, directory=tmp_path, files=proposed.files)
-    assert RunManager().conflicts(bound) == (active,)
-    with pytest.raises(DuplicateSubmissionError):
-        with save.preprocessing_reservation(spec.file_plan):
-            pytest.fail("Conflicting preprocessing must not be entered")
-    save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
-    with save.preprocessing_reservation(spec.file_plan):
-        assert len(save.conflicts(proposed)) == 1
-        (tmp_path / "input").write_text("prepared")
-    assert not save.conflicts(proposed)
-    assert (tmp_path / "input").read_text() == "prepared"
-    assert len(disk.runs()) == 1
-
-
-def test_save_only_does_not_recover_conflicting_abandoned_preprocessing(tmp_path):
-    from kkrunner import MemoryRunStore
-
-    disk = RunStore(tmp_path / "runs")
-    save = RunManager(MemoryRunStore(), conflict_stores=(disk,))
-    persistent = RunManager(disk)
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
-    )
-    abandoned = persistent.reserve(RunRecord.new(store=persistent.store,
-        directory=tmp_path, files=FileManifest.from_plan(spec.file_plan),
-    ))
-
-    with pytest.raises(DuplicateSubmissionError):
-        with save.preprocessing_reservation(spec.file_plan):
-            pytest.fail("Conflicting preprocessing must not be entered")
-    assert disk.get(abandoned.id) == abandoned
-    assert not save.store.runs()
-    assert persistent.refresh((abandoned,))[0].file_state == RunFileState.FAILED
-    with save.preprocessing_reservation(spec.file_plan):
-        (tmp_path / "input").write_text("prepared")
-
-
-
-def test_untracked_preprocessing_does_not_create_run_history(tmp_path):
-    source = tmp_path / "input.txt"
-    output = tmp_path / "out.txt"
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "from pathlib import Path; print(Path('input.txt').read_text())"),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input.txt", write=True),), output_file=output),
-    )
-    run = configured_run(execution_configuration(), spec, preprocess=lambda: source.write_text("prepared"))
-    assert run.record.store is None
-    assert run.run().return_code == 0
-    assert output.read_text().strip() == "prepared"
-    assert run.record.store is None
-    assert run.record.file_state == RunFileState.DONE
-    assert run.record.state == RunState.FINISHED
-
-
-def test_save_only_reservation_does_not_synchronize_files(tmp_path, monkeypatch):
-    from kkrunner import MemoryRunStore
-    from kkrunner.files import availability
-
-    manager = RunManager(MemoryRunStore())
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(
-        directory=tmp_path,
-        input_file=FileSpec("input[1]", write=True),
-        output_file="stdout[1].log",
-        output_files=(FileSpec("*.aux", kind="pattern", write=True),),
-    ),
-    )
-    monkeypatch.setattr(availability, "sync_file_data",
-                        lambda path: pytest.fail(f"Reservation synchronized {path}"))
-    with manager.preprocessing_reservation(spec.file_plan):
-        for name in ("input[1]", "stdout[1].log", "one.aux"):
-            (tmp_path / name).write_text(name)
-    assert not manager.store.runs()
-    assert (tmp_path / "input[1]").read_text() == "input[1]"
-
-
 def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_stores(tmp_path):
     disk = RunStore(tmp_path / "runs")
     peer = RunStore(disk.directory)
@@ -525,7 +406,7 @@ def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_s
     assert tuple(record.id for record in manager.file_reference_records()) == (saved.id,)
 
 
-def test_untracked_completion_keeps_one_record_without_registering(tmp_path, monkeypatch):
+def test_untracked_preprocessing_and_completion_never_register_history(tmp_path, monkeypatch):
     from kkrunner import MemoryRunStore
 
     def unexpected(*args, **kwargs):
@@ -534,24 +415,27 @@ def test_untracked_completion_keeps_one_record_without_registering(tmp_path, mon
     monkeypatch.setattr(MemoryRunStore, "save", unexpected)
     monkeypatch.setattr(RunStore, "save", unexpected)
     monkeypatch.setattr(RunManager, "get_default", unexpected)
+    source, output = tmp_path / "input.txt", tmp_path / "out.txt"
+
     def preprocess():
-        assert run.record.file_state == run.file_state == RunFileState.PREPROCESSING
-        assert run.record.store is None
+        assert run.file_state == RunFileState.PREPROCESSING and run.record.store is None
+        source.write_text("prepared")
 
     def process(outcome):
-        assert run.record.file_state == run.file_state == RunFileState.POSTPROCESSING
+        assert run.file_state == RunFileState.POSTPROCESSING and run.record.store is None
+        assert output.read_text().strip() == "prepared"
         return outcome.return_code
 
-    run = configured_run(execution_configuration(), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
-        preprocess=preprocess, process_result=process,
-    )
+    run = configured_run(execution_configuration(), ExecutionSpec(
+        (sys.executable, "-c", "from pathlib import Path; print(Path('input.txt').read_text())"),
+        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input.txt", write=True),), output_file=output)),
+        preprocess=preprocess, process_result=process)
     identity = run.id
     assert run.run() == 0
-    assert run.record.id == identity
-    assert run.record.store is None
-    assert run.record.state == RunState.FINISHED
-    assert run.record.file_state == RunFileState.POSTPROCESSED
+    assert run.record.id == identity and run.record.store is None
+    assert run.state == RunState.FINISHED and run.file_state == RunFileState.POSTPROCESSED
+    run.close()
+    assert source.read_text() == "prepared" and output.read_text().strip() == "prepared"
 
 
 def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatch):
@@ -609,32 +493,6 @@ def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, track
     assert run.record.state == RunState.FINISHED
     if tracked:
         assert manager.store.get(run.id) == run.record
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_scoped_reservation_conflicts_and_releases_on_exception(tmp_path, memory):
-    from kkrunner import MemoryRunStore
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    scoped = RunManager(conflict_stores=(store,))
-    spec = ExecutionSpec(
-        argv=(),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
-    )
-    proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    active = reserve_submitting(manager, proposed)
-    with pytest.raises(DuplicateSubmissionError):
-        with scoped.preprocessing_reservation(spec.file_plan):
-            pytest.fail("Conflicting preprocessing reservation entered")
-    manager.forget(active, force=True)
-    with pytest.raises(RuntimeError, match="preprocessing failed"):
-        with scoped.preprocessing_reservation(spec.file_plan):
-            with pytest.raises(DuplicateSubmissionError):
-                reserve_submitting(manager, proposed)
-            raise RuntimeError("preprocessing failed")
-    assert not store.runs()
-    assert reserve_submitting(manager, proposed).store is store
 
 
 @pytest.mark.parametrize("tracked", ["none", "memory", "disk"])
@@ -733,42 +591,3 @@ def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, m
     assert not manager.conflicts(candidate)
     assert not store.runs()
     assert reserve_submitting(manager, candidate).store is store
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_attach_transfers_file_ownership_only_on_success(tmp_path, monkeypatch, memory):
-    from kkrunner import MemoryRunStore, Run
-    from kkrunner.backends import SupervisedBackend
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    client = execution_configuration(SupervisedBackend)
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=client.target,
-                                           backend=client.backend))
-    active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                           execution=record.execution.submitted("job"))
-    owner = store.observation_lock(active)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Attachment must not query the backend")
-
-    def interrupted(*args, **kwargs):
-        assert not owner.acquire(blocking=False)
-        raise KeyboardInterrupt("construction interrupted")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    with monkeypatch.context() as patch:
-        patch.setattr(Run, "__init__", interrupted)
-        with pytest.raises(KeyboardInterrupt, match="construction interrupted"):
-            manager.attach(active)
-    attached = manager.attach(active)
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(Run, "__init__", lambda *a, **k: pytest.fail("Files already owned"))
-            with pytest.raises(RuntimeError, match="live client"):
-                manager.attach(active)
-    finally:
-        attached.close()
-
-    reopened = manager.attach(active)
-    reopened.close()

@@ -1,3 +1,4 @@
+from kkrunner.execution import ExecutionStatus
 """Global run history and cross-project namespace regression tests."""
 
 from kkrunner.runs.records import RunRecord
@@ -18,84 +19,45 @@ from kkrunner.runs.manager import DuplicateSubmissionError
 from kkrunner.runs.records import RunStore
 
 
-def test_different_projects_share_one_store_and_keep_project_identity(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
+@pytest.mark.parametrize("custom", [False, True])
+@pytest.mark.parametrize("unknown", [False, True])
+def test_projects_share_history_and_conflicts_and_delete_only_their_terminal_runs(tmp_path, custom, unknown):
+    store = RunStore(tmp_path / "custom-runs") if custom else None
+    projects = ProjectRepository(tmp_path / "projects", run_store=store)
     root = projects.create("Root")
     first = projects.create("First", parent_id=root.id)
     second = projects.create("Second", parent_id=root.id)
     manager = RunManager(project_repository=projects)
-    first_run = RunRecord.new(store=manager.store,
-        project_id=first.id, directory=tmp_path / "work", metadata={"test": {"task": "DOS", "dataset": "same"}}, processing_required=True
-    )
-    second_run = RunRecord.new(store=manager.store,
-        project_id=second.id, directory=tmp_path / "work", metadata={"test": {"task": "DOS", "dataset": "same"}}, processing_required=True
-    )
-    assert first_run.project_id == first.id
-    assert second_run.project_id == second.id
-    manager.store.save(first_run)
-    manager.store.save(second_run)
-    assert {r.project_id for r in manager.store.runs()} == {first.id, second.id}
-
-
-def test_cross_project_active_conflict_and_project_deletion(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    root = projects.create("Root")
-    first = projects.create("First", parent_id=root.id)
-    second = projects.create("Second", parent_id=root.id)
-    manager = RunManager(project_repository=projects)
-    first_record = RunRecord.new(store=manager.store,
-        project_id=first.id, directory=tmp_path / "work",
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "shared.out")),), stdout_index=0)),
-        metadata={"test": {"task": "SCF"}},
-        processing_required=True,
-    )
-    second_record = RunRecord.new(store=manager.store,
-        project_id=second.id, directory=tmp_path / "work",
-        files=FileManifest(inputs=(FileEntry(local_path=str(tmp_path / "shared.out")),)),
-        metadata={"test": {"task": "DOS"}},
-        processing_required=True,
-    )
-    first_record = reserve_submitting(manager, first_record)
+    if custom:
+        assert manager.store is store
+    path = tmp_path / "shared.out"
+    first_record = RunRecord.new(store=manager.store, project_id=first.id, directory=tmp_path / "work",
+        files=FileManifest(outputs=OutputFiles((FileEntry(path),), stdout_index=0)),
+        metadata={"test": {"task": "SCF"}}, processing_required=True)
+    second_record = RunRecord.new(store=manager.store, project_id=second.id, directory=tmp_path / "work",
+        files=FileManifest(inputs=(FileEntry(path),)), metadata={"test": {"task": "DOS"}}, processing_required=True)
+    active = reserve_submitting(manager, first_record)
+    if unknown:
+        active = active.update_native(ExecutionStatus(RunState.UNKNOWN))
     with pytest.raises(DuplicateSubmissionError):
         reserve_submitting(manager, second_record)
     with pytest.raises(ProjectDeleteError, match="active"):
         projects.delete(first.id, expected_generation=first.generation)
-    save_snapshot(first_record, state=RunState.FAILED, file_state=RunFileState.DONE)
+    assert manager.store.get(active.id) == active
+    settled = save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
+    second_record = reserve_submitting(manager, second_record)
+    assert {r.project_id for r in manager.store.runs()} == {first.id, second.id}
+    moved, = projects.reassign_runs((settled.id,), second.id)
     projects.delete(first.id, expected_generation=first.generation)
-    assert all((r.project_id != first.id for r in manager.store.runs()))
-    with pytest.raises(FileNotFoundError):
-        manager.store.update(first_record, lambda latest: latest)
-
-
-def test_project_repository_preserves_explicit_run_store(tmp_path):
-    custom_store = RunStore(tmp_path / "custom-runs")
-    projects = ProjectRepository(tmp_path / "projects", run_store=custom_store)
-    project = projects.create("Project")
-    manager = RunManager(project_repository=projects)
-    assert manager.store is custom_store
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=project.id))
-    assert custom_store.get(record.id) == record
-    assert record.project_id == project.id
-    assert not (tmp_path / "projects_runs").exists()
-
-
-def test_unknown_run_prevents_project_deletion_until_terminal(tmp_path):
-    """UNKNOWN is recoverable, so deleting its project must not erase history."""
-    projects = ProjectRepository(tmp_path / "projects")
-    root = projects.create("Root")
-    project = projects.create("Child", parent_id=root.id)
-    manager = RunManager(project_repository=projects)
-    record = replace(
-        RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=project.id, metadata={"test": {"task": "DOS"}}, processing_required=True),
-        state=RunState.UNKNOWN,
-    )
-    manager.store.save(record)
-    with pytest.raises(ProjectDeleteError, match="active"):
-        projects.delete(project.id, expected_generation=project.generation)
-    assert manager.store.get(record.id).state == RunState.UNKNOWN
-    manager.store.update(record, lambda latest: replace(latest, state=RunState.FINISHED, file_state=RunFileState.DONE))
-    projects.delete(project.id, expected_generation=project.generation)
+    assert manager.store.get(moved.id) == moved and moved.project_id == second.id
+    save_snapshot(second_record, state=RunState.FINISHED, file_state=RunFileState.DONE)
+    projects.delete(second.id, expected_generation=second.generation)
     assert manager.store.runs() == ()
+    with pytest.raises(FileNotFoundError):
+        manager.store.update(moved, lambda record: record)
+    if custom:
+        assert not (tmp_path / "projects_runs").exists()
+
 
 def test_failed_history_deletion_keeps_project(tmp_path, monkeypatch):
     from kkrunner.projects.repository import ProjectRepositoryError
@@ -139,28 +101,6 @@ def test_project_deletion_respects_live_client_ownership(tmp_path):
         assert manager.store.get(record.id) == record
     projects.delete(project.id, expected_generation=project.generation)
     assert manager.store.runs() == ()
-
-
-def test_custom_project_store_is_used_for_move_and_delete(tmp_path):
-    store = RunStore(tmp_path / "history")
-    projects = ProjectRepository(tmp_path / "metadata" / "projects", run_store=store)
-    root = projects.create("Root")
-    source = projects.create("Source", parent_id=root.id)
-    target = projects.create("Target", parent_id=root.id)
-    manager = RunManager(project_repository=projects)
-    active = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=source.id))
-    with pytest.raises(ProjectDeleteError, match="active"):
-        projects.delete(source.id, expected_generation=source.generation)
-    save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
-    moved, = projects.reassign_runs((active.id,), target.id)
-    assert moved.project_id == target.id
-    projects.delete(source.id, expected_generation=source.generation)
-    assert store.get(moved.id).project_id == target.id
-    projects.delete(target.id, expected_generation=target.generation)
-    assert not store.runs()
-    with pytest.raises(FileNotFoundError):
-        store.update(moved, lambda record: record)
-    assert not (tmp_path / "metadata" / "projects_runs").exists()
 
 
 def test_project_manager_rejects_a_different_store(tmp_path):
