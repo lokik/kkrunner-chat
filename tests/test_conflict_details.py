@@ -294,62 +294,25 @@ def test_terminal_files_are_references_not_reservations(tmp_path, state):
     assert not conflicting_files(historical, candidate)
 
 
-def test_literal_directory_reserves_its_tree_not_a_similarly_named_tree(tmp_path):
-    from kkrunner.runs.conflicts import referenced_paths
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    directory = tmp_path / "tree[1]"
-    first = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(str(directory), kind="directory"),))))
-    references = referenced_paths(first)
-    for path, expected in ((directory / ".hidden" / "data", True),
-                           (tmp_path / "tree1" / "data", False)):
-        second = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(path)))))
-        assert submission_conflicts(first, second) == expected
-        assert any(file_reference_overlaps(str(path), ref) for ref in references) == expected
-
-
 def test_directory_reservations_and_cleanup_agree_for_literal_names(tmp_path):
     from kkrunner.runs.conflicts import referenced_paths
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
+    first = RunRecord.new(directory=tmp_path, files=FileManifest(
         outputs=OutputFiles((FileEntry(tmp_path / "tree[1]", kind="directory"),))))
-    for name, expected in (("tree1", False), ("tree[1]", True),
-                           ("tree[1]/nested", True), ("tree[1]/../tree2", False),
-                           (".", True)):
+    references = referenced_paths(first, remote=False)
+    for name, kind, expected in (
+        ("tree[1]/.hidden/data", "file", True), ("tree1/data", "file", False),
+        ("tree1", "directory", False), ("tree[1]", "directory", True),
+        ("tree[1]/nested", "directory", True), ("tree[1]/../tree2", "directory", False),
+        (".", "directory", True),
+    ):
         path = tmp_path / name
-        second = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles((FileEntry(path, kind="directory"),))))
+        second = RunRecord.new(directory=tmp_path, files=FileManifest(
+            outputs=OutputFiles((FileEntry(path, kind=kind),))))
         assert submission_conflicts(first, second) == expected
         assert submission_conflicts(second, first) == expected
-        assert any(file_reference_overlaps(str(path), ref, directory=True)
-                   for ref in referenced_paths(first, remote=False)) == expected
-
-
-@pytest.mark.parametrize("policy", ["changed", "never"])
-def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path, policy):
-    from kkrunner.files.manifest import FileMapping
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    entry = FileEntry(str(tmp_path / "cache.dat"), "/work/cache.dat")
-    mapping = FileMapping(str(tmp_path), "/work")
-    cached = RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(outputs=OutputFiles(caches=(entry,)), mapping=mapping, output_sync=policy),
-    )
-    writer = RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(outputs=OutputFiles((entry,)), mapping=FileMapping(str(tmp_path), "/work")),
-    )
-    expected = {("target", "read", "write"), ("target", "write", "write"),
-                ("local", "read", "write")}
-    if policy == "changed":
-        expected.add(("local", "write", "write"))
-    assert {(item.namespace, item.first_access, item.second_access)
-            for item in conflicting_files(cached, writer)} == expected
+        assert any(file_reference_overlaps(str(path), ref, directory=kind == "directory")
+                   for ref in references) == expected
 
 
 def test_conflict_scan_refreshes_aliases_between_scans(tmp_path):
