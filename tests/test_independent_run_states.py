@@ -644,7 +644,8 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
 
     monkeypatch.setattr(type(target), "call", cancel)
     monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
-    monkeypatch.setattr(FileSession, "finalize", unexpected)
+    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
     cancelled = manager.cancel(record.id)
     assert cancelled.state == RunState.CANCELLED
     assert cancelled.return_code == -15

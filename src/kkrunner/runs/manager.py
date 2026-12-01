@@ -331,17 +331,6 @@ class RunManager:
             if owner is not None:
                 owner.release()
 
-    def _apply_file_observation(self, record):
-        """Publish available file progress without collecting files."""
-        if not record.file_state.is_finalizing:
-            return record
-        with self._try_file_ownership(record, read_busy=False) as (current, owned):
-            if not owned:
-                return record
-            if not self._collection_pending(current):
-                return current
-            return self._publish_collection(current, collection_fields(current))
-
     @staticmethod
     def _publish_collection(record, fields):
         """Under file ownership, unchanged progress needs no store transaction."""
@@ -353,16 +342,24 @@ class RunManager:
     def _collection_pending(record):
         return record.state.is_terminal and record.file_state.is_finalizing
 
-    def _collect_observation(self, record, *, client=None, retrieve_ended=False, read_busy=True):
-        """Collect a newly confirmed result and acknowledge it outside ownership."""
+    def _apply_file_observation(self, record, *, collect=False, client=None,
+                                retrieve_ended=False, read_busy=False):
+        """Apply confirmed file facts under one ownership scope.
+
+        Cancellation only publishes known facts. Refresh may additionally
+        collect files and acknowledge their receipt after releasing ownership.
+        """
         if not record.file_state.is_finalizing:
             return record
         with self._try_file_ownership(record, read_busy=read_busy) as (latest, owned):
             if not owned:
                 return record if latest is None else latest
-            if (not self._collection_pending(latest)
-                    or (client is None and not latest.execution.target.available
-                        and latest.file_failure_phase != FailurePhase.OUTPUT)):
+            if not self._collection_pending(latest):
+                return latest
+            if not collect:
+                return self._publish_collection(latest, collection_fields(latest))
+            if (client is None and not latest.execution.target.available
+                    and latest.file_failure_phase != FailurePhase.OUTPUT):
                 return latest
             current = self._collect_observed_files_owned(latest, retrieve_ended=retrieve_ended)
         run_files.acknowledge_receipts(current, result=True, client=client, client_for=self.client_for)
@@ -509,8 +506,8 @@ class RunManager:
             if record.state.is_terminal and record.file_state.is_finalizing:
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
-                current[key] = self._collect_observation(
-                    record, retrieve_ended=retrieve_ended,
+                current[key] = self._apply_file_observation(
+                    record, collect=True, retrieve_ended=retrieve_ended, read_busy=True,
                 )
                 continue
             if not record.execution.available:
@@ -536,9 +533,9 @@ class RunManager:
             if len(statuses) != len(group):
                 raise RuntimeError("Target returned wrong number of run statuses")
             for key, status in zip(group, statuses):
-                current[key] = self._collect_observation(
-                    current[key].update_native(status), client=client,
-                    retrieve_ended=retrieve_ended, read_busy=False,
+                current[key] = self._apply_file_observation(
+                    current[key].update_native(status), collect=True, client=client,
+                    retrieve_ended=retrieve_ended,
                 )
         return tuple(current[key] for key in keys if key in current)
 
