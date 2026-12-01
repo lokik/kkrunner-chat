@@ -141,23 +141,26 @@ def test_snapshot_requires_generic_stream_support(tmp_path):
     assert destination.read_bytes() == b"keep"
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(tmp_path, factory, monkeypatch):
+@pytest.mark.parametrize("factory, shared", [(LocalTarget, False), (_LoopbackSshTransport, False), (SshTarget, True)])
+def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(tmp_path, factory, shared, monkeypatch):
     source = tmp_path / "source"
     target = tmp_path / "target"
     source.write_bytes(b"first")
 
-    transport = factory()
-    if transport.is_local:
+    transport = factory("shared") if shared else factory()
+    if transport.is_local or shared:
         def unexpected_call(*args, **kwargs):
-            pytest.fail("Local snapshot must not invoke a transport operation")
+            pytest.fail("Local or shared snapshot must not invoke a transport operation")
 
         monkeypatch.setattr(type(transport), "call", unexpected_call)
         monkeypatch.setattr(type(transport), "call_stream", unexpected_call)
-    assert file_transport.snapshot_file(transport, source) == b"first"
-    assert file_transport.snapshot_file(transport, source, destination=target) == target
+    assert file_transport.snapshot_file(transport, source, shared_filesystem=shared) == b"first"
+    assert file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared) == target
     source.write_bytes(b"second")
-    assert file_transport.snapshot_file(transport, source, destination=target) == target
+    assert file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared) == target
+    source.unlink()
+    with pytest.raises(OSError):
+        file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared)
     assert target.read_bytes() == b"second"
     assert not list(tmp_path.glob(".*.tmp"))
 

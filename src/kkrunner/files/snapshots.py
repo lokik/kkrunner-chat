@@ -78,23 +78,12 @@ def check_destination(manifest, source, destination):
 
 @portable
 @depends_on(open_regular_file)
-def stream_snapshot(path, source_directory=None, *, stream):
-    """Write an observational snapshot to an arbitrary binary stream."""
+def stream_snapshot(path, source_directory=None, *, stream=None):
+    """Read observational bytes or copy them to an arbitrary binary stream."""
     import shutil
 
     source, _ = open_regular_file(path, source_directory)
     with source:
-        shutil.copyfileobj(source, stream)
-
-
-def local_snapshot(path, *, destination=None, source_directory=None):
-    """Read existing file bytes or stream an atomic observational copy."""
-    import shutil
-
-    source, _ = open_regular_file(path, source_directory)
-    with source:
-        if destination is None:
+        if stream is None:
             return source.read()
-        with snapshot_destination(destination) as output:
-            shutil.copyfileobj(source, output)
-    return Path(destination)
+        shutil.copyfileobj(source, stream)

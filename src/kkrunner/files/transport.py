@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.queries import _sources, checked_files, query_files
-from kkrunner.files.snapshots import local_snapshot, snapshot_destination, stream_snapshot
+from kkrunner.files.snapshots import snapshot_destination, stream_snapshot
 from kkrunner.files.transfer import (
     archive_compressions, relative_file_map, relative_transfer_name, send_archive, receive_archive,
     publish_archive, discard_archive, receive_and_publish_archive,
@@ -165,17 +165,18 @@ def query_target_files(target, sources, *, root=None, digest=False, additional_s
     ))
 
 
-def snapshot_file(target, source, *, destination=None, source_directory=None):
-    if target.is_local:
-        return local_snapshot(source, destination=destination, source_directory=source_directory)
-
+def snapshot_file(target, source, *, destination=None, source_directory=None, shared_filesystem=False):
+    """Read visible contents and publish any destination through one staging path."""
     def read(*, stream):
         return stream.read()
 
     with (nullcontext(None) if destination is None else snapshot_destination(destination)) as output:
-        result = target.call_stream(
-            Operation.standalone(stream_snapshot), os.fsdecode(source),
-            None if source_directory is None else os.fsdecode(source_directory),
-            stream_to=read if output is None else lambda *, stream: shutil.copyfileobj(stream, output),
-        )
+        if target.is_local or shared_filesystem:
+            result = stream_snapshot(source, source_directory, stream=output)
+        else:
+            result = target.call_stream(
+                Operation.standalone(stream_snapshot), os.fsdecode(source),
+                None if source_directory is None else os.fsdecode(source_directory),
+                stream_to=read if output is None else lambda *, stream: shutil.copyfileobj(stream, output),
+            )
         return result if destination is None else Path(destination)
