@@ -82,7 +82,8 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
         (str(local / "part*"), "file"), (str(local / "part*"), "pattern"),
         (str(local / "alias" / "part*"), "pattern"), (str(local / "tree"), "tree"),
     ]
-    assert requests == expected
+    assert requests == dict.fromkeys(expected)
+    assert list(requests) == expected
     assert all(request in requests for _, _, request in exact + expansions)
 
 
@@ -187,3 +188,25 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
     assert member.availability_state == ("pending" if remote else "available")
     (source / "part-b.dat").write_text("later")
     assert discover_result_files(frozen, remote_target=endpoint) is frozen
+
+
+def test_discovery_rejects_incomplete_target_reply(tmp_path):
+    from kkrunner.files.availability import discover_result_files
+    from kkrunner.files.manifest import FileMapping
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    files = FileManifest(
+        mapping=FileMapping(local, remote),
+        outputs=OutputDeclarations((
+            FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
+            FileEntry(local / "other-*.dat", remote / "other-*.dat", kind="pattern"),
+        )),
+    )
+
+    class Target:
+        def call(self, operation, requests, **kwargs):
+            return [[(str(remote / "part-a.dat"), "file")]]
+
+    with pytest.raises(ValueError):
+        discover_result_files(files, remote_target=Target())
+    assert all(entry.kind == "pattern" for entry in files.outputs.entries)

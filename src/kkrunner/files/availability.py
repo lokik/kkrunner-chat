@@ -296,6 +296,19 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                                               cache_baselines=files.outputs.cache_baselines))
 
 
+def observe_members(requests, *, target=None, root=None, reject_file_aliases=False):
+    """Fill an ordered map of distinct discovery requests with their observations."""
+    if not requests:
+        return
+    if target is None:
+        observations = discover_members(requests, root=root, reject_file_aliases=reject_file_aliases)
+    else:
+        from kkrunner.targets.contracts import Operation
+
+        observations = target.call(Operation.standalone(discover_members), list(requests), root=root)
+    requests.update(zip(requests, observations, strict=True))
+
+
 def result_discovery_plan(outputs, *, remote=False):
     """Select typed declarations once; deduplicate requests, not their roles.
 
@@ -316,7 +329,7 @@ def result_discovery_plan(outputs, *, remote=False):
                     continue
                 path = entry.local_path
             (expansions if expanded else exact).append((role, entry, (path, entry.kind)))
-    requests = list(dict.fromkeys(request for _, _, request in chain(exact, expansions)))
+    requests = dict.fromkeys(request for _, _, request in chain(exact, expansions))
     return exact, expansions, requests
 
 
@@ -325,28 +338,21 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     exact, patterns, requests = result_discovery_plan(files.outputs, remote=remote_target is not None)
     if not requests:
         return files.with_outputs(files.outputs.freeze())
-    remote_to_local = None
-    if remote_target is None:
-        observations = discover_members(requests)
-    else:
-        from kkrunner.targets.contracts import Operation
-
-        observations = remote_target.call(
-            Operation.standalone(discover_members), requests, root=files.mapping.remote_root,
-        )
-        remote_to_local = files.mapping.map_remote
-    discovered = dict(zip(requests, observations))
+    mapping = files.mapping if remote_target is not None else None
+    observe_members(requests, target=remote_target,
+                    root=mapping.remote_root if mapping is not None else None)
+    remote_to_local = mapping.map_remote if mapping is not None else None
 
     # Explicit paths retain their existing priority over expanded members.
     files = files.with_outputs(files.outputs.publish_results(availability={
         entry.local_path: _result_availability(
-            role, entry, "available" if discovered[request] else "skipped", require_outputs,
+            role, entry, "available" if requests[request] else "skipped", require_outputs,
         )
         for role, entry, request in exact
     }))
     if patterns:
         return record_result_patterns(
-            files, ((role, entry, discovered[request]) for role, entry, request in patterns),
+            files, ((role, entry, requests[request]) for role, entry, request in patterns),
             remote_to_local=remote_to_local, require_outputs=require_outputs,
         )
     return files.with_outputs(files.outputs.freeze())
