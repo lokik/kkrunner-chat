@@ -78,8 +78,12 @@ async def portable_controlled_start(request, stdout, stderr, *, started, control
         await pending
     if output or await control.readline() != b"follow\n":
         raise RuntimeError("Expected output subscription")
-    if request.get("roundtrip") and await control.readline() != b"unfollow\n":
-        raise RuntimeError("Expected output unsubscription")
+    if request.get("roundtrip"):
+        pending = stdout.write(b"following")
+        if inspect.isawaitable(pending):
+            await pending
+        if await control.readline() != b"unfollow\n":
+            raise RuntimeError("Expected output unsubscription")
     return {"state": "finished", "return_code": 0}
 
 
@@ -95,7 +99,8 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
         )
         try:
             await asyncio.wait_for(call.submission(), 5)
-            subscription = OutputSubscription(False)
+            enabled = False
+            subscription = OutputSubscription(lambda: enabled)
             waiter = asyncio.create_task(call.wait(subscription))
             await asyncio.sleep(0)
             if cancel_waiter:
@@ -104,10 +109,9 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
                     await waiter
                 # Cancellation of the waiting coroutine must not cancel the
                 # invocation. Its control channel must still be usable.
-                await call.set_output(True)
-                waiter = call.wait()
-            else:
-                subscription.set(True)
+                waiter = call.wait(subscription)
+            enabled = True
+            subscription.notify()
             assert await asyncio.wait_for(waiter, 5) == {
                 "state": "finished", "return_code": 0,
             }
@@ -117,20 +121,33 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
 
 
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
-def test_explicit_output_control_is_visible_to_subscription_waiter(endpoint_type):
+def test_subscription_waiter_forwards_follow_and_unfollow(endpoint_type):
     from kkrunner.client.contracts import OutputSubscription
 
     async def verify():
+        enabled = False
+        subscription = OutputSubscription(lambda: enabled)
+        received = bytearray()
+
+        def output(data, kind):
+            nonlocal enabled
+            received.extend(data)
+            if received == b"following":
+                enabled = False
+                subscription.notify()
+
         call = await endpoint_type().open_call(
             Operation.standalone(portable_controlled_start),
-            {"id": "test", "roundtrip": True}, lambda *_: None, output=False,
+            {"id": "test", "roundtrip": True}, output, output=False,
         )
         try:
             await asyncio.wait_for(call.submission(), 5)
-            await call.set_output(True)
+            enabled = True
+            subscription.notify()
             assert await asyncio.wait_for(
-                call.wait(OutputSubscription(False)), 5,
+                call.wait(subscription), 5,
             ) == {"state": "finished", "return_code": 0}
+            assert received == b"following"
         finally:
             await call.close()
 
@@ -148,16 +165,20 @@ def test_installed_call(endpoint_type):
 
 
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
-def test_unsupported_recovery_uses_normal_operation_error(endpoint_type, tmp_path):
+def test_unsupported_recovery_is_rejected_before_target_call(endpoint_type, tmp_path, monkeypatch):
     from kkrunner.backends import PsijBackend
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from kkrunner.client import ExecutionClient
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
-    operation = Operation.for_backend(PsijBackend, "recover")
-    request = {
-        "directory": str(tmp_path),
-        "backend_options": {"executor_name": "slurm", "url": "ssh://scheduler"},
-    }
-    with pytest.raises(NotImplementedError, match="local Slurm executor"):
-        asyncio.run(endpoint_type().call_async(operation, "run-id", request))
+    client = ExecutionClient(PsijBackend, target=endpoint_type())
+    execution = ExecutionMetadata(
+        client.target, WorkingDirectory(str(tmp_path)), backend=client.backend,
+        submission_key="run-id",
+    )
+    monkeypatch.setattr(endpoint_type, "call", lambda *a, **k: pytest.fail("Unexpected RPC"))
+    with pytest.raises(UnsupportedCapability, match="no submission recovery"):
+        client.recover_submission(execution)
 
 
 def test_reject_nonportable_operation_before_submission():
@@ -177,16 +198,13 @@ def test_reject_nonportable_operation_before_submission():
 def test_installed_backend_operation_receives_only_explicit_json_arguments(endpoint_type):
     endpoint = endpoint_type()
     async def verify():
-        from kkrunner.backends import DirectBackend
-        operation = Operation.for_backend(DirectBackend, "prepare_mpi")
-        # The installed target operation has the same explicit JSON arguments
-        # locally and over SSH, without shipping a function's module globals.
-        request = {
-            "argv": [sys.executable], "mpi_argv": [sys.executable],
-            "mpi": {"required": True, "launcher": [sys.executable, "--bind"], "process_count": 2},
-        }
-        result = await endpoint.call_async(operation, request)
-        assert result["request"]["argv"] == [sys.executable, "--bind", "-np", "2", sys.executable]
+        from kkrunner.backends import PsijBackend
+        operation = Operation.for_backend(PsijBackend, "status")
+        # Installed backend receives the explicit identity batch, not client
+        # configuration or Python objects. Invalid identity fails before PSI/J.
+        assert await endpoint.call_async(operation, []) == []
+        with pytest.raises(ValueError, match="Invalid remote execution id"):
+            await endpoint.call_async(operation, ["!"])
     asyncio.run(verify())
 
 
@@ -262,14 +280,17 @@ def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatc
 
     observe = _Call.observe
     seen = []
+    enabled = False
 
     async def verify_call(call, subscription, completion=None):
+        nonlocal enabled
         assert call.observe_only
         assert call._accepted is None
         with pytest.raises(RuntimeError, match="no submission"):
             await call.submission()
         seen.append(True)
-        subscription.set(True)
+        enabled = True
+        subscription.notify()
         return await observe(call, subscription, completion)
 
     monkeypatch.setattr(_Call, "observe", verify_call)
@@ -277,7 +298,7 @@ def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatc
     async def verify():
         facts = await asyncio.wait_for(endpoint_type().follow(
             Operation.standalone(portable_controlled_follow), "saved",
-            lambda *_: None, subscription=OutputSubscription(False),
+            lambda *_: None, subscription=OutputSubscription(lambda: enabled),
         ), 5)
         assert facts == {"state": "finished", "return_code": 0, "identity": "saved"}
         assert seen == [True]
