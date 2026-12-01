@@ -851,10 +851,10 @@ def test_additional_query_sources_preserve_primary_membership(tmp_path, factory)
     root.mkdir()
     for name in ("a.dat", "b.dat", "a.txt"):
         (root / name).write_text(name)
-    from kkrunner.targets.contracts import Operation
-    observed = factory().call(Operation.standalone(queries.query_files),
-                              ["*.dat", "./*.dat", "missing-*", "*.dat"], root=str(root),
-                              additional_sources=["a.*", "*.dat", "absent.txt"])
+    observed = query_target_files(
+        factory(), ["*.dat", "./*.dat", "missing-*", "*.dat"], root=root,
+        additional_sources=(root / name for name in ("a.*", "*.dat", "absent.txt")),
+    )
     assert [(os.path.basename(item["path"]), item["matched"], item["status"])
             for item in observed] == [
         ("a.dat", True, "ok"), ("b.dat", True, "ok"),
