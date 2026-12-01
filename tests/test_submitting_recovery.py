@@ -11,7 +11,7 @@ from kkrunner import RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.contracts import UnsupportedCapability
 
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FilePlan
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
@@ -46,7 +46,7 @@ class _RecoveringExecutor:
 def _record(manager, client, tmp_path):
     return RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "shared.out")),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "shared.out")),), stdout_index=0)),
         submission_key="submission-key",
     )
 
@@ -233,13 +233,13 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     from kkrunner.backends import SlurmBackend
     from kkrunner.backends.support.messages import status_reply
     from kkrunner.targets import SshTarget
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
     from kkrunner.runs.model import WorkingDirectory
 
     client = execution_configuration(SlurmBackend, target=SshTarget("cluster"), backend_options={"cluster": "test"})
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
-    files = FileManifest(
+    files = FilePlan(
         outputs=named_outputs(stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"), stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err")),
         mapping=FileMapping(str(tmp_path), "/scratch/case"),
     )
@@ -374,7 +374,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
         directory=tmp_path, remote_directory="/remote/job",
         target=client.target, backend=client.backend,
         submission_key="submission-key",
-        files=FileManifest(
+        files=FilePlan(
             outputs=OutputFiles((FileEntry(output, "/remote/job/out"),), stdout_index=0),
             mapping=FileMapping(tmp_path, "/remote/job"),
         ),

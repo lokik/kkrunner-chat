@@ -981,8 +981,8 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
 @pytest.mark.parametrize("transport_failure", [False, True])
 def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, monkeypatch, transport_failure):
     from kkrunner import RunManager, RunState, RunStore
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files import FileEntry, FilePlan
+    from kkrunner.files.plan import FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -1013,7 +1013,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
+        files=FilePlan(
             outputs=OutputFiles(tuple(FileEntry(str(path), str(remote / path.name)) for path in (bad, good))),
             mapping=FileMapping(str(local), str(remote)),
         ),

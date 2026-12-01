@@ -4,7 +4,7 @@ from kkrunner.runs.records import RunRecord
 from kkrunner import FilePlan
 import pytest
 
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files import FileEntry, FilePlan, OutputFiles
 from kkrunner.files.availability import prepare_target_outputs, discover_result_files
 from kkrunner.runs.conflicts import submission_conflicts
 from kkrunner.runs.manager import RunManager
@@ -44,7 +44,7 @@ def test_directory_cleanup_rejects_inputs_inside(tmp_path):
 def test_directory_discovery_recognizes_optional_output(tmp_path):
     directory = tmp_path / "Fe.tau.dir"
     declaration = FileEntry(local_path=str(directory), kind="directory", optional=True)
-    manifest = FileManifest(outputs=OutputFiles((declaration,)))
+    manifest = FilePlan(outputs=OutputFiles((declaration,)))
     assert discover_result_files(manifest).outputs.entries[0].availability_state == "skipped"
     directory.mkdir()
     assert discover_result_files(manifest).outputs.entries[0].availability_state == "available"
@@ -55,11 +55,11 @@ def test_directory_reservation_conflicts_with_child_file(tmp_path):
     directory = tmp_path / "Fe.tau.dir"
     output = RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(directory), kind="directory", optional=True),))),
+        files=FilePlan(outputs=OutputFiles((FileEntry(str(directory), kind="directory", optional=True),))),
     )
     reader = RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(inputs=(FileEntry(str(directory / "P1E1")),)),
+        files=FilePlan(inputs=(FileEntry(str(directory / "P1E1")),)),
     )
     assert submission_conflicts(output, reader)
 
@@ -69,12 +69,10 @@ def test_target_request_declares_directory_outputs(tmp_path):
     from kkrunner.files import FileSpec
     from kkrunner.runs.base import ExecutionSpec
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("true",),
-        file_plan=FilePlan(
         directory=str(tmp_path),
         output_files=(FileSpec("Fe.tau.dir", kind="directory", optional=True),),
-    ),
     )
     request = local_execution_request(spec)
     assert request["output_declarations"] == [[str(tmp_path / "Fe.tau.dir"), "tree"]]

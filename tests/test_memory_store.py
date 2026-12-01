@@ -17,7 +17,7 @@ from ._helpers import save_snapshot, dated_id
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import MemoryRunStore, RunManager, RunState, RunStore
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files import FileEntry, FilePlan, OutputFiles
 from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
 
@@ -90,7 +90,7 @@ def test_atomic_conflicts_between_stores(tmp_path):
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a = RunManager(disk, conflict_stores=[memory])
     b = RunManager(memory, conflict_stores=[disk])
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
     barrier = Barrier(2)
 
     def reserve(manager):
@@ -128,7 +128,7 @@ def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, fir
     a = RunManager(disk, conflict_stores=[memory])
     b = RunManager(memory, conflict_stores=[disk])
     first, second = (b, a) if first_memory else (a, b)
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
     from kkrunner.backends import SupervisedBackend
 
     client = execution_configuration(SupervisedBackend)
@@ -176,7 +176,7 @@ def test_inspect_and_forget_foreign_conflict(tmp_path):
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a = RunManager(disk, conflict_stores=[memory])
     b = RunManager(memory, conflict_stores=[disk])
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
     active = reserve_submitting(b, RunRecord.new(store=b.store, directory=tmp_path, files=files))
     proposed = RunRecord.new(store=a.store, directory=tmp_path, files=files)
     assert a.conflicts(proposed) == (active,)
@@ -191,7 +191,7 @@ def test_session_record_json_roundtrip_with_file_version(tmp_path):
     path.write_text("test")
     store = MemoryRunStore()
     record = RunRecord.new(store=store,
-        directory=tmp_path, files=FileManifest(inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),)),
+        directory=tmp_path, files=FilePlan(inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),)),
     )
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
     assert restored == record
@@ -202,7 +202,7 @@ def test_run_exposes_actual_detached_policy(tmp_path, detached):
     from kkrunner import ExecutionSpec, Run
 
     client = execution_configuration()
-    spec = ExecutionSpec(["unused"], file_plan=FilePlan(directory=tmp_path))
+    spec = ExecutionSpec.from_declarations(["unused"], directory=tmp_path)
     run = configured_run(client, spec, tracked=RunManager(MemoryRunStore()), detached=detached)
     assert run.detached is detached
     assert run.record.detached is detached
@@ -277,7 +277,7 @@ def test_file_operations_follow_record_owner(tmp_path):
     a, b = RunManager(disk), RunManager(memory)
     other = disk.save(RunRecord.new(store=a.store, directory=tmp_path, run_id=dated_id("same")))
     other = save_snapshot(other, state=RunState.FAILED, file_state=RunFileState.DONE)
-    record = b.store.save(RunRecord.new(store=b.store, directory=tmp_path, run_id=dated_id("same"), files=FileManifest(
+    record = b.store.save(RunRecord.new(store=b.store, directory=tmp_path, run_id=dated_id("same"), files=FilePlan(
         input_path=str(path),
         inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),),
     )))
@@ -326,7 +326,7 @@ def test_foreign_postprocessing_retry_keeps_owner(tmp_path):
     out = tmp_path / "out"
     out.write_text("result")
     record = b.store.save(RunRecord.new(store=b.store, directory=tmp_path, run_id=dated_id("same"), processing_required=True,
-                          files=FileManifest(outputs=OutputFiles((FileEntry(str(out)),), stdout_index=0))))
+                          files=FilePlan(outputs=OutputFiles((FileEntry(str(out)),), stdout_index=0))))
     record = save_snapshot(
         record,
         state=RunState.FINISHED,
@@ -348,12 +348,12 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a, b = RunManager(disk), RunManager(memory)
     marker, gate = tmp_path / "done", tmp_path / "gate"
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
          "import pathlib,time; gate=pathlib.Path(%r); deadline=time.monotonic()+8; "
          "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
          "pathlib.Path(%r).write_text('done')" % (str(gate), str(marker))),
-        file_plan=FilePlan(directory=str(tmp_path), output_file=str(tmp_path / "out")),
+        directory=str(tmp_path), output_file=str(tmp_path / "out"),
     )
     disk.save(RunRecord.new(store=a.store, directory=tmp_path, run_id=dated_id("same")))
     run = configured_run(execution_configuration(DirectBackend), spec, tracked=b,
@@ -400,8 +400,7 @@ def test_attach_does_not_create_client_until_observation_is_claimed(store, tmp_p
 
     save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
     assert attached.wait().return_code == 0
-    with pytest.raises(RuntimeError, match="already finalized"):
-        manager.attach(stale)
+    assert manager.attach(stale).wait().return_code == 0
     owner = store.observation_lock(stale)
     assert owner.acquire(blocking=False)
     owner.release()
@@ -503,7 +502,7 @@ def test_unchanged_file_availability_keeps_history_timestamp(store, tmp_path):
     output = str(tmp_path / "output")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(output, availability_state="pending"),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(output, availability_state="pending"),), stdout_index=0)),
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     failed = _update_file_availabilities(record, {output: ("failed", "missing")})
@@ -634,7 +633,7 @@ def test_reservation_binds_local_record_only_on_success(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     foreign = MemoryRunStore()
     manager = RunManager(store, conflict_stores=[foreign])
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
     proposed = RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files)
     active = reserve_submitting(RunManager(foreign),
         RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files),
@@ -690,7 +689,7 @@ def test_refresh_rejects_unbound_snapshot_without_changing_history(tmp_path, mem
 def test_conflicts_exclude_only_the_candidate_store_identity(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     foreign = MemoryRunStore()
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
     first = reserve_submitting(RunManager(store),
         RunRecord.new(directory=tmp_path, run_id=dated_id("same"), files=files),
     )
@@ -740,7 +739,7 @@ def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, 
     output.write_text("finished")
     record = owner.save(RunRecord.new(store=owner,
         directory=tmp_path, run_id=dated_id("same"),
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.DISCOVERING)
@@ -768,7 +767,7 @@ def test_foreign_candidate_store_is_checked_even_if_not_configured(tmp_path, mem
 
     owner = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     producer = RunManager(owner)
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
     active = reserve_submitting(producer, RunRecord.new(store=producer.store, directory=tmp_path, files=files))
     active = active.update_native(ExecutionStatus(RunState.RUNNING))
     candidate = owner.save(replace(
@@ -845,10 +844,10 @@ def test_conflict_inspection_does_not_block_independent_reservation(tmp_path, mo
 
     first = RunManager(RunStore(tmp_path / "first"))
     second = RunManager(MemoryRunStore())
-    first_record = RunRecord.new(store=first.store, directory=tmp_path, files=FileManifest(
+    first_record = RunRecord.new(store=first.store, directory=tmp_path, files=FilePlan(
         outputs=OutputFiles((FileEntry(str(tmp_path / "first.out")),), stdout_index=0),
     ))
-    second_record = RunRecord.new(store=second.store, directory=tmp_path, files=FileManifest(
+    second_record = RunRecord.new(store=second.store, directory=tmp_path, files=FilePlan(
         outputs=OutputFiles((FileEntry(str(tmp_path / "second.out")),), stdout_index=0),
     ))
     entered, release = Event(), Event()

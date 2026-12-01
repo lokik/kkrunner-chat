@@ -580,15 +580,13 @@ def test_remote_cleanup_preserves_cache_matches_while_removing_stale_outputs(tmp
     input_file = work / "main.inp"
     for file in (cache, stale, stdout, input_file):
         file.write_text(file.name)
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(),
-        file_plan=FilePlan(
         directory=str(work),
         input_file="main.inp",
         output_file="run.log",
         output_files=("*.out",),
         cache_files=("restart.out",),
-    ),
     )
     from kkrunner.backends.support.messages import normalize_request
     from kkrunner.files.availability import prepare_target_outputs
@@ -615,15 +613,13 @@ def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
     stale = work / "old.dat"
     cache.write_text("restart")
     stale.write_text("old")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(),
-        file_plan=FilePlan(
         directory=str(work),
         input_file=None,
         output_file=None,
         output_files=("old.dat", "restart.dat"),
         cache_files=("restart.dat",),
-    ),
     )
     from kkrunner.backends.support.messages import normalize_request
     from kkrunner.files.availability import prepare_target_outputs

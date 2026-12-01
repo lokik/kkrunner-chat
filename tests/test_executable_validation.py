@@ -99,7 +99,7 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     monkeypatch.setattr(LocalTarget, "call_async", unexpected_rpc)
     from kkrunner import ExecutionSpec, FilePlan
     execution = native_call_run(BackendConfig("direct"), LocalTarget(),
-                                spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)))
+                                spec=ExecutionSpec.from_declarations(("true",), directory=tmp_path))
     missing = tmp_path / "embscfMPI"
     request = mpi_request(tmp_path, missing)
     stale = tmp_path / "old.out"

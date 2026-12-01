@@ -20,7 +20,7 @@ import pytest
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FileManifest, FileMapping
+from kkrunner.files import FilePlan, FileMapping
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
@@ -50,7 +50,7 @@ def test_backend_and_location_round_trip_independently(tmp_path, backend, option
     config = BackendConfig(backend.name, options)
     record = RunRecord.new(directory=tmp_path, target=target, backend=config,
                            remote_directory=None if target.is_local else "/work",
-                           files=FileManifest(mapping=None if target.is_local else FileMapping(tmp_path, "/work")))
+                           files=FilePlan(mapping=None if target.is_local else FileMapping(tmp_path, "/work")))
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict()))).execution
     assert restored.backend == config
     assert restored.backend.implementation is backend
@@ -64,8 +64,8 @@ def test_process_backend_selection_is_explicit(tmp_path, monkeypatch, tracked, b
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     manager = RunManager(MemoryRunStore()) if tracked else False
-    spec = ExecutionSpec((sys.executable, "-c", "print('ok')"),
-                         file_plan=FilePlan(directory=tmp_path, output_file="stdout"))
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "print('ok')"),
+                         directory=tmp_path, output_file="stdout")
     run = Run.create(spec, tracked=manager, backend=backend)
     expected = DirectBackend if backend is None else SupervisedBackend
     assert run.record.execution.backend == BackendConfig(expected.name)
@@ -84,14 +84,12 @@ def test_same_ssh_endpoint_runs_selected_backend(tmp_path, monkeypatch, backend)
     local.mkdir()
 
     client = execution_configuration(backend, target=LoopbackSshTransport())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
-        file_plan=FilePlan(
         directory=str(local),
         output_file="stdout",
         error_file="stderr",
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
-    ),
     )
     run = configured_run(client, spec, tracked=False)
     assert run.run().return_code == 0

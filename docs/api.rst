@@ -58,7 +58,6 @@ File declarations and materialized membership
    FileMapping
    FilePlan
    OutputFiles
-   FileManifest
    FileSyncPolicy
    FileAvailabilityState
    FileFingerprint

@@ -16,22 +16,20 @@ import pytest
 from kkrunner import ExecutionSpec, FileSpec
 from ._helpers import local_execution_request
 from kkrunner.files.availability import discover_result_files, prepare_target_outputs
-from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
+from kkrunner.files.plan import FileEntry, FilePlan, FileSyncPolicy
 from kkrunner.files.snapshots import matching_file
 from kkrunner.runs.conflicts import FileReference, _manifest_accesses
 from kkrunner.files.availability import capture_result_files
 
 
 def spec_for(tmp_path):
-    return ExecutionSpec(
+    return ExecutionSpec.from_declarations(
         ["python", "-c", "print('ok')"],
-        file_plan=FilePlan(
         directory=tmp_path,
         output_files=(
             FileSpec("unused.dos", collect=False),
             FileSpec("result.dat", optional=True),
         ),
-    ),
     )
 
 
@@ -50,7 +48,7 @@ def test_file_spec_collect_is_part_of_identity_and_validated():
 
 def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     spec = spec_for(tmp_path)
-    files = FileManifest.from_plan(spec.file_plan)
+    files = (spec.file_plan)
     unused = str(tmp_path / "unused.dos")
     result = str(tmp_path / "result.dat")
     assert ordinary_outputs(files.outputs)[0].local_path == unused
@@ -78,7 +76,7 @@ def test_uncollected_file_is_cleared_normally_before_launch(tmp_path):
 
 
 def test_uncollected_file_is_never_required_or_captured(tmp_path):
-    files = FileManifest.from_plan(spec_for(tmp_path).file_plan)
+    files = (spec_for(tmp_path))
     unused = tmp_path / "unused.dos"
     unused.write_text("not a result")
     # A missing ordinary optional output must not be treated as required.
@@ -93,13 +91,13 @@ def test_uncollected_file_is_never_required_or_captured(tmp_path):
 
 
 def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
-    files = FileManifest.from_plan(spec_for(tmp_path).file_plan)
+    files = (spec_for(tmp_path))
     remote_root = tmp_path / "remote"
     remote_root.mkdir()
     for name in ("unused.dos", "result.dat"):
         (remote_root / name).write_text(name)
 
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
     from kkrunner.runs.model import WorkingDirectory
     from kkrunner.execution import ExecutionStatus, RunState
     from .transfer_helpers import LoopbackFileTransfer
@@ -120,20 +118,20 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
 
 def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
     with pytest.raises(ValueError, match="collect=False"):
-        FileManifest.from_plan(ExecutionSpec(
+        ExecutionSpec.from_declarations(
             ["python"],
-            file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", collect=False),)),
-        ).file_plan)
+            directory=tmp_path, input_files=(FileSpec("input", collect=False),),
+        )
     with pytest.raises(ValueError, match="collect=False"):
-        FileManifest.from_plan(ExecutionSpec(
+        ExecutionSpec.from_declarations(
             ["python"],
-            file_plan=FilePlan(directory=tmp_path, cache_files=(FileSpec("cache", collect=False),)),
-        ).file_plan)
+            directory=tmp_path, cache_files=(FileSpec("cache", collect=False),),
+        )
     with pytest.raises(ValueError, match="collect=False"):
-        FileManifest.from_plan(ExecutionSpec(
+        ExecutionSpec.from_declarations(
             ["python"],
-            file_plan=FilePlan(directory=tmp_path, output_file=FileSpec("stdout", collect=False)),
-        ).file_plan)
+            directory=tmp_path, output_file=FileSpec("stdout", collect=False),
+        )
 
 
 @pytest.mark.parametrize("excluded, kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
@@ -144,8 +142,8 @@ def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind, r
     ignored.write_text("temporary")
     if result_exists:
         result.write_text("result")
-    plan = FilePlan(directory=tmp_path, output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"))
-    files = capture_result_files(FileManifest.from_plan(plan))
+    plan = FilePlan.from_declarations(directory=tmp_path, output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"))
+    files = capture_result_files((plan))
     assert files.outputs.first_failed_file is None
     assert {Path(_path) for _path, version in files.outputs.versions_by_path().items()} == ({result} if result_exists else set())
     assert ignored not in {Path(entry.local_path) for _, entries in files.outputs.result_groups() for entry in entries}
@@ -195,21 +193,19 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     (local / "cache.dat").write_text("old cache")
     (local / "protected").mkdir()
     (local / "protected" / "inside.dat").write_text("directory input")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
          "from pathlib import Path; "
          "assert Path('input.dat').read_text() == 'input'; "
          "assert Path('protected/inside.dat').read_text() == 'directory input'; "
          "Path('cache.dat').write_text('new cache'); "
          "Path('result.dat').write_text('result')"),
-        file_plan=FilePlan(
         directory=local,
         input_files=("input.dat", FileSpec("protected", kind="directory")),
         cache_files=("cache.dat",),
         output_files=("**/*.dat", "input*.dat"),
         mapping=FileMapping(local_root=local, remote_root=target),
         output_sync="always",
-    ),
     )
     client = _executor() if remote else execution_configuration()
     run = configured_run(client, spec, tracked=False)
@@ -231,15 +227,13 @@ def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
     (tmp_path / "cache-alias.dat").symlink_to(cache)
     result = tmp_path / "result.dat"
     result.write_text("result")
-    files = capture_result_files(FileManifest.from_plan(ExecutionSpec(
+    files = capture_result_files(ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         input_files=("input.dat",),
         cache_files=("cache.dat",),
         output_files=("*.dat",),
-    ),
-    ).file_plan))
+    ).file_plan)
     assert {Path(_path) for _path, version in files.outputs.versions_by_path().items()} == {result}
     assert matching_file(files, tmp_path / "input-alias.dat") is None
     assert matching_file(files, tmp_path / "cache-alias.dat") is None

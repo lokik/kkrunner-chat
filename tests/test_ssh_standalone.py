@@ -87,7 +87,7 @@ def test_ssh_execution_detach_and_reconnect_without_application(docker_execution
                 python_command=("/opt/venv/bin/python",),
             ),
         )
-        spec = ExecutionSpec(
+        spec = ExecutionSpec.from_declarations(
             [
                 "/opt/venv/bin/python",
                 "-c",
@@ -104,12 +104,10 @@ def test_ssh_execution_detach_and_reconnect_without_application(docker_execution
                 "Path('answer.txt').write_text('42')\n"
                 "print('done')\n",
             ],
-            file_plan=FilePlan(
             directory=local,
             output_file=local / "stdout.txt",
             output_files=(local / "answer.txt",),
             mapping=FileMapping(local_root=local, remote_root="/home/tester/jobs"),
-        ),
         )
         run = configured_run(executor, spec, tracked=manager)
         first_output = Event()

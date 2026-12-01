@@ -27,7 +27,7 @@ def output_exclusion(files, *, remote=False):
 
     project = reference_projector(None, files, remote=remote)
     references = (project(entry) for entry in chain(
-        files.inputs, files.outputs.caches,
+        files.inputs, files.outputs.caches, files.outputs.baseline_only_members(),
         (entry for entry in files.outputs.entries if not entry.collect),
     ))
     protected = {ref for ref in references if ref is not None}
@@ -166,24 +166,27 @@ def _result_availability(kind, entry, state, required, *, remote=False):
     return state, None
 
 
-def retain_cache_members(entries, signatures):
-    """Retain observed remote-only names for cleanup, not as comparison evidence.
+def materialize_member(declaration, local, target, kind, *, required,
+                       previous=None, availability=None, write=None):
+    """Select one concrete member, preserving already published evidence.
 
-    Literal declarations and resolved members already identify their target
-    names. A glob expression never identifies a literal observed name.
+    Role-specific discovery and transfer policies belong to the caller.
+    Path identity, kind and overlapping requiredness are common to all roles.
     """
-    from kkrunner.files.manifest import FileEntry
-
-    named, observed = [], {}
-    for entry in entries:
-        if entry.local_path is None and entry.remote_path in signatures and not entry.is_pattern():
-            observed[entry.remote_path] = entry
-        else:
-            named.append(entry)
-    selected = {entry.remote_path for entry in named if not entry.is_pattern()}
-    return (*named, *(observed.get(path) or FileEntry(
-        remote_path=path, kind="directory" if signature == ("directory",) else "file",
-    ) for path, signature in signatures.items() if path not in selected))
+    if previous is not None:
+        previous_kind = "directory" if previous.kind == "tree" else previous.kind
+        if (previous.local_path, previous.remote_path, previous_kind) != (local, target, kind):
+            raise ValueError(f"Conflicting concrete member identity: {local or target}")
+        return replace(previous, optional=False, write=previous.write or bool(write)) if (
+            previous.optional and required
+        ) else replace(previous, write=True) if write and not previous.write else previous
+    changes = dict(local_path=local, remote_path=target, kind=kind,
+                   optional=not required, write=declaration.write if write is None else write)
+    if availability is not None:
+        changes.update(availability_state=availability, availability_message=None)
+    if all(getattr(declaration, key) == value for key, value in changes.items()):
+        return declaration
+    return replace(declaration, **changes)
 
 
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
@@ -211,7 +214,6 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     exclude = None
     replacements = {}
     diagnostics = []
-    required_paths = set()
 
     def declaration_key(role, entry):
         # Availability may have been updated since the discovery request.
@@ -236,18 +238,13 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 declaration, path, remote=remote,
                 map_other=map_other if declaration.remote_path is not None else None,
             )
-            _, previous = known.get(local, (None, None))
-            if previous is None:
-                previous = replace(declaration, local_path=local, remote_path=target,
-                                   kind=member_kind,
-                                   availability_state="pending" if remote else "available",
-                                   availability_message=None, optional=kind == "cache" or declaration.optional,
-                                   write=False)
-                known[local] = kind, previous
-            elif ("directory" if previous.kind == "tree" else previous.kind) != member_kind:
-                raise ValueError(f"Conflicting result member kinds: {local}")
-            if kind == "output" and not declaration.optional:
-                required_paths.add((local, path))
+            owner, previous = known.get(local, (kind, None))
+            previous = materialize_member(
+                declaration, local, target, member_kind, previous=previous,
+                required=kind == "output" and not declaration.optional,
+                availability="pending" if remote else "available", write=False,
+            )
+            known[local] = owner, previous
             if not remote and (previous.availability_state == "available" or is_directory and local == pattern):
                 local_available = True
 
@@ -275,10 +272,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 state, message = result if result is not None else (
                     declaration.availability_state, declaration.availability_message,
                 )
-                replacement = replace(declaration, kind="directory",
+                _, root = known.get(pattern, (None, declaration))
+                replacement = replace(root, kind="directory",
                                       availability_state=state, availability_message=message)
-                if result is not None and not remote:
-                    known[pattern] = None, replacement
         replacements[declaration_key(kind, declaration)] = replacement
 
     def resolved_entries(role, entries):
@@ -287,8 +283,8 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         for entry in chain(selected, discovered):
             if entry is None:
                 continue
-            source = entry.remote_path if remote else entry.local_path
-            if role == "output" and entry.optional and (entry.local_path, source) in required_paths:
+            _, member = known.get(entry.local_path, (None, entry))
+            if role == "output" and entry.optional and not member.optional:
                 entry = replace(entry, optional=False)
             yield entry
 
@@ -296,7 +292,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     outputs = tuple(resolved_entries("output", files.outputs.entries))
     return replace(files, outputs=replace(
         files.outputs, entries=outputs,
-        caches=retain_cache_members(caches, dict(files.outputs.cache_baselines)) if remote else tuple(caches),
+        caches=tuple(caches),
         failed_declarations=(*files.outputs.failed_declarations, *diagnostics),
         materialized=True,
     ))
@@ -341,6 +337,8 @@ def result_discovery_plan(outputs, *, remote=False):
 
 def discover_result_files(files, *, remote_target=None, require_outputs=True):
     """Freeze result membership using local or remote filesystem observations."""
+    if files.outputs.materialized:
+        return files
     exact, patterns, requests = result_discovery_plan(files.outputs, remote=remote_target is not None)
     if not requests:
         return files.with_outputs(files.outputs.freeze())

@@ -3,6 +3,7 @@
 import glob
 import os
 import posixpath
+import re
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from functools import lru_cache
@@ -242,7 +243,9 @@ def paths_overlap(first, second, *, first_pattern=None, second_pattern=None,
     # A recursive wildcard may match zero path components. The literal
     # prefix before the first wildcard is still a necessary prefix.
     def prefix(pattern):
-        return pattern[:min(pattern.find(c) for c in "*?[" if c in pattern)]
+        # glob.escape() encodes literal metacharacters in committed roots.
+        literal = re.match(r"(?:[^*?\[]|\[[*?\[]\])*", pattern).group()
+        return re.sub(r"\[([*?\[])\]", r"\1", literal)
 
     a, b = prefix(first), prefix(second)
     return a.startswith(b) or b.startswith(a)

@@ -10,7 +10,7 @@ import pytest
 from ._helpers import dated_id
 
 from kkrunner import RunFileState, RunManager, RunState, RunStore, ExecutionSpec
-from kkrunner.files import FileManifest
+from kkrunner.files import FilePlan
 from kkrunner.runs import CorruptRunRecord
 from kkrunner.runs import records as records_module
 
@@ -18,9 +18,7 @@ from kkrunner.runs import records as records_module
 def _record(store, directory, name, state, created):
     record = RunRecord.new(store=store,
         directory=directory,
-        files=FileManifest.from_plan(
-            ExecutionSpec(argv=(), file_plan=FilePlan(directory=directory, output_file=name + ".out")).file_plan,
-        ),
+        files=FilePlan.from_declarations(directory=directory, output_file=name + ".out"),
     )
     return replace(record, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING,
                    id=dated_id(name, created), created_at=created, updated_at=created)

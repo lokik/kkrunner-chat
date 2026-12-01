@@ -23,7 +23,7 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files import FileEntry, FilePlan, OutputFiles
 from kkrunner.files.availability import local_manifest
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
 from kkrunner.remote.handles import decode_handle, encode_handle
@@ -45,15 +45,13 @@ def private_backend_state(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
 
 
-def _spec(tmp_path, command=None, *, out="out.txt", err="err.txt"):
-    return ExecutionSpec(
+def _spec(tmp_path, command=None, *, out="out.txt", err="err.txt", **files):
+    return ExecutionSpec.from_declarations(
         argv=command or (sys.executable, "-c", "print('output', flush=True)"),
-        file_plan=FilePlan(
         input_file=None,
         output_file=None if out is None else str(tmp_path / out),
         error_file=None if err is None else str(tmp_path / err),
-        directory=str(tmp_path),
-    ),
+        directory=str(tmp_path), **files,
     )
 
 
@@ -64,7 +62,7 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, submission_key=RUN_ID, backend=BackendConfig("kkrunner")),
-        files=FileManifest(
+        files=FilePlan(
             outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None, stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None),
         ),
         metadata={"test": {"task": "DOS"}},
@@ -123,7 +121,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
 def test_project_file_objects_are_not_serialized(tmp_path):
     spec = _spec(tmp_path)
     with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
-        spec = replace(spec, file_plan=replace(spec.file_plan, output_files=(extra,), cache_files=(cache,)))
+        spec = _spec(tmp_path, output_files=(extra,), cache_files=(cache,))
         runner, request = _managed_job(spec, submission_key=RUN_ID)
         drive_native(runner, request=request, submit_only=True)
         assert drive_native(runner).return_code == 0
@@ -165,7 +163,7 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path, monkeypatch):
 
 def test_wildcards_track_concrete_file_availability(tmp_path):
     (tmp_path / "one.dat").write_text("x")
-    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
+    files = FilePlan(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
     status = ExecutionStatus(RunState.FINISHED)
     updated = local_manifest(files, status)
     member, = ordinary_outputs(updated.outputs)
@@ -225,8 +223,8 @@ def test_untracked_supervised_run_acknowledges_backend_outcome_without_submissio
     from kkrunner import ExecutionSpec, FilePlan, Run
 
     job = Run.create(
-        ExecutionSpec([sys.executable, "-c", "print(42)"],
-                      file_plan=FilePlan(directory=tmp_path, output_file="untracked.out")),
+        ExecutionSpec.from_declarations([sys.executable, "-c", "print(42)"],
+                      directory=tmp_path, output_file="untracked.out"),
         backend="kkrunner",
     )
     job.submit()
@@ -271,7 +269,7 @@ def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch
 def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
     out = tmp_path / "out.txt"
     out.write_bytes(b"partial output\n")
-    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(out), availability_state="pending"),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(local_path=str(out), availability_state="pending"),), stdout_index=0))
     manifest = local_manifest(files, ExecutionStatus(RunState.CANCELLED))
     assert manifest.outputs.stdout.availability_state == "available"
     assert out.read_bytes() == b"partial output\n"
@@ -362,11 +360,8 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     existing.write_text("restart cache")
     extra.write_text("old output")
     spec = _spec(tmp_path)
-    spec = replace(spec, file_plan=replace(spec.file_plan, cache_files=(str(existing),),
-                                          output_files=(str(extra),)))
-    client = execution_configuration(SupervisedBackend)
     with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
-        create_native_run_parts(client, spec, submission_key=RUN_ID)
+        _spec(tmp_path, cache_files=(str(existing),), output_files=(str(extra),))
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
     assert recover_submission(RUN_ID) is None
@@ -393,8 +388,8 @@ while not Path('resume').exists():
 print(42)
 '''
 run = Run.create(
-    ExecutionSpec([sys.executable, '-c', command],
-                  file_plan=FilePlan(directory=root, output_file='run.out')),
+    ExecutionSpec.from_declarations([sys.executable, '-c', command],
+                  directory=root, output_file='run.out'),
     backend='kkrunner', tracked=manager,
 )
 run.submit()
@@ -455,9 +450,8 @@ def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp
     from kkrunner.runs.base import SubmissionNotStarted
 
     spec = _spec(tmp_path)
-    spec = replace(spec, file_plan=replace(spec.file_plan, output_files=(object(),)))
     with pytest.raises(ValueError, match="named file"):
-        _managed_job(spec, submission_key=RUN_ID)
+        _spec(tmp_path, output_files=(object(),))
 
 
 def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, monkeypatch):

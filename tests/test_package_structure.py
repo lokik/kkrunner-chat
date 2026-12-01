@@ -163,12 +163,12 @@ assert remote.record.execution.target == SshTarget("cluster")
 def test_execution_specs_can_share_a_file_plan():
     from kkrunner import ExecutionSpec, FilePlan, FileMapping
 
-    plan = FilePlan(input_files="input.dat")
+    plan = FilePlan.from_declarations(input_files="input.dat")
     first = ExecutionSpec(("serial",), file_plan=plan)
     second = ExecutionSpec(("parallel",), file_plan=plan, mpi=4)
     assert first.file_plan == second.file_plan == plan
     with pytest.raises(TypeError, match="file_plan"):
         ExecutionSpec(("program",), file_plan={})
     with pytest.raises(TypeError, match="mapping"):
-        FilePlan(mapping={"local_root": "/local"})
+        ExecutionSpec(("program",), mapping={"local_root": "/local"})
     assert FileMapping().local_root is None

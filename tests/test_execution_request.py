@@ -9,6 +9,7 @@ from kkrunner.files.availability import output_exclusion
 from kkrunner.files import OutputFiles
 from kkrunner import FilePlan
 import asyncio
+import os
 import io
 import json
 from pathlib import Path
@@ -24,15 +25,15 @@ from kkrunner.runs.model import WorkingDirectory
 
 def mapped_request(spec, *, selected_entries=()):
     """Exercise the actual remote manifest mapping without staging or SSH I/O."""
-    from kkrunner.files.manifest import FileManifest, FileMapping
+    from kkrunner.files.plan import FilePlan, FileMapping
 
-    directory = WorkingDirectory(spec.file_plan.directory)
+    directory = WorkingDirectory(spec.directory)
     mapping = FileMapping(Path(directory.local).resolve(), "/remote/job")
     from kkrunner.client.file_session import map_submission
     from kkrunner.targets import SshTarget
 
     directory, files = map_submission(
-        SshTarget("cluster"), FileManifest.from_plan(spec.file_plan, directory=directory.local),
+        SshTarget("cluster"), spec.file_plan,
         directory, mapping,
     )
     return target_request(spec, directory, files, selected_entries=selected_entries)
@@ -42,11 +43,11 @@ def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
     source = tmp_path / "stdout.log"
     with source.open("wb") as stream:
         stream.write(b"before submission")
-        spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=stream))
+        spec = ExecutionSpec.from_declarations(("true",), directory=str(tmp_path), output_file=stream)
         result = mapped_request(spec)
         assert result["output_file"] == "/remote/job/stdout.log"
         assert result["directory"] == "/remote/job"
-        assert spec.file_plan.output_file is stream
+        assert spec.stdout is stream
         assert source.read_bytes() == b""
         assert json.loads(json.dumps(result)) == result
         stream.flush()
@@ -55,16 +56,16 @@ def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
 
 @pytest.mark.parametrize("stream", [io.StringIO(), io.BytesIO(), 3])
 def test_anonymous_streams_fail_before_submission(tmp_path, stream):
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=stream))
+    spec = ExecutionSpec.from_declarations(("true",), directory=str(tmp_path), output_file=stream)
     with pytest.raises((ValueError, TypeError)):
         local_execution_request(spec)
 
 
 def test_remote_paths_are_never_guessed(tmp_path):
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true", "input.dat", "unmapped.dat"),
         mpi_argv=("parallel", str(tmp_path / "input.dat")),
-        file_plan=FilePlan(directory=str(tmp_path), input_file="input.dat", output_file="output.dat"),
+        directory=str(tmp_path), input_file="input.dat", output_file="output.dat",
     )
     target = mapped_request(spec, selected_entries=(
         FileEntry(tmp_path / "input.dat", "/remote/job/input.dat"),
@@ -74,20 +75,18 @@ def test_remote_paths_are_never_guessed(tmp_path):
     assert target["argv"] == ["true", "/remote/job/input.dat", "unmapped.dat"]
     assert target["mpi_argv"] == ["parallel", "/remote/job/input.dat"]
     assert spec.argv == ("true", "input.dat", "unmapped.dat")
-    assert spec.file_plan.input_file == "input.dat"
+    assert spec.file_plan.input_path == str(tmp_path / "input.dat")
 
 
 @pytest.mark.parametrize("selection", [(), ("input1.dat",)])
 def test_request_protects_selected_inputs_and_all_cache_patterns(tmp_path, selection):
     from kkrunner import FileSpec
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         input_files=("input*.dat", "fixed.dat"),
         cache_files=("cache*.dat", FileSpec("cache[1]", kind="directory")),
-    ),
     )
     selected = (FileEntry(tmp_path / name, "/remote/job/" + name) for name in selection)
     request = mapped_request(spec, selected_entries=selected)
@@ -98,18 +97,17 @@ def test_request_protects_selected_inputs_and_all_cache_patterns(tmp_path, selec
 
 
 def test_remote_command_without_files_uses_mapped_directory(tmp_path):
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path)))
+    spec = ExecutionSpec.from_declarations(("true",), directory=str(tmp_path))
     request = mapped_request(spec)
     assert request["directory"] == "/remote/job"
     assert request["output_declarations"] == []
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
-    from kkrunner.files import FileManifest, FileSpec
+    from kkrunner.files import FilePlan, FileSpec
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         input_files=(FileSpec("data", kind="directory", optional=True),),
         output_files=("log", FileSpec("tree", kind="directory", collect=False)),
@@ -118,9 +116,8 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         stdin="stdin",
         output_file="stdout",
         error_file="stderr",
-    ),
     )
-    manifest = FileManifest.from_plan(spec.file_plan)
+    manifest = spec.file_plan
     assert manifest.inputs[-1].kind == "tree" and manifest.inputs[-1].optional
     assert ordinary_outputs(manifest.outputs)[0].kind == "file" and ordinary_outputs(manifest.outputs)[0].collect
     assert ordinary_outputs(manifest.outputs)[1].kind == "tree" and not ordinary_outputs(manifest.outputs)[1].collect
@@ -162,26 +159,28 @@ def test_single_argument_and_file_declarations(command):
     from kkrunner.execution import MpiSpec
 
     artifact = FileSpec("cache.bin", optional=True)
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         command,
         mpi_argv=Path("mpi-program"),
         mpi=8,
-        file_plan=FilePlan(
         input_files="input.dat",
         output_files=Path("result.dat"),
         cache_files=artifact,
         input_file=FileSpec("primary.in", write=True),
         output_file=Path("stdout"),
-    ),
     )
-    assert spec.file_plan.input_file == FileSpec("primary.in", write=True)
-    assert spec.file_plan.output_file == "stdout"
+    assert spec.file_plan.input.local_path == os.path.abspath("primary.in")
+    assert spec.file_plan.input.write
+    assert spec.file_plan.outputs.stdout.local_path == os.path.abspath("stdout")
     assert spec.argv == ("program with spaces",)
     assert spec.mpi_argv == ("mpi-program",)
     assert spec.mpi == MpiSpec.from_value(8)
-    assert spec.file_plan.input_files == ("input.dat",)
-    assert spec.file_plan.output_files == ("result.dat",)
-    assert spec.file_plan.cache_files == (artifact,)
+    assert tuple(entry.local_path for entry in spec.file_plan.inputs) == tuple(map(os.path.abspath, ("primary.in", "input.dat")))
+    assert tuple(entry.local_path for entry in spec.file_plan.outputs.entries) == (
+        os.path.abspath("stdout"), str(Path(spec.directory) / "result.dat"),
+    )
+    assert spec.file_plan.outputs.caches[0].local_path == os.path.abspath("cache.bin")
+    assert spec.file_plan.outputs.caches[0].optional
 
 
 @pytest.mark.parametrize("mpi", [None, False, True, 4, "auto", "mpiexec", ("mpiexec", "-n", "4")])
@@ -223,9 +222,9 @@ def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, m
     monkeypatch.chdir(tmp_path)
     (tmp_path / "reports").mkdir()
     (tmp_path / "reports" / "stale").touch()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "from pathlib import Path; Path('reports').mkdir()"),
-        file_plan=FilePlan(output_files=(FileSpec("reports", kind="directory"),)),
+        output_files=(FileSpec("reports", kind="directory"),),
     )
     run = Run.create(spec)
     assert run.run().return_code == 0
@@ -242,14 +241,12 @@ def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
         (directory / "data.dat").write_text(name)
     stale = tmp_path / "stale.dat"
     stale.write_text("stale")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         input_files=(FileSpec("input[1]", kind="directory"),),
         cache_files=(FileSpec("cache[1]", kind="directory"),),
         output_files=("**/*.dat",),
-    ),
     )
     prepare_target_outputs(local_execution_request(spec))
     assert not stale.exists()
@@ -262,23 +259,23 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     from kkrunner import FileSpec
     from kkrunner.backends.support.messages import normalize_request
     from kkrunner.files.availability import prepare_target_outputs, discover_result_files
-    from kkrunner.files.manifest import FileManifest
+    from kkrunner.files.plan import FilePlan
 
     output = tmp_path / name
     other = tmp_path / "results1"
     for tree in (output, other):
         tree.mkdir()
         (tree / "data").write_text("old")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_files=(FileSpec(name, kind="directory"),)),
+        directory=tmp_path, output_files=(FileSpec(name, kind="directory"),),
     )
     prepare_target_outputs(normalize_request(local_execution_request(spec)))
     assert not output.exists()
     assert (other / "data").read_text() == "old"
     output.mkdir()
     (output / "data").write_text("new")
-    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
+    found = discover_result_files(spec.file_plan)
     assert {(entry.local_path, entry.kind) for entry in ordinary_outputs(found.outputs)} == {
         (str(output), "directory"), (str(output / "data"), "file"),
     }
@@ -295,13 +292,11 @@ def test_literal_directory_output_still_protects_contained_input(tmp_path):
     protected.write_text("keep")
     stale = tmp_path / "stale"
     stale.write_text("old")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         input_file=str(protected),
         output_files=(str(stale), FileSpec("results[1]", kind="directory")),
-    ),
     )
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs(local_execution_request(spec))
@@ -312,18 +307,18 @@ def test_literal_directory_output_still_protects_contained_input(tmp_path):
 def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     from dataclasses import asdict, replace
     from kkrunner import FileSpec
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
 
-    auxiliary = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_files=("*.dat",)))
-    files = FileManifest.from_plan(auxiliary.file_plan)
+    auxiliary = ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_files=("*.dat",))
+    files = auxiliary.file_plan
     assert files.input is None
     assert files.input_path is None
     assert files.inputs[0].is_pattern()
-    spec = replace(auxiliary, file_plan=replace(
-        auxiliary.file_plan, input_file=FileSpec("input[1]", write=True),
+    spec = ExecutionSpec.from_declarations(
+        auxiliary.argv, directory=tmp_path, input_file=FileSpec("input[1]", write=True),
         input_files=("*.dat", FileSpec("input[1]")),
-    ))
-    files = FileManifest.from_plan(spec.file_plan)
+    )
+    files = spec.file_plan
     primary = str(tmp_path / "input[1]")
     assert files.input_path == primary
     assert files.input.write
@@ -333,7 +328,7 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     assert files.inputs[1].is_pattern()
     assert output_exclusion(files)(primary)
     assert not output_exclusion(files)(str(tmp_path / "input1"))
-    restored = FileManifest.from_dict(asdict(files))
+    restored = FilePlan.from_dict(asdict(files))
     assert restored == files
     assert restored.input_path == primary
 
@@ -348,13 +343,11 @@ def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path
     stale = output / "old.dat"
     stale.write_text("old")
     cache = output / "cache[1]"
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         cache_files=(FileSpec("results/cache[1]", kind="directory"),),
         output_files=(FileSpec("results", kind="directory"),),
-    ),
     )
     request = normalize_request(local_execution_request(spec))
     assert request["protected_files"] == [str(cache)]
@@ -368,7 +361,7 @@ def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path
 def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
     path = tmp_path / "input.dat"
     with path.open("w") as stream:
-        request = local_execution_request(ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_files=(stream,))))
+        request = local_execution_request(ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_files=(stream,)))
     assert request["protected_files"] == [str(path)]
     assert not request["protected_patterns"]
 
@@ -403,11 +396,11 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     stale = tmp_path / "input1.dat"
     main.write_text("primary input")
     stale.write_text("stale output")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,)),
+        directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(), spec)
     request, _ = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
     assert request["input_file"] == str(main)
     assert not request["protected_patterns"]
@@ -417,13 +410,13 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
 
 
 def test_collection_uses_committed_mapping(tmp_path):
-    from kkrunner.files.manifest import FileManifest, FileMapping
+    from kkrunner.files.plan import FilePlan, FileMapping
     from kkrunner.client.file_session import validate_collection
     from kkrunner.targets import SshTarget
 
     target = SshTarget("cluster")
     mapping = FileMapping(str(tmp_path.resolve()), "/remote/project", filesystem_id="project-fs")
-    manifest = FileManifest(mapping=mapping, input_sync="missing", output_sync="always")
+    manifest = FilePlan(mapping=mapping, input_sync="missing", output_sync="always")
     validate_collection(target, manifest)
     assert manifest.mapping == mapping
     assert manifest.output_sync == "always"
@@ -432,11 +425,11 @@ def test_collection_uses_committed_mapping(tmp_path):
 
 @pytest.mark.parametrize("build", [local_execution_request, mapped_request])
 def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, build):
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("program", "arg"),
         mpi_argv=("parallel-program", "arg"),
         mpi=("mpiexec", "-n", "4"),
-        file_plan=FilePlan(directory=tmp_path),
+        directory=tmp_path,
     )
     request = build(spec)
     assert request["argv"] == ["program", "arg"]
@@ -457,7 +450,7 @@ def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, b
 
 
 def test_local_request_rejects_nonserializable_command_before_submission(tmp_path):
-    spec = ExecutionSpec((b"program",), file_plan=FilePlan(directory=tmp_path))
+    spec = ExecutionSpec.from_declarations((b"program",), directory=tmp_path)
     with pytest.raises(TypeError):
         local_execution_request(spec)
 
@@ -479,9 +472,9 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
 
 def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
     from dataclasses import replace
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.files import FileEntry, FilePlan, FileVersion
 
-    manifest = FileManifest.from_dict({
+    manifest = FilePlan.from_dict({
         "inputs": [{"local_path": str(tmp_path / "input"),
                     "version": {"fingerprint": None}}],
         "inputs_materialized": True,
@@ -504,8 +497,8 @@ def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
     assert changed.outputs.entries[-1] == FileEntry(tmp_path / "other")
     assert changed.inputs == updated.inputs
     assert changed.outputs.entries[:-1] == updated.outputs.entries
-    with pytest.raises(TypeError, match="FileManifest.inputs"):
-        FileManifest(inputs={"entries": []})
+    with pytest.raises(TypeError, match="FilePlan.inputs"):
+        FilePlan(inputs={"entries": []})
     with pytest.raises(TypeError, match="Output collections"):
         OutputFiles(entries=[])
     with pytest.raises(TypeError, match="FileEntry.version"):
@@ -513,13 +506,13 @@ def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
 
 
 def test_result_groups_preserve_roles_and_select_local_destinations(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
 
     stream = FileEntry(tmp_path / "log")
     output = FileEntry(tmp_path / "result")
     cache = FileEntry(tmp_path / "cache")
     replacement = FileEntry(tmp_path / "second", availability_state="available")
-    manifest = FileManifest(
+    manifest = FilePlan(
         outputs=named_outputs((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
                  FileEntry(remote_path="/remote/only")), caches=(cache,), stdout=stream, stderr=stream),
     )
@@ -532,25 +525,24 @@ def test_execution_spec_normalizes_single_pass_declarations(tmp_path):
     from kkrunner import FileSpec
 
     cache = FileSpec("cache.bin", optional=True)
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (value for value in (Path("program"), "argument")),
         mpi_argv=(value for value in ("parallel", Path("argument"))),
-        file_plan=FilePlan(
         input_files=(value for value in (Path("input.dat"), FileSpec("tree", kind="directory"))),
         output_files=(value for value in (Path("result.dat"),)),
         cache_files=(value for value in (cache,)),
         directory=tmp_path,
-    ),
     )
     assert spec.argv == ("program", "argument")
     assert spec.mpi_argv == ("parallel", "argument")
-    assert spec.file_plan.input_files == ("input.dat", FileSpec("tree", kind="directory"))
-    assert spec.file_plan.output_files == ("result.dat",)
-    assert spec.file_plan.cache_files == (cache,)
+    assert [(entry.local_path, entry.kind) for entry in spec.file_plan.inputs] == [(str(tmp_path / "input.dat"), "file"), (str(tmp_path / "tree"), "tree")]
+    assert tuple(entry.local_path for entry in spec.file_plan.outputs.entries) == (str(Path(spec.directory) / "result.dat"),)
+    assert spec.file_plan.outputs.caches[0].local_path == str(tmp_path / "cache.bin")
+    assert spec.file_plan.outputs.caches[0].optional
 
 
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
-    from kkrunner.files.manifest import FileManifest
+    from kkrunner.files.plan import FilePlan
 
     from kkrunner.targets import LocalTarget, SshTarget
 
@@ -558,22 +550,18 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
     directory = WorkingDirectory(tmp_path)
 
     for field in ("stdin", "output_file", "error_file"):
-        spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{field: io.BytesIO()}))
-        files = FileManifest.from_plan(spec.file_plan)
+        spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, **{field: io.BytesIO()})
+        files = spec.file_plan
         with pytest.raises(ValueError, match="A named file or path is required"):
             file_session_module.prepare_submission(target, files, directory, spec=spec, sync=False)
         file_session_module.prepare_submission(
             target, files, directory, spec=spec, sync=False, allow_live_streams=True,
         )
         with pytest.raises(ValueError, match="Remote execution requires named files"):
-            mapped_file_session(execution_configuration(target=SshTarget("cluster")), spec.file_plan)
+            mapped_file_session(execution_configuration(target=SshTarget("cluster")), spec)
 
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=io.BytesIO()))
-    files = FileManifest.from_plan(spec.file_plan)
     with pytest.raises(ValueError, match="A named file or path is required"):
-        file_session_module.prepare_submission(
-            target, files, directory, spec=spec, sync=False, allow_live_streams=True,
-        )
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_file=io.BytesIO())
 
 
 def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path, monkeypatch):
@@ -586,16 +574,16 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     other = tmp_path / "other"
     other.mkdir()
     monkeypatch.chdir(tmp_path)
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("program", "input.dat", "unmapped.dat"),
         mpi_argv=("parallel", "input.dat"),
-        file_plan=FilePlan(directory="work", input_file="input.dat"),
+        directory="work", input_file="input.dat",
     )
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
-    from kkrunner.files.manifest import FileManifest
-    directory = WorkingDirectory(spec.file_plan.directory)
-    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
+    from kkrunner.files.plan import FilePlan
+    directory = WorkingDirectory(spec.directory)
+    files = spec.file_plan
     directory, files = map_submission(target, files, directory, mapping)
     monkeypatch.chdir(other)
     request = target_request(spec, directory, files, selected_entries=(
@@ -616,9 +604,8 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
     first.mkdir()
     second.mkdir()
     monkeypatch.chdir(first)
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("program", "input.dat"),
-        file_plan=FilePlan(
         directory="work",
         input_file="input.dat",
         stdin="input.dat",
@@ -627,14 +614,13 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
         input_files=("extra.dat",),
         output_files=("result-*.dat",),
         cache_files=("cache.dat",),
-    ),
     )
-    directory = WorkingDirectory(spec.file_plan.directory)
+    directory = WorkingDirectory(spec.directory)
     monkeypatch.chdir(second)
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
-    from kkrunner.files.manifest import FileManifest
-    manifest = FileManifest.from_plan(spec.file_plan, directory=directory.local)
+    from kkrunner.files.plan import FilePlan
+    manifest = spec.file_plan
     assert {entry.local_path for entry in manifest.namespace_entries()} == {
         str(first / "work" / name) for name in (
             "input.dat", "extra.dat", "stdout.log", "stderr.log",
@@ -651,11 +637,17 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
     assert request["output_file"] == "/remote/first/work/stdout.log"
 
 
-def test_explicit_manifest_directory_must_be_absolute():
-    from kkrunner.files.manifest import FileManifest
-
-    with pytest.raises(ValueError, match="working directory must be absolute"):
-        FileManifest.from_plan(ExecutionSpec(("program",)).file_plan, directory="relative")
+def test_file_plan_freezes_relative_paths_at_spec_creation(tmp_path, monkeypatch):
+    from kkrunner import Run
+    monkeypatch.chdir(tmp_path)
+    spec = ExecutionSpec.from_declarations(("program",), directory="work", input_file="input")
+    monkeypatch.chdir(tmp_path.parent)
+    run = Run.create(spec)
+    assert run.record.files is spec.file_plan
+    assert run.record.execution.directory.local == str(tmp_path / "work")
+    assert run.record.files.input_path == str(tmp_path / "work" / "input")
+    run.close()
+    assert run.spec is None
 
 
 
@@ -668,15 +660,13 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
     first, second = tmp_path / "part-a.dat", tmp_path / "part-b.dat"
     for path in (first, second):
         path.write_text("input")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("program",),
-        file_plan=FilePlan(
         directory=tmp_path,
         input_files=(FileSpec("part-*.dat", kind="pattern", optional=True), "part-a*.dat", "missing-*",
                      FileSpec("missing.dat", optional=True)),
-    ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     calls = []
     original = os.stat
 
@@ -697,7 +687,7 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
 
 def test_start_and_replay_use_distinct_stream_offsets(tmp_path):
 
-    spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, output_file="out"))
+    spec = ExecutionSpec.from_declarations(("program",), directory=tmp_path, output_file="out")
     run = configured_run(execution_configuration(), spec)
     starting = run._configure_observation(starting=True)
     replay = run._configure_observation()
@@ -709,7 +699,7 @@ def test_start_and_replay_use_distinct_stream_offsets(tmp_path):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
-    from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.plan import FileEntry
     from kkrunner.files.paths import discovered_paths
 
     local = str(tmp_path / "renamed[1]")
@@ -732,7 +722,7 @@ def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
 
 
 def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
-    from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.plan import FileEntry
     from kkrunner.files.paths import discovered_paths
 
     path = str(tmp_path / "data[1].dat")
@@ -757,8 +747,8 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
                     FileSpec(path, write=True))
     if explicit_first:
         declarations = declarations[::-1]
-    spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, input_files=declarations))
-    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec.file_plan)
+    spec = ExecutionSpec.from_declarations(("program",), directory=tmp_path, input_files=declarations)
+    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     plan, input_targets = file_session_module._resolve_inputs(session.target, session.files)
     assert not plan[str(path)].optional
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
@@ -782,23 +772,23 @@ def test_local_io_is_independent_of_staging_session(tmp_path):
     directory = WorkingDirectory(tmp_path)
     stdin = io.BytesIO(b"input")
     with (tmp_path / "out").open("w+b") as output:
-        spec = ExecutionSpec(
+        spec = ExecutionSpec.from_declarations(
             ("true",),
-            file_plan=FilePlan(directory=tmp_path, stdin=stdin, output_file=output, error_file="err"),
+            directory=tmp_path, stdin=stdin, output_file=output, error_file="err",
         )
-        assert local_call_io(spec.file_plan, directory) == ({"out": output}, stdin)
-        assert local_call_io(spec.file_plan, directory, detached=True) == ({"out": output}, stdin)
+        assert local_call_io((spec.stdout, spec.stderr, spec.stdin), directory) == ({"out": output}, stdin)
+        assert local_call_io((spec.stdout, spec.stderr, spec.stdin), directory, detached=True) == ({"out": output}, stdin)
         assert not output.closed
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, stdin="input", output_file=3, error_file=io.BytesIO()),
+        directory=tmp_path, stdin="input", output_file=3, error_file=io.BytesIO(),
     )
-    streams, live_stdin = local_call_io(spec.file_plan, directory)
-    assert streams == {"out": 3, "err": spec.file_plan.error_file}
+    streams, live_stdin = local_call_io((spec.stdout, spec.stderr, spec.stdin), directory)
+    assert streams == {"out": 3, "err": spec.stderr}
     assert live_stdin is None
     with pytest.raises(ValueError):
-        local_call_io(spec.file_plan, directory, detached=True)
+        local_call_io((spec.stdout, spec.stderr, spec.stdin), directory, detached=True)
 
 
 def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, monkeypatch):
@@ -807,7 +797,7 @@ def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, m
     from tests._helpers import drive_native
 
     stream = io.BytesIO()
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=stream))
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=stream)
     run = configured_run(execution_configuration(DirectBackend), spec)
     request = target_request(spec, run.record.execution.directory, run.record.files, selected_entries=())
 
@@ -826,11 +816,11 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
 
     first = tmp_path / "part-first.dat"
     first.write_text("input")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("program", first.name),
-        file_plan=FilePlan(directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",)),
+        directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(), spec)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     member, = staged_files.inputs
     assert staged_files.inputs_materialized
@@ -878,46 +868,40 @@ def test_target_rejects_invalid_typed_outputs(tmp_path, invalid):
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
 def test_explicit_file_spec_kind_is_not_inferred_from_its_spelling(tmp_path, role):
     from kkrunner import FileSpec
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         **{role: (
         FileSpec("literal[1].dat"), FileSpec("result*.dat", kind="pattern"),
         FileSpec("tree[1]", kind="directory"), "short*.dat",
     )},
-    ),
     )
-    files = FileManifest.from_plan(spec.file_plan)
+    files = spec.file_plan
     entries = {"input_files": files.inputs, "output_files": ordinary_outputs(files.outputs),
                "cache_files": files.outputs.caches}[role]
     assert [entry.kind for entry in entries] == ["file", "pattern", "tree", "pattern"]
 
 
 def test_literal_working_directory_does_not_turn_plain_filename_into_glob(tmp_path):
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path / "work[1]", output_files=("result.dat",)),
+        directory=tmp_path / "work[1]", output_files=("result.dat",),
     )
-    output, = FileManifest.from_plan(spec.file_plan).outputs.entries
+    output, = spec.file_plan.outputs.entries
     assert output.kind == "file"
 
 
 @pytest.mark.parametrize("role", ["input_file", "stdin", "output_file", "error_file"])
 def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
     from kkrunner import FileSpec
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
 
-    spec = ExecutionSpec(
-        ("true",),
-        file_plan=FilePlan(directory=tmp_path, **{role: FileSpec("*.dat", kind="pattern")}),
-    )
     with pytest.raises(ValueError, match="named file role"):
-        FileManifest.from_plan(spec.file_plan)
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path, **{role: FileSpec("*.dat", kind="pattern")})
 
 
 def test_typed_literal_output_cleanup_does_not_expand_brackets(tmp_path):
@@ -927,7 +911,7 @@ def test_typed_literal_output_cleanup_does_not_expand_brackets(tmp_path):
     literal, similar = tmp_path / "result[1].dat", tmp_path / "result1.dat"
     for path in (literal, similar):
         path.write_text("old")
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_files=(FileSpec(literal),)))
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_files=(FileSpec(literal),))
     request = local_execution_request(spec)
     assert request["output_declarations"] == [[str(literal), "file"]]
     prepare_target_outputs(request)
@@ -937,18 +921,18 @@ def test_typed_literal_output_cleanup_does_not_expand_brackets(tmp_path):
 
 def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
     from kkrunner import FileSpec
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
     from kkrunner.files.availability import discover_result_files
     from kkrunner.execution import ExecutionStatus, RunState
 
     stream, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
     stream.write_text("stream")
     member.write_text("member")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_file=stream, output_files=(FileSpec(stream, kind="pattern"),)),
+        directory=tmp_path, output_file=stream, output_files=(FileSpec(stream, kind="pattern"),),
     )
-    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
+    found = discover_result_files(spec.file_plan)
     assert found.outputs.stdout.local_path == str(stream)
     output, = ordinary_outputs(found.outputs)
     assert output.local_path == str(member)
@@ -958,17 +942,15 @@ def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
 
 def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp_path):
     from kkrunner import FileSpec
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
     from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(
         directory=tmp_path,
         output_files=(
         FileSpec(literal), FileSpec(literal, kind="pattern"),
-    ),
     ),
     )
     request = local_execution_request(spec)
@@ -979,7 +961,7 @@ def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp
     assert not literal.exists() and not member.exists()
     for path in (literal, member):
         path.write_text("result")
-    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
+    found = discover_result_files(spec.file_plan)
     assert {entry.local_path for entry in ordinary_outputs(found.outputs)} == {str(literal), str(member)}
     assert all(entry.kind == "file" for entry in ordinary_outputs(found.outputs))
     assert found.outputs.availability_state == "available"
@@ -987,22 +969,22 @@ def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp
 
 def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):
     from kkrunner import FileSpec
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
     from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
     literal.write_text("input")
     member.write_text("stale")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, input_file=literal, output_files=(FileSpec(literal, kind="pattern"),)),
+        directory=tmp_path, input_file=literal, output_files=(FileSpec(literal, kind="pattern"),),
     )
     request = local_execution_request(spec)
     prepare_target_outputs(request)
     assert literal.read_text() == "input"
     assert not member.exists()
     member.write_text("result")
-    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
+    found = discover_result_files(spec.file_plan)
     assert found.input.local_path == str(literal)
     output, = ordinary_outputs(found.outputs)
     assert output.local_path == str(member)
@@ -1015,11 +997,11 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
 
     from kkrunner.targets import LocalTarget
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("unused",),
-        file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("missing", optional=True),)),
+        directory=tmp_path, input_files=(FileSpec("missing", optional=True),),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     declared = session.files
     assert declared.inputs
     assert not declared.inputs_materialized
@@ -1027,20 +1009,20 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     assert session.files is declared
     assert staged_files.inputs_materialized
     assert tuple(staged_files.inputs) == ()
-    from kkrunner.files import FileManifest
-    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(staged_files))))
+    from kkrunner.files import FilePlan
+    restored = FilePlan.from_dict(json.loads(json.dumps(asdict(staged_files))))
     assert restored.inputs_materialized
     assert tuple(restored.inputs) == ()
     assert declared.inputs
     with pytest.raises(ValueError, match="require literal"):
-        FileManifest(inputs=(FileEntry(tmp_path / "*.dat", kind="pattern"),), inputs_materialized=True)
+        FilePlan(inputs=(FileEntry(tmp_path / "*.dat", kind="pattern"),), inputs_materialized=True)
 
 
 def test_native_request_consumes_concrete_selection_once(tmp_path):
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("program", "input.dat", "restart.dat", "absent.dat"),
         mpi_argv=("parallel", "restart.dat"),
-        file_plan=FilePlan(directory=tmp_path, input_files=("*.dat", "absent.dat"), cache_files=("restart*",)),
+        directory=tmp_path, input_files=("*.dat", "absent.dat"), cache_files=("restart*",),
     )
     selected = iter((
         FileEntry(tmp_path / "input.dat", "/remote/job/input.dat"),
@@ -1060,17 +1042,15 @@ def test_native_request_consumes_concrete_selection_once(tmp_path):
 @pytest.mark.parametrize("present", [False, True])
 def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     from dataclasses import asdict
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
 
     from kkrunner.targets import LocalTarget
 
     source = tmp_path / "shared.dat"
     if present:
         source.write_text("input")
-    spec = ExecutionSpec(("unused",), file_plan=FilePlan(
-        directory=tmp_path, input_file=source, stdin=source, input_files=(source,),
-    ))
-    directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec.file_plan)
+    spec = ExecutionSpec.from_declarations(("unused",), directory=tmp_path, input_file=source, stdin=source, input_files=(source,))
+    directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     declared = session.files
     assert declared.input is declared.stdin is declared.inputs[0]
     assert len(declared.inputs) == 1
@@ -1088,4 +1068,37 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
         assert files.input is files.stdin is None
     encoded = asdict(files)
     assert "input" not in encoded and "stdin" not in encoded
-    assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
+    assert FilePlan.from_dict(json.loads(json.dumps(encoded, default=str))) == files
+
+
+def test_execution_spec_keeps_live_resources_out_of_canonical_plan(tmp_path):
+    from dataclasses import asdict
+    from kkrunner import Run
+
+    with (tmp_path / "out").open("w+") as stream:
+        spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=stream)
+        run = Run.create(spec)
+        assert run.record.files is spec.file_plan
+        assert spec.stdout is stream
+        outputs = json.loads(json.dumps(asdict(run.record.files)))["outputs"]
+        assert outputs["entries"][outputs["stdout_index"]]["local_path"] == str(tmp_path / "out")
+        run.close()
+        assert run.spec is None
+        assert not stream.closed
+    with pytest.raises(ValueError, match="Live stream does not match"):
+        ExecutionSpec(("true",), file_plan=FilePlan.from_declarations(directory=tmp_path, output_file="other"),
+                      directory=tmp_path, stdout=stream)
+
+
+def test_configured_root_preserves_symlink_parent_until_mapping_resolution(tmp_path, monkeypatch):
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
+
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "child").mkdir()
+    (tmp_path / "alias").symlink_to(nested / "child", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    spec = ExecutionSpec.from_declarations(("true",), mapping=FileMapping("alias/..", "/remote"))
+    monkeypatch.chdir(tmp_path.parent)
+    assert spec.mapping.canonicalized(SshTarget("cluster")).local_root == str(nested)

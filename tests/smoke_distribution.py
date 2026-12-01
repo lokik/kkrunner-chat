@@ -26,9 +26,9 @@ assert md.version("kkrunner") == kkrunner.__version__
 
 root = Path(tempfile.mkdtemp(prefix="kkrunner-distribution-"))
 raw = Run.create(
-    ExecutionSpec(
+    ExecutionSpec.from_declarations(
         [sys.executable, "-c", "print(42)"],
-        file_plan=FilePlan(directory=root, output_file="raw.out"),
+        directory=root, output_file="raw.out",
     ), backend=DirectBackend, tracked=False)
 assert raw.run().return_code == 0
 assert (root / "raw.out").read_text() == "42\n"
@@ -37,9 +37,9 @@ projects = ProjectRepository(root / "projects")
 project = projects.create("Wheel review", directory=root)
 manager = RunManager(project_repository=projects)
 run = Run.create(
-    ExecutionSpec(
+    ExecutionSpec.from_declarations(
         [sys.executable, "-c", "print(43)"],
-        file_plan=FilePlan(directory=root, output_file="managed.out"),
+        directory=root, output_file="managed.out",
     ), backend=SupervisedBackend, tracked=manager, project_id=project.id,
     processing_required=True,
 )
@@ -73,13 +73,11 @@ class LoopbackSshTransport(SshTarget):
 
 target = LoopbackSshTransport()
 run = Run.create(
-    ExecutionSpec(
+    ExecutionSpec.from_declarations(
         [sys.executable, "-c", "print(44)"],
-        file_plan=FilePlan(
         directory=local,
         output_file="remote.out",
         mapping=FileMapping(local_root=local, remote_root=remote),
-    ),
     ), backend=DirectBackend, target=target, tracked=False)
 assert run.run().return_code == 0
 assert (local / "remote.out").read_text() == "44\n"

@@ -7,7 +7,7 @@ from kkrunner.support.decorators import depends_on, portable
 from kkrunner.files.staging import staged_local_file
 
 from kkrunner.files.availability import output_exclusion
-from kkrunner.files.manifest import FileEntry
+from kkrunner.files.plan import FileEntry
 from kkrunner.files.paths import (
     FileReference, file_path, has_file_magic, local_path_identities,
     local_references, open_regular_file, reference_projector,

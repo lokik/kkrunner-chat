@@ -19,7 +19,7 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import ExecutionSpec, RunManager, RunStore
-from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
+from kkrunner.files import FileEntry, FilePlan, FileMapping, OutputFiles
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.conflicts import submission_conflicts
@@ -36,19 +36,17 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     monkeypatch.setattr(SshTarget, "run", fake_run)
     client = execution_configuration(target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ["unused"],
-        file_plan=FilePlan(
         directory=tmp_path / "case",
         output_file=tmp_path / "case/stdout",
         mapping=FileMapping(local_root=tmp_path),
-    ),
     )
     first = configured_run(client, spec, tracked=manager)
     assert first.record.execution.directory.remote is None
     assert first.record.files.outputs.stdout.remote_path is None
     assert calls == []
-    staging_directory, with_session = mapped_file_session(client, spec.file_plan)
+    staging_directory, with_session = mapped_file_session(client, spec)
     directory, files = staging_directory, with_session.files
     resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
     reserve_submitting(manager, resolved)
@@ -68,7 +66,7 @@ def test_explicit_shared_filesystem_connects_different_host_aliases(tmp_path):
         directory=tmp_path / "one",
         remote_directory="/shared/work",
         target=SshTarget("host-a"),
-        files=FileManifest(
+        files=FilePlan(
             outputs=OutputFiles((FileEntry(str(tmp_path / "one/out"), "/shared/work/out"),), stdout_index=0),
             mapping=FileMapping(str(tmp_path / "one"), "/shared/work", filesystem_id="shared"),
         ),
@@ -77,7 +75,7 @@ def test_explicit_shared_filesystem_connects_different_host_aliases(tmp_path):
         directory=tmp_path / "two",
         remote_directory="/shared/work",
         target=SshTarget("host-b"),
-        files=FileManifest(
+        files=FilePlan(
             outputs=OutputFiles((FileEntry(str(tmp_path / "two/out"), "/shared/work/out"),), stdout_index=0),
             mapping=FileMapping(str(tmp_path / "two"), "/shared/work", filesystem_id="shared"),
         ),
@@ -100,7 +98,7 @@ def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
     from kkrunner import RunState
 
     record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, processing_required=True, files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
+        directory=tmp_path, processing_required=True, files=FilePlan(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
     ))
     record = save_snapshot(
         record,
@@ -127,7 +125,7 @@ def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_pa
         root = tmp_path / name
         return RunRecord.new(store=manager.store,
             directory=root, remote_directory="/shared", target=SshTarget("cluster"),
-            files=FileManifest(
+            files=FilePlan(
                 inputs=(FileEntry(str(root / "Fe.pot"), "/shared/Fe.pot"),),
                 outputs=OutputFiles((FileEntry(str(root / f"{name}.out"), f"/shared/{name}.out"),), stdout_index=0),
                 mapping=FileMapping(str(root), "/shared"), input_sync=policy,
@@ -145,10 +143,9 @@ def test_local_alias_and_canonical_wildcard_conflict(tmp_path):
     alias.symlink_to(actual, target_is_directory=True)
     manager = RunManager(RunStore(tmp_path / "runs"))
     def record(path, *, output):
-        return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(
-            ExecutionSpec(
+        return RunRecord.new(store=manager.store, directory=tmp_path, files=(ExecutionSpec.from_declarations(
                 argv=(),
-                file_plan=FilePlan(directory=tmp_path, **({"output_files": (path,)} if output else {"input_files": (path,)})),
+                directory=tmp_path, **({"output_files": (path,)} if output else {"input_files": (path,)}),
             ).file_plan))
     assert submission_conflicts(record(alias / "*.dat", output=True),
                                 record(actual / "result.dat", output=False))
@@ -184,7 +181,7 @@ def test_retry_reserves_captured_results_before_invoking_processor(tmp_path, mem
     manager = RunManager(store)
     path = tmp_path / "result"
     path.write_text("answer")
-    files = FileManifest(outputs=named_outputs(stdout=FileEntry(path)))
+    files = FilePlan(outputs=named_outputs(stdout=FileEntry(path)))
     historical = store.save(replace(
         RunRecord.new(directory=tmp_path, files=capture_result_files(files), processing_required=True),
         state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
@@ -210,7 +207,7 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
     primary = RunStore(tmp_path / "runs")
     owner = RunStore(primary.directory)
     manager = RunManager(primary)
-    files = FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "out"),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(tmp_path / "out"),), stdout_index=0))
     historical = owner.save(replace(
         RunRecord.new(store=owner, directory=tmp_path, files=files),
         state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
@@ -254,7 +251,7 @@ def test_scoped_operation_can_start_during_unrelated_store_scan(tmp_path, monkey
     tracked = RunManager(store)
     scoped = RunManager(MemoryRunStore())
     entry = FileEntry(tmp_path / "input")
-    candidate = RunRecord.new(store=tracked.store, directory=tmp_path, files=FileManifest(inputs=(entry,)))
+    candidate = RunRecord.new(store=tracked.store, directory=tmp_path, files=FilePlan(inputs=(entry,)))
     scanning, resume = Event(), Event()
     runs = store.runs
 
@@ -291,7 +288,7 @@ def test_remote_mutation_checks_owning_store_outside_manager_domain(tmp_path):
     owner = RunManager(RunStore(tmp_path / "owner"))
     mapping = FileMapping(tmp_path, "/work")
     entry = FileEntry(tmp_path / "out", "/work/out")
-    files = FileManifest(outputs=OutputFiles((entry,)), mapping=mapping)
+    files = FilePlan(outputs=OutputFiles((entry,)), mapping=mapping)
 
     def record():
         return RunRecord.new(store=owner.store, directory=tmp_path, remote_directory="/work",
@@ -315,7 +312,7 @@ def test_reservation_is_atomic_and_never_refreshes_history(tmp_path, monkeypatch
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    files = FileManifest.from_plan(FilePlan(directory=tmp_path, output_file="out"))
+    files = (FilePlan.from_declarations(directory=tmp_path, output_file="out"))
     other = manager.reserve(RunRecord.new(store=store, directory=tmp_path, files=files))
     record = RunRecord.new(store=store, directory=tmp_path, files=files)
 

@@ -5,7 +5,7 @@ from kkrunner.files import OutputFiles
 from kkrunner.execution import ExecutionStatus
 import kkrunner.files.availability as files_module
 from kkrunner import RunFileState
-from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest
+from kkrunner.files import FileAvailabilityState, FileEntry, FilePlan
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
@@ -18,7 +18,7 @@ def test_result_snapshot_sync_failure_is_artifact_failure(tmp_path, monkeypatch)
     manager = RunManager(store)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output), availability_state="pending"),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(output), availability_state="pending"),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     ))

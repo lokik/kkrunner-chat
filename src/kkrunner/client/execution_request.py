@@ -14,16 +14,14 @@ import os
 from kkrunner.files.paths import file_path, quote_pattern_root
 
 
-def require_named_files(plan, files, *, allow_live_streams=False,
+def require_named_files(spec, files, *, allow_live_streams=False,
                         message="A named file or path is required"):
-    """Validate the named-file boundary, optionally permitting live local streams."""
-    for value, entry, live in (
-        (plan.input_file, files.input, False),
-        (plan.stdin, files.stdin, allow_live_streams),
-        (plan.output_file, files.outputs.stdout, allow_live_streams),
-        (plan.error_file, files.outputs.stderr, allow_live_streams),
-    ):
-        if value is not None and not live and (entry is None or entry.local_path is None):
+    """Require names for live streams that cannot cross the native boundary."""
+    if allow_live_streams:
+        return
+    for value, entry in ((spec.stdin, files.stdin), (spec.stdout, files.outputs.stdout),
+                         (spec.stderr, files.outputs.stderr)):
+        if value is not None and (entry is None or entry.local_path is None):
             raise ValueError(message)
 
 
@@ -79,12 +77,10 @@ def target_request(spec, directory, files, *, selected_entries):
     return request
 
 
-def local_call_io(plan, directory, detached=False):
-    """Borrow native local streams directly from the immutable declaration."""
-    files = {
-        kind: value for kind, value in (("out", plan.output_file), ("err", plan.error_file))
-        if value is not None and not isinstance(value, (str, bytes, os.PathLike))
-    }
+def local_call_io(streams, directory, detached=False):
+    """Borrow only the live resources needed by the local native call."""
+    stdout, stderr, stdin = streams
+    files = {kind: value for kind, value in (("out", stdout), ("err", stderr)) if value is not None}
     if detached:
         for value in files.values():
             file_path(value, directory.local, required=True)
@@ -92,7 +88,4 @@ def local_call_io(plan, directory, detached=False):
                 os.fstat(value.fileno())
             except (AttributeError, OSError, ValueError, TypeError) as exc:
                 raise ValueError("Detached output requires a named file with a file descriptor") from exc
-    stdin = plan.stdin
-    if isinstance(stdin, (str, bytes, os.PathLike)):
-        stdin = None
     return files, stdin

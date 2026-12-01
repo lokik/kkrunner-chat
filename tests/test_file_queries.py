@@ -486,16 +486,14 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = execution_configuration(target=Observed())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("unused",),
-        file_plan=FilePlan(
         directory=local,
         cache_files=("*.pot", "*.cache", "exact", "missing"),
         mapping=FileMapping(local_root=local, remote_root=remote),
         input_sync="never",
-    ),
     )
-    staging_directory, files = mapped_file_session(client, spec.file_plan)
+    staging_directory, files = mapped_file_session(client, spec)
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
@@ -542,17 +540,15 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = execution_configuration(target=Observed())
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("unused",),
-        file_plan=FilePlan(
         directory=local,
         cache_files=("*.pot", "*.cache", "exact", "missing", FileSpec("tree", kind="directory")),
         mapping=FileMapping(local_root=local, remote_root=remote),
         input_sync="never",
         output_sync="never",
-    ),
     )
-    staging_directory, session = mapped_file_session(client, spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     calls.clear()
@@ -599,17 +595,15 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
             calls.append((tuple(sources), root, digest))
             return super().call(operation, *args, **kwargs)
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("unused",),
-        file_plan=FilePlan(
         directory=local,
         cache_files=("exact", "*.cache", FileSpec("tree", kind="directory")),
         mapping=FileMapping(local_root=local, remote_root=remote),
         input_sync="never",
         output_sync="missing",
-    ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=Observed()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=Observed()), spec)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     if replace_remote_tree:
@@ -742,7 +736,7 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
 def test_remote_input_versions_capture_only_regular_members(tmp_path):
     from kkrunner import ExecutionSpec
 
-    from kkrunner.files.manifest import FileEntry, FileMapping
+    from kkrunner.files.plan import FileEntry, FileMapping
 
     remote = tmp_path / "remote"
     remote.mkdir()
@@ -758,10 +752,10 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     client = execution_configuration(target=Observed())
-    staging_directory, session = mapped_file_session(client, ExecutionSpec(
-        ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote),
-                                        input_sync="never"),
-    ).file_plan)
+    staging_directory, session = mapped_file_session(client, ExecutionSpec.from_declarations(
+        ("unused",), directory=tmp_path, mapping=FileMapping(tmp_path, remote),
+                                        input_sync="never",
+    ))
     paths = {
         str(remote / name): (str(tmp_path / name), kind)
         for name, kind in (("first", "directory"), ("first/data", "file"), ("input.dat", "file"),

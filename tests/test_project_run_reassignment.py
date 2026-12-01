@@ -128,7 +128,7 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
         projects.reassign_runs((run.id,), second.id)
 
     run = configured_run(execution_configuration(), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
         tracked=manager, project_id=first.id, preprocess=preprocess,
     )
     run.run()
@@ -138,7 +138,7 @@ def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_pa
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
     from kkrunner.runs import FailurePhase
 
     projects = ProjectRepository(tmp_path / "projects")
@@ -149,7 +149,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
     output.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     pending = save_snapshot(
         record,
@@ -181,7 +181,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
 
 
 def test_historical_retry_after_project_move_uses_current_membership(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
     from kkrunner.runs import FailurePhase
 
     projects = ProjectRepository(tmp_path / "projects")
@@ -193,7 +193,7 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
     output.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record,

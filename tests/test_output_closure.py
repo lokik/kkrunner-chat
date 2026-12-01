@@ -41,9 +41,9 @@ class _TrackedOutput:
 def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acquire, monkeypatch):
     stdout = _TrackedOutput(str(tmp_path / "stdout.out"))
     stderr = stdout if merged else _TrackedOutput(str(tmp_path / "stderr.err"))
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_file=stdout, error_file=stderr),
+        directory=tmp_path, output_file=stdout, error_file=stderr,
     )
     run = configured_run(execution_configuration(backend), spec)
     assert stdout.close_calls == stderr.close_calls == 0
@@ -71,9 +71,9 @@ def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkey
     first = _TrackedOutput(str(tmp_path / "out"), error=OSError("cannot close output"))
     second = _TrackedOutput(str(tmp_path / "err"))
     stderr = {"handle": second, "path": str(tmp_path / "err"), "absent": None}[other]
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_file=first, error_file=stderr),
+        directory=tmp_path, output_file=first, error_file=stderr,
     )
     run = configured_run(execution_configuration(SupervisedBackend), spec)
 
@@ -99,11 +99,11 @@ def _managed_job():
 
 def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch):
     output = _TrackedOutput(str(tmp_path / "output.out"))
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
+        directory=tmp_path, output_file=output, error_file=output,
     )
-    staging_directory, files = mapped_file_session(execution_configuration(), spec.file_plan)
+    staging_directory, files = mapped_file_session(execution_configuration(), spec)
     file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec, allow_live_streams=True)
     job = _managed_job()
 
@@ -202,7 +202,7 @@ def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monk
 def test_run_reports_file_session_close_error_without_changing_native_outcome(tmp_path, monkeypatch):
     error = OSError("cannot close output")
     output = _TrackedOutput(str(tmp_path / "out.txt"), error=error)
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=output)
     client = execution_configuration(SupervisedBackend)
     run = configured_run(client, spec)
     job = run
@@ -232,9 +232,9 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
 def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeypatch):
 
     output = _TrackedOutput(str(tmp_path / "out"))
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_file=output, error_file=output),
+        directory=tmp_path, output_file=output, error_file=output,
     )
     run = configured_run(execution_configuration(backend), spec)
 
@@ -289,8 +289,8 @@ def test_failed_new_output_replacement_leaves_original_artifact(tmp_path, monkey
 def test_file_session_borrows_handles_without_owning_them(tmp_path):
     path = tmp_path / "out"
     output = _TrackedOutput(str(path))
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
-    staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=output)
+    staging_directory, session = mapped_file_session(execution_configuration(), spec)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
     session = attached_file_fixture(session.target, staged_files)
     path.write_text("result")
@@ -315,13 +315,11 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     error = OSError("close failed")
     output = _TrackedOutput(str(tmp_path / "out"), error=error)
     run = configured_run(execution_configuration(SupervisedBackend, target=target), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             ("true",),
-            file_plan=FilePlan(
             directory=tmp_path,
             output_file=output,
             mapping=FileMapping(local_root=tmp_path, remote_root="/remote"),
-        ),
         ),
         detached=True,
     )

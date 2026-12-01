@@ -170,7 +170,7 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 
     client = execution_configuration()
     execution = _BackendExecution()
-    files = mapped_file_session(client, ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)).file_plan)
+    files = mapped_file_session(client, ExecutionSpec.from_declarations(("true",), directory=tmp_path))
     run = _fake_run(monkeypatch, execution, files, client=client, backend_id="existing",
                      initial_status=ExecutionStatus(RunState.RUNNING))
     if finalized:
@@ -209,10 +209,10 @@ def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_pat
         seen.append(outcome)
         return outcome
 
-    run = Run.create(ExecutionSpec(
+    run = Run.create(ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('answer')"),
-        file_plan=FilePlan(directory=local, output_file="stdout",
-                           mapping=FileMapping(local, remote)),
+        directory=local, output_file="stdout",
+                           mapping=FileMapping(local, remote),
     ), target=LoopbackSshTransport(), process_result=process)
 
     def fail_transfer(*args, **kwargs):
@@ -238,14 +238,12 @@ def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_pat
 
 @pytest.mark.parametrize("state, code", [(RunState.FINISHED, 0), (RunState.FAILED, 7), (RunState.CANCELLED, -15)])
 def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path, monkeypatch, caplog, state, code):
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
     from kkrunner.runs.model import WorkingDirectory
     from kkrunner.targets import LocalTarget
 
     names = ("stdout.txt", "stderr.txt", "other-result.dat")
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(
-        directory=tmp_path, output_file=names[0], error_file=names[1], output_files=(names[2],),
-    ))
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=names[0], error_file=names[1], output_files=(names[2],))
     for name in names:
         (tmp_path / name).write_text("authoritative output")
     execution = _BackendExecution()
@@ -262,7 +260,7 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
         seen.append(outcome)
         return outcome
 
-    files = WorkingDirectory(str(tmp_path)), file_fixture(LocalTarget(), FileManifest.from_plan(spec.file_plan))
+    files = WorkingDirectory(str(tmp_path)), file_fixture(LocalTarget(), (spec.file_plan))
     run = _fake_run(monkeypatch, execution, files=files, backend_id="existing", detached=True,
                     initial_status=ExecutionStatus(RunState.RUNNING), process_result=process)
     run.wait()
@@ -304,13 +302,13 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
             pytest.fail("Stopping observation must not invoke a native operation")
 
 
-    from kkrunner.files import FileManifest
+    from kkrunner.files import FilePlan
     from kkrunner.runs.model import WorkingDirectory
 
     target = FollowTransport()
     # The original producer may have been attached; this historical observer
     # never owns that process lifetime.
-    files = WorkingDirectory(str(tmp_path)), file_fixture(target, FileManifest())
+    files = WorkingDirectory(str(tmp_path)), file_fixture(target, FilePlan())
     job = native_run(client=execution_configuration(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)

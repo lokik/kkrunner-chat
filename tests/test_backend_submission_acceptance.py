@@ -164,7 +164,7 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid, tmp_
             return Call()
 
     with ((tmp_path / "output").open("wb") if valid else BytesIO()) as stream:
-        spec = ExecutionSpec(("true",), file_plan=FilePlan(output_file=stream))
+        spec = ExecutionSpec.from_declarations(("true",), output_file=stream)
         run = native_call_run(configured_backend("direct"), Target(), spec=spec, detached=True)
         options = dict(stdout_offset=0, stderr_offset=None, stdout_path=None, stderr_path=None)
         if valid:

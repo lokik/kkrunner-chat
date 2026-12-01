@@ -22,11 +22,11 @@ save it with `output_file="run.out"`.
 ## Start a job and reconnect later
 
 ```python
-from kkrunner import ExecutionSpec, FilePlan, Run
+from kkrunner import ExecutionSpec, Run
 
 job = Run.create(
-    ExecutionSpec(["sh", "-c", "echo started; sleep 120; echo done"],
-                  file_plan=FilePlan(output_file="run.out")),
+    ExecutionSpec.from_declarations(["sh", "-c", "echo started; sleep 120; echo done"],
+                  output_file="run.out"),
     backend="kkrunner",
     tracked=True,
 )
@@ -93,10 +93,10 @@ waiting, or set `target="user@cluster"` to submit remotely.
 For example, to run an MPI application through the remote scheduler:
 
 ```python
-from kkrunner import ExecutionSpec, FilePlan, Run
+from kkrunner import ExecutionSpec, Run
 
 job = Run.create(
-    ExecutionSpec("my_mpi_program", mpi=8, file_plan=FilePlan(output_file="mpi.out")),
+    ExecutionSpec.from_declarations("my_mpi_program", mpi=8, output_file="mpi.out"),
     target="user@cluster",
     backend="slurm",
 )

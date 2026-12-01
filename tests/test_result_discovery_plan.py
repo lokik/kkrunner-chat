@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from kkrunner.files.availability import record_result_patterns, result_discovery_plan
-from kkrunner.files.manifest import FileEntry, FileManifest
+from kkrunner.files.plan import FileEntry, FilePlan
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -24,7 +24,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
     name = "missing*" if kind == "pattern" else "missing-dir"
     missing = FileEntry(local / name, target / name, kind=kind,
                         optional=optional, availability_state="pending")
-    files = FileManifest(outputs=OutputFiles((first, missing) if role == "output" else (first,), caches=(missing,) if role == "cache" else ()),)
+    files = FilePlan(outputs=OutputFiles((first, missing) if role == "output" else (first,), caches=(missing,) if role == "cache" else ()),)
     observations = [
         ("output", first, [(str((target if remote else local) / "first-one.dat"), "file")]),
         (role, missing, []),
@@ -72,7 +72,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     excluded = FileEntry(local / "scratch", target / "scratch", kind="tree", collect=False)
     done = FileEntry(local / "done", target / "done", availability_state="available")
     remote_only = FileEntry(remote_path=target / "cache")
-    files = FileManifest( outputs=named_outputs((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
+    files = FilePlan( outputs=named_outputs((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
 
     exact, expansions, requests = result_discovery_plan(files.outputs, remote=remote)
     assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])
@@ -93,7 +93,7 @@ def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, rem
     local, target = tmp_path / "local", tmp_path / "remote"
     tree = FileEntry(local / "tree", target / "tree", kind="tree")
     literal = FileEntry(local / "tree" / "member", target / "tree" / "member", kind="directory")
-    files = FileManifest(outputs=OutputFiles((tree, literal)))
+    files = FilePlan(outputs=OutputFiles((tree, literal)))
     root = target if remote else local
     matches = [(str(root / "tree"), "directory"), (str(root / "tree" / "member"), "file")]
     mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
@@ -108,7 +108,7 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
     declaration = FileEntry(local / "part*", target / "part*", kind="pattern")
     known = FileEntry(local / "part-one", target / "part-one", optional=True,
                       availability_state="available", write=True)
-    files = FileManifest(outputs=OutputFiles((known, declaration)))
+    files = FilePlan(outputs=OutputFiles((known, declaration)))
     match = str((target if remote else local) / "part-one")
     mapping = (lambda path: local / Path(path).name) if remote else None
     result = record_result_patterns(files, [("output", declaration, [(match, "file")])],
@@ -127,7 +127,7 @@ def test_collection_and_capture_require_materialized_outputs(tmp_path, kind):
     from kkrunner.targets import LocalTarget
 
     entry = FileEntry(tmp_path / "result", kind=kind)
-    files = FileManifest(outputs=OutputFiles((entry,)))
+    files = FilePlan(outputs=OutputFiles((entry,)))
     session = file_fixture(LocalTarget(), files)
     with pytest.raises(ValueError, match="materialized output membership"):
         collect_fixture(session)
@@ -142,7 +142,7 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
     from kkrunner.targets import SshTarget
 
     entry = FileEntry(tmp_path / "result", collect=kind != "uncollected")
-    files = FileManifest(
+    files = FilePlan(
         outputs=OutputFiles(
             (entry,) if kind in ("output", "uncollected") else (),
             caches=(entry,) if kind == "cache" else (FileEntry(remote_path="/remote/cache"),) if kind == "remote_only" else (),
@@ -160,7 +160,7 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
 @pytest.mark.parametrize("remote", [False, True])
 def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, remote):
     from kkrunner.files.availability import discover_result_files
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
     from .test_remote import _OperationLoopbackTransport
 
     local, target = tmp_path / "local", tmp_path / "remote"
@@ -169,7 +169,7 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
     source = target if remote else local
     (source / "part-a.dat").write_text("result")
     (source / "literal.dat").write_text("literal")
-    files = FileManifest(
+    files = FilePlan(
         mapping=FileMapping(local, target) if remote else None,
         outputs=OutputFiles((
             FileEntry(local / "part-*.dat", target / "part-*.dat" if remote else None, kind="pattern"),
@@ -190,10 +190,10 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
 
 def test_discovery_rejects_incomplete_target_reply(tmp_path):
     from kkrunner.files.availability import discover_result_files
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
-    files = FileManifest(
+    files = FilePlan(
         mapping=FileMapping(local, remote),
         outputs=OutputFiles((
             FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
@@ -221,7 +221,7 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
     required = FileEntry(local / "part-[ab]", target / "part-[ab]", kind="pattern")
     cache = FileEntry(local / "cache-*", target / "cache-*", kind="pattern")
     declarations = (required, optional) if required_first else (optional, required)
-    files = FileManifest(outputs=OutputFiles((explicit, *declarations), caches=(cache,)))
+    files = FilePlan(outputs=OutputFiles((explicit, *declarations), caches=(cache,)))
     matches = {
         optional: [(str(root / name), "file") for name in ("part-b", "part-a", "part-c")],
         required: [(str(root / name), "file") for name in ("part-a", "part-b")],
@@ -248,12 +248,12 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
 ])
 def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_code, optional, required):
     from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
     from ._helpers import discover_fixture
     from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local.out", tmp_path / "remote.out"
-    files = FileManifest(
+    files = FilePlan(
         mapping=FileMapping(tmp_path, tmp_path),
         outputs=OutputFiles((FileEntry(local, remote, optional=optional, availability_state="pending"),)),
     )
@@ -293,7 +293,7 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
         (root / "old.dat").write_text("old")
         (root / "cache.dat").write_text("cache")
     mapping = FileMapping(local, target, shared_filesystem=shared)
-    files = FileManifest(
+    files = FilePlan(
         mapping=mapping,
         outputs=OutputFiles(
             (FileEntry(local / "*.dat", target / "*.dat", kind="pattern"),),
@@ -301,7 +301,7 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
         ),
     )
     directory = WorkingDirectory(str(local), str(target))
-    request = target_request(ExecutionSpec(("true",), file_plan=FilePlan(directory=local)),
+    request = target_request(ExecutionSpec.from_declarations(("true",), directory=local),
                              directory, files, selected_entries=())
     prepare_target_outputs(request)
     assert not (target / "old.dat").exists()
@@ -315,3 +315,52 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
     assert [(entry.local_path, entry.remote_path) for entry in result.outputs.caches] == [
         (str(local / "cache.dat"), str(target / "cache.dat")),
     ]
+
+
+
+def test_frozen_local_membership_is_not_observed_again(tmp_path):
+    from kkrunner.files.availability import discover_result_files
+
+    path = tmp_path / "later.dat"
+    files = FilePlan(outputs=OutputFiles((FileEntry(path, availability_state="pending"),),
+                                            materialized=True))
+    path.write_text("later bytes")
+    assert discover_result_files(files) is files
+    assert files.outputs.entries[0].availability_state == "pending"
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_cache_baseline_is_not_pending_or_selected_membership(tmp_path, failed):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    declaration = FileEntry(local / "cache-*", remote / "cache-*", kind="pattern",
+                            availability_state="pending")
+    old = str(remote / "cache-old")
+    baseline = ((old, (1, 2, 3)),)
+    files = FilePlan(outputs=OutputFiles(caches=(declaration,), cache_baselines=baseline))
+    assert files.outputs.caches == (declaration,)
+    assert {entry.remote_path for entry in files.namespace_entries() if not entry.is_pattern()} == {old}
+    if failed:
+        result = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery failed")))
+        assert not result.outputs.caches
+        assert {entry.remote_path for entry in result.namespace_entries()} == {old}
+    else:
+        new = str(remote / "cache-new")
+        result = record_result_patterns(files, [("cache", declaration, [(new, "file")])],
+                                        remote_to_local=lambda path: local / Path(path).name)
+        assert result.outputs.materialized
+        assert {entry.remote_path for entry in result.outputs.caches} == {new}
+        assert {entry.remote_path for entry in result.namespace_entries()} == {old, new}
+        captured = result.with_outputs(result.outputs.publish_results(captured_at="now"))
+        assert not captured.outputs.cache_baselines
+        assert {entry.remote_path for entry in captured.outputs.caches} == {old, new}
+
+
+def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_path):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    declaration = FileEntry(local / "part*", remote / "part*", kind="pattern")
+    literal = FileEntry(local / "part-one", remote / "other", optional=True)
+    files = FilePlan(outputs=OutputFiles((literal, declaration)))
+    with pytest.raises(ValueError, match="Conflicting concrete member identity"):
+        record_result_patterns(files, [
+            ("output", declaration, [(str(remote / "part-one"), "file")]),
+        ], remote_to_local=lambda path: local / Path(path).name)

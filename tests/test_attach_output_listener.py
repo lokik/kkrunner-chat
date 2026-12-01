@@ -17,7 +17,7 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.backends.config import BackendConfig
 
 from kkrunner import Run
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FilePlan
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
@@ -29,7 +29,7 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
         client.target, WorkingDirectory(str(tmp_path)),
         backend_id, backend=client.backend,
     )
-    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "run.out")),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "run.out")),), stdout_index=0))
 
     def status(identities):
         assert identities == [backend_id]

@@ -1,4 +1,4 @@
-from kkrunner.files import FileManifest
+from kkrunner.files import FilePlan
 from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
@@ -128,7 +128,7 @@ def test_unavailable_submission_recovery_does_not_construct_client(tmp_path, mon
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("unreachable"), remote_directory="/work",
-        files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
+        files=FilePlan(mapping=FileMapping(tmp_path, "/work")),
         backend=config, submission_key=None,
     ))
     record = save_snapshot(record, state=RunState.SUBMITTING)
@@ -206,7 +206,7 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, remote_directory="/work",
             target=SshTarget(host), backend=BackendConfig(SupervisedBackend.name),
-            files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
+            files=FilePlan(mapping=FileMapping(tmp_path, "/work")),
         ))
         return record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
                                     backend_id=host + "-job")
@@ -361,7 +361,7 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     argv = (sys.executable, "-c", "pass")
     if explicit_run:
-        run = configured_run(client, ExecutionSpec(argv, file_plan=FilePlan(directory=tmp_path)), tracked=manager if tracked else False)
+        run = configured_run(client, ExecutionSpec.from_declarations(argv, directory=tmp_path), tracked=manager if tracked else False)
         result = run.run()
         with pytest.raises(RuntimeError, match="observation already completed"):
             run.wait()

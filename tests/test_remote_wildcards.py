@@ -10,7 +10,7 @@ import asyncio
 
 import pytest
 
-from kkrunner.files.manifest import FileSyncPolicy
+from kkrunner.files.plan import FileSyncPolicy
 from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
@@ -121,7 +121,7 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path, transf
 def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
     from kkrunner import RunState
     from kkrunner.execution import ExecutionStatus
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
     from kkrunner.runs.model import WorkingDirectory
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -145,7 +145,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
                 calls.append(sources)
             return super().call(operation, *args, **kwargs)
 
-    files = FileManifest(
+    files = FilePlan(
         outputs=OutputFiles((
             FileEntry(local / "exact.dat", remote / "exact.dat"),
             FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
@@ -403,7 +403,7 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
 def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     from kkrunner import RunState
     from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
     from kkrunner.execution import ExecutionStatus
 
 
@@ -416,7 +416,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
 
     # A previous attempt froze membership but failed to retrieve the old
     # child. A retry must not substitute a newly created remote member.
-    files = FileManifest(
+    files = FilePlan(
         outputs=OutputFiles((
             FileEntry(str(stale), str(remote / stale.name), optional=True,
                       availability_state="pending"),
@@ -487,7 +487,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
         tmp_path, declared_input_files=("file*.dat",),
         declared_output_files=("*.dat",),
     )
-    staging_directory, session = mapped_file_session(client, spec.file_plan)
+    staging_directory, session = mapped_file_session(client, spec)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
@@ -523,11 +523,9 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
                         else "import sys; print('literal stream', file=sys.stderr)"),
     )
     source = workdir / "stdout[1].log"
-    plan = replace(spec.file_plan, output_file=None, output_files=(), **(
-        {"error_file": source} if role == "error_file" else {}
-    ))
-    if role == "output_file":
-        plan = replace(plan, output_file=source)
+    plan = FilePlan.from_declarations(directory=spec.directory, **{role: source},
+                                     input_sync=spec.file_plan.input_sync,
+                                     output_sync=spec.file_plan.output_sync)
     spec = replace(spec, file_plan=plan)
     (workdir / "stdout1.log").write_text("unrelated")
     run = _processed_run(client, spec)
@@ -543,7 +541,7 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
 
 
 def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
-    from kkrunner.files.manifest import FileEntry, FileMapping
+    from kkrunner.files.plan import FileEntry, FileMapping
     from kkrunner.files.paths import discovered_paths
     from kkrunner.files.queries import discover_members
 
@@ -580,7 +578,7 @@ def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
 
     root = tmp_path.resolve() / "local"
     root.mkdir()
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
     mapping = FileMapping(root, "/remote")
     assert mapping.map_remote("/remote") == root
     assert mapping.map_remote("/remote/nested/../file") == root / "file"
@@ -657,7 +655,7 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
 @pytest.mark.parametrize("present", [True, False])
 def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, present):
     from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
     from kkrunner.execution import ExecutionStatus, RunState
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -677,7 +675,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                 calls.append(tuple(path for path, _ in args[0]))
             return super().call(operation, *args, **kwargs)
 
-    files = FileManifest(outputs=OutputFiles(tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
+    files = FilePlan(outputs=OutputFiles(tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations))),
                          mapping=FileMapping(str(local), str(remote)))
     session = file_fixture(Observed(), files)
@@ -725,7 +723,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
             local / "part-o*.dat",
         ),
     )
-    staging_directory, session = mapped_file_session(executor, spec.file_plan)
+    staging_directory, session = mapped_file_session(executor, spec)
     if present:
         _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
         member = local / "part-one.dat"
@@ -740,7 +738,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
 
 def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):
     from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -748,7 +746,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     stream = FileEntry(local / "stdout[1].log", remote / "stdout[1].log")
     output = FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern")
     cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat", kind="pattern")
-    files = FileManifest( outputs=named_outputs((
+    files = FilePlan( outputs=named_outputs((
         output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern", collect=False),
         FileEntry(local / "unmapped-*.dat", kind="pattern"),
     ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
@@ -771,15 +769,13 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     source.write_text("input")
     pattern = local / "file*.dat"
     target = _OperationLoopbackTransport() if remote else LocalTarget()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("ignored",),
-        file_plan=FilePlan(
         directory=local,
         input_files=(pattern,),
         mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
-    ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=target), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=target), spec)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
     files = staged_files
     member, = files.inputs
@@ -795,7 +791,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
 @pytest.mark.parametrize("tree", [False, True])
 def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
     from kkrunner.runs.model import WorkingDirectory
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -805,7 +801,7 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     parent = remote / "tree" if tree else remote
     parent.mkdir(exist_ok=True)
     (parent / "part-first.dat").write_text("first")
-    files = FileManifest(outputs=OutputFiles((FileEntry(local / name, remote / name,
+    files = FilePlan(outputs=OutputFiles((FileEntry(local / name, remote / name,
                                             kind="tree" if tree else "pattern"),)),
                          mapping=FileMapping(local, remote), output_sync="always")
     session = file_fixture(_OperationLoopbackTransport(),

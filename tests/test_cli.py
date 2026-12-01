@@ -214,9 +214,9 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "mailbox"))
     store = RunStore(tmp_path / "runs")
     run = Run.create(
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             [sys.executable, "-c", "print('saved output')"],
-            file_plan=FilePlan(directory=tmp_path, output_file="stdout"),
+            directory=tmp_path, output_file="stdout",
         ),
         backend=SupervisedBackend, tracked=RunManager(store),
     )
@@ -252,11 +252,11 @@ def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_pa
 
     stream = tmp_path / "stdout"
     stream.write_bytes(b"finished output")
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.files import FileEntry, FilePlan, FileVersion
 
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=True,
-        files=FileManifest(
+        files=FilePlan(
             outputs=OutputFiles((FileEntry(stream, version=FileVersion.capture(stream)),), stdout_index=0, captured_at="captured", materialized=True),
         ),
         file_state=SimpleNamespace(value="ready"), return_code=0,
@@ -319,7 +319,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
     out.write_bytes(b"stdout")
     err.write_bytes(b"stderr")
     other.write_bytes(b"not a stream")
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.files import FileEntry, FilePlan, FileVersion
 
     other_entry = FileEntry(other, version=FileVersion.capture(other))
     out_entry = FileEntry(out, version=FileVersion.capture(out))
@@ -348,7 +348,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
         monkeypatch.setattr(observation, "open_regular_file", open_replaced)
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
-        files=FileManifest(
+        files=FilePlan(
             outputs=named_outputs((other_entry,), captured_at="captured", stdout=None if streams in ("none", "stderr-only") else out_entry, stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry, materialized=True),
         ),
         file_state=RunFileState.DONE, return_code=0,
@@ -565,7 +565,7 @@ def test_saved_status_does_not_enter_client_loop(monkeypatch, capsys, terminal):
 
 def test_historical_replay_freezes_multichunk_range_before_callback(tmp_path, monkeypatch):
     from kkrunner import RunFileState, RunState
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.files import FileEntry, FilePlan, FileVersion
     from kkrunner.support import client_loop
     from kkrunner_cli import client
 
@@ -578,7 +578,7 @@ def test_historical_replay_freezes_multichunk_range_before_callback(tmp_path, mo
     out.write_bytes(data)
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
-        files=FileManifest(outputs=OutputFiles((FileEntry(out, version=FileVersion.capture(out)),), stdout_index=0, captured_at="captured", materialized=True)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(out, version=FileVersion.capture(out)),), stdout_index=0, captured_at="captured", materialized=True)),
         file_state=RunFileState.DONE, return_code=0, message=None, failure_phase=None,
         file_failure_phase=None, file_message=None,
     )

@@ -12,7 +12,7 @@ from kkrunner import RunFileState
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping, OutputFiles
 from kkrunner.client.file_session import map_submission
-from kkrunner.files.manifest import FileManifest, FileMapping
+from kkrunner.files.plan import FilePlan, FileMapping
 
 
 
@@ -24,20 +24,20 @@ class _Transport:
 def test_independent_staging_declarations_share_target(tmp_path):
     target = SshTarget("cluster")
     from kkrunner import FilePlan
-    first = FilePlan(mapping=FileMapping(tmp_path, "/scratch/one"), input_sync="always")
-    second = FilePlan(mapping=FileMapping(tmp_path, "/scratch/two"), input_sync="missing")
+    first = ExecutionSpec.from_declarations(("true",), mapping=FileMapping(tmp_path, "/scratch/one"), input_sync="always")
+    second = ExecutionSpec.from_declarations(("true",), mapping=FileMapping(tmp_path, "/scratch/two"), input_sync="missing")
     a = first.mapping.canonicalized(target).resolve(target)
     b = second.mapping.canonicalized(target).resolve(target)
     assert a.local_root == b.local_root == str(tmp_path.resolve())
     assert a.remote_root == "/scratch/one"
     assert b.remote_root == "/scratch/two"
-    assert first.input_sync == "always"
-    assert second.input_sync == "missing"
+    assert first.file_plan.input_sync == "always"
+    assert second.file_plan.input_sync == "missing"
 
 
 def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path):
     from kkrunner import RunState
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.records import RunRecord
 
@@ -49,7 +49,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path):
     def entry(name, **kwargs):
         return FileEntry(str(local / name), str(remote / name), **kwargs)
 
-    files = FileManifest(
+    files = FilePlan(
         outputs=named_outputs((
             entry("exact.out"),
             entry("data-*.out", kind="pattern"),
@@ -142,7 +142,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
     """Observation does not need writable client output paths."""
 
     from kkrunner import RunState
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.records import RunRecord
 
@@ -158,7 +158,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(endpoint.target, WorkingDirectory(str(local), str(remote)), "remote-id"),
-        files=FileManifest(
+        files=FilePlan(
             mapping=FileMapping(str(local), str(remote)),
             outputs=named_outputs(stdout=FileEntry(str(stdout), str(remote / "stdout.txt")), stderr=FileEntry(str(stderr), str(remote / "stderr.txt"))),
         ),
@@ -193,14 +193,14 @@ def test_unmap_preserves_internal_symlink_spelling(tmp_path):
 
 
 def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_path, monkeypatch):
-    from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.files.plan import FileEntry, FilePlan
     from kkrunner.runs.model import WorkingDirectory
 
     directory = tmp_path / "work"
     directory.mkdir()
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
-    files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
+    files = FilePlan(inputs=(FileEntry(directory, kind="directory"),))
     original = FileMapping.map_local
     calls = []
 
@@ -227,16 +227,14 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
 
     directory = tmp_path / "work"
     directory.mkdir()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         ("unused",),
-        file_plan=FilePlan(
         directory=directory,
         output_file="stdout.txt",
         output_files=("result-*.dat",),
         mapping=FileMapping(local_root=tmp_path / "unrelated", remote_root="/remote"),
-    ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
@@ -282,7 +280,7 @@ def test_file_mapping_rejects_retargeted_canonical_root(tmp_path):
 
 
 def test_recorded_mapping_does_not_resolve_target_root_again(tmp_path, monkeypatch):
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
 
     def unexpected(*args, **kwargs):
         pytest.fail("A recorded absolute root needs no target path resolution")
@@ -290,13 +288,13 @@ def test_recorded_mapping_does_not_resolve_target_root_again(tmp_path, monkeypat
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
     local = tmp_path.resolve()
     mapping = FileMapping(local, "/remote")
-    session = attached_file_fixture(SshTarget("cluster"), FileManifest(mapping=mapping))
+    session = attached_file_fixture(SshTarget("cluster"), FilePlan(mapping=mapping))
     assert session.files.mapping is mapping
     assert session.files.mapping.local_root == str(local)
 
 
 def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
 
     root, outside = tmp_path / "workspace", tmp_path / "outside"
     root.mkdir()
@@ -307,17 +305,17 @@ def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
     root.rmdir()
     root.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
-        attached_file_fixture(target, FileManifest(mapping=mapping))
+        attached_file_fixture(target, FilePlan(mapping=mapping))
     # A new staging request may intentionally choose the same alias.
     assert FileMapping(local_root=root).canonicalized(target).local_root == str(outside.resolve())
 
 
 def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_path):
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+    from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
     from kkrunner.execution import ExecutionStatus, RunState
 
     target = SshTarget("cluster")
-    files = FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "out", "/remote/out"),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(tmp_path / "out", "/remote/out"),), stdout_index=0))
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         attached_file_fixture(target, files)
     from dataclasses import replace
@@ -342,7 +340,7 @@ def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
 def test_collector_uses_committed_mapping_without_staging(tmp_path):
     target = SshTarget("cluster")
     mapping = FileMapping(tmp_path, "/remote")
-    files = FileManifest(mapping=mapping, input_sync="missing", output_sync="always")
+    files = FilePlan(mapping=mapping, input_sync="missing", output_sync="always")
     session = attached_file_fixture(target, files)
     assert session.files is files
     assert session.target is target
@@ -355,8 +353,8 @@ def test_one_mapping_has_independent_run_policies(tmp_path):
     from dataclasses import asdict
 
     mapping = FileMapping(tmp_path, "/remote", filesystem_id="cluster-disk")
-    first = FileManifest(mapping=mapping, input_sync="missing", output_sync="never")
-    second = FileManifest(mapping=mapping, input_sync="always", output_sync="changed")
+    first = FilePlan(mapping=mapping, input_sync="missing", output_sync="never")
+    second = FilePlan(mapping=mapping, input_sync="always", output_sync="changed")
     assert first.mapping is second.mapping is mapping
     assert (first.input_sync, first.output_sync) == ("missing", "never")
     assert (second.input_sync, second.output_sync) == ("always", "changed")
@@ -365,7 +363,7 @@ def test_one_mapping_has_independent_run_policies(tmp_path):
         assert set(serialized["mapping"]) == {
             "local_root", "remote_root", "filesystem_id", "shared_filesystem",
         }
-        assert FileManifest.from_dict(serialized) == files
+        assert FilePlan.from_dict(serialized) == files
     with pytest.raises(TypeError):
         FileMapping(tmp_path, "/remote", input_sync="never")
 
@@ -374,7 +372,7 @@ def test_submission_commits_mapping_and_policies_together(tmp_path):
     client = execution_configuration(target=SshTarget("cluster"))
     mapping = FileMapping(tmp_path, "/remote")
     (_, first), (_, second) = (
-        mapped_file_session(client, FilePlan(
+        mapped_file_session(client, ExecutionSpec.from_declarations(("true",),
             directory=tmp_path, mapping=mapping,
             input_sync=policy, output_sync=policy,
         )) for policy in ("missing", "never")
@@ -390,14 +388,14 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
     from kkrunner import FilePlan, FileSpec
 
     mapping = FileMapping(tmp_path, "/remote")
-    plan = FilePlan(
+    spec = ExecutionSpec.from_declarations(("true",),
         mapping=mapping, directory=tmp_path, input_file="main.inp", stdin="stdin",
         input_files="extra.inp", output_file="stdout", error_file="stderr",
         output_files=(FileSpec("result*.dat", kind="pattern"),),
         cache_files="cache", input_sync="missing", output_sync="always",
     )
     client = execution_configuration(target=SshTarget("cluster"))
-    directory, session = mapped_file_session(client, plan)
+    directory, session = mapped_file_session(client, spec)
     files = session.files
     assert directory.target == "/remote"
     assert files.mapping == mapping
@@ -407,4 +405,4 @@ def test_file_plan_can_prepare_a_footprint_without_an_execution_spec(tmp_path):
         "/remote/stderr", "/remote/result*.dat", "/remote/cache",
     }
     assert not hasattr(session, "_mapping")
-    assert not hasattr(plan, "argv")
+    assert not hasattr(spec.file_plan, "argv")

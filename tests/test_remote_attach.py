@@ -16,7 +16,7 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner.backends import SupervisedBackend, PsijBackend
 from kkrunner.targets import SshTarget
-from kkrunner.files import FileMapping, FileManifest
+from kkrunner.files import FileMapping, FilePlan
 from kkrunner.runs.base import ExecutionSpec, RunState
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.records import RunRecord
@@ -82,13 +82,12 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
     cache = workdir / "cache.dat"
     cache.write_text("before")
     first_executor = _executor()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(
             sys.executable,
             "-c",
             "import pathlib,time\nrelease=pathlib.Path('release')\nprint('ready', flush=True)\nwhile not release.exists():\n    time.sleep(0.01)\npathlib.Path('generated.dat').write_text('generated')\npathlib.Path('cache.dat').write_text('after')\nprint('done')\n",
         ),
-        file_plan=FilePlan(
         input_file=input_file,
         output_file=output_file,
         directory=str(workdir),
@@ -97,7 +96,6 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
         output_files=(output_file, generated),
         cache_files=(cache,),
         mapping=_launch(local_root, remote_root),
-    ),
     )
     original = configured_run(first_executor, 
         spec, tracked=False, detached=True, process_result=lambda outcome: outcome,
@@ -151,9 +149,8 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
     input_file.seek(0)
     output_file = (workdir / "run.out").open("wb")
     first_executor = _executor()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c", "print('finished')"),
-        file_plan=FilePlan(
         input_file=input_file,
         output_file=output_file,
         directory=str(workdir),
@@ -161,7 +158,6 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
         input_files=(input_file,),
         output_files=(output_file,),
         mapping=_launch(local_root, remote_root),
-    ),
     )
     original = configured_run(first_executor, spec, tracked=False, detached=True)
     original.submit()
@@ -202,7 +198,7 @@ def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
             "job",
             backend=_executor(backend=PsijBackend).backend,
         ),
-        files=FileManifest(mapping=FileMapping(tmp_path, "/remote/calculation")),
+        files=FilePlan(mapping=FileMapping(tmp_path, "/remote/calculation")),
         metadata={"example": {"task": "SCF"}},
         processing_required=True,
     )
@@ -211,7 +207,7 @@ def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
 
 
 def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tmp_path, monkeypatch):
-    from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.plan import FileEntry
 
     local_root = tmp_path / "local"
     remote_root = tmp_path / "remote"
@@ -229,7 +225,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
             endpoint.target, WorkingDirectory(str(local_root), str(remote_root)), "opaque-handle",
             backend=endpoint.backend
         ),
-        files=FileManifest(
+        files=FilePlan(
             outputs=OutputFiles((FileEntry(local_path=str(local_output), remote_path=str(remote_root / "run.out")),), stdout_index=0),
             mapping=FileMapping(str(local_root), str(remote_root)),
         ),
@@ -259,7 +255,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
 
 @pytest.mark.parametrize("role,kind", [("stdout", "out"), ("stderr", "err")])
 def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
-    from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.plan import FileEntry
 
     endpoint = _executor()
     path = "/remote/calculation/" + role
@@ -267,7 +263,7 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
         endpoint.target, WorkingDirectory(str(tmp_path), "/remote/calculation"),
         "opaque-handle", backend=endpoint.backend,
     )
-    files = FileManifest(outputs=named_outputs(**{role: FileEntry(remote_path=path)}))
+    files = FilePlan(outputs=named_outputs(**{role: FileEntry(remote_path=path)}))
     from dataclasses import replace
 
     record = RunRecord.new(directory=execution.directory, target=endpoint.target,

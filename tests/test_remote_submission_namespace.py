@@ -29,14 +29,12 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
     directory = tmp_path / relative
     directory.mkdir(parents=True)
     options = {} if remote_root is None else {"remote_root": remote_root}
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("true",),
-        file_plan=FilePlan(
         input_file=None,
         output_file=None,
         directory=directory,
         mapping=FileMapping(local_root=tmp_path, **options),
-    ),
     )
     calls = []
 
@@ -46,7 +44,7 @@ def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch
         return "/home/user"
 
     monkeypatch.setattr(SshTarget, "resolve_path", resolve)
-    staging_directory, session = mapped_file_session(executor, spec.file_plan)
+    staging_directory, session = mapped_file_session(executor, spec)
     working, files = staging_directory, session.files
     assert working.target == expected
     assert files.mapping.remote_root == (remote_root if remote_root not in (None, "~") else "/home/user")
@@ -65,13 +63,13 @@ def test_mapping_and_submission_directory_share_local_path_resolution(tmp_path, 
     (local_root / "case-alias").symlink_to(directory, target_is_directory=True)
     executor = execution_configuration(target=SshTarget('cluster'))
     launch = FileMapping(local_root=local_root, remote_root="/scratch/project")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("true",),
-        file_plan=FilePlan(directory=local_root / name, input_file=None, output_file=None, mapping=launch),
+        directory=local_root / name, input_file=None, output_file=None, mapping=launch,
     )
 
     expected = "/scratch/project" + suffix
-    staging_directory, session = mapped_file_session(executor, spec.file_plan)
+    staging_directory, session = mapped_file_session(executor, spec)
     working, files = staging_directory, session.files
     assert working.target == expected
     assert files.mapping.map_local(local_root / name) == expected
@@ -85,9 +83,9 @@ def test_mapping_and_submission_directory_reject_symlink_escaping_root(tmp_path)
     (local_root / "escape").symlink_to(outside, target_is_directory=True)
     executor = execution_configuration(target=SshTarget('cluster'))
     launch = FileMapping(local_root=local_root, remote_root="/scratch/project")
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("true",),
-        file_plan=FilePlan(directory=local_root / "escape", input_file=None, output_file=None, mapping=launch),
+        directory=local_root / "escape", input_file=None, output_file=None, mapping=launch,
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        mapped_file_session(executor, spec.file_plan)
+        mapped_file_session(executor, spec)

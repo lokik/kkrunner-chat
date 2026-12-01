@@ -26,7 +26,7 @@ WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream")
 
 def test_explicit_persistence(tmp_path):
     direct = execution_configuration(DirectBackend)
-    spec = ExecutionSpec((sys.executable, "-c", "print(42)"), file_plan=FilePlan(directory=str(tmp_path)))
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"), directory=str(tmp_path))
     assert configured_run(direct, spec).record.store is None
 
     manager = RunManager(RunStore(tmp_path / "records"))
@@ -42,9 +42,9 @@ def test_explicit_persistence(tmp_path):
 
 
 def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('hello')"),
-        file_plan=FilePlan(directory=str(tmp_path), output_file="out.txt"),
+        directory=str(tmp_path), output_file="out.txt",
     )
     manager = RunManager(RunStore(tmp_path / "records"))
     run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager)
@@ -83,10 +83,10 @@ from kkrunner import ExecutionSpec, FilePlan
 
 from kkrunner.backends import DirectBackend
 root, marker = sys.argv[1:]
-spec = ExecutionSpec(
+spec = ExecutionSpec.from_declarations(
     (sys.executable, "-c",
      "import pathlib,time; time.sleep(.6); pathlib.Path(%r).write_text('survived')" % marker),
-    file_plan=FilePlan(directory=root, output_file=str(Path(root) / "stdout.txt")),
+    directory=root, output_file=str(Path(root) / "stdout.txt"),
 )
 configured_run(execution_configuration(DirectBackend), spec, detached=True).submit()
 """
@@ -142,15 +142,13 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
          "import sys; print('out', flush=True); print('err', file=sys.stderr, flush=True)"),
-        file_plan=FilePlan(
         directory=str(local),
         output_file=str(local / "stdout.txt"),
         error_file=str(local / "stderr.txt"),
         mapping=FileMapping(local_root=local, remote_root=remote),
-    ),
     )
     run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()), spec, detached=True)
     result = run.run()
@@ -164,9 +162,9 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
 @pytest.mark.parametrize("tracked", [False, True])
 def test_single_submission_path_with_and_without_store(tmp_path, tracked):
     manager = RunManager(RunStore(tmp_path / "stored"))
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('finished')"),
-        file_plan=FilePlan(output_file=str(tmp_path / "out.txt"), directory=str(tmp_path)),
+        output_file=str(tmp_path / "out.txt"), directory=str(tmp_path),
     )
     run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager if tracked else False)
     result = run.run()
@@ -182,14 +180,12 @@ def test_single_submission_path_with_and_without_store(tmp_path, tracked):
 
 
 def test_detached_local_delivers_named_output_on_request(tmp_path):
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-u", "-c",
          "import sys,time; print('first', flush=True); time.sleep(.15); print('second', file=sys.stderr, flush=True)"),
-        file_plan=FilePlan(
         directory=str(tmp_path),
         output_file=str(tmp_path / "out.txt"),
         error_file=str(tmp_path / "err.txt"),
-    ),
     )
     run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
     received = []
@@ -206,13 +202,13 @@ def test_detached_direct_can_stop_observing_without_stopping_process(tmp_path, t
     from kkrunner import MemoryRunStore
     marker = tmp_path / "completed"
     gate = tmp_path / "continue"
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
          "import pathlib,time; gate=pathlib.Path(%r); "
          "deadline=time.monotonic()+5; "
          "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
          "pathlib.Path(%r).write_text('done')" % (str(gate), str(marker))),
-        file_plan=FilePlan(directory=str(tmp_path), output_file=str(tmp_path / "out.txt")),
+        directory=str(tmp_path), output_file=str(tmp_path / "out.txt"),
     )
     manager = RunManager(MemoryRunStore()) if tracked else False
     run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager, detached=True)
@@ -248,13 +244,13 @@ def test_attached_stops_listeners_but_drains_output(tmp_path, backend, monkeypat
     from threading import Event
 
     gate = tmp_path / "continue"
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-u", "-c",
          "import pathlib,time; print('ready', flush=True); "
          "gate=pathlib.Path(%r); deadline=time.monotonic()+5; "
          "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
          "print('finished', flush=True)" % str(gate)),
-        file_plan=FilePlan(directory=str(tmp_path), output_file=str(tmp_path / "out.txt")),
+        directory=str(tmp_path), output_file=str(tmp_path / "out.txt"),
     )
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     run = configured_run(execution_configuration(backend), spec, detached=False, tracked=False)
@@ -287,13 +283,13 @@ def test_local_direct_submit_survives_event_loop_and_gc(tmp_path):
 
     gate = tmp_path / "gate"
     marker = tmp_path / "marker"
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c",
          "import pathlib,time; gate=pathlib.Path('gate'); "
          "deadline=time.monotonic()+10; "
          "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
          "pathlib.Path('marker').touch()"),
-        file_plan=FilePlan(directory=tmp_path, output_file="out", error_file="err"),
+        directory=tmp_path, output_file="out", error_file="err",
     )
     run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
     try:
@@ -377,14 +373,12 @@ def test_detached_direct_rejects_descriptorless_stdin_before_launch(tmp_path, op
     import io
     from kkrunner.backends.contracts import SubmissionNotStarted
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "from pathlib import Path; Path('launched').touch()"),
-        file_plan=FilePlan(
         directory=tmp_path,
         stdin=io.BytesIO(b"x" * (256 * 1024)),
         output_file="out",
         error_file="err",
-    ),
     )
     run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
     with pytest.raises(SubmissionNotStarted, match="Detached stdin requires a file descriptor"):
@@ -397,9 +391,9 @@ def test_attached_direct_preserves_descriptorless_stdin(tmp_path):
     import io
 
     data = b"x" * (256 * 1024)
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "import sys; print(len(sys.stdin.buffer.read()))"),
-        file_plan=FilePlan(directory=tmp_path, stdin=io.BytesIO(data), output_file="out", error_file="err"),
+        directory=tmp_path, stdin=io.BytesIO(data), output_file="out", error_file="err",
     )
     run = configured_run(execution_configuration(DirectBackend), spec, detached=False)
     assert run.run().return_code == 0
@@ -416,10 +410,10 @@ def test_detached_direct_accepts_named_open_files(tmp_path, operation):
     source.write_bytes(b"input bytes")
     stdout, stderr = tmp_path / "out", tmp_path / "err"
     with source.open("rb") as stdin, stdout.open("wb") as out, stderr.open("wb") as err:
-        spec = ExecutionSpec(
+        spec = ExecutionSpec.from_declarations(
             (sys.executable, "-c",
              "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); print('error', file=sys.stderr)"),
-            file_plan=FilePlan(directory=tmp_path, stdin=stdin, output_file=out, error_file=err),
+            directory=tmp_path, stdin=stdin, output_file=out, error_file=err,
         )
         run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
         if operation == "submit":
@@ -451,7 +445,7 @@ def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monk
 
     monkeypatch.setattr(subprocess, "Popen", launch)
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
         detached=True,
     )
     try:
@@ -475,9 +469,9 @@ def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_p
 
     async def scenario():
         run = configured_run(execution_configuration(DirectBackend), 
-            ExecutionSpec(
+            ExecutionSpec.from_declarations(
                 (sys.executable, "-c", "import time; time.sleep(20)"),
-                file_plan=FilePlan(directory=tmp_path),
+                directory=tmp_path,
             ),
             detached=True,
         )

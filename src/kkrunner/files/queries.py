@@ -397,7 +397,7 @@ def remote_file_cleanup(paths, root=None, *, expected=None, kinds=None):
     """Inspect or remove exact declared paths, including whole directories.
 
     Portable stdlib-only target operation. The client first checks that each
-    requested path is listed in the persisted FileManifest, then passes its
+    requested path is listed in the persisted FilePlan, then passes its
     declared kind. A declared file must be a file; a declared directory must
     be a directory. Recursive deletion requires the snapshot of every child.
     Unexpected changes cause that directory to be skipped.

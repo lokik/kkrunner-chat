@@ -11,7 +11,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner import RunManager, RunState, RunStore
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FilePlan
 from kkrunner.runs import DuplicateSubmissionError
 
 
@@ -21,7 +21,7 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "old.out"
     output.write_text("old result")
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
     from kkrunner import RunFileState
     record = save_snapshot(record, state=state, execution=record.execution.submitted("old-id"),
@@ -42,6 +42,14 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     assert output.read_text() == "old result"
     if state.is_terminal:
         assert manager.retrieve_result_files(loaded) == loaded
+        assert manager.attach(loaded).wait().state == state
+    else:
+        handle = manager.attach(loaded)
+        with pytest.raises(ValueError, match="Unsupported"):
+            handle.wait()
+        owner = manager.store.observation_lock(loaded)
+        assert owner.acquire(blocking=False)
+        owner.release()
     assert manager.refresh((loaded,)) == (loaded,)
     manager.store.update(loaded, lambda current: replace(current, message="updated"))
     assert json.loads(path.read_text())["execution"][component] == settings
@@ -57,3 +65,25 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
             reserve_submitting(manager, competing)
     else:
         assert reserve_submitting(manager, competing).state == RunState.SUBMITTING
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_wait_preserves_pending_collection_when_target_is_unavailable(tmp_path, direct):
+    from kkrunner import Run, RunFileState
+    from kkrunner.runs.processing import ProcessingPending
+    from kkrunner.targets import target_from_dict
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    target = target_from_dict({"kind": "retired-transport", "host": "cluster"})
+    record = manager.store.save(RunRecord.new(
+        store=manager.store, directory=tmp_path, target=target,
+    ))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert record.file_state == RunFileState.DISCOVERING
+    run = Run(record=record) if direct else manager.attach(record)
+    with pytest.raises(ProcessingPending, match="available target"):
+        run.wait()
+    assert run.record == record == manager.store.get(record.id)
+    owner = manager.store.observation_lock(record)
+    assert owner.acquire(blocking=False)
+    owner.release()

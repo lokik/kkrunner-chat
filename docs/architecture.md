@@ -2,7 +2,7 @@
 
 KKRunner owns ExecutionSpec/ExecutionOutcome, FileSpec,
 RunState/FailurePhase, ExecutionMetadata/WorkingDirectory, RunRecord/RunStore,
-FileEntry/FileMapping/FileManifest, FileState/FileVersion/FileFingerprint,
+FileEntry/FileMapping/FilePlan, FileState/FileVersion/FileFingerprint,
 ExecutionResources. The root `kkrunner` package exports
 the small, backend-independent API; specialized types live in `kkrunner.runs`,
 `kkrunner.backends`, `kkrunner.client`, `kkrunner.targets` and `kkrunner.files`.
@@ -33,7 +33,7 @@ Aliases are resolved separately when checking containment and conflicts.
 FileVersion stores only fingerprint and digest; the owning entry or observation
 supplies the path. Refresh and currentness take that path explicitly.
 
-FileManifest owns the authoritative declarations, cache baselines and captured
+FilePlan owns the authoritative declarations, cache baselines and captured
 versions. `input_file` identifies the main input for tracking and transfer;
 `stdin` selects the file connected to the process's standard input.
 Read/write conflicts derive exclusively from the manifest; task names
@@ -399,7 +399,7 @@ as an argument. Native scheduler IDs remain native backend facts.
 Reattachment takes execution metadata and persisted file declarations directly.
 Status, cancellation and submission recovery need only execution metadata.
 Clients project the target request and
-stream paths; native operations do not receive a `RunRecord` or `FileManifest`.
+stream paths; native operations do not receive a `RunRecord` or `FilePlan`.
 `Run` opens or reuses the native invocation through its target.
 The owning `Run` drives native operations and records their replies; backends
 never manufacture client handles. `Run` also owns client completion and

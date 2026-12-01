@@ -20,7 +20,7 @@ from ._helpers import save_snapshot
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FilePlan
 from kkrunner import RunState, RunStore
 from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
@@ -32,7 +32,7 @@ def test_missing_output_respects_optionality(tmp_path, optional):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),))),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),))),
     ))
     record = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert record.state == RunState.FINISHED
@@ -132,7 +132,7 @@ def test_untracked_detached_completion_skips_empty_resource_handoffs(tmp_path, m
     from kkrunner.runs import run as run_module
 
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path),
         tracked=False, detached=True,
     )
 
@@ -182,7 +182,7 @@ def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path),
         tracked=manager, process_result=process,
     )
     if fails:
@@ -325,7 +325,7 @@ def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypa
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path),
         tracked=manager, process_result=(lambda outcome: outcome) if processing else None,
     )
     from kkrunner.runs import processing as processing_module, run as run_module
@@ -477,7 +477,7 @@ def test_changed_artifact_prevents_processing_success(tmp_path, change):
     path = tmp_path / "out"
     path.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, processing_required=True, files=FileManifest(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
+        directory=tmp_path, processing_required=True, files=FilePlan(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
     ))
     record = save_snapshot(
         record,
@@ -510,7 +510,7 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change,
     manager = RunManager(RunStore(tmp_path / "runs"))
     directory = tmp_path / "output-directory"
     directory.mkdir()
-    manifest = capture_result_files(FileManifest(outputs=OutputFiles((FileEntry(directory, kind="tree"),))))
+    manifest = capture_result_files(FilePlan(outputs=OutputFiles((FileEntry(directory, kind="tree"),))))
     assert manifest.outputs.captured_at is not None
     assert manifest.outputs.state is FileState.CURRENT
     assert tuple(manifest.outputs.versions_by_path().values()) == ()
@@ -580,7 +580,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
         directory=tmp_path,
         target=client.target, backend=client.backend,
         remote_directory="/remote",
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(path), "/remote/out", "failed", "download interrupted"),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(str(path), "/remote/out", "failed", "download interrupted"),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record,
@@ -599,12 +599,53 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("state", [RunState.FINISHED, RunState.FAILED, RunState.CANCELLED])
-def test_attach_rejects_durable_terminal_record_before_backend_access(tmp_path, state):
+@pytest.mark.parametrize("direct", [False, True])
+def test_wait_uses_completed_history_without_native_identity(tmp_path, monkeypatch, state, direct):
+    from kkrunner import Run
+
     manager = RunManager(RunStore(tmp_path / "runs"))
     stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    manager.collect_files(stale.update_native(ExecutionStatus(state, return_code=0)))
-    with pytest.raises(RuntimeError, match="already finalized"):
-        manager.attach(stale)
+    completed = manager.collect_files(stale.update_native(ExecutionStatus(state, return_code=0)))
+    assert completed.file_state == RunFileState.DONE
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Confirmed local files need no native observation")
+
+    monkeypatch.setattr(Run, "_execute_native", unexpected)
+    run = Run(record=stale) if direct else manager.attach(stale)
+    result = run.run() if direct else run.wait()
+    assert result.state == state
+    assert run.record == completed == manager.store.get(stale.id)
+
+
+@pytest.mark.parametrize("ready", [False, True])
+@pytest.mark.parametrize("direct", [False, True])
+def test_wait_finishes_confirmed_files_and_ready_processing_without_backend(tmp_path, monkeypatch, ready, direct):
+    from kkrunner import Run
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(RunRecord.new(
+        store=manager.store, directory=tmp_path, processing_required=True,
+    ))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    if ready:
+        record = manager.collect_files(record)
+        assert record.file_state == RunFileState.READY
+    processed = []
+
+    def process(outcome):
+        processed.append(outcome)
+        return "parsed"
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Confirmed output needs no native observation")
+
+    monkeypatch.setattr(Run, "_execute_native", unexpected)
+    run = Run(record=record, process_result=process) if direct else manager.attach(record, process_result=process)
+    assert run.wait() == "parsed"
+    assert len(processed) == 1
+    assert run.file_state == RunFileState.POSTPROCESSED
+    assert run.record == manager.store.get(record.id)
 
 
 @pytest.mark.parametrize("route", ["retry", "claim"])
@@ -633,7 +674,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     monkeypatch.setattr(client, "acknowledge", lambda execution: None, raising=False)
     use_test_native(monkeypatch, client)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = configured_run(client, ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path, output_file=output_file)), tracked=manager,
+    run = configured_run(client, ExecutionSpec.from_declarations(("instant",), directory=tmp_path, output_file=output_file), tracked=manager,
         process_result=process_result,
     )
     return run, manager
@@ -648,7 +689,7 @@ def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh
 
     notified, native_calls = [], []
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), callback=notified.append,
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path), callback=notified.append,
         process_result=lambda outcome: pytest.fail("Already finalized"),
     )
 
@@ -926,7 +967,7 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
     other = RunManager(memory, conflict_stores=(disk,))
     path = tmp_path / "out"
     path.write_text("answer")
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
+    manifest = FilePlan(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest,
                                 processing_required=operation == "processing"))
     failed = save_snapshot(
@@ -978,7 +1019,7 @@ def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
     run._record = record
     path = tmp_path / "out"
     path.write_text("answer")
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
+    manifest = FilePlan(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
 
     def fail(*args, **kwargs):
         raise OSError("history unavailable")
@@ -1058,13 +1099,13 @@ def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tm
                                file_state=RunFileState.DISCOVERING)
     else:
         run = configured_run(execution_configuration(), 
-            ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+            ExecutionSpec.from_declarations(("true",), directory=tmp_path),
         )
         record = run.record.update_native(ExecutionStatus(RunState.FINISHED))
     run._record = record
     path = tmp_path / "out"
     path.write_text("answer")
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
+    manifest = FilePlan(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
     calls = []
     from kkrunner.runs import records
 
@@ -1098,7 +1139,7 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, message, launch_
     from kkrunner.execution import FailurePhase
     from kkrunner.runs.processing import finish_files
 
-    files = FileManifest(outputs=OutputFiles((
+    files = FilePlan(outputs=OutputFiles((
         FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
         FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
         FileEntry(str(tmp_path / "pending"), availability_state="pending"),
@@ -1131,7 +1172,7 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record)
     run._record = record
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out"), availability_state="skipped"),), stdout_index=0))
+    files = FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out"), availability_state="skipped"),), stdout_index=0))
     files = capture_result_files(files)
     from dataclasses import replace
     observed = replace(record, state=RunState.FINISHED, return_code=0,
@@ -1164,7 +1205,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     entry = FileEntry(str(path), str(source))
-    manifest = FileManifest(
+    manifest = FilePlan(
         inputs=(entry,) if historical_input else (),
         outputs=named_outputs(stdout=None if historical_input else entry),
         mapping=FileMapping(str(local), str(remote)),
@@ -1179,7 +1220,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
         execution=historical.execution.submitted("historical"),
         file_state=RunFileState.DONE,
     )
-    active = RunRecord.new(store=manager.store, directory=local, files=FileManifest(inputs=(FileEntry(str(path)),)))
+    active = RunRecord.new(store=manager.store, directory=local, files=FilePlan(inputs=(FileEntry(str(path)),)))
     with manager.store.observation_lock(active):
         manager.reserve(active)
         with pytest.raises(DuplicateSubmissionError):
@@ -1274,7 +1315,7 @@ def test_collection_requires_confirmed_publication(tmp_path, monkeypatch):
     output = tmp_path / "out"
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(output),), stdout_index=0)),
+        directory=tmp_path, files=FilePlan(outputs=OutputFiles((FileEntry(output),), stdout_index=0)),
     ))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
 
@@ -1307,7 +1348,7 @@ def test_captured_outcome_only_exposes_named_streams_from_this_run(tmp_path, cap
     def stream(path):
         return FileEntry(path, version=FileVersion.capture(path) if path.name in captured else None)
 
-    files = FileManifest(
+    files = FilePlan(
         outputs=named_outputs((FileEntry(other, version=FileVersion.capture(other)),),
                             captured_at="2026-11-29T21:00:00+00:00", stdout=None if layout == "none" else stream(stdout), stderr=None if layout == "none" else stream(stdout if layout == "merged" else stderr), materialized=True),
     )
@@ -1344,7 +1385,7 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
     run = configured_run(client,
-        ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("instant",), directory=tmp_path),
         tracked=manager,
     )
 
@@ -1523,7 +1564,7 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     elif evidence == "uncaptured_missing":
         source.unlink()
     inputs = (FileEntry(source),) if captured is None else entries
-    files = FileManifest(input_path=source, inputs=inputs, inputs_materialized=captured is not None,
+    files = FilePlan(input_path=source, inputs=inputs, inputs_materialized=captured is not None,
                          outputs=OutputFiles(captured_at=captured, materialized=True) if captured is not None else OutputFiles())
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
@@ -1546,7 +1587,7 @@ def test_captured_directory_input_uses_common_directory_observation(tmp_path, mo
     source.write_text("original")
     unrelated = tmp_path / "input-sibling"
     unrelated.mkdir()
-    files = FileManifest(
+    files = FilePlan(
         input_path=root,
         inputs_materialized=True, inputs=(
             FileEntry(root, kind="directory", availability_state="available"),
@@ -1587,7 +1628,7 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
 
     record = RunRecord.new(
         directory=tmp_path, processing_required=processing_required,
-        files=FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out"), availability_state="pending"),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(str(tmp_path / "out"), availability_state="pending"),), stdout_index=0)),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     record = record.update_files(files=record.files.with_outputs(record.files.outputs.freeze()), file_state=RunFileState.COLLECTING)
     captured = capture_result_files(record.files.with_outputs(record.files.outputs.publish_results(pending=("skipped", None))))
@@ -1660,7 +1701,7 @@ def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, 
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path),
         tracked=manager, process_result=lambda _: pytest.fail("No processor before collection"),
     )
     if historical:
@@ -1712,7 +1753,7 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     processed, acknowledged = [], []
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), tracked=manager,
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path), tracked=manager,
         process_result=lambda outcome: processed.append(outcome) or "parsed",
     )
     failure = OSError("publication uncertain")
@@ -1769,7 +1810,7 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     from types import SimpleNamespace
     from kkrunner.runs.files import receipt_ready_to_acknowledge
 
-    run = configured_run(execution_configuration(), ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)))
+    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(("true",), directory=tmp_path))
     original = OSError("observation failed")
     close_error = OSError("stream close failed")
     closed = []
@@ -1882,7 +1923,7 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path),
         tracked=manager,
     )
     if historical:
@@ -1970,14 +2011,14 @@ def test_collection_failure_with_uncertain_publication(tmp_path, monkeypatch, hi
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     run = configured_run(execution_configuration(DirectBackend),
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output)),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path, output_file=output),
         tracked=manager,
     )
     if historical:
         output.write_text("result")
         record = manager.store.save(RunRecord.new(
             store=manager.store, directory=tmp_path,
-            files=FileManifest(outputs=named_outputs(stdout=FileEntry(output, availability_state="pending"))),
+            files=FilePlan(outputs=named_outputs(stdout=FileEntry(output, availability_state="pending"))),
         ))
         record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
 
@@ -2029,7 +2070,7 @@ def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monke
     from kkrunner import ExecutionSpec
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path),
     )
     run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
 
@@ -2048,7 +2089,7 @@ def test_unfinished_observation_does_not_expose_declared_files(tmp_path, monkeyp
 
     path = tmp_path / "out"
     path.write_text("unrelated output")
-    record = RunRecord.new(directory=tmp_path, files=FileManifest(
+    record = RunRecord.new(directory=tmp_path, files=FilePlan(
         input_path=path, inputs=(FileEntry(path),),
         outputs=OutputFiles((FileEntry(path),), stdout_index=0),
     )).update_native(ExecutionStatus(RunState.RUNNING))

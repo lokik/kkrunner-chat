@@ -84,13 +84,12 @@ def attached_file_fixture(target, files):
     return file_fixture(target, files)
 
 
-def mapped_file_session(client, plan):
+def mapped_file_session(client, spec):
     """Prepare a mapped manifest for direct staging and collection tests."""
-    from kkrunner import ExecutionSpec
     from kkrunner.client.file_session import map_submission
 
-    run = configured_run(client, ExecutionSpec(("true",), file_plan=plan))
-    directory, files = map_submission(client.target, run.record.files, run.record.execution.directory, run._submission_mapping)
+    run = configured_run(client, spec)
+    directory, files = map_submission(client.target, run.record.files, run.record.execution.directory, run.spec.mapping)
     return directory, file_fixture(client.target, files)
 
 
@@ -122,10 +121,11 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    mapping = None if spec is None else spec.file_plan.mapping.canonicalized(client.target)
+    if spec is not None:
+        spec = replace(spec, mapping=spec.mapping.canonicalized(client.target))
     if initial_status is not None:
         record = record.update_native(initial_status)
-    run = Run(record=record, spec=spec, submission_mapping=mapping, **options)
+    run = Run(record=record, spec=spec, **options)
     if operations is not None:
         inject_native_operations(run, operations)
     return run
@@ -180,15 +180,14 @@ def open_native_run(endpoint, record, **options):
 def local_execution_request(spec):
     """Prepare a local wire request from the same manifest as staging."""
     from kkrunner.client.execution_request import require_named_files, target_request
-    from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
     from kkrunner.client.file_session import _resolve_inputs
     from kkrunner.targets import LocalTarget
 
-    directory = WorkingDirectory(spec.file_plan.directory)
-    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
-    require_named_files(spec.file_plan, files)
+    directory = WorkingDirectory(spec.directory)
+    files = spec.file_plan
+    require_named_files(spec, files)
     plan, _ = _resolve_inputs(LocalTarget(), files)
     return target_request(spec, directory, files, selected_entries=plan.values())
 

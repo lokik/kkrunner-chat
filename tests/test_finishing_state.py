@@ -1,6 +1,6 @@
 """Execution status projection and observable client postprocessing."""
 
-from kkrunner.files import FileManifest, FileMapping
+from kkrunner.files import FilePlan, FileMapping
 
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
@@ -63,7 +63,7 @@ def _record(tmp_path, monkeypatch, executor, state=RunState.RUNNING):
         target=executor.target,
         backend=executor.backend,
         remote_directory="/remote/job" if not executor.target.is_local else None,
-        files=FileManifest(mapping=None if executor.target.is_local else FileMapping(tmp_path, "/remote/job")),
+        files=FilePlan(mapping=None if executor.target.is_local else FileMapping(tmp_path, "/remote/job")),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     ))
@@ -107,9 +107,9 @@ def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
         return outcome
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('complete')"),
-            file_plan=FilePlan(directory=str(tmp_path)),
+            directory=str(tmp_path),
         ), tracked=False,
         process_result=process,
     )
@@ -128,7 +128,7 @@ def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
 
 def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp_path, monkeypatch):
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=str(tmp_path)), tracked=False,
     )
 
     def fail_run(*, on_submitted=None, **kwargs):
@@ -213,14 +213,14 @@ def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe,
 
 @pytest.mark.parametrize("state", [RunState.FAILED, RunState.CANCELLED])
 def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
 
     executor = _Executor(state)
     manager, record = _record(tmp_path, monkeypatch, executor)
     output = tmp_path / "run.out"
     output.write_text("diagnostic output")
     record = save_snapshot(
-        record, files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        record, files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
     )
     status, = executor.status(record.execution)
 
@@ -268,12 +268,12 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
     client = execution_configuration(backend)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     run = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c",
                        "from pathlib import Path; import time, sys\n"
                        "while not Path('start').exists(): time.sleep(.01)\n"
                        "print('ready', flush=True); sys.exit(7)"),
-            file_plan=FilePlan(directory=tmp_path, output_file="stdout"),
+            directory=tmp_path, output_file="stdout",
         ),
         tracked=manager if tracked else False, detached=False, output_listener=listener,
     )
@@ -310,7 +310,7 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     from kkrunner.backends import DirectBackend
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=False,
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path), tracked=False,
     )
     job = run
     run._record_native(ExecutionStatus(RunState.UNKNOWN, message="old connection error"),
@@ -339,7 +339,7 @@ def test_prelaunch_failure_is_not_replaced_by_refresh(tmp_path, tracked):
         raise ValueError("invalid input")
 
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
         tracked=manager, preprocess=preprocess,
     )
     with pytest.raises(ValueError, match="invalid input"):

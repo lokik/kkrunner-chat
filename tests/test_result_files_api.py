@@ -15,13 +15,13 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FileEntry, FileManifest, FileState, OutputFiles
+from kkrunner.files import FileEntry, FilePlan, FileState, OutputFiles
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.targets.implementations.unavailable import UnavailableTarget
 
 
 def test_result_file_names_use_canonical_public_api():
-    manifest = FileManifest()
+    manifest = FilePlan()
     assert manifest.outputs.state is FileState.CURRENT
     assert FileState.CURRENT.value == "current"
     assert FileState.OVERWRITTEN.value == "overwritten"
@@ -47,7 +47,7 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     current = tmp_path / "artifact-new.dat"
     wildcard = tmp_path / "artifact-*.dat"
     current.write_text("new run")
-    manifest = discover_result_files(FileManifest(outputs=OutputFiles((
+    manifest = discover_result_files(FilePlan(outputs=OutputFiles((
         FileEntry(local_path=str(wildcard), kind="pattern", availability_state="pending"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
     ))))
@@ -65,7 +65,7 @@ def test_capture_still_discovers_pending_local_outputs(tmp_path):
 
     output = tmp_path / "locally-generated.out"
     output.write_text("current")
-    captured = capture_result_files(FileManifest(outputs=OutputFiles((
+    captured = capture_result_files(FilePlan(outputs=OutputFiles((
         FileEntry(local_path=str(output), availability_state="pending"),
     ))))
     assert tuple(_path for _path, version in captured.outputs.versions_by_path().items()) == (str(output),)
@@ -90,18 +90,16 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     cache.write_text("old cache")
     with source.open("w+") as stream:
         stream.write("launch input")
-        spec = ExecutionSpec(
+        spec = ExecutionSpec.from_declarations(
             argv=(sys.executable,),
-            file_plan=FilePlan(
             directory=tmp_path,
             stdin=stream,
             input_files=(FileSpec(tau, kind="directory"),),
             output_file=output,
             cache_files=(cache,),
-        ),
         )
 
-        directory, staging = mapped_file_session(execution_configuration(DirectBackend), spec.file_plan)
+        directory, staging = mapped_file_session(execution_configuration(DirectBackend), spec)
         _, before = file_session_module.prepare_submission(staging.target, staging.files, directory, spec=spec, allow_live_streams=True)
         part_files = attached_file_fixture(staging.target, before)
         assert source.read_text() == "launch input"
@@ -129,7 +127,7 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
 
     output = tmp_path / "output"
     output.write_text("result")
-    files = capture_result_files(FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)))
+    files = capture_result_files(FilePlan(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)))
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=LocalTarget(), files=files))
@@ -147,7 +145,7 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
     from dataclasses import replace
     from kkrunner import RunManager, RunStore, RunState
     from kkrunner.files import FileEntry
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
     from kkrunner.runs.files import retrieve_result_files
 
     source = tmp_path / "source"
@@ -169,7 +167,7 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         record = RunRecord.new(store=manager.store,
             directory=tmp_path, remote_directory=None if mapping is None else "/work",
             target=target,
-            files=FileManifest(outputs=OutputFiles((FileEntry(str(destination)),), stdout_index=0), mapping=mapping),
+            files=FilePlan(outputs=OutputFiles((FileEntry(str(destination)),), stdout_index=0), mapping=mapping),
         )
         record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                          execution=record.execution.submitted("native"))
@@ -186,7 +184,7 @@ def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monke
     overwritten.write_bytes(b"old")
     untouched.write_bytes(b"other")
     versions = tuple(FileVersion.capture(path) for path in (overwritten, untouched))
-    manifest = FileManifest(outputs=OutputFiles(tuple(FileEntry(path, version=v) for path, v in zip((overwritten, untouched), versions, strict=True)),
+    manifest = FilePlan(outputs=OutputFiles(tuple(FileEntry(path, version=v) for path, v in zip((overwritten, untouched), versions, strict=True)),
                                                 captured_at="2026-01-01T00:00:00+00:00", materialized=True))
     overwritten.write_bytes(b"new content")
     original_state = FileVersion.state

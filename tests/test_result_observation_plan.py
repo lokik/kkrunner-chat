@@ -7,7 +7,7 @@ from ._helpers import file_fixture
 import kkrunner.client.file_session as file_session_module
 from kkrunner.client.file_session import _file_pair_evidence
 from kkrunner.files import transport
-from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
+from kkrunner.files.plan import FileEntry, FilePlan, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
 from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget, SshTarget
@@ -33,7 +33,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     monkeypatch.setattr(transport, "query_target_files", observe)
     from dataclasses import replace
     from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.manifest import OutputFiles
+    from kkrunner.files.plan import OutputFiles
     from .test_remote import _OperationLoopbackTransport
 
     directory = FileEntry(local / "dir", remote / "dir", kind="directory")
@@ -43,7 +43,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     skipped = FileEntry(local / "skipped", remote / "skipped", availability_state="skipped")
     members = (entries[0], directory, published, skipped, entries[1],
                replace(entries[0], optional=True))
-    files = FileManifest(
+    files = FilePlan(
         mapping=FileMapping(local, remote), output_sync=policy,
         outputs=OutputFiles(members, materialized=True) if role == "output" else OutputFiles(caches=members, materialized=True),
     )
@@ -170,7 +170,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     monkeypatch.setattr(file_session_module, "_local_stat", observe_local)
     session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
+                          FilePlan(mapping=FileMapping(tmp_path, tmp_path)))
     digests = dict.fromkeys(entries) if request_digests else {}
     original_entries = entries.copy()
     file_session_module._stage_regular_inputs(session.target, session.files, entries, digests)
@@ -198,7 +198,7 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
+                          FilePlan(mapping=FileMapping(tmp_path, tmp_path)))
     plan = {str(remote): entry}
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
@@ -243,7 +243,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
+                          FilePlan(mapping=FileMapping(tmp_path, tmp_path)))
     digests = {str(remote): None}
     plan = {str(remote): entry}
     file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
@@ -277,7 +277,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
     session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(local, remote), input_sync="always"))
+                          FilePlan(mapping=FileMapping(local, remote), input_sync="always"))
     digests = dict.fromkeys(group)
     original_group = group.copy()
     file_session_module._stage_regular_inputs(session.target, session.files, group, digests)
@@ -314,7 +314,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy))
+                          FilePlan(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy))
     digests = {path: None}
     plan = {path: entry}
     file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
@@ -330,7 +330,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
 @pytest.mark.parametrize("explicit_required", [False, True])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_input_materialization_combines_member_requiredness(tmp_path, policy, explicit_required, reverse):
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
     from kkrunner.runs.model import WorkingDirectory
     from .test_remote import _OperationLoopbackTransport
 
@@ -344,7 +344,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
                          optional=not explicit_required, write=True)
     declarations = (explicit, tree) if reverse else (tree, explicit)
     mapping = FileMapping(local, remote)
-    files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
+    files = FilePlan(inputs=declarations, mapping=mapping, input_sync=policy)
     session = file_fixture(_OperationLoopbackTransport(), files)
     plan, inputs = file_session_module._resolve_inputs(session.target, files)
 
@@ -370,7 +370,7 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
         FileEntry(local / "other-*.dat", target_pattern, kind="pattern", optional=True),
         FileEntry(local / "another-*.dat", target_pattern, kind="pattern", write=True),
     )
-    files = FileManifest(inputs=declarations, mapping=FileMapping(local, remote))
+    files = FilePlan(inputs=declarations, mapping=FileMapping(local, remote))
     session = file_fixture(SshTarget("cluster"), files)
     mapped = []
     original = FileMapping.map_remote
@@ -403,7 +403,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     plan = {first: FileEntry(source, first),
             second: FileEntry(source, second),
             cache: FileEntry(local / "cache", cache)}
-    files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote),
+    files = FilePlan(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote),
                          input_sync="missing")
     calls = []
 
@@ -426,7 +426,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
 @pytest.mark.parametrize("with_cache", [False, True])
 @pytest.mark.parametrize("digest_inputs", [False, True])
 def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, with_cache, digest_inputs):
-    from kkrunner.files.manifest import OutputFiles
+    from kkrunner.files.plan import OutputFiles
     from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -437,7 +437,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     plan = {str(remote / name): FileEntry(local / name, remote / name)
             for name in ("present", "missing", "cache")}
     present, missing, cache = plan
-    files = FileManifest(inputs=(plan[present], plan[missing]),
+    files = FilePlan(inputs=(plan[present], plan[missing]),
                          outputs=OutputFiles(caches=(plan[cache],) if with_cache else ()),
                          mapping=FileMapping(local, remote), input_sync="never")
     calls = []
@@ -468,7 +468,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
 @pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
 def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, monkeypatch, error_type):
     from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.manifest import OutputFiles
+    from kkrunner.files.plan import OutputFiles
     from kkrunner.files.versions import FileVersion
     from .test_remote import _OperationLoopbackTransport
 
@@ -481,7 +481,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
 
     for entry in entries:
         Path(entry.remote_path).write_text(entry.remote_path)
-    files = FileManifest(outputs=OutputFiles(entries, materialized=True), mapping=FileMapping(local, remote),
+    files = FilePlan(outputs=OutputFiles(entries, materialized=True), mapping=FileMapping(local, remote),
                          output_sync="always")
     failure = error_type("partial transfer")
 
@@ -620,7 +620,7 @@ def test_shared_download_checks_alias_digest_before_publication(tmp_path, overwr
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, aliases):
     from pathlib import Path
     from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.manifest import OutputFiles
+    from kkrunner.files.plan import OutputFiles
     from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -635,7 +635,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     source.write_text("result")
     first = local / "actual" / source.name
     second = second_dir / source.name
-    files = FileManifest(
+    files = FilePlan(
         outputs=OutputFiles(tuple(FileEntry(path, source) for path in (first, second)), materialized=True),
         mapping=FileMapping(local, remote), output_sync="always",
     )

@@ -10,7 +10,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FilePlan
 from kkrunner.runs.manager import RunManager
 from kkrunner.projects.repository import ProjectDeleteError, ProjectRepository
 from kkrunner.runs.base import RunState
@@ -45,13 +45,13 @@ def test_cross_project_active_conflict_and_project_deletion(tmp_path):
     manager = RunManager(project_repository=projects)
     first_record = RunRecord.new(store=manager.store,
         project_id=first.id, directory=tmp_path / "work",
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "shared.out")),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "shared.out")),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
     second_record = RunRecord.new(store=manager.store,
         project_id=second.id, directory=tmp_path / "work",
-        files=FileManifest(inputs=(FileEntry(local_path=str(tmp_path / "shared.out")),)),
+        files=FilePlan(inputs=(FileEntry(local_path=str(tmp_path / "shared.out")),)),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )

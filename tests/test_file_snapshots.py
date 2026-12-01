@@ -16,7 +16,7 @@ from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.client.file_access import snapshot_file
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
+from kkrunner.files.plan import FileEntry, FilePlan, FileMapping
 from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.runs import RunManager
 
@@ -47,7 +47,7 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
         transport = LocalTarget()
         mapping = None
     manager = RunManager(RunStore(tmp_path / "history"))
-    files = FileManifest(
+    files = FilePlan(
         outputs=OutputFiles((FileEntry(str(local / output), str(target / output) if remote else None, kind=output_kind),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
         inputs=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
         mapping=mapping,
@@ -187,9 +187,9 @@ def test_snapshot_live_record_without_history_dependency(tmp_path, tracked):
 
     manager = RunManager(RunStore(tmp_path / "history"))
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             [sys.executable, "-c", "print('done')"],
-            file_plan=FilePlan(directory=tmp_path, output_file="stdout.txt"),
+            directory=tmp_path, output_file="stdout.txt",
         ),
         tracked=manager if tracked else False,
     )
@@ -205,7 +205,7 @@ def test_snapshot_destination_cannot_overwrite_declared_directory_contents(tmp_p
     from kkrunner.files.snapshots import check_destination
     source = tmp_path / "output.dat"
     tree = tmp_path / "TAUDIR"
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(str(source)),), stdout_index=0), inputs=(
+    manifest = FilePlan(outputs=OutputFiles((FileEntry(str(source)),), stdout_index=0), inputs=(
         FileEntry(str(tree), kind="directory"),))
     for destination in (tree / "file.dat", tree / ".hidden" / "file.dat"):
         with pytest.raises(ValueError, match="overlaps"):
@@ -351,7 +351,7 @@ def test_snapshot_uses_literal_member_without_expanding_magic(tmp_path, remote, 
             snapshot_file(run, name)
         outputs = OutputFiles((*ordinary_outputs(run.files.outputs), member))
         # A concrete member alone must not be interpreted as a declaration.
-        literal = FileManifest(outputs=OutputFiles((member,)))
+        literal = FilePlan(outputs=OutputFiles((member,)))
         assert matching_file(literal, member.local_path) == member
         assert matching_file(literal, local / decoy) is None
     else:
@@ -412,7 +412,7 @@ def test_snapshot_destination_uses_literal_file_and_directory_identity(tmp_path)
     source = tmp_path / "result.dat"
     stream = tmp_path / "stream[1].log"
     tree = tmp_path / "tree[1]"
-    manifest = FileManifest(
+    manifest = FilePlan(
         outputs=named_outputs((FileEntry(source),), caches=(FileEntry(tree, kind="directory"),), stdout=FileEntry(stream)),
     )
     for forbidden in (stream, tree, tree / ".hidden" / "data"):
@@ -441,7 +441,7 @@ def test_captured_snapshot_without_native_identity(tmp_path):
 def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
     from kkrunner.files.snapshots import matching_file
 
-    manifest = FileManifest(
+    manifest = FilePlan(
         inputs=(FileEntry(tmp_path / "input.dat"),),
         outputs=OutputFiles((FileEntry(tmp_path / "unrelated*.txt", kind="pattern"), FileEntry(tmp_path / "*.dat", kind="pattern"),
                  FileEntry(tmp_path / "*.*", kind="pattern")), caches=(FileEntry(tmp_path / "cache*.dat", kind="pattern"),)),
@@ -462,7 +462,7 @@ def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path)
     actual.write_bytes(b"output")
     source = tmp_path / "result.dat"
     source.symlink_to(actual)
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "result*.dat", kind="pattern"),)))
+    manifest = FilePlan(outputs=OutputFiles((FileEntry(tmp_path / "result*.dat", kind="pattern"),)))
     with pytest.raises(ValueError, match="overlaps"):
         check_destination(manifest, source, actual)
     assert actual.read_bytes() == b"output"
@@ -478,7 +478,7 @@ def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     cached = FileEntry(tmp_path / "cached.dat")
     cache_pattern = FileEntry(tmp_path / "cache-*.dat", kind="pattern")
     ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern", collect=False)
-    manifest = FileManifest( outputs=named_outputs((pattern, exact, skipped, ignored_pattern), caches=(cache_pattern, cached,
+    manifest = FilePlan( outputs=named_outputs((pattern, exact, skipped, ignored_pattern), caches=(cache_pattern, cached,
                 FileEntry(remote_path="/remote/only")), stdout=stream),
     )
     assert matching_file(manifest, stream.local_path) is stream
@@ -611,11 +611,11 @@ def test_snapshot_literal_member_wins_over_same_spelling_pattern(tmp_path, role)
         (expression, member) if role == "output" else (expression,),
         caches=(member,) if role == "cache" else (),
     )
-    files = FileManifest(outputs=outputs)
+    files = FilePlan(outputs=outputs)
     assert matching_file(files, path) is member
     assert snapshot_request(files, tmp_path, path, None) == (str(path), member, None)
     with pytest.raises(ValueError, match="concrete file"):
-        snapshot_request(FileManifest(outputs=OutputFiles((expression,))),
+        snapshot_request(FilePlan(outputs=OutputFiles((expression,))),
                          tmp_path, path, None)
 
 
@@ -624,7 +624,7 @@ def test_snapshot_lookup_traverses_result_groups_once(tmp_path, monkeypatch):
 
     pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
     cache = FileEntry(tmp_path / "cache*.dat", kind="pattern")
-    files = FileManifest(outputs=OutputFiles((pattern,), caches=(cache,)))
+    files = FilePlan(outputs=OutputFiles((pattern,), caches=(cache,)))
     original = OutputFiles.result_groups
     calls = []
 

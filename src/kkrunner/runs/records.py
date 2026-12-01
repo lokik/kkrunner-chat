@@ -17,7 +17,7 @@ from typing import Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from kkrunner.runs.stores import RunStoreProtocol
 
-from kkrunner.files.manifest import FileManifest
+from kkrunner.files.plan import FilePlan
 from kkrunner.execution import FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.runs.metadata import freeze_metadata
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -61,7 +61,7 @@ class RunRecord:
     created_at: str
     updated_at: str
     execution: ExecutionMetadata
-    files: FileManifest
+    files: FilePlan
     file_state: RunFileState
     file_failure_phase: Optional[FailurePhase] = None
     file_message: Optional[str] = None
@@ -104,8 +104,8 @@ class RunRecord:
             object.__setattr__(self, "project_id", str(self.project_id))
         if not isinstance(self.execution, ExecutionMetadata):
             raise TypeError("execution must be ExecutionMetadata")
-        if not isinstance(self.files, FileManifest):
-            raise TypeError("files must describe a FileManifest")
+        if not isinstance(self.files, FilePlan):
+            raise TypeError("files must describe a FilePlan")
         if not isinstance(self.state, RunState) or not isinstance(self.file_state, RunFileState):
             raise TypeError("RunRecord requires typed native and file states")
         if self.file_message is not None and not isinstance(self.file_message, str):
@@ -144,7 +144,7 @@ class RunRecord:
         data = dict(data)
         del data["schema_version"]
         data["execution"] = ExecutionMetadata.from_dict(data["execution"])
-        data["files"] = FileManifest.from_dict(data["files"])
+        data["files"] = FilePlan.from_dict(data["files"])
         data["state"] = RunState(data["state"])
         data["file_state"] = RunFileState(data["file_state"])
         for name in ("failure_phase", "file_failure_phase"):
@@ -194,7 +194,7 @@ class RunRecord:
                 submission_key=submission_key,
                 backend=backend or BackendConfig(),
             ),
-            files=files if files is not None else FileManifest(),
+            files=files if files is not None else FilePlan(),
             project_id=project_id,
             detached=detached,
             store=store,

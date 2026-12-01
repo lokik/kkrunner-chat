@@ -10,7 +10,7 @@ from ._helpers import save_snapshot
 from kkrunner.runs import CorruptRunRecord, ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner.runs.records import _RUN_RECORD_SCHEMA_VERSION
 from kkrunner.targets import LocalTarget
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FilePlan
 from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
@@ -58,7 +58,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         created_at=created_at,
         updated_at=created_at,
         execution=ExecutionMetadata(target, directory, backend_id, backend=BackendConfig(backend_name)),
-        files=FileManifest(),
+        files=FilePlan(),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
@@ -66,7 +66,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     path.write_text("input")
     cache = FileEntry(remote_path="/remote/cache")
     baselines = ((cache.remote_path, (1, 2, 3, 4, 5, 6)),)
-    record = replace(record, files=FileManifest(
+    record = replace(record, files=FilePlan(
         inputs_materialized=True, inputs=(FileEntry(path, None if target.is_local else "/work/input.dat",
                                                     version=FileVersion.capture(path)),),
         outputs=OutputFiles(caches=(cache,), cache_baselines=baselines),
@@ -91,7 +91,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert RunRecord.from_dict(json.loads(json.dumps(data))) == record
     with pytest.raises(TypeError, match="ExecutionMetadata"):
         replace(record, execution=data["execution"])
-    with pytest.raises(TypeError, match="FileManifest"):
+    with pytest.raises(TypeError, match="FilePlan"):
         replace(record, files=data["files"])
     loaded = store.get(record.id)
     assert loaded == record
@@ -137,7 +137,7 @@ def test_run_store_rejects_reused_id_and_mismatched_creation_date(tmp_path):
         created_at=created,
         updated_at=created,
         execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
-        files=FileManifest(),
+        files=FilePlan(),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
@@ -199,7 +199,7 @@ def test_dated_history_lookup_and_order(tmp_path):
             id=f"202610{day}-run", state=RunState.FINISHED, file_state=RunFileState.DONE,
             created_at=created, updated_at=created, finished_at=created, return_code=0,
             execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
-            files=FileManifest(),
+            files=FilePlan(),
         )))
     newest, oldest, middle = records
     assert store.runs(active=False) == (oldest, middle, newest)
@@ -219,9 +219,9 @@ def test_dated_history_lookup_and_order(tmp_path):
 def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
     declaration = FileEntry(tmp_path / "*.out", kind="pattern",
                             availability_state="failed", availability_message="not created")
-    manifest = FileManifest(outputs=OutputFiles(failed_declarations=(declaration,)))
+    manifest = FilePlan(outputs=OutputFiles(failed_declarations=(declaration,)))
     from dataclasses import asdict
-    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
+    restored = FilePlan.from_dict(json.loads(json.dumps(asdict(manifest))))
     assert restored == manifest
     assert restored.outputs.failed_declarations == (declaration,)
     assert restored.outputs.first_failed_file is restored.outputs.failed_declarations[0]
@@ -248,43 +248,43 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
 def test_output_membership_round_trips_independently_of_publication(entries):
     from dataclasses import asdict
 
-    files = FileManifest(outputs=OutputFiles(entries))
+    files = FilePlan(outputs=OutputFiles(entries))
     frozen = files.with_outputs(files.outputs.freeze())
     assert frozen.outputs == OutputFiles(entries, materialized=True)
     assert frozen.outputs.captured_at is None
     data = asdict(frozen)
     assert data["outputs"]["materialized"] is True
     assert data["outputs"]["captured_at"] is None
-    restored = FileManifest.from_dict(json.loads(json.dumps(data)))
+    restored = FilePlan.from_dict(json.loads(json.dumps(data)))
     assert restored == frozen
     assert restored.with_outputs(restored.outputs.freeze()) is restored
     assert not files.outputs.materialized
-    assert not FileManifest.from_dict(json.loads(json.dumps(asdict(files)))).outputs.materialized
+    assert not FilePlan.from_dict(json.loads(json.dumps(asdict(files)))).outputs.materialized
     captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
     data = json.loads(json.dumps(asdict(captured)))
     assert "captured_at" not in data
     assert data["outputs"]["captured_at"] == "captured"
-    assert FileManifest.from_dict(data) == captured
+    assert FilePlan.from_dict(data) == captured
 
 
 
 def test_unmaterialized_output_cannot_be_captured_on_decode():
     from dataclasses import asdict
 
-    data = asdict(FileManifest())
+    data = asdict(FilePlan())
     data["outputs"]["captured_at"] = "captured"
     with pytest.raises(ValueError, match="Final capture requires materialized outputs"):
-        FileManifest.from_dict(data)
+        FilePlan.from_dict(data)
 
 
 def test_materialized_output_rejects_unexpanded_cache_on_decode(tmp_path):
     from dataclasses import asdict
 
-    files = FileManifest(outputs=OutputFiles(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),)))
+    files = FilePlan(outputs=OutputFiles(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),)))
     data = asdict(files)
     data["outputs"]["materialized"] = True
     with pytest.raises(ValueError, match="concrete result manifest"):
-        FileManifest.from_dict(json.loads(json.dumps(data)))
+        FilePlan.from_dict(json.loads(json.dumps(data)))
 
 
 def test_output_and_cache_membership_round_trip_together(tmp_path):
@@ -294,21 +294,21 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     cache = FileEntry(tmp_path / "cache", "/remote/cache")
     baselines = ((cache.remote_path, (1, 2)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    declared = FileManifest(outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream,
+    declared = FilePlan(outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream,
                                                      cache_baselines=baselines))
     data = asdict(declared)
     assert "stdout" not in data and "stderr" not in data
     assert "stdout" not in data["outputs"] and "stderr" not in data["outputs"]
     assert data["outputs"]["stdout_index"] == data["outputs"]["stderr_index"] == 0
     assert len(data["outputs"]["entries"]) == 2
-    assert FileManifest.from_dict(json.loads(json.dumps(data))) == declared
+    assert FilePlan.from_dict(json.loads(json.dumps(data))) == declared
     frozen = declared.with_outputs(declared.outputs.freeze())
     assert frozen.outputs == named_outputs((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines, materialized=True)
     assert frozen.outputs.cache_baselines == baselines
     with pytest.raises(TypeError):
-        FileManifest(stdout=stream)
+        FilePlan(stdout=stream)
     assert "caches" not in asdict(frozen)
-    assert FileManifest.from_dict(json.loads(json.dumps(asdict(frozen)))) == frozen
+    assert FilePlan.from_dict(json.loads(json.dumps(asdict(frozen)))) == frozen
 
 
 _MISSING = object()

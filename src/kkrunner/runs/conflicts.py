@@ -11,7 +11,7 @@ from uuid import uuid4
 from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
 from kkrunner.files.paths import FileReference, local_path_identities, local_references, reference_projector
-from kkrunner.files.manifest import FileManifest, FileSyncPolicy
+from kkrunner.files.plan import FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 
 
@@ -32,12 +32,10 @@ class FileReservation:
         return not any(self.local) and not any(self.target)
 
     @classmethod
-    def from_plan(cls, plan):
-        root = plan.mapping.local_root
-        if root is not None:
-            root = os.path.abspath(os.path.expanduser(root))
-        files = FileManifest.from_plan(plan)
-        project = reference_projector(None, files, remote=False, local_root=root)
+    def from_plan(cls, files, *, local_root=None):
+        if local_root is not None:
+            local_root = os.path.abspath(os.path.expanduser(local_root))
+        project = reference_projector(None, files, remote=False, local_root=local_root)
         streams = (entry for entry in (files.outputs.stdout, files.outputs.stderr) if entry is not None)
         writable = (entry for entry in chain(files.inputs, files.outputs.entries, files.outputs.caches)
                     if entry.write)

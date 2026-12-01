@@ -18,7 +18,7 @@ import kkrunner.files.availability as run_files_module
 import kkrunner.runs.records as records_module
 import kkrunner.support.durability as durability
 from kkrunner.targets import LocalTarget
-from kkrunner.files.manifest import FileEntry, FileManifest
+from kkrunner.files.plan import FileEntry, FilePlan
 from kkrunner.runs.base import RunState
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.records import RunStore
@@ -167,7 +167,7 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     record = RunRecord.new(store=manager.store,
         directory=tmp_path,
         target=LocalTarget(),
-        files=FileManifest(inputs=(FileEntry(local_path=str(input_file)),)),
+        files=FilePlan(inputs=(FileEntry(local_path=str(input_file)),)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
@@ -190,7 +190,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     manager = RunManager(store)
     record = RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output_file)),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(output_file)),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
@@ -282,9 +282,9 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
         "disk": RunManager(RunStore(tmp_path / "runs")),
     }[tracked]
     run = configured_run(execution_configuration(), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('output')"),
-            file_plan=FilePlan(directory=tmp_path, input_files=(source,), output_file=output),
+            directory=tmp_path, input_files=(source,), output_file=output,
         ),
         tracked=manager,
     )

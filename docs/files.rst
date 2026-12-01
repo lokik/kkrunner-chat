@@ -1,13 +1,13 @@
 Declare the files a run uses
 ==============================
 
-A file manifest lists the files a run may read, create or modify. KKRunner
-builds it from :class:`~kkrunner.files.FilePlan` and uses it
-for transfers, output checks, captured file versions and managed-run
+A :class:`~kkrunner.files.FilePlan` lists the files a run may read, create or modify.
+KKRunner uses the same model for declarations, transfers, output checks,
+captured file versions and managed-run
 reservations. Declare all files the program uses; these declarations do not
 restrict the process's filesystem access.
 
-File paths are relative to ``FilePlan.directory``. Use a plain filename
+Declaration paths are relative to the supplied submission directory. Use a plain filename
 such as ``"stdout.txt"`` for a file in that directory, or an absolute path
 for a file elsewhere.
 
@@ -32,12 +32,11 @@ for a file elsewhere.
    import tempfile
    from pathlib import Path
    from kkrunner import FilePlan, FileSpec
-   from kkrunner.files import FileManifest
 
    workspace = tempfile.TemporaryDirectory()
    directory = Path(workspace.name)
    (directory / "input.txt").write_text("input")
-   plan = FilePlan(
+   plan = FilePlan.from_declarations(
        directory=directory,
        input_file="input.txt",
        stdin="input.txt",
@@ -45,10 +44,9 @@ for a file elsewhere.
        output_files=(FileSpec("optional.log", optional=True),),
        cache_files=("cache.bin",),
    )
-   manifest = FileManifest.from_plan(plan)
-   print(Path(manifest.input.local_path).name)
-   print(len(manifest.inputs), len(manifest.outputs), len(manifest.caches))
-   print(manifest.outputs[0].optional)
+   print(Path(plan.input.local_path).name)
+   print(len(plan.inputs), len(plan.outputs.entries), len(plan.outputs.caches))
+   print(plan.outputs.entries[0].optional)
 
 .. testoutput::
 

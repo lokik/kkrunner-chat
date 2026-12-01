@@ -24,7 +24,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from kkrunner import ExecutionOutcome, ExecutionSpec, RunState, RunStore
-from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FilePlan
 from kkrunner.backends import SupervisedBackend
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.processing import ProcessingPending
@@ -36,7 +36,7 @@ def pending(manager, directory):
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=directory,
         processing_required=True,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
         metadata={"example": {"label": "answer", "tags": ["one"]}},
     ))
     return save_snapshot(
@@ -174,9 +174,9 @@ def test_managed_execution_needs_no_result_processor(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             [sys.executable, "-c", "print(42)"],
-            file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
+            directory=tmp_path, output_file=tmp_path / "stdout.txt",
         ), tracked=manager,
     )
     assert isinstance(run.run(), ExecutionOutcome)
@@ -189,9 +189,9 @@ def test_required_processing_can_be_supplied_after_restart(tmp_path, monkeypatch
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             [sys.executable, "-c", "print(42)"],
-            file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
+            directory=tmp_path, output_file=tmp_path / "stdout.txt",
         ), tracked=manager,
         processing_required=True,
     )
@@ -213,9 +213,9 @@ def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypat
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             [sys.executable, "-c", "import time; time.sleep(.4); print(42)"],
-            file_plan=FilePlan(directory=tmp_path, output_file=tmp_path / "stdout.txt"),
+            directory=tmp_path, output_file=tmp_path / "stdout.txt",
         ), tracked=manager,
     )
     run.submit()
@@ -253,9 +253,9 @@ from kkrunner.runs.manager import RunManager
 root = Path(sys.argv[1])
 manager = RunManager(RunStore(root / "runs"))
 run = configured_run(execution_configuration(SupervisedBackend), 
-    ExecutionSpec(
+    ExecutionSpec.from_declarations(
         (sys.executable, "-u", "-c", sys.argv[2]),
-        file_plan=FilePlan(directory=root, output_file=root / "stdout.txt", output_files=(root / "answer.txt",)),
+        directory=root, output_file=root / "stdout.txt", output_files=(root / "answer.txt",),
     ),
     tracked=manager, detached=True,
 )
@@ -311,7 +311,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     output.write_text("42")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job-1"))
@@ -360,14 +360,12 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     executor = execution_configuration(SupervisedBackend, target=transport)
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(executor, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             [sys.executable, "-c", "from pathlib import Path; Path('answer.txt').write_text('42'); print('done')"],
-            file_plan=FilePlan(
             directory=local,
             output_file=local / "stdout",
             output_files=(local / "answer.txt",),
             mapping=FileMapping(local_root=local, remote_root=remote),
-        ),
         ), tracked=manager,
     )
     with pytest.raises(OSError, match="interrupted download"):
@@ -397,7 +395,7 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     from kkrunner.files import OutputFiles
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
-    files = FileManifest(
+    files = FilePlan(
         outputs=named_outputs((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
                            availability_message="interrupted"),), stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"), materialized=True),
     )
@@ -438,7 +436,7 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
     manager = RunManager(store)
     output = tmp_path / "answer"
     output.write_text("answer")
-    manifest = FileManifest(outputs=named_outputs(stdout=FileEntry(
+    manifest = FilePlan(outputs=named_outputs(stdout=FileEntry(
         local_path=str(output), availability_state="available" if processing else "failed",
     )))
     if processing:
@@ -451,7 +449,7 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
                                 file_failure_phase=(FailurePhase.POSTPROCESSING if processing
                                                     else FailurePhase.DOWNLOAD),
                                 file_message="interrupted")
-    writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(output)))))
+    writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FilePlan(outputs=named_outputs(stdout=FileEntry(str(output)))))
     competing = manager.reserve(writer)
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
     with pytest.raises(DuplicateSubmissionError) as error:

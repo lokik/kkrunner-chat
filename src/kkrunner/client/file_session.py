@@ -17,12 +17,12 @@ from kkrunner.client.file_access import (
     download_result_files, plan_result_downloads,
 )
 from kkrunner.files import transport as file_transport
-from kkrunner.files.manifest import (
+from kkrunner.files.plan import (
     FileEntry,
     FileSyncPolicy,
 )
 from kkrunner.files.paths import discovered_paths, mapped_member_path, rooted_literal_pattern
-from kkrunner.files.availability import observe_members
+from kkrunner.files.availability import materialize_member, observe_members
 from kkrunner.files.queries import ensure_directories
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
@@ -182,17 +182,10 @@ def _resolve_inputs(endpoint, manifest):
         if role == "input":
             input_targets.add(path)
         previous = plan.get(path)
-        if previous is not None:
-            if previous.local_path != local_path or previous.kind != kind:
-                raise ValueError(f"Input target collision: {path}")
-            write, optional = previous.write or entry.write, previous.optional and not required
-            if (write, optional) != (previous.write, previous.optional):
-                plan[path] = replace(previous, write=write, optional=optional)
-        elif entry.kind != kind:
-            plan[path] = replace(entry, local_path=local_path, remote_path=remote_path,
-                                 kind=kind, optional=not required)
-        else:
-            plan[path] = replace(entry, optional=not required) if entry.optional == required else entry
+        if previous is not None and (previous.local_path != local_path or previous.kind != kind):
+            raise ValueError(f"Input target collision: {path}")
+        plan[path] = materialize_member(entry, local_path, remote_path, kind,
+                                        previous=previous, required=required, write=entry.write)
 
     for role, entry in declarations:
         syntax = entry.kind
@@ -347,10 +340,7 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digests):
             signatures[path] = ("directory",)
     outputs = manifest.outputs
     if capture_caches:
-        from kkrunner.files.availability import retain_cache_members
-
-        outputs = replace(outputs, caches=retain_cache_members(caches, signatures),
-                          cache_baselines=tuple(signatures.items()))
+        outputs = replace(outputs, cache_baselines=tuple(signatures.items()))
     return outputs, present
 
 
@@ -417,13 +407,11 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
                    outputs=outputs)
 
 
-def _flush_declared_handles(plan):
+def _flush_declared_handles(spec):
     """Use live descriptors only after the caller has reserved their paths."""
     seen = set()
-    for value in (plan.input_file, plan.stdin, plan.output_file,
-                  plan.error_file, *plan.input_files, *plan.output_files,
-                  *plan.cache_files):
-        if value is None or isinstance(value, (str, bytes, os.PathLike, int)) or id(value) in seen:
+    for value in (*spec.flush_handles, spec.stdin, spec.stdout, spec.stderr):
+        if value is None or isinstance(value, int) or id(value) in seen:
             continue
         seen.add(id(value))
         value.flush()
@@ -438,11 +426,11 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
         if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
             raise ValueError("Submission requires a committed file mapping")
         if endpoint.is_local:
-            require_named_files(spec.file_plan, manifest, allow_live_streams=allow_live_streams)
+            require_named_files(spec, manifest, allow_live_streams=allow_live_streams)
         elif (manifest.outputs.stdout is not None and manifest.outputs.stderr is not None
                 and manifest.outputs.stdout.local_path == manifest.outputs.stderr.local_path):
             raise ValueError("Remote stdout and stderr must have distinct output files")
-        _flush_declared_handles(spec.file_plan)
+        _flush_declared_handles(spec)
         if not endpoint.is_local:
             endpoint.run(("mkdir", "-p", "--", directory.target))
 

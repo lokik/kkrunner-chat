@@ -16,7 +16,7 @@ from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.targets import SshTarget
 from kkrunner.backends.config import BackendConfig
-from kkrunner.files import FileManifest
+from kkrunner.files import FilePlan
 from kkrunner.runs import ExecutionMetadata, FailurePhase, RunRecord, WorkingDirectory
 
 
@@ -29,7 +29,7 @@ def _run(native_id, *, backend="psij", submission_key=None):
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(transport, WorkingDirectory("/local/case", "/work/case"), native_id,
                                     submission_key=submission_key, backend=BackendConfig(backend)),
-        files=FileManifest(mapping=FileMapping("/local/case", "/work/case")),
+        files=FilePlan(mapping=FileMapping("/local/case", "/work/case")),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
@@ -192,7 +192,7 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
 @pytest.mark.parametrize("merged,changed", [(True, False), (False, False), (False, True)])
 def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_path, monkeypatch, merged, changed):
     from dataclasses import replace
-    from kkrunner.files.manifest import FileEntry, OutputFiles
+    from kkrunner.files.plan import FileEntry, OutputFiles
     from kkrunner.files.versions import FileVersion
     from kkrunner.runs.observation import follow_record
 
@@ -207,7 +207,7 @@ def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_pa
     record = replace(
         original, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.DONE, finished_at=original.updated_at,
-        files=FileManifest(outputs=named_outputs(stdout=stdout, stderr=stderr,
+        files=FilePlan(outputs=named_outputs(stdout=stdout, stderr=stderr,
                                                captured_at=original.updated_at, materialized=True)),
     )
     if changed:
@@ -255,7 +255,7 @@ def test_transport_failure_reports_unknown_for_every_requested_identity(monkeypa
 @pytest.mark.parametrize("from_start", [False, True])
 def test_read_only_live_follow_uses_saved_execution_and_streams(monkeypatch, from_start):
     from dataclasses import replace
-    from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.plan import FileEntry
     from kkrunner.runs.observation import follow_record
 
     record = _run("native")

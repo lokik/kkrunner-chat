@@ -107,9 +107,7 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     path = tmp_path / "input"
     path.write_text("data")
     run = configured_run(execution_configuration(backend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(
-            directory=tmp_path, input_file=path, output_files=("missing.out", "*.result"),
-        )),
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_file=path, output_files=("missing.out", "*.result")),
         detached=detached,
         process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"),
     )
@@ -150,9 +148,9 @@ def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path
         assert path.read_text() == "data"
 
     run = configured_run(execution_configuration(), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             ("true",),
-            file_plan=FilePlan(directory=tmp_path, input_file=FileSpec(path, write=True)),
+            directory=tmp_path, input_file=FileSpec(path, write=True),
         ), preprocess=preprocess,
     )
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -181,8 +179,8 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
     if stage == "before_submit":
         execution = _ControlledExecution()
         client = execution_configuration()
-        spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
-        job = native_run(execution, mapped_file_session(client, spec.file_plan), client=client, spec=spec, detached=True)
+        spec = ExecutionSpec.from_declarations(("program",), directory=tmp_path)
+        job = native_run(execution, mapped_file_session(client, spec), client=client, spec=spec, detached=True)
         request = None
     else:
         job, execution, request = _controlled_job(fail_submit="unknown" if mode == "unknown" else False)
@@ -445,8 +443,8 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
 
     execution = _ControlledExecution()
     client = execution_configuration()
-    spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
-    run = native_run(execution, mapped_file_session(client, spec.file_plan), client=client, spec=spec)
+    spec = ExecutionSpec.from_declarations(("program",), directory=tmp_path)
+    run = native_run(execution, mapped_file_session(client, spec), client=client, spec=spec)
     entered, release = Event(), Event()
     original = run._execute_native
 

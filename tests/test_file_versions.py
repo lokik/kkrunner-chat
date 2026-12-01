@@ -270,14 +270,14 @@ def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch)
 @pytest.mark.parametrize("digest", [False, True])
 @pytest.mark.parametrize("changed", [False, True])
 def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypatch, digest, changed):
-    from kkrunner.files import FileEntry, FileManifest, queries
+    from kkrunner.files import FileEntry, FilePlan, queries
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files.versions import FileVersionCaptureError
 
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, digest=digest)
-    files = FileManifest(outputs=named_outputs(
+    files = FilePlan(outputs=named_outputs(
         stdout=FileEntry(path, availability_state="available", version=version),
         stderr=FileEntry(path, availability_state="available", version=version), materialized=True,
     ))
@@ -310,7 +310,7 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
 @pytest.mark.parametrize("failure", ["none", "transfer", "capture"])
 def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure):
     from dataclasses import replace
-    from kkrunner.files.manifest import FileEntry, FileManifest
+    from kkrunner.files.plan import FileEntry, FilePlan
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files.versions import FileVersionCaptureError
 
@@ -326,7 +326,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     baselines = {"/remote/cache.dat": (1, 2, 3, 4, 5, 6),
                  "/remote/old-cache.dat": (2, 3, 4, 5, 6, 7),
                  "/remote/tree": ("directory",)}
-    files = FileManifest(outputs=OutputFiles((FileEntry(output, availability_state="available", version=version),), stdout_index=0, caches=caches, cache_baselines=tuple(baselines.items()), materialized=True))
+    files = FilePlan(outputs=OutputFiles((FileEntry(output, availability_state="available", version=version),), stdout_index=0, caches=caches, cache_baselines=tuple(baselines.items()), materialized=True))
     if failure == "transfer":
         files = files.with_outputs(files.outputs.publish_results({str(tmp_path / "cache.dat"): {"availability": ("failed", "download failed")}}))
         assert snapshot_result_files(files, sync=False) is files
@@ -350,13 +350,13 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
 
 
 def test_input_version_is_owned_by_its_concrete_file(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
 
     path = tmp_path / "input[1]"
     path.write_text("input")
     version = FileVersion.capture(path)
     entry = FileEntry(path, version=version)
-    files = FileManifest(inputs_materialized=True, inputs=(entry,), stdin_path=path)
+    files = FilePlan(inputs_materialized=True, inputs=(entry,), stdin_path=path)
     assert files.inputs[0].version is version
     other = tmp_path / "other"
     other.write_text("different")
@@ -371,13 +371,13 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
 
 
 def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
 
     path = tmp_path / "output[1]"
     path.write_text("result")
     version = FileVersion.capture(path)
     entry = FileEntry(path, availability_state="available")
-    files = FileManifest(outputs=named_outputs(stdout=entry, stderr=entry))
+    files = FilePlan(outputs=named_outputs(stdout=entry, stderr=entry))
     captured = files.with_outputs(files.outputs.publish_results({str(path): {"version": version}}))
     assert captured.outputs.stdout is captured.outputs.stderr is captured.outputs.entries[0]
     assert captured.outputs.stdout.version is version
@@ -392,7 +392,7 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
 @pytest.mark.parametrize("last_state", ["available", "skipped"])
 @pytest.mark.parametrize("first_receipt", [False, True])
 def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state, first_receipt):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
     from kkrunner.files.availability import snapshot_result_files
 
     path = tmp_path / "out"
@@ -409,7 +409,7 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
                FileEntry(path, availability_state=last_state, version=current),
                FileEntry(unused, availability_state="skipped", version=unused_version))
     assert entries[0].local_path == entries[1].local_path == str(path)
-    manifest = FileManifest(outputs=OutputFiles(entries, materialized=True))
+    manifest = FilePlan(outputs=OutputFiles(entries, materialized=True))
     result = snapshot_result_files(manifest, sync=False)
     assert ordinary_outputs(result.outputs)[0].version is ordinary_outputs(result.outputs)[1].version is current
     assert ordinary_outputs(result.outputs)[2].version is None
@@ -417,7 +417,7 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest, FileOperations
+    from kkrunner.files import FileEntry, FilePlan, FileOperations
 
     (tmp_path / "other" / "child").mkdir(parents=True)
     (tmp_path / "alias").symlink_to(tmp_path / "other" / "child", target_is_directory=True)
@@ -428,7 +428,7 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     spelling = "alias/../value"
     version = FileVersion.capture(spelling, require_digest=True)
     entry = FileEntry(spelling, version=version)
-    files = FileManifest(inputs_materialized=True, inputs=(entry,), input_path=spelling, stdin_path=spelling)
+    files = FilePlan(inputs_materialized=True, inputs=(entry,), input_path=spelling, stdin_path=spelling)
     assert version.digest == FileVersion.capture(path, require_digest=True).digest
     assert FileOperations().capture_version(spelling).digest == version.digest
     assert entry.local_path == str(path)
@@ -440,7 +440,7 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
 
 def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp_path, monkeypatch):
     from dataclasses import replace
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
 
     path = tmp_path / "out"
     path.write_text("unchanged")
@@ -455,7 +455,7 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     other = FileEntry(other_path, availability_state="available", version=FileVersion.capture(other_path))
     cache = FileEntry(tmp_path / "cache", availability_state="available")
     scratch = FileEntry(tmp_path / "scratch", collect=False)
-    files = FileManifest(outputs=OutputFiles((output, scratch, other), caches=(cache,), stdout_index=0, stderr_index=0))
+    files = FilePlan(outputs=OutputFiles((output, scratch, other), caches=(cache,), stdout_index=0, stderr_index=0))
 
     def unexpected(*args):
         pytest.fail("Publication must not compare content identities")
@@ -471,7 +471,7 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
 
 
 def test_result_publication_updates_identity_and_availability_together(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest, OutputFiles
+    from kkrunner.files import FileEntry, FilePlan, OutputFiles
 
     path = tmp_path / "out"
     path.write_text("result")
@@ -479,7 +479,7 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     output = FileEntry(path, availability_state="pending")
     cache = FileEntry(path, availability_state="pending")
     scratch = FileEntry(path, collect=False)
-    files = FileManifest(outputs=named_outputs((scratch,), (cache,), stdout=output))
+    files = FilePlan(outputs=named_outputs((scratch,), (cache,), stdout=output))
     published = files.with_outputs(files.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}}))
     assert published.outputs.stdout.version is version
     assert published.outputs.stdout.availability_state == "available"
@@ -492,13 +492,13 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
 
 
 def test_file_state_reads_final_literal_versions(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest, OutputFiles
+    from kkrunner.files import FileEntry, FilePlan, OutputFiles
 
     path = tmp_path / "out"
     path.write_text("before")
     path.write_text("after")
     final = FileVersion.capture(path)
-    files = FileManifest(outputs=OutputFiles(
+    files = FilePlan(outputs=OutputFiles(
         (FileEntry(path, version=final),), stdout_index=0, stderr_index=0,
         captured_at="2026-11-30T12:00:00+00:00", materialized=True,
     ))
@@ -509,7 +509,7 @@ def test_file_state_reads_final_literal_versions(tmp_path):
 
 
 def test_final_capture_publishes_versions_and_retires_baselines(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
     from kkrunner.files.availability import snapshot_result_files
 
     path = tmp_path / "out"
@@ -517,7 +517,7 @@ def test_final_capture_publishes_versions_and_retires_baselines(tmp_path):
     output = FileEntry(path, availability_state="available")
     remote_cache = FileEntry(remote_path="/remote/old-cache")
     unchanged = FileEntry(tmp_path / "cache", availability_state="available")
-    files = FileManifest(outputs=OutputFiles((output,), (remote_cache, unchanged),
+    files = FilePlan(outputs=OutputFiles((output,), (remote_cache, unchanged),
                          cache_baselines=((remote_cache.remote_path, (1, 2)),), materialized=True))
     captured = snapshot_result_files(files, sync=False)
     assert captured.outputs.captured_at is not None
@@ -534,7 +534,7 @@ def test_final_capture_publishes_versions_and_retires_baselines(tmp_path):
 def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
     import json
     from kkrunner import RunManager, RunStore
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
     from kkrunner.files.fingerprints import FileFingerprint
 
     path = tmp_path / "input"
@@ -551,7 +551,7 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
                                    digest=version.digest))
 
     store = RunStore(tmp_path / "runs")
-    record = RunRecord.new(store=store, directory=tmp_path, files=FileManifest(
+    record = RunRecord.new(store=store, directory=tmp_path, files=FilePlan(
         inputs_materialized=True, inputs=(FileEntry(path, version=version),),
     ))
     stored = store.save(record)
@@ -566,7 +566,7 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
 def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
     import json
     from kkrunner import RunManager, RunStore
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
     from kkrunner.files.fingerprints import file_fingerprint
 
     path = tmp_path / "cache"
@@ -578,7 +578,7 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
     )
     store = RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(store=store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(caches=caches,
+        directory=tmp_path, files=FilePlan(outputs=OutputFiles(caches=caches,
             cache_baselines=(("/work/cache", signature), ("/work/tree", ("directory",))))),
     ))
     encoded = json.loads(json.dumps(record.to_dict()))
@@ -590,12 +590,12 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
         OutputFiles(cache_baselines=(("/work/cache", list(signature)),))
     encoded["files"]["outputs"]["cache_baselines"][0][1] = "invalid"
     with pytest.raises(TypeError, match="array"):
-        FileManifest.from_dict(encoded["files"])
+        FilePlan.from_dict(encoded["files"])
 
 
 @pytest.mark.parametrize("sync", [False, True])
 def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileEntry, FilePlan
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files import availability
 
@@ -609,7 +609,7 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
     entries = tuple(FileEntry(path, kind=kind, availability_state="available")
                     for path, kind in ((tree, "directory"), (empty, "directory"),
                                        (data, "directory"), (member, "file")))
-    files = FileManifest(outputs=OutputFiles(entries, materialized=True))
+    files = FilePlan(outputs=OutputFiles(entries, materialized=True))
     synced = []
     monkeypatch.setattr(availability, "sync_file_data",
                         lambda path, fingerprint: synced.append(("file", path)))

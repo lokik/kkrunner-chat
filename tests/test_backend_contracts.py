@@ -66,7 +66,7 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
     from kkrunner.runs.base import ExecutionSpec
 
     client = execution_configuration(PsijBackend)
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path)))
+    spec = ExecutionSpec.from_declarations(("true",), directory=str(tmp_path))
     assert configured_run(client, spec, detached=True).detached
     with pytest.raises(ValueError, match="fixed by the selected backend"):
         configured_run(client, spec, detached=False)
@@ -261,7 +261,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
     from kkrunner import ExecutionSpec
 
     run = native_run(client=client,
-                     spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), backend_id=identity,
+                     spec=ExecutionSpec.from_declarations(("true",), directory=tmp_path), backend_id=identity,
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
     if failure in ("transport", "unsupported"):

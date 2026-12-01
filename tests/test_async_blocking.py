@@ -32,16 +32,16 @@ def test_slow_callback_does_not_block_another_run(tmp_path, stage):
         "submitted": {"on_submitted": slow},
     }.get(stage, {})
     first = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('first')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
+            directory=tmp_path, output_file="first.out",
         ),
         **options,
     )
     second = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('second')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
+            directory=tmp_path, output_file="second.out",
         ),
     )
 
@@ -70,9 +70,9 @@ def test_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
         assert release.wait(10)
         return args[0] if args else None
 
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('result')"),
-        file_plan=FilePlan(directory=tmp_path, output_file="out"),
+        directory=tmp_path, output_file="out",
     )
     run = configured_run(execution_configuration(DirectBackend), 
         spec, tracked=manager,
@@ -127,9 +127,9 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
 
     monkeypatch.setattr(manager.store, "save", save)
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('unexpected')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="out"),
+            directory=tmp_path, output_file="out",
         ),
         tracked=manager, preprocess=preprocess,
     )
@@ -170,16 +170,16 @@ def test_slow_publication_keeps_independent_run_responsive(tmp_path, monkeypatch
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
     client = execution_configuration(DirectBackend)
     first = configured_run(client,
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('first')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
+            directory=tmp_path, output_file="first.out",
         ),
         tracked=manager,
     )
     second = configured_run(client,
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('second')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
+            directory=tmp_path, output_file="second.out",
         ),
     )
     entered, release = Event(), Event()
@@ -254,16 +254,16 @@ def test_queued_cancel_during_submission_commit_does_not_block_other_run(tmp_pat
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
     client = execution_configuration(DirectBackend)
     first = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "import time; time.sleep(20)"),
-            file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
+            directory=tmp_path, output_file="first.out",
         ),
         tracked=manager,
     )
     second = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('second')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
+            directory=tmp_path, output_file="second.out",
         ),
     )
     entered, release = Event(), Event()
@@ -315,16 +315,16 @@ def test_slow_local_file_observation_keeps_independent_run_responsive(tmp_path, 
     source = tmp_path / "input"
     source.write_text("data")
     first = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('first')"),
-            file_plan=FilePlan(directory=tmp_path, input_file=source, output_file="first.out"),
+            directory=tmp_path, input_file=source, output_file="first.out",
         ),
         tracked=manager,
     )
     second = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('second')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
+            directory=tmp_path, output_file="second.out",
         ),
     )
     entered, release = Event(), Event()
@@ -362,9 +362,9 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
     manager = RunManager(MemoryRunStore())
     client = execution_configuration(DirectBackend)
     run = configured_run(client, 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('unexpected')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="cancelled.out"),
+            directory=tmp_path, output_file="cancelled.out",
         ),
         tracked=manager,
         preprocess=lambda: pytest.fail("A cancelled reservation must not enter preprocessing"),
@@ -420,9 +420,9 @@ def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
 
     manager = RunManager(RunStore(tmp_path / "history"))
     run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(
+        ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('done')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="out"),
+            directory=tmp_path, output_file="out",
         ),
         tracked=manager, detached=True,
     )

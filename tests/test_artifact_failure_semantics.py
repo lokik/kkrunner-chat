@@ -16,7 +16,7 @@ from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
-from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest, FileMapping, OutputFiles
+from kkrunner.files import FileAvailabilityState, FileEntry, FilePlan, FileMapping, OutputFiles
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
@@ -29,7 +29,7 @@ def _record(tmp_path, *, local=False):
         remote_directory=None if local else "/remote",
         target=LocalTarget() if local else SshTarget("cluster"),
         directory=tmp_path,
-        files=FileManifest(
+        files=FilePlan(
             outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "run.out"),
                              remote_path=None if local else "/remote/run.out",
                              availability_state="pending")),
@@ -154,7 +154,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     other = tmp_path / "other"
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(
+        files=FilePlan(
             outputs=named_outputs((
                 FileEntry(
                     local_path=str(other), availability_state="failed", availability_message="temporary transport error"
@@ -205,7 +205,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(path), availability_state="pending"),), stdout_index=0))))
+        files=FilePlan(outputs=OutputFiles((FileEntry(local_path=str(path), availability_state="pending"),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job"))
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda tokens: [{
@@ -259,7 +259,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/remote",
         target=client.target, backend=client.backend,
-        files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending")),
+        files=FilePlan(outputs=named_outputs(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending")),
                            mapping=FileMapping(tmp_path, "/remote")),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
@@ -292,14 +292,14 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     ("ssh", FailurePhase.DISCOVERY),
 ])
 def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mode, expected_phase):
-    from kkrunner.files.manifest import FileMapping
+    from kkrunner.files.plan import FileMapping
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     target = LocalTarget() if mode == "local" else SshTarget("cluster")
     mapping = None if mode == "local" else FileMapping(
         str(tmp_path), "/work", shared_filesystem=mode == "shared",
     )
-    files = FileManifest(
+    files = FilePlan(
         outputs=OutputFiles((FileEntry(str(tmp_path / "stdout"), availability_state="failed",
                          availability_message="output unavailable"),), stdout_index=0),
         mapping=mapping,

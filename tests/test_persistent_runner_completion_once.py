@@ -25,7 +25,7 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 
 from kkrunner.runs.manager import RunManager
-from kkrunner.files import FileManifest
+from kkrunner.files import FilePlan
 
 
 def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callback=None, output_file=None):
@@ -46,11 +46,11 @@ def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callb
         client.acknowledge_submission = acknowledge_submission
     use_test_native(monkeypatch, client)
 
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=output_file))
+    spec = ExecutionSpec.from_declarations(("true",), directory=str(tmp_path), output_file=output_file)
     if record is None:
         record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, target=client.target, backend=client.backend,
-            files=FileManifest.from_plan(spec.file_plan),
+            files=(spec.file_plan),
         ))
         record = save_snapshot(
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,

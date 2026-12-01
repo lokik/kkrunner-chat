@@ -16,13 +16,11 @@ def run_backend(backend):
         directory = Path(work)
         manager = RunManager(RunStore(directory / "runs"))
         run = Run.create(
-            ExecutionSpec(
+            ExecutionSpec.from_declarations(
                 [sys.executable, "-c", "from pathlib import Path; Path('result.txt').write_text('42'); print('done')"],
-                file_plan=FilePlan(
-                    directory=work,
+                directory=work,
                     output_file=directory / "stdout.txt",
                     output_files=(directory / "result.txt",),
-                ),
             ), backend=backend, tracked=manager,
         )
         outcome = run.run()

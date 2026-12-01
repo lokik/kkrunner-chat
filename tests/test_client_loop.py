@@ -97,9 +97,9 @@ def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, mo
     from kkrunner.backends import DirectBackend
 
     client = execution_configuration(DirectBackend)
-    runs = [configured_run(client, ExecutionSpec(
+    runs = [configured_run(client, ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('done')"),
-        file_plan=FilePlan(directory=tmp_path, output_file=f"{n}.out"),
+        directory=tmp_path, output_file=f"{n}.out",
     )) for n in range(3)]
     loops = []
 
@@ -141,7 +141,7 @@ def test_nested_synchronous_client_loop_call_is_rejected():
 def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tmp_path):
 
     from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
-    from kkrunner.files.manifest import FileEntry, FileManifest, OutputFiles
+    from kkrunner.files.plan import FileEntry, FilePlan, OutputFiles
     from kkrunner.files.queries import remote_file_cleanup
     from threading import get_ident
     from types import SimpleNamespace
@@ -153,7 +153,7 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     path = tmp_path / "output"
     path.write_text("result")
     remote = str(path)
-    record = SimpleNamespace(execution=execution, files=FileManifest(
+    record = SimpleNamespace(execution=execution, files=FilePlan(
         outputs=OutputFiles((FileEntry(remote_path=remote),)),
     ))
     caller = get_ident()

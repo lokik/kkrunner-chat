@@ -13,7 +13,7 @@ from kkrunner import ExecutionSpec, FilePlan, RunFileState, RunState, RunStore
 from kkrunner.backends import DirectBackend
 
 from kkrunner.execution import ExecutionStatus
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files import FileEntry, FilePlan, OutputFiles
 from kkrunner.runs import files as run_files
 from kkrunner.runs import run as run_module
 from kkrunner.runs.manager import RunManager
@@ -31,15 +31,15 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     if historical:
         output.write_text("result")
         record = manager.store.save(RunRecord.new(store=manager.store,
-            directory=tmp_path, files=FileManifest(
+            directory=tmp_path, files=FilePlan(
                 outputs=OutputFiles((FileEntry(output, availability_state="pending"),), stdout_index=0),
             ),
         )).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         run_id = record.id
     else:
         run = configured_run(execution_configuration(DirectBackend), 
-            ExecutionSpec((sys.executable, "-c", "print('result')"),
-                          file_plan=FilePlan(directory=tmp_path, output_file=output)),
+            ExecutionSpec.from_declarations((sys.executable, "-c", "print('result')"),
+                          directory=tmp_path, output_file=output),
             tracked=manager,
         )
         run_id = run.id

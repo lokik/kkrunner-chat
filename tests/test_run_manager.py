@@ -1,4 +1,4 @@
-from kkrunner.files import FileManifest
+from kkrunner.files import FilePlan
 from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
@@ -97,9 +97,9 @@ class _Executor:
         return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
 
 def _spec(tmp_path, *, dataset="case"):
-    return ExecutionSpec(
+    return ExecutionSpec.from_declarations(
         argv=("test-executable",),
-        file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=str(tmp_path / f"{dataset}.out")),
+        directory=str(tmp_path), input_file=None, output_file=str(tmp_path / f"{dataset}.out"),
     )
 
 def _manager(tmp_path):
@@ -614,7 +614,7 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=target, backend=client.backend,
         remote_directory="/work" if remote else None,
-        files=FileManifest(mapping=FileMapping(tmp_path, "/work") if remote else None),
+        files=FilePlan(mapping=FileMapping(tmp_path, "/work") if remote else None),
     ))
     record = save_snapshot(record, state=RunState.QUEUED,
                            execution=record.execution.submitted("native"))

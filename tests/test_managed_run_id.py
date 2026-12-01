@@ -12,12 +12,10 @@ from tests._helpers import create_native_run_parts, prepare_native_submission, d
 
 def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
     client = execution_configuration(SupervisedBackend, target=SshTarget("cluster"))
-    spec = ExecutionSpec(
+    spec = ExecutionSpec.from_declarations(
         argv=("true",),
-        file_plan=FilePlan(
         directory=str(tmp_path),
         mapping=FileMapping(local_root=tmp_path, remote_root="/scratch/work"),
-    ),
     )
     job, files = create_native_run_parts(client, spec, submission_key="kkrunner-run-id")
     requests = []

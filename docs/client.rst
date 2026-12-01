@@ -47,7 +47,7 @@ it is not a client shutdown operation. Streaming operations and file
 transfers keep their own processes and stream handles.
 
 The Run owns application streams and calls synchronous staging and collection
-operations using its committed FileManifest. Local execution needs no copying;
+operations using its committed FilePlan. Local execution needs no copying;
 SSH execution stages inputs, relays live output only to observers and
 synchronizes selected result files (including stdout/stderr) according to the
 transfer policy after confirmed producer publication. The local copies are not written during observation.
@@ -154,23 +154,23 @@ conflict protection without disk history.
 Execution intent and staging
 ----------------------------
 
-``ExecutionSpec.mpi`` is a :class:`~kkrunner.execution.MpiSpec`. FilePlan defines the file declarations, mapping and independent transfer
-policies. ExecutionSpec owns a FilePlan and adds the command and MPI options.
+``ExecutionSpec.mpi`` is a :class:`~kkrunner.execution.MpiSpec`. FilePlan owns the canonical declarations and captured files, including transfer
+policies and committed mapping. ExecutionSpec.from_declarations builds that plan,
+keeping only launch-specific configuration and live handles outside it. Run consumes
+the spec at submission; history stores the current plan, not the original request.
 For example:
 
 .. code-block:: python
 
-   from kkrunner import ExecutionSpec, FileMapping, FilePlan
+   from kkrunner import ExecutionSpec, FileMapping
    from kkrunner.execution import MpiSpec
 
-   spec = ExecutionSpec(
+   spec = ExecutionSpec.from_declarations(
        ["serial-program"],
        mpi_argv=["mpi-program"],
        mpi=MpiSpec.from_value(4),
-       file_plan=FilePlan(
-           directory="/home/user/work/run",
-           mapping=FileMapping(local_root="/home/user/work", remote_root="/scratch/runs"),
-       ),
+       directory="/home/user/work/run",
+       mapping=FileMapping(local_root="/home/user/work", remote_root="/scratch/runs"),
    )
 
 The client projects this declaration to an ``ExecutionRequest`` with target
