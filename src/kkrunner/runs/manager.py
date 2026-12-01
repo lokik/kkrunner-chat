@@ -308,9 +308,6 @@ class RunManager:
             if latest.file_state.is_finalizing:
                 if not collect:
                     return publish_file_fields(latest, collection_fields(latest))
-                if (not latest.execution.target.available
-                        and latest.file_failure_phase != FailurePhase.OUTPUT):
-                    return latest
             return self._finish_observed_files(latest, ownership, retrieve_ended=retrieve_ended)
 
     @staticmethod
@@ -359,14 +356,18 @@ class RunManager:
                 return self._finish_observed_files(current, ownership)
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
-            if (not current.state.is_terminal
-                    or not current.execution.target.available and current.file_failure_phase != FailurePhase.OUTPUT):
+            if (not current.state.is_terminal or (
+                    not current.file_state.is_finalizing and not current.execution.target.available
+                )):
                 raise ValueError("File collection requires a confirmed exit and an available target")
             if current.file_state == RunFileState.FAILED:
                 current = self._reopen_download_owned(current)
             if not current.file_state.is_finalizing:
                 raise ValueError("Backend output has not been confirmed ready for collection")
-            return self._finish_observed_files(current, ownership, retrieve_ended=True)
+            current = self._finish_observed_files(current, ownership, retrieve_ended=True)
+            if current.file_state.is_finalizing and not current.execution.target.available:
+                raise ValueError("File collection requires a confirmed exit and an available target")
+            return current
 
     def retry_postprocessing(self, run, process_result):
         """Retry a failed or interrupted processing attempt without rerunning a job."""

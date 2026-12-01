@@ -936,19 +936,31 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
     assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("decision", ["publication_error", "launch_failure", "captured"])
-def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
+@pytest.mark.parametrize("decision, available", [
+    ("publication_error", True), ("launch_failure", True), ("captured", True),
+    ("publication_error", False), ("launch_failure", False), ("captured", False),
+    ("pending", False),
+])
+@pytest.mark.parametrize("route", ["direct", "refresh", "collect"])
+def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision, available, route):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.runs.processing import finish_files
     from kkrunner.runs.records import RunRecord
+    from kkrunner.runs.manager import RunManager
+    from kkrunner.targets import LocalTarget, target_from_dict
+    from kkrunner import RunStore
 
     path = tmp_path / "out"
     files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="pending")))
-    record = RunRecord.new(directory=tmp_path, files=files)
+    target = LocalTarget() if available else target_from_dict({"kind": "retired-transport", "host": "cluster"})
+    manager = RunManager(RunStore(tmp_path / "runs")) if route != "direct" else None
+    record = RunRecord.new(directory=tmp_path, files=files, target=target)
     if decision == "captured":
         files = snapshot_result_files(files.with_outputs(files.outputs.settle_pending_files().freeze()))
         record = replace(record, files=files)
+    if manager is not None:
+        record = manager.store.save(record)
     status = (
         ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
         if decision == "launch_failure" else
@@ -960,14 +972,30 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("The committed producer decision needs no filesystem collection")
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    confirmed, error = finish_files(record)
+    if route == "direct":
+        confirmed, error = finish_files(record)
+        if decision == "publication_error":
+            assert str(error) == "publisher lost"
+        else:
+            assert error is None
+    elif route == "refresh":
+        confirmed, = manager.refresh((record,))
+    elif decision == "pending":
+        with pytest.raises(ValueError, match="available target"):
+            manager.collect_files(record)
+        confirmed = manager.store.get(record.id)
+    else:
+        confirmed = manager.collect_files(record)
+    if decision == "pending":
+        assert confirmed == record
+        assert confirmed.file_state == RunFileState.DISCOVERING
+        return
     if decision == "publication_error":
-        assert str(error) == confirmed.file_message == "publisher lost"
+        assert confirmed.file_message == "publisher lost"
         assert confirmed.file_state == RunFileState.FAILED
         assert confirmed.file_failure_phase == FailurePhase.OUTPUT
         assert confirmed.files.outputs.stdout.availability_state == "failed"
     else:
-        assert error is None
         assert confirmed.file_state == RunFileState.DONE
         assert confirmed.files.outputs.stdout.availability_state == "skipped"
 

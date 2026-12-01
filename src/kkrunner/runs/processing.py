@@ -187,7 +187,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True)
     if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
         files, target = record.files, record.execution.target
         fields = collection_fields(record)
-        if fields["file_state"].is_finalizing and (
+        if fields["file_state"].is_finalizing and target.available and (
             retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
             try:
