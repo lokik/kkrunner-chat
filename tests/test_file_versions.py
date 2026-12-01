@@ -452,29 +452,48 @@ def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeyp
     assert captured.stdout.version is captured.stderr.version is version
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-def test_final_capture_keeps_normalized_receipt_precedence(tmp_path, reverse):
+def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
 
     path = tmp_path / "out"
-    sub = tmp_path / "a"
-    sub.mkdir()
-    alias = sub / ".." / path.name
+    alias = tmp_path / "unused" / ".." / path.name
     path.write_text("old")
     stale = FileVersion.capture(alias, require_digest=True)
     path.write_text("published")
     current = FileVersion.capture(path, require_digest=True)
     entries = (FileEntry(alias, availability_state="available", version=stale),
                FileEntry(path, availability_state="available", version=current))
-    if reverse:
-        entries = entries[::-1]
+    assert stale.path == current.path == path
+    assert entries[0].local_path == entries[1].local_path == str(path)
     manifest = FileManifest(outputs=OutputFiles(entries))
-    assert manifest.outputs.normalized_versions() == {str(path): current}
-    assert manifest.outputs.normalized_versions()[str(path)] is current
+    assert manifest.outputs.versions_by_path() == {str(path): current}
+    assert manifest.outputs.versions_by_path()[str(path)] is current
     result = snapshot_result_files(manifest, sync=False)
     assert all(entry.version is current for entry in result.outputs)
 
+
+def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
+    from kkrunner.files import FileEntry, FileManifest, FileOperations
+
+    (tmp_path / "other" / "child").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(tmp_path / "other" / "child", target_is_directory=True)
+    path = tmp_path / "value"
+    path.write_text("lexical")
+    (tmp_path / "other" / "value").write_text("different")
+    monkeypatch.chdir(tmp_path)
+    spelling = "alias/../value"
+    version = FileVersion.capture(spelling, require_digest=True)
+    entry = FileEntry(spelling, version=version)
+    files = FileManifest(inputs=InputFiles((entry,)), input_path=spelling, stdin_path=spelling)
+    assert version.path == path
+    assert version.digest == FileVersion.capture(path, require_digest=True).digest
+    assert FileOperations().capture_version(spelling).digest == version.digest
+    assert entry.local_path == str(path)
+    assert files.input is files.stdin is entry
+    assert files.input_version(spelling) is version
+    # Ordinary symbolic aliases remain distinct lexical identities.
+    assert FileEntry("alias").local_path == str(tmp_path / "alias")
 
 
 def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp_path, monkeypatch):

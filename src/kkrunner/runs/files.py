@@ -7,6 +7,7 @@ history lookup and lifecycle transitions.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import stat
 from itertools import repeat
 from subprocess import SubprocessError
@@ -82,21 +83,12 @@ def _historical_files(files, *, include_outputs=True):
     captured = files.captured_at is not None
     paths, versions = {}, {}
 
-    def remember(version, *, output=False):
-        path = os.path.abspath(version.path)
-        previous = versions.get(path)
-        # Greatest recorded string spelling wins; for an identical name,
-        # keep the first input but the last output.
-        if (previous is None or str(version.path) > str(previous.path)
-                or output and str(version.path) == str(previous.path)):
-            versions[path] = version
-
     materialized = isinstance(files.inputs, InputFiles)
     for entry in files.inputs:
         if (version := entry.version) is not None:
-            paths.setdefault(os.fspath(version.path), (entry.remote_path, False))
+            paths.setdefault(entry.local_path, (entry.remote_path, False))
             if materialized:
-                remember(version)
+                versions.setdefault(entry.local_path, version)
     if not captured and not paths:
         paths.update((entry.local_path, (entry.remote_path, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
@@ -110,12 +102,11 @@ def _historical_files(files, *, include_outputs=True):
                 paths[entry.local_path] = entry.remote_path, True
         if (version := entry.version) is not None:
             # Even excluded outputs can provide the final identity of an input.
-            remember(version, output=True)
+            versions[entry.local_path] = version
             if include_outputs and captured:
-                recorded_outputs[version.path] = entry.remote_path
-    # Preserve the recorded Path ordering, distinct from digest precedence.
-    paths.update((os.fspath(path), (recorded_outputs[path], False))
-                 for path in sorted(recorded_outputs))
+                recorded_outputs[entry.local_path] = entry.remote_path
+    paths.update((path, (recorded_outputs[path], False))
+                 for path in sorted(recorded_outputs, key=Path))
 
     missing = {}
     for path, (remote, declared) in paths.items():
@@ -190,7 +181,7 @@ def retrieve_result_files(record, *, reserve):
             raise ValueError(f"Different historical sources map to {entry.local_path}")
         # Every alias of the canonical destination must enforce its digest.
         for key in (path, entry.local_path):
-            version = versions.get(os.path.abspath(key))
+            version = versions.get(key)
             if version is None or version.digest is None:
                 continue
             digest = version.digest

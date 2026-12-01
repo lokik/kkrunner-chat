@@ -11,6 +11,11 @@ from kkrunner.support.decorators import portable
 
 
 
+def normalized_local_path(path):
+    """Absolute lexical file identity, without resolving filesystem aliases."""
+    return os.path.abspath(os.path.expanduser(os.fsdecode(path)))
+
+
 def file_path(value, directory=None, *, required=False):
     """Resolve a named file or path without performing any file I/O."""
     if value is None:

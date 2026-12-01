@@ -25,6 +25,13 @@ depends on platformdirs, psutil on non-Linux platforms, and optional psij-python
 FileSpec is an immutable declaration of a pathname and filesystem policy.
 Applications own file templates, callbacks and descriptive metadata.
 FileEntry is a resolved persistent location plus transfer/publication state.
+Local file identities are absolute, lexically normalized names, never resolved
+symlink targets. FilePlan resolves relative declarations against its working
+directory; standalone FileEntry and FileVersion paths use the caller's current
+directory. Normalize before observing content or metadata, including `..`.
+Aliases are resolved separately when checking containment and conflicts.
+A version attached to a file entry must identify exactly its local name.
+
 FileManifest owns the authoritative declarations, cache baselines and captured
 versions. `input_file` identifies the main input for tracking and transfer;
 `stdin` selects the file connected to the process's standard input.

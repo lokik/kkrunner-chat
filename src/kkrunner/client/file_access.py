@@ -40,7 +40,7 @@ class FileAccess:
         if files.mapping is None:
             raise ValueError("Remote file access requires a committed file mapping")
         mapping = files.mapping.validated()
-        remote = entry.remote_path if os.path.abspath(entry.local_path) == path else None
+        remote = entry.remote_path if entry.local_path == path else None
         root = mapping.remote_root
         remote = mapping.map_local(path, recorded=remote)
         normalized = posixpath.normpath(remote)

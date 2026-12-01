@@ -422,9 +422,9 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         if entry.local_path is None or entry.availability_state != "available":
             continue
         if entry.kind == "file":
-            paths.add(os.path.abspath(entry.local_path))
+            paths.add(entry.local_path)
         elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
             raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
-    versions = snapshot_paths(paths, sync=sync, previous=result_files.outputs.normalized_versions(),
+    versions = snapshot_paths(paths, sync=sync, previous=result_files.outputs.versions_by_path(),
                               digest_regular_files=digest_regular_files)
     return result_files.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat())

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .fingerprints import FileFingerprint
 from .versions import FileVersion
+from .paths import normalized_local_path
 
 
 class FileOperations:
@@ -35,7 +36,7 @@ class FileOperations:
     @staticmethod
     def _path(path: str | os.PathLike) -> Path:
         # Preserve the symlinked path's namespace, not its resolved target.
-        return Path(path).expanduser().absolute()
+        return Path(normalized_local_path(path))
 
     def _drop_inconsistent_stat(self, version: FileVersion) -> None:
         """A separately captured version must not leave outdated stat data."""

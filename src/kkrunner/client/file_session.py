@@ -373,11 +373,11 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
         from kkrunner.files.availability import snapshot_paths
 
         versions = snapshot_paths(
-            {os.path.abspath(entry.local_path) for entry in inputs.values()
+            {entry.local_path for entry in inputs.values()
              if entry.kind == "file"},
             sync=sync, digest_regular_files=digest_inputs,
         )
-        selected = ((entry, versions.get(os.path.abspath(entry.local_path)))
+        selected = ((entry, versions.get(entry.local_path))
                     for entry in inputs.values())
     else:
         digest_paths = [target for target in inputs
@@ -536,7 +536,7 @@ def _collect_regular_files(target, mapping, candidates, observed, local_info, *,
     conditions = {}
     if kind == "output":
         for _, local, destination in downloads:
-            previous = versions.get(os.path.abspath(local))
+            previous = versions.get(local)
             if previous is not None and previous.digest is not None:
                 conditions[destination] = (True, previous.digest)
     received = {}
@@ -573,12 +573,12 @@ def _collect_regular_files(target, mapping, candidates, observed, local_info, *,
 def _collect_remote_results(target, manifest, required, *, policy, digest_regular_files=True):
     """Observe and transfer concrete results once per role."""
     required = required and policy != FileSyncPolicy.NEVER
-    versions = manifest.outputs.normalized_versions()
+    versions = manifest.outputs.versions_by_path()
     availability = {}
 
     def mark(local, state, message=None, *, version=None):
         if version is not None:
-            path = os.path.abspath(local)
+            path = local
             previous = versions.get(path)
             if previous is not None:
                 unchanged = (previous.digest == version.digest if previous.digest is not None

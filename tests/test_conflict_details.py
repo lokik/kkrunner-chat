@@ -479,7 +479,7 @@ def test_history_reuses_projected_entry_aliases_for_captured_versions(tmp_path, 
     assert calls == [str(alias)]
 
 
-def test_history_retains_distinct_captured_path_of_relative_entry(tmp_path, monkeypatch):
+def test_history_relative_entry_has_one_captured_path(tmp_path, monkeypatch):
     from dataclasses import replace
     from kkrunner import RunFileState, RunState
     from kkrunner.files.versions import FileVersion
@@ -496,9 +496,7 @@ def test_history_retains_distinct_captured_path_of_relative_entry(tmp_path, monk
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
     declared = directory / "data[1]"
-    assert referenced_paths(record, remote=False) == {
-        FileReference(str(declared)), FileReference(str(captured)),
-    }
+    assert referenced_paths(record, remote=False) == {FileReference(str(captured))}
     for path, expected in ((captured, True), (declared, False)):
         writer = RunManager().new_record(directory=directory, files=FileManifest(
             outputs=OutputDeclarations(stdout=FileEntry(path)),
