@@ -19,9 +19,9 @@ _REMOTE_ERRORS = {kind.__name__: kind for kind in (
 class RemoteOperationError(RuntimeError):
     """The target ran the operation and reported an application failure."""
 
-def operation_payload(args, kwargs):
-    """Encode arguments for a remote invocation."""
-    return json.dumps({"args": args, "kwargs": kwargs}, allow_nan=False)
+def operation_payload(args, kwargs, **header):
+    """Encode remote arguments and any transport-specific request fields."""
+    return json.dumps({**header, "args": args, "kwargs": kwargs}, allow_nan=False, separators=(",", ":"))
 
 
 def operation_result(payload):

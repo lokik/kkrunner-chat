@@ -19,7 +19,7 @@ from contextlib import suppress
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
-from ...rpc import operation_reply_value
+from ...rpc import operation_payload, operation_reply_value
 from .source import operation_bundle
 
 
@@ -159,9 +159,7 @@ class SshSessionPool:
             # Only retire the lease if the actual exchange fails.
             reusable = True
             missing = [(name, source) for name, source in definitions if name not in session.loaded]
-            request = {"definitions": missing, "function": symbol,
-                       "args": args, "kwargs": kwargs}
-            message = json.dumps(request, allow_nan=False, separators=(",", ":")).encode("utf8") + b"\n"
+            message = operation_payload(args, kwargs, definitions=missing, function=symbol).encode("utf8") + b"\n"
             reusable = False
             reply = session.invoke(message, missing)
             reusable = True
