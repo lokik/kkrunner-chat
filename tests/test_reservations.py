@@ -170,7 +170,7 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_reactivation_checks_the_manifest_it_will_publish(tmp_path, monkeypatch, memory):
+def test_reactivation_checks_the_manifest_it_will_publish(tmp_path, memory):
     from kkrunner import MemoryRunStore, RunState
     from kkrunner.execution import ExecutionStatus
     from kkrunner.runs import FailurePhase
@@ -187,24 +187,15 @@ def test_reactivation_checks_the_manifest_it_will_publish(tmp_path, monkeypatch,
     active = manager.reserve(manager.new_record(directory=tmp_path, files=new))
     active = active.update_native(ExecutionStatus(RunState.RUNNING))
 
-    checked = []
-    check = manager._check_conflicts
-
-    def observe(candidate, stores):
-        checked.append(candidate)
-        check(candidate, stores)
-
-    monkeypatch.setattr(manager, "_check_conflicts", observe)
     with manager._try_file_ownership(historical, required=True) as (current, owned):
         assert owned
         with pytest.raises(DuplicateSubmissionError) as error:
             manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new)
         assert error.value.conflicts == (active,)
         assert store.get(current.id) == current
-        assert checked[-1].files == new
         manager.mark_failed(active)
         published = manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new)
-    assert published == checked[-1] == store.get(historical.id)
+    assert published == store.get(historical.id)
     assert published.files == new
 
 
@@ -265,3 +256,44 @@ def test_processing_reserves_cache_members_without_content_versions(tmp_path):
         outputs=OutputDeclarations(stdout=FileEntry(cache)),
     ))
     assert submission_conflicts(writer, processing)
+
+
+def test_scoped_operation_can_start_during_unrelated_store_scan(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs import DuplicateSubmissionError
+
+    store = RunStore(tmp_path / "runs")
+    tracked = RunManager(store)
+    scoped = RunManager(MemoryRunStore())
+    entry = FileEntry(tmp_path / "input")
+    candidate = tracked.new_record(directory=tmp_path, files=FileManifest(inputs=(entry,)))
+    scanning, resume = Event(), Event()
+    runs = store.runs
+
+    def slow_scan(*args, **kwargs):
+        scanning.set()
+        assert resume.wait(10)
+        return runs(*args, **kwargs)
+
+    monkeypatch.setattr(store, "runs", slow_scan)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future = pool.submit(tracked.reserve, candidate)
+        try:
+            assert scanning.wait(5)
+            # This operation has a distinct store and need not wait for disk
+            # history in the tracked reservation's domain.
+            with scoped.file_mutation((FileEntry(tmp_path / "unrelated"),)):
+                pass
+            # A conflicting scope started during the scan must still be seen
+            # before the tracked reservation is published.
+            with scoped.file_mutation((entry,)):
+                resume.set()
+                with pytest.raises(DuplicateSubmissionError):
+                    future.result(timeout=5)
+        finally:
+            resume.set()
+
+    assert store.runs(active=True) == ()

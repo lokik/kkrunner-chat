@@ -174,9 +174,11 @@ class RunManager:
         """Register a process-local filesystem operation until its scope exits."""
         stores = self._reservation_stores(*conflict_stores)
         try:
-            with self._reservation_locks(stores):
-                self._check_conflicts(reservation, stores)
-                _TEMPORARY_RESERVATIONS[reservation.key] = reservation
+            with self._reservation_locks(stores) as locks:
+                self._check_conflicts(reservation, stores, locks)
+                # Empty footprints skip the candidate scan entirely.
+                with _RESERVATION_LOCK:
+                    _TEMPORARY_RESERVATIONS[reservation.key] = reservation
             yield reservation
         finally:
             # Lock exit may fail after registration, before the operation starts.
@@ -189,8 +191,7 @@ class RunManager:
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            locks.enter_context(_RESERVATION_LOCK)
-            yield
+            yield locks
 
     def _conflict_candidates(self, record, stores, temporary):
         key = record.key
@@ -204,9 +205,15 @@ class RunManager:
             if other.key != key:
                 yield other
 
-    def _check_conflicts(self, record, stores):
+    def _check_conflicts(self, record, stores, locks):
+        def temporary():
+            # Store locks protect tracked reservations; retain the process
+            # lock from the scoped scan through publication.
+            locks.enter_context(_RESERVATION_LOCK)
+            yield from _TEMPORARY_RESERVATIONS.values()
+
         conflicts = tuple(conflicting_runs(
-            record, self._conflict_candidates(record, stores, _TEMPORARY_RESERVATIONS.values()), all_details=True,
+            record, self._conflict_candidates(record, stores, temporary()), all_details=True,
         ))
         if conflicts:
             raise DuplicateSubmissionError(record, conflicts)
@@ -238,8 +245,8 @@ class RunManager:
         # New records are written through this manager's store even when
         # the caller's snapshot is bound to an equivalent store instance.
         stores = self._reservation_stores()
-        with self._reservation_locks(stores):
-            self._check_conflicts(record, stores)
+        with self._reservation_locks(stores) as locks:
+            self._check_conflicts(record, stores, locks)
             # Project deletion and reassignment use the same submission lock.
             # Only a new tracked run introduces a project reference.
             project_id = record.project_id
@@ -382,12 +389,12 @@ class RunManager:
         """Check the new phase's footprint and publish it under the same reservation locks."""
         stores = self._reservation_stores(record=record)
 
-        def update(latest):
-            candidate = latest._with_files(file_state=file_state, files=files)
-            self._check_conflicts(candidate, stores)
-            return candidate
+        with self._reservation_locks(stores) as locks:
+            def update(latest):
+                candidate = latest._with_files(file_state=file_state, files=files)
+                self._check_conflicts(candidate, stores, locks)
+                return candidate
 
-        with self._reservation_locks(stores):
             return record.update(update)
 
     def _reopen_download_owned(self, current):
