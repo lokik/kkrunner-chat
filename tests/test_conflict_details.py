@@ -184,35 +184,26 @@ def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
     assert details[0].first_access == details[0].second_access == "write"
 
 
-@pytest.mark.parametrize("has_remote_directory", [False, True])
-def test_unmapped_target_conflicts_with_mapped_target(tmp_path, has_remote_directory):
+@pytest.mark.parametrize("has_directory,has_mapping", [(False, False), (True, False), (False, True)])
+def test_remote_reservation_requires_committed_namespace(tmp_path, has_directory, has_mapping):
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    target = SshTarget("cluster")
-    local, remote = tmp_path / "local", tmp_path / "target"
-    left = RunRecord.new(store=manager.store,
-        directory=local, remote_directory=str(remote), target=target,
+    record = RunRecord.new(
+        directory=tmp_path, target=SshTarget("cluster"),
+        remote_directory="/work" if has_directory else None,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(local / "result"), str(remote / "result"))),
-            mapping=FileMapping(str(local), str(remote)),
+            outputs=OutputFiles(stdout=FileEntry(
+                tmp_path / "result", "/work/result" if has_mapping else None)),
+            mapping=FileMapping(tmp_path, "/work") if has_mapping else None,
         ),
     )
-    unmapped = tmp_path / "unmapped" if has_remote_directory else remote
-    right = RunRecord.new(store=manager.store,
-        directory=unmapped, target=target, remote_directory=str(remote) if has_remote_directory else None,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(unmapped / "result")))),
-    )
-    from kkrunner.runs.conflicts import referenced_paths
-    assert referenced_paths(right) == {FileReference(str(remote / "result"))}
-    details = conflicting_files(left, right)
-    assert [(item.namespace, item.first_path, item.second_path) for item in details] == [
-        ("target", str(remote / "result"), str(remote / "result")),
-    ]
-    assert submission_conflicts(left, right)
-    assert submission_conflicts(right, left)
-
+    with pytest.raises(ValueError, match="committed file mapping and working directory"):
+        manager.conflicts(record)
+    with pytest.raises(ValueError, match="committed file mapping and working directory"):
+        manager.reserve(record)
+    assert manager.store.runs() == ()
 
 def test_literal_directory_reserves_its_tree_not_a_similarly_named_tree(tmp_path):
     from kkrunner.runs.conflicts import referenced_paths

@@ -15,18 +15,21 @@ from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 
 
+_EMPTY_ACCESSES = (frozenset(), frozenset())
+
+
 @dataclass(frozen=True)
 class FileReservation:
     """Read/write footprint; only scoped operations retain it between scans."""
 
-    local: tuple[frozenset[FileReference], frozenset[FileReference]] = (frozenset(), frozenset())
-    target: tuple[frozenset[FileReference], frozenset[FileReference]] | None = None
+    local: tuple[frozenset[FileReference], frozenset[FileReference]] = _EMPTY_ACCESSES
+    target: tuple[frozenset[FileReference], frozenset[FileReference]] = _EMPTY_ACCESSES
     namespace: tuple = ("local",)
     key: tuple = field(default_factory=lambda: ("file-reservation", uuid4().hex))
 
     @property
     def empty(self):
-        return not any(self.local) and not (self.target and any(self.target))
+        return not any(self.local) and not any(self.target)
 
     @classmethod
     def from_plan(cls, plan):
@@ -40,6 +43,10 @@ class FileReservation:
     def from_record(cls, record, *, other_namespace=None):
         namespace = filesystem_namespace(record)
         directory = record.execution.directory
+        transport = record.execution.target
+        if transport.available and not transport.is_local and (
+                directory.remote is None or record.files.mapping is None):
+            raise ValueError("Remote reservation requires a committed file mapping and working directory")
         include_target = directory.remote is not None and (
             other_namespace is None or _same_namespace(namespace, other_namespace)
         )
@@ -85,18 +92,17 @@ def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=F
         )
         accesses = group(selected, read, read if files.shared_filesystem else none)
     elif phase.is_finalizing:
-        download = separate and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER)
+        download = separate and files.output_sync != FileSyncPolicy.NEVER
         results = (entry for _, entries in outputs.result_groups() for entry in entries)
         accesses = chain(group(files.inputs, read, none if separate else read),
                          group(results, write if download else read, read))
     else:
-        separate_local = separate and files.mapping is not None
-        produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
-        upload = files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
+        produce = not separate or files.output_sync != FileSyncPolicy.NEVER
+        upload = separate and files.input_sync != FileSyncPolicy.NEVER
         accesses = chain(
             group(files.inputs, read, both if upload else read),
             group(outputs.caches, both if produce else read, both),
-            ((entry, none if separate_local and not entry.collect else write if produce else read, write)
+            ((entry, none if separate and not entry.collect else write if produce else read, write)
              for entry in chain(outputs.stream_entries, outputs.entries)),
         )
 
@@ -119,7 +125,7 @@ def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=F
             add(target, project_target, entry, target_read,
                 target_write or (caller_write and files.shared_filesystem))
 
-    return tuple(map(frozenset, local)), None if target is None else tuple(map(frozenset, target))
+    return tuple(map(frozenset, local)), _EMPTY_ACCESSES if target is None else tuple(map(frozenset, target))
 
 
 def _same_namespace(first, second):
@@ -208,14 +214,8 @@ def _candidate_conflicts(left, right, aliases):
     yield from _conflicting_accesses(
         left.local, right.local, "local", first_aliases=aliases, second_aliases=aliases,
     )
-    if (left.target is not None or right.target is not None) and (
-            _same_namespace(left.namespace, right.namespace)):
-        yield from _conflicting_accesses(
-            left.local if left.target is None else left.target,
-            right.local if right.target is None else right.target, "target",
-            first_aliases=aliases if left.target is None else None,
-            second_aliases=aliases if right.target is None else None,
-        )
+    if _same_namespace(left.namespace, right.namespace):
+        yield from _conflicting_accesses(left.target, right.target, "target")
 
 
 def conflicting_runs(left, candidates, *, all_details=False):

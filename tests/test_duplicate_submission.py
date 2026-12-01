@@ -272,6 +272,7 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
         assert reserve_submitting(manager, second).state == RunState.SUBMITTING
 
 def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
+    from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -280,13 +281,19 @@ def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
         directory=tmp_path / "one",
         remote_directory="/jobs/shared",
         target=transport,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "one/result.txt")))),
+        files=FileManifest(
+            outputs=OutputFiles(stdout=FileEntry(tmp_path / "one/result.txt", "/jobs/shared/result.txt")),
+            mapping=FileMapping(tmp_path / "one", "/jobs/shared"),
+        ),
     )
     second = RunRecord.new(store=manager.store,
         directory=tmp_path / "two",
         remote_directory="/jobs/shared",
         target=transport,
-        files=FileManifest(inputs=(FileEntry(local_path=str(tmp_path / "two/result.txt")),)),
+        files=FileManifest(
+            inputs=(FileEntry(tmp_path / "two/result.txt", "/jobs/shared/result.txt"),),
+            mapping=FileMapping(tmp_path / "two", "/jobs/shared"),
+        ),
     )
     reserve_submitting(manager, first)
     with pytest.raises(DuplicateSubmissionError):
