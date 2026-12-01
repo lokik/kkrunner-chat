@@ -1,6 +1,7 @@
 """Execution outcome and file availability are independent persisted facts."""
 
 from kkrunner.runs.records import RunRecord
+from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
 from ._helpers import use_test_native
@@ -29,7 +30,7 @@ def _record(tmp_path, *, local=False):
         target=LocalTarget() if local else SshTarget("cluster"),
         directory=tmp_path,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "run.out"),
+            outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "run.out"),
                              remote_path=None if local else "/remote/run.out",
                              availability_state="pending")),
             mapping=None if local else FileMapping(str(tmp_path), "/remote"),
@@ -144,7 +145,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     assert complete.files.outputs.first_failed_file is None
     assert complete.files.outputs.captured_at is not None
     assert len(complete.files.outputs.versions_by_path()) == 1
-    assert all(version.is_current() for version in complete.files.outputs.versions_by_path().values())
+    assert all(version.is_current(_path) for _path, version in complete.files.outputs.versions_by_path().items())
 
 
 def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypatch):
@@ -154,7 +155,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(
-            outputs=OutputFiles((
+            outputs=named_outputs((
                 FileEntry(
                     local_path=str(other), availability_state="failed", availability_message="temporary transport error"
                 ),
@@ -179,8 +180,8 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         retried = manager.store.get(record.id)
         assert manifest == retried.files
         assert retried.files.outputs.stdout.availability_state == "available"
-        assert retried.files.outputs.entries[0].availability_state == "pending"
-        assert retried.files.outputs.entries[0].availability_message is None
+        assert ordinary_outputs(retried.files.outputs)[0].availability_state == "pending"
+        assert ordinary_outputs(retried.files.outputs)[0].availability_message is None
         output.write_text("already available")
         other.write_text("retrieved")
         from kkrunner.files.availability import snapshot_result_files
@@ -204,7 +205,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(path), availability_state="pending")))))
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(path), availability_state="pending"),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job"))
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda tokens: [{
@@ -258,7 +259,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/remote",
         target=client.target, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending")),
+        files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending")),
                            mapping=FileMapping(tmp_path, "/remote")),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
@@ -299,8 +300,8 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
         str(tmp_path), "/work", shared_filesystem=mode == "shared",
     )
     files = FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "stdout"), availability_state="failed",
-                         availability_message="output unavailable")),
+        outputs=OutputFiles((FileEntry(str(tmp_path / "stdout"), availability_state="failed",
+                         availability_message="output unavailable"),), stdout_index=0),
         mapping=mapping,
     )
     record = manager.store.save(RunRecord.new(store=manager.store,

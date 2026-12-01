@@ -44,7 +44,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         LocalTarget(), WorkingDirectory(str(tmp_path)),
         backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
     )
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))
+    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0))
     run = open_native_run_parts(endpoint, execution, files)
     assert run.backend_id == "legacy-opaque-id"
     assert not hasattr(run, "_file_session")

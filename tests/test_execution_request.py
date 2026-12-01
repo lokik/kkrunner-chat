@@ -1,5 +1,6 @@
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
+from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
 from ._helpers import mapped_file_session, input_versions
@@ -121,11 +122,11 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     )
     manifest = FileManifest.from_plan(spec.file_plan)
     assert manifest.inputs[-1].kind == "tree" and manifest.inputs[-1].optional
-    assert manifest.outputs.entries[0].kind == "file" and manifest.outputs.entries[0].collect
-    assert manifest.outputs.entries[1].kind == "tree" and not manifest.outputs.entries[1].collect
+    assert ordinary_outputs(manifest.outputs)[0].kind == "file" and ordinary_outputs(manifest.outputs)[0].collect
+    assert ordinary_outputs(manifest.outputs)[1].kind == "tree" and not ordinary_outputs(manifest.outputs)[1].collect
     assert manifest.outputs.caches[0].optional
     assert all(entry.availability_state is None for entry in manifest.inputs)
-    assert manifest.outputs.entries[1].availability_state is None
+    assert ordinary_outputs(manifest.outputs)[1].availability_state is None
     assert all(entry.availability_state == "pending" for _, entries in manifest.outputs.result_groups() for entry in entries)
     local = local_execution_request(spec)
     assert local["output_declarations"] == [[str(tmp_path / "log"), "file"], [str(tmp_path / "tree"), "tree"]]
@@ -278,10 +279,10 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     output.mkdir()
     (output / "data").write_text("new")
     found = discover_result_files(FileManifest.from_plan(spec.file_plan))
-    assert {(entry.local_path, entry.kind) for entry in found.outputs.entries} == {
+    assert {(entry.local_path, entry.kind) for entry in ordinary_outputs(found.outputs)} == {
         (str(output), "directory"), (str(output / "data"), "file"),
     }
-    assert all(entry.availability_state == "available" for entry in found.outputs.entries)
+    assert all(entry.availability_state == "available" for entry in ordinary_outputs(found.outputs))
 
 
 def test_literal_directory_output_still_protects_contained_input(tmp_path):
@@ -482,10 +483,10 @@ def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
 
     manifest = FileManifest.from_dict({
         "inputs": [{"local_path": str(tmp_path / "input"),
-                    "version": {"path": str(tmp_path / "input"), "fingerprint": None}}],
+                    "version": {"fingerprint": None}}],
         "inputs_materialized": True,
         "outputs": {"entries": [{"local_path": str(tmp_path / "output"),
-                                  "version": {"path": str(tmp_path / "output"), "fingerprint": None}}],
+                                  "version": {"fingerprint": None}}],
                     "caches": [{"local_path": str(tmp_path / "cache")}]},
     })
     updated = replace(manifest, output_sync="never")
@@ -508,7 +509,7 @@ def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
     with pytest.raises(TypeError, match="Output collections"):
         OutputFiles(entries=[])
     with pytest.raises(TypeError, match="FileEntry.version"):
-        FileEntry(tmp_path / "input", version={"path": str(tmp_path / "input"), "fingerprint": None})
+        FileEntry(tmp_path / "input", version={"fingerprint": None})
 
 
 def test_result_groups_preserve_roles_and_select_local_destinations(tmp_path):
@@ -517,13 +518,13 @@ def test_result_groups_preserve_roles_and_select_local_destinations(tmp_path):
     stream = FileEntry(tmp_path / "log")
     output = FileEntry(tmp_path / "result")
     cache = FileEntry(tmp_path / "cache")
-    replacement = FileEntry(stream.local_path, availability_state="available")
+    replacement = FileEntry(tmp_path / "second", availability_state="available")
     manifest = FileManifest(
-        outputs=OutputFiles((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
+        outputs=named_outputs((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
                  FileEntry(remote_path="/remote/only")), caches=(cache,), stdout=stream, stderr=stream),
     )
     assert tuple((role, tuple(entries)) for role, entries in manifest.outputs.result_groups()) == (
-        ("output", (stream, stream, output, replacement)), ("cache", (cache,)),
+        ("output", (stream, output, replacement)), ("cache", (cache,)),
     )
 
 
@@ -770,7 +771,7 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert entry.availability_state == "available"
     version, = input_versions(staged_files)
     assert entry.version is version
-    assert version.path == path
+    assert entry.local_path == str(path)
     assert version.fingerprint is not None
     assert version.digest is not None
 
@@ -890,7 +891,7 @@ def test_explicit_file_spec_kind_is_not_inferred_from_its_spelling(tmp_path, rol
     ),
     )
     files = FileManifest.from_plan(spec.file_plan)
-    entries = {"input_files": files.inputs, "output_files": files.outputs.entries,
+    entries = {"input_files": files.inputs, "output_files": ordinary_outputs(files.outputs),
                "cache_files": files.outputs.caches}[role]
     assert [entry.kind for entry in entries] == ["file", "pattern", "tree", "pattern"]
 
@@ -949,7 +950,7 @@ def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
     )
     found = discover_result_files(FileManifest.from_plan(spec.file_plan))
     assert found.outputs.stdout.local_path == str(stream)
-    output, = found.outputs.entries
+    output, = ordinary_outputs(found.outputs)
     assert output.local_path == str(member)
     assert output.kind == "file"
 
@@ -979,8 +980,8 @@ def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp
     for path in (literal, member):
         path.write_text("result")
     found = discover_result_files(FileManifest.from_plan(spec.file_plan))
-    assert {entry.local_path for entry in found.outputs.entries} == {str(literal), str(member)}
-    assert all(entry.kind == "file" for entry in found.outputs.entries)
+    assert {entry.local_path for entry in ordinary_outputs(found.outputs)} == {str(literal), str(member)}
+    assert all(entry.kind == "file" for entry in ordinary_outputs(found.outputs))
     assert found.outputs.availability_state == "available"
 
 
@@ -1003,7 +1004,7 @@ def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):
     member.write_text("result")
     found = discover_result_files(FileManifest.from_plan(spec.file_plan))
     assert found.input.local_path == str(literal)
-    output, = found.outputs.entries
+    output, = ordinary_outputs(found.outputs)
     assert output.local_path == str(member)
     assert output.availability_state == "available"
 

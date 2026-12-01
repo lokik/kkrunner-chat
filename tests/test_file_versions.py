@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tests._helpers import named_outputs, ordinary_outputs
 
 from kkrunner.runs.records import RunRecord
 from kkrunner.files import OutputFiles
@@ -25,16 +26,16 @@ def test_version_tracks_content_through_metadata_replacement_rewrite_and_removal
         path,
         ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000),
     )
-    assert FileVersion.capture(version) == version
-    assert version.state() is FileState.CURRENT
+    assert FileVersion.capture(path, previous=version) == version
+    assert version.state(path) is FileState.CURRENT
 
     # Replacing the inode with identical bytes also retains that identity.
     replacement = tmp_path / "replacement.dat"
     replacement.write_bytes(original_content)
     os.replace(replacement, path)
-    assert FileVersion.capture(version) == version
-    assert len({version, FileVersion.capture(version)}) == 1
-    assert version.state() is FileState.CURRENT
+    assert FileVersion.capture(path, previous=version) == version
+    assert len({version, FileVersion.capture(path, previous=version)}) == 1
+    assert version.state(path) is FileState.CURRENT
 
     # A same-size rewrite remains distinguishable even if mtime is restored.
     prior = path.stat()
@@ -42,12 +43,12 @@ def test_version_tracks_content_through_metadata_replacement_rewrite_and_removal
     assert len(changed_content) == len(original_content)
     path.write_bytes(changed_content)
     os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
-    assert version.state() is FileState.OVERWRITTEN
-    assert FileVersion.capture(version) != version
+    assert version.state(path) is FileState.OVERWRITTEN
+    assert FileVersion.capture(path, previous=version) != version
 
     # A missing file takes precedence over its previous content identity.
     path.unlink()
-    assert version.state() is FileState.MISSING
+    assert version.state(path) is FileState.MISSING
 
 
 def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
@@ -75,8 +76,8 @@ def test_capture_rejects_directory_as_regular_file(tmp_path):
     for digest in (False, True):
         version = FileVersion.capture(directory, digest=digest)
         assert not version.available
-        assert version.state() is FileState.OVERWRITTEN
-        assert not version.is_current()
+        assert version.state(directory) is FileState.OVERWRITTEN
+        assert not version.is_current(directory)
 
 
 def test_strict_capture_cannot_disable_digest(tmp_path):
@@ -89,8 +90,8 @@ def test_strict_capture_cannot_disable_digest(tmp_path):
         FileVersion.capture(path, before=FileVersion.capture(path, digest=False).fingerprint)
     version = FileVersion.capture(path, require_digest=True)
     with pytest.raises(ValueError, match="strict capture of a path"):
-        FileVersion.capture(version, before=version.fingerprint, require_digest=True)
-    assert FileVersion.capture(version, digest=False).digest is None
+        FileVersion.capture(path, previous=version, before=version.fingerprint, require_digest=True)
+    assert FileVersion.capture(path, previous=version, digest=False).digest is None
 
 
 def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
@@ -113,27 +114,27 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
     monkeypatch.setattr(os, "stat", inspect)
-    assert FileVersion.capture(original) is original
+    assert FileVersion.capture(path, previous=original) is original
     assert not calls
     assert len(stats) == 1
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
 
     stats.clear()
-    refreshed = FileVersion.capture(original)
+    refreshed = FileVersion.capture(path, previous=original)
     assert len(stats) == 2  # initial pathname observation and final verification
     assert refreshed == original
     assert refreshed.fingerprint != original.fingerprint
     assert calls == [str(path)]
     calls.clear()
     stats.clear()
-    assert FileVersion.capture(refreshed) is refreshed
+    assert FileVersion.capture(path, previous=refreshed) is refreshed
     assert not calls
     assert len(stats) == 1
 
     path.write_bytes(b"new contents")
     stats.clear()
-    refreshed = FileVersion.capture(refreshed)
+    refreshed = FileVersion.capture(path, previous=refreshed)
     assert len(stats) == 2
     assert refreshed.available
     assert refreshed != original
@@ -159,7 +160,7 @@ def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
     captured = FileVersion.capture(path, require_digest=True)
     assert calls == [str(path), str(path)]
     assert captured.digest == queries.file_digest(path)
-    assert captured.is_current()
+    assert captured.is_current(path)
 
 
 def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
@@ -223,7 +224,7 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
     monkeypatch.setattr(queries, "open_regular_file", read)
     monkeypatch.setattr(os, "stat", inspect)
     if operation == "state":
-        assert replace(captured, fingerprint=None).state() is expected
+        assert replace(captured, fingerprint=None).state(path) is expected
     elif operation == "strict":
         with pytest.raises(error) as raised:
             FileVersion.capture(path, require_digest=True)
@@ -253,16 +254,16 @@ def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch)
         return open_file(source, **kwargs)
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
-    assert original.state() is FileState.OVERWRITTEN
+    assert original.state(path) is FileState.OVERWRITTEN
     assert calls == []
     # Remote provenance may carry only a digest, not a local fingerprint.
-    assert without_fingerprint.state() is FileState.OVERWRITTEN
+    assert without_fingerprint.state(path) is FileState.OVERWRITTEN
     assert calls == [str(path)]
 
     # Equal size alone does not establish content identity.
     path.write_bytes(b"new")
     calls.clear()
-    assert original.state() is FileState.OVERWRITTEN
+    assert original.state(path) is FileState.OVERWRITTEN
     assert calls == [str(path)]
 
 
@@ -276,9 +277,9 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
     version = FileVersion.capture(path, digest=digest)
-    files = FileManifest(outputs=OutputFiles(
+    files = FileManifest(outputs=named_outputs(
         stdout=FileEntry(path, availability_state="available", version=version),
-        stderr=FileEntry(path, availability_state="available"), materialized=True,
+        stderr=FileEntry(path, availability_state="available", version=version), materialized=True,
     ))
 
     def unexpected(*args, **kwargs):
@@ -299,10 +300,10 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
         captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
         assert captured.outputs.captured_at is not None
         assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
-        assert captured.outputs.stdout.version.is_current()
+        assert captured.outputs.stdout.version.is_current(captured.outputs.stdout.local_path)
     assert files.outputs.captured_at is None
     assert files.outputs.stdout.version is version
-    assert files.outputs.stderr.version is None
+    assert files.outputs.stdout is files.outputs.stderr
 
 
 
@@ -325,8 +326,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     baselines = {"/remote/cache.dat": (1, 2, 3, 4, 5, 6),
                  "/remote/old-cache.dat": (2, 3, 4, 5, 6, 7),
                  "/remote/tree": ("directory",)}
-    files = FileManifest(outputs=OutputFiles(caches=caches, cache_baselines=tuple(baselines.items()),
-                         stdout=FileEntry(output, availability_state="available", version=version), materialized=True))
+    files = FileManifest(outputs=OutputFiles((FileEntry(output, availability_state="available", version=version),), stdout_index=0, caches=caches, cache_baselines=tuple(baselines.items()), materialized=True))
     if failure == "transfer":
         files = files.with_outputs(files.outputs.publish_results({str(tmp_path / "cache.dat"): {"availability": ("failed", "download failed")}}))
         assert snapshot_result_files(files, sync=False) is files
@@ -358,8 +358,12 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     entry = FileEntry(path, version=version)
     files = FileManifest(inputs_materialized=True, inputs=(entry,), stdin_path=path)
     assert files.inputs[0].version is version
-    with pytest.raises(ValueError, match="concrete local file"):
-        FileEntry(tmp_path / "other", version=version)
+    other = tmp_path / "other"
+    other.write_text("different")
+    alias = FileEntry(other, version=version)
+    assert alias.version is entry.version
+    assert entry.version.is_current(path)
+    assert not alias.version.is_current(other)
     with pytest.raises(ValueError, match="concrete local file"):
         FileEntry(path, kind="directory", version=version)
     with pytest.raises(ValueError, match="concrete local file"):
@@ -373,9 +377,10 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     path.write_text("result")
     version = FileVersion.capture(path)
     entry = FileEntry(path, availability_state="available")
-    files = FileManifest(outputs=OutputFiles(stdout=entry, stderr=entry))
+    files = FileManifest(outputs=named_outputs(stdout=entry, stderr=entry))
     captured = files.with_outputs(files.outputs.publish_results({str(path): {"version": version}}))
-    assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
+    assert captured.outputs.stdout is captured.outputs.stderr is captured.outputs.entries[0]
+    assert captured.outputs.stdout.version is version
     assert tuple(captured.outputs.versions_by_path().values()) == (version,)
     assert tuple(files.outputs.versions_by_path().values()) == ()
     assert captured.outputs.publish_results({}) is captured.outputs
@@ -403,13 +408,12 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
     entries = (FileEntry(alias, availability_state="available", version=stale if first_receipt else None),
                FileEntry(path, availability_state=last_state, version=current),
                FileEntry(unused, availability_state="skipped", version=unused_version))
-    assert stale.path == current.path == path
     assert entries[0].local_path == entries[1].local_path == str(path)
     manifest = FileManifest(outputs=OutputFiles(entries, materialized=True))
     result = snapshot_result_files(manifest, sync=False)
-    assert result.outputs.entries[0].version is result.outputs.entries[1].version is current
-    assert result.outputs.entries[2].version is None
-    assert manifest.outputs.entries[2].version is unused_version
+    assert ordinary_outputs(result.outputs)[0].version is ordinary_outputs(result.outputs)[1].version is current
+    assert ordinary_outputs(result.outputs)[2].version is None
+    assert ordinary_outputs(manifest.outputs)[2].version is unused_version
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
@@ -425,7 +429,6 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     version = FileVersion.capture(spelling, require_digest=True)
     entry = FileEntry(spelling, version=version)
     files = FileManifest(inputs_materialized=True, inputs=(entry,), input_path=spelling, stdin_path=spelling)
-    assert version.path == path
     assert version.digest == FileVersion.capture(path, require_digest=True).digest
     assert FileOperations().capture_version(spelling).digest == version.digest
     assert entry.local_path == str(path)
@@ -452,7 +455,7 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     other = FileEntry(other_path, availability_state="available", version=FileVersion.capture(other_path))
     cache = FileEntry(tmp_path / "cache", availability_state="available")
     scratch = FileEntry(tmp_path / "scratch", collect=False)
-    files = FileManifest(outputs=OutputFiles((output, scratch, other), caches=(cache,), stdout=output, stderr=output))
+    files = FileManifest(outputs=OutputFiles((output, scratch, other), caches=(cache,), stdout_index=0, stderr_index=0))
 
     def unexpected(*args):
         pytest.fail("Publication must not compare content identities")
@@ -476,13 +479,13 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     output = FileEntry(path, availability_state="pending")
     cache = FileEntry(path, availability_state="pending")
     scratch = FileEntry(path, collect=False)
-    files = FileManifest(outputs=OutputFiles((scratch,), (cache,), stdout=output))
+    files = FileManifest(outputs=named_outputs((scratch,), (cache,), stdout=output))
     published = files.with_outputs(files.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}}))
     assert published.outputs.stdout.version is version
     assert published.outputs.stdout.availability_state == "available"
     assert published.outputs.caches[0].availability_state == "available"
     assert published.outputs.caches[0].version is None
-    assert published.outputs.entries[0] is scratch
+    assert ordinary_outputs(published.outputs)[0] is scratch
     assert published.with_outputs(published.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}})) is published
     assert published.with_outputs(published.outputs.publish_results({str(path): {"availability": ("failed", "error")}})).outputs.stdout.version is version
     assert published.outputs.publish_results({}) is published.outputs
@@ -493,11 +496,10 @@ def test_file_state_reads_final_literal_versions(tmp_path):
 
     path = tmp_path / "out"
     path.write_text("before")
-    old = FileVersion.capture(path)
     path.write_text("after")
     final = FileVersion.capture(path)
     files = FileManifest(outputs=OutputFiles(
-        (FileEntry(path, version=final),), stdout=FileEntry(path, version=old),
+        (FileEntry(path, version=final),), stdout_index=0, stderr_index=0,
         captured_at="2026-11-30T12:00:00+00:00", materialized=True,
     ))
 
@@ -519,13 +521,13 @@ def test_final_capture_publishes_versions_and_retires_baselines(tmp_path):
                          cache_baselines=((remote_cache.remote_path, (1, 2)),), materialized=True))
     captured = snapshot_result_files(files, sync=False)
     assert captured.outputs.captured_at is not None
-    assert captured.outputs.entries[0].version.is_current()
+    assert ordinary_outputs(captured.outputs)[0].version.is_current(path)
     assert captured.outputs.cache_baselines == ()
     assert captured.outputs.caches[0] is remote_cache
     assert captured.outputs.caches[0].remote_path == remote_cache.remote_path
     assert captured.outputs.caches[1] is unchanged
     assert files.outputs.caches[0] is remote_cache
-    assert files.outputs.entries[0] is output
+    assert ordinary_outputs(files.outputs)[0] is output
     assert files.outputs.captured_at is None
 
 
@@ -541,11 +543,11 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
     raw = list(version.fingerprint)
 
     with pytest.raises(TypeError, match="FileFingerprint"):
-        FileVersion(path, raw, version.digest)
+        FileVersion(raw, version.digest)
     with pytest.raises(TypeError, match="FileFingerprint"):
-        FileVersion(path, version.fingerprint._asdict(), version.digest)
+        FileVersion(version.fingerprint._asdict(), version.digest)
     with pytest.raises(TypeError, match="array"):
-        FileVersion.from_dict(dict(path=str(path), fingerprint=version.fingerprint._asdict(),
+        FileVersion.from_dict(dict(fingerprint=version.fingerprint._asdict(),
                                    digest=version.digest))
 
     store = RunStore(tmp_path / "runs")
@@ -558,7 +560,7 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
     assert isinstance(restored.fingerprint, FileFingerprint)
     assert restored.fingerprint == version.fingerprint
     encoded = json.loads(json.dumps(stored.to_dict()))
-    assert encoded["files"]["inputs"]["entries"][0]["version"]["fingerprint"] == raw
+    assert encoded["files"]["inputs"][0]["version"]["fingerprint"] == raw
 
 
 def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
@@ -623,3 +625,22 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
                           ("directory", str(tmp_path))]
     else:
         assert not synced
+
+
+def test_pathless_content_identity_is_shared_without_sharing_file_location(tmp_path):
+    from dataclasses import asdict
+    from kkrunner.files import FileEntry
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.write_bytes(b"same contents")
+    second.write_bytes(b"same contents")
+    version = FileVersion.capture(first, require_digest=True)
+    assert version == FileVersion.capture(second, require_digest=True)
+    assert hash(version) == hash(FileVersion.capture(second, require_digest=True))
+    assert set(asdict(version)) == {"fingerprint", "digest"}
+    entries = FileEntry(first, version=version), FileEntry(second, version=version)
+    assert entries[0] != entries[1]
+    assert entries[0].version is entries[1].version
+    second.write_bytes(b"other content")
+    assert version.is_current(first)
+    assert not version.is_current(second)

@@ -1,4 +1,5 @@
 from kkrunner.runs.stores import try_file_ownership
+from tests._helpers import named_outputs
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run
@@ -68,7 +69,7 @@ def test_explicit_shared_filesystem_connects_different_host_aliases(tmp_path):
         remote_directory="/shared/work",
         target=SshTarget("host-a"),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "one/out"), "/shared/work/out")),
+            outputs=OutputFiles((FileEntry(str(tmp_path / "one/out"), "/shared/work/out"),), stdout_index=0),
             mapping=FileMapping(str(tmp_path / "one"), "/shared/work", filesystem_id="shared"),
         ),
     )
@@ -77,7 +78,7 @@ def test_explicit_shared_filesystem_connects_different_host_aliases(tmp_path):
         remote_directory="/shared/work",
         target=SshTarget("host-b"),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "two/out"), "/shared/work/out")),
+            outputs=OutputFiles((FileEntry(str(tmp_path / "two/out"), "/shared/work/out"),), stdout_index=0),
             mapping=FileMapping(str(tmp_path / "two"), "/shared/work", filesystem_id="shared"),
         ),
     )
@@ -99,7 +100,7 @@ def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
     from kkrunner import RunState
 
     record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, processing_required=True, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output))))
+        directory=tmp_path, processing_required=True, files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
     ))
     record = save_snapshot(
         record,
@@ -128,7 +129,7 @@ def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_pa
             directory=root, remote_directory="/shared", target=SshTarget("cluster"),
             files=FileManifest(
                 inputs=(FileEntry(str(root / "Fe.pot"), "/shared/Fe.pot"),),
-                outputs=OutputFiles(stdout=FileEntry(str(root / f"{name}.out"), f"/shared/{name}.out")),
+                outputs=OutputFiles((FileEntry(str(root / f"{name}.out"), f"/shared/{name}.out"),), stdout_index=0),
                 mapping=FileMapping(str(root), "/shared"), input_sync=policy,
             ),
         )
@@ -183,7 +184,7 @@ def test_retry_reserves_captured_results_before_invoking_processor(tmp_path, mem
     manager = RunManager(store)
     path = tmp_path / "result"
     path.write_text("answer")
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path)))
+    files = FileManifest(outputs=named_outputs(stdout=FileEntry(path)))
     historical = store.save(replace(
         RunRecord.new(directory=tmp_path, files=capture_result_files(files), processing_required=True),
         state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
@@ -209,7 +210,7 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
     primary = RunStore(tmp_path / "runs")
     owner = RunStore(primary.directory)
     manager = RunManager(primary)
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(tmp_path / "out")))
+    files = FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "out"),), stdout_index=0))
     historical = owner.save(replace(
         RunRecord.new(store=owner, directory=tmp_path, files=files),
         state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,

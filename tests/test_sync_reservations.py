@@ -30,8 +30,9 @@ def test_producer_conflicts_follow_output_role_and_filesystem(tmp_path, shared, 
             files=FileManifest(
                 mapping=FileMapping(root, "/work", shared_filesystem=shared),
                 output_sync=policy,
-                outputs=OutputFiles((entry(root, "output"), entry(root, "scratch", collect=False)),
-                                    stdout=entry(root, "stdout"), stderr=entry(root, "stderr"),
+                outputs=OutputFiles((entry(root, "stdout"), entry(root, "stderr"),
+                                     entry(root, "output"), entry(root, "scratch", collect=False)),
+                                    stdout_index=0, stderr_index=1,
                                     caches=(entry(root, "cache"),)),
             ),
         )
@@ -87,7 +88,7 @@ def test_explicit_local_write_is_reserved_even_without_transfer(tmp_path):
     with path.open("wb") as stream:
         manifest = FileManifest.from_plan(ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=stream)).file_plan)
         manifest = replace(
-            manifest, outputs=replace(manifest.outputs, stdout=replace(manifest.outputs.stdout, remote_path="/work/out")),
+            manifest, outputs=replace(manifest.outputs, entries=(replace(manifest.outputs.stdout, remote_path="/work/out"),)),
             mapping=FileMapping(str(tmp_path), "/work"), output_sync="never",
         )
         remote = RunRecord.new(store=manager.store,

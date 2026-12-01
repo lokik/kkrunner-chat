@@ -282,3 +282,25 @@ def input_version(files, path):
 
     return next((entry.version for entry in files.inputs
                  if entry.local_path == fspath(path) and entry.version is not None), None)
+
+def named_outputs(entries=(), caches=(), *, stdout=None, stderr=None, **options):
+    """Build test fixtures with a named prefix and optional ordinary members."""
+    from kkrunner.files import OutputFiles
+
+    streams = []
+    indices = []
+    for entry in (stdout, stderr):
+        if entry is None:
+            indices.append(None)
+            continue
+        if entry not in streams:
+            streams.append(entry)
+        indices.append(streams.index(entry))
+    return OutputFiles((*streams, *(entry for entry in entries if entry not in streams)),
+                       caches, stdout_index=indices[0], stderr_index=indices[1], **options)
+
+
+def ordinary_outputs(outputs):
+    """Select non-stream results in assertions specifically about that role."""
+    return tuple(entry for entry in outputs.entries
+                 if entry is not outputs.stdout and entry is not outputs.stderr)

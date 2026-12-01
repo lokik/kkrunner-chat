@@ -18,7 +18,7 @@ def test_result_snapshot_sync_failure_is_artifact_failure(tmp_path, monkeypatch)
     manager = RunManager(store)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output), availability_state="pending"))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output), availability_state="pending"),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     ))

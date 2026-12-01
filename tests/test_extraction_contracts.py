@@ -103,7 +103,7 @@ def test_cancel_and_failed_submit_do_not_deadlock(monkeypatch):
 )
 def test_local_publication_conflict_is_independent_of_backend(tmp_path, transport, backend):
     manager = manager_at(tmp_path)
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "same.out"))))
+    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "same.out")),), stdout_index=0))
     first = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
     second = RunRecord.new(store=manager.store,
         directory=tmp_path,

@@ -67,8 +67,8 @@ def test_content_capture_reads_current_bytes_and_publishes_fingerprint(tmp_path,
     path.write_bytes(replacement)
     new = ops.capture_version(path, require_digest=True)
     assert new.digest != old.digest
-    assert old.state() is FileState.OVERWRITTEN
-    assert new.state() is FileState.CURRENT
+    assert old.state(path) is FileState.OVERWRITTEN
+    assert new.state(path) is FileState.CURRENT
 
     stat = os.stat
 
@@ -100,7 +100,7 @@ def test_disappeared_file_invalidates_cache_and_can_be_captured_again(tmp_path, 
     path = tmp_path / "result.dat"
     path.write_bytes(b"old")
     prior = ops.capture_version(path, require_digest=True)
-    assert prior.state() is FileState.CURRENT
+    assert prior.state(path) is FileState.CURRENT
     path.unlink()
 
     if check == "refresh":
@@ -113,10 +113,10 @@ def test_disappeared_file_invalidates_cache_and_can_be_captured_again(tmp_path, 
     with pytest.raises(FileNotFoundError):
         ops.fingerprint(path)
     assert ops.capture_version(path, digest=False).fingerprint is None
-    assert prior.state() is FileState.MISSING
+    assert prior.state(path) is FileState.MISSING
     path.write_bytes(b"old")
     assert ops.capture_version(path).available
-    assert prior.state() is FileState.CURRENT
+    assert prior.state(path) is FileState.CURRENT
 
 
 def test_metadata_capture_uses_same_fingerprint(tmp_path):
@@ -132,7 +132,7 @@ def test_metadata_capture_uses_same_fingerprint(tmp_path):
     assert refreshed.fingerprint.size == len(b"newer contents")
     assert ops.fingerprint(path) == refreshed.fingerprint
     ops.invalidate()
-    assert ops.capture_version(refreshed) is refreshed
+    assert ops.capture_version(path, previous=refreshed) is refreshed
     # A validated metadata-only version is also a fresh observation.
     path.unlink()
     assert ops.fingerprint(path) == refreshed.fingerprint
@@ -180,7 +180,7 @@ def test_symlinked_paths_keep_original_name(tmp_path):
         alias.symlink_to(root, target_is_directory=True)
     except OSError:
         pytest.skip("Symlinks not supported")
-    assert ops.capture_version(alias / "value").path == alias / "value"
+    assert ops.capture_version(alias / "value").is_current(root / "value")
     assert ops.fingerprint(alias / "value") == ops.fingerprint(root / "value")
 
 
@@ -220,15 +220,15 @@ def test_refresh_version_reuses_verified_contents_and_cached_metadata(tmp_path, 
         return open_file(source, **kwargs)
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
-    current = ops.capture_version(previous, require_digest=True, refresh=True)
+    current = ops.capture_version(path, previous=previous, require_digest=True, refresh=True)
     assert current == previous
     assert current.fingerprint != previous.fingerprint
     assert ops.fingerprint(path) == current.fingerprint
-    assert ops.capture_version(current, require_digest=True, refresh=True) is current
+    assert ops.capture_version(path, previous=current, require_digest=True, refresh=True) is current
     assert reads == [str(path)]
 
     path.write_bytes(b"new")
-    changed = ops.capture_version(current, require_digest=True, refresh=True)
+    changed = ops.capture_version(path, previous=current, require_digest=True, refresh=True)
     assert changed != current
     assert ops.fingerprint(path) == changed.fingerprint
     assert reads == [str(path), str(path)]

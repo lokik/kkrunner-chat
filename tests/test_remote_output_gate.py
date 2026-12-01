@@ -85,7 +85,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), file_plan=FilePlan(output_file=destination, directory=tmp_path))
     files = FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(destination), str(remote), availability_state="pending")),
+        outputs=OutputFiles((FileEntry(str(destination), str(remote), availability_state="pending"),), stdout_index=0),
         mapping=FileMapping(str(tmp_path), str(tmp_path)),
     )
     transport = _Transport(state)
@@ -269,7 +269,7 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, output_file=destination))
     client = execution_configuration(SupervisedBackend)
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(destination), availability_state="pending")))
+    files = FileManifest(outputs=OutputFiles((FileEntry(str(destination), availability_state="pending"),), stdout_index=0))
     session = WorkingDirectory(spec.file_plan.directory), file_fixture(client.target, files)
     manager = record = None
     if observer != "untracked":

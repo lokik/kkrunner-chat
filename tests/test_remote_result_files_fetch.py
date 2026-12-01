@@ -1,4 +1,5 @@
 from tests._helpers import reserve_submitting
+from tests._helpers import named_outputs, ordinary_outputs
 from ._helpers import input_versions
 from tests._helpers import execution_configuration
 
@@ -124,7 +125,7 @@ def test_history_restores_only_requested_literal_files_and_aliases(tmp_path, mon
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             inputs=(entry("run.inp"), entry("start.pot")),
-            outputs=OutputFiles((entry("part-a.dat"), entry("part-*.dat"),
+            outputs=named_outputs((entry("part-a.dat"), entry("part-*.dat"),
                                  entry("alias.dat", "part-*.dat"), entry("missing.dat")),
                                 stdout=entry("run.out")),
             mapping=FileMapping(local_root, remote_root),
@@ -223,7 +224,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     if transfer_error:
         (remote / auxiliary.name).write_bytes(b"auxiliary output")
     manifest = FileManifest(
-        outputs=OutputFiles((FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True, version=versions[0]),),
+        outputs=named_outputs((FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True, version=versions[0]),),
                             captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(main), str(remote / main.name), version=versions[1]), materialized=True),
         mapping=FileMapping(str(tmp_path), str(remote)),
     )
@@ -283,8 +284,8 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     assert main.read_bytes() == b"main output"
     assert not auxiliary.exists()
     assert restored.files.outputs.stdout.availability_state == "available"
-    assert restored.files.outputs.entries[0].availability_state == "failed"
-    assert ("cannot retrieve auxiliary" if transfer_error else "not retrieved") in restored.files.outputs.entries[0].availability_message
+    assert ordinary_outputs(restored.files.outputs)[0].availability_state == "failed"
+    assert ("cannot retrieve auxiliary" if transfer_error else "not retrieved") in ordinary_outputs(restored.files.outputs)[0].availability_message
     assert transfers == [caller]
 
 
@@ -319,7 +320,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         target=client.target, backend=client.backend,
         files=FileManifest(
             mapping=FileMapping(str(work), str(remote)),
-            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(path), str(source), version=version), materialized=True),
+            outputs=OutputFiles((FileEntry(str(path), str(source), version=version),), stdout_index=0, captured_at="2026-10-13T08:00:00+00:00", materialized=True),
         ),
     ))
     record = save_snapshot(
@@ -364,7 +365,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
                 reserve_submitting(other, proposed)
             return
         target = work / "unrelated.out" if concurrent in ("unrelated", "mismatch") else path
-        proposed = RunRecord.new(store=other.store, directory=work, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(target)))))
+        proposed = RunRecord.new(store=other.store, directory=work, files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(target)))))
         if concurrent == "active":
             with pytest.raises(DuplicateSubmissionError):
                 reserve_submitting(other, proposed)
@@ -382,7 +383,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             # sees the internal reservation. Neither application store owns it.
             independent = RunManager(RunStore(tmp_path / "independent"))
             proposed = RunRecord.new(store=independent.store, directory=work, files=FileManifest(
-                outputs=OutputFiles(stdout=FileEntry(str(path))),
+                outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0),
             ))
             (reservation,) = independent.conflicts(proposed)
             assert manager.conflicts(proposed) == (reservation,)
@@ -481,7 +482,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(path), str(remote / path.name))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(str(path), str(remote / path.name)),), stdout_index=0),
                            mapping=FileMapping(str(work), str(remote))),
     ))
     record = save_snapshot(
@@ -556,7 +557,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path, m
     )
     path = local / "actual" / "result.dat"
     proposed = RunRecord.new(store=manager.store, directory=local, files=FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(path))),
+        outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0),
     ))
     with manager.store.observation_lock(proposed):
         active = manager.reserve(proposed)
@@ -662,7 +663,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     assert downloaded == [str(remote / "exact.out")]
     assert (local / "exact.out").read_text() == "exact"
     assert not (local / "part-result.dat").exists()
-    assert restored.files.outputs.entries[0] == record.files.outputs.entries[0]
+    assert ordinary_outputs(restored.files.outputs)[0] == ordinary_outputs(record.files.outputs)[0]
     assert restored.files.inputs == record.files.inputs
     assert (local / "output-tree").exists() == local_directory_exists
 
@@ -693,8 +694,8 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(str(v.path), str(remote / v.path.name), version=v)
-                                      for v in captured),
+            outputs=OutputFiles(tuple(FileEntry(path, remote / path.name, version=v)
+                                      for path, v in zip((existing, missing), captured, strict=True)),
                                 captured_at="2026-10-13T08:00:00+00:00", materialized=True),
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -717,14 +718,14 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
     monkeypatch.setattr(queries, "open_regular_file", observe)
     restored = manager.retrieve_result_files(record)
     assert existing.read_text() == "existing"
-    assert restored.files.outputs.entries[0] == record.files.outputs.entries[0]
+    assert ordinary_outputs(restored.files.outputs)[0] == ordinary_outputs(record.files.outputs)[0]
     if remote_content == "original":
         assert missing.read_text() == "original"
-        assert restored.files.outputs.entries[1].availability_state == "available"
+        assert ordinary_outputs(restored.files.outputs)[1].availability_state == "available"
     else:
         assert not missing.exists()
-        assert restored.files.outputs.entries[1].availability_state == "failed"
-        assert "overwritten" in restored.files.outputs.entries[1].availability_message
+        assert ordinary_outputs(restored.files.outputs)[1].availability_state == "failed"
+        assert "overwritten" in ordinary_outputs(restored.files.outputs)[1].availability_message
 
 
 def test_exact_history_fetch_verifies_before_publication(tmp_path):
@@ -840,7 +841,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
     assert source.exists() == remote_exists
     if remote_exists:
         assert source.read_text() == "original input"
-        assert version.state() is FileState.CURRENT
+        assert version.state(source) is FileState.CURRENT
     assert restored == record
     assert not any(entry for _, entries in restored.files.outputs.result_groups() for entry in entries)
     assert not restored.files.outputs.failed_declarations
@@ -878,7 +879,7 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
     def fail_history_write(candidate, updater):
         if candidate.id == record.id:
             updated = updater(candidate)
-            assert updated.files.outputs.entries[0].availability_state == "available"
+            assert ordinary_outputs(updated.files.outputs)[0].availability_state == "available"
             raise OSError("history is read-only")
         return update(candidate, updater)
 
@@ -905,7 +906,7 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         backend=BackendConfig("removed-backend"),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(path), str(source))),
+            outputs=OutputFiles((FileEntry(str(path), str(source)),), stdout_index=0),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -944,7 +945,7 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
         ),
     )
     frozen = _freeze_historical_outputs(run)
-    assert [entry.local_path for entry in frozen.outputs.entries if entry.kind == "file"] == [
+    assert [entry.local_path for entry in ordinary_outputs(frozen.outputs) if entry.kind == "file"] == [
         str(local / "result.dat"),
     ]
 
@@ -984,7 +985,7 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
     assert (local / "input-two.dat").read_text() == "another local input"
     assert (local / "output.dat").read_text() == "diagnostic"
     assert input_versions(restored.files) == (version,)
-    assert restored.files.outputs.entries[0].availability_state == "available"
+    assert ordinary_outputs(restored.files.outputs)[0].availability_state == "available"
 
 
 @pytest.mark.parametrize("remote_content", ["original", "changed"])
@@ -1042,7 +1043,7 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
     assert (local / "actual" / "second.dat").read_text() == "second result"
     assert attempts.count(str(local / "actual" / "result[1].dat")) == 1
     assert len(attempts) == 2
-    first, second, unrelated = restored.files.outputs.entries
+    first, second, unrelated = ordinary_outputs(restored.files.outputs)
     assert unrelated.availability_state == "available"
     if remote_content == "original":
         assert alias.read_text() == "original"
@@ -1072,7 +1073,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(output), str(source), version=version), materialized=True),
+            outputs=OutputFiles((FileEntry(str(output), str(source), version=version),), stdout_index=0, captured_at="2026-10-13T08:00:00+00:00", materialized=True),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -1124,7 +1125,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"), stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending")),
+            outputs=named_outputs(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"), stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending")),
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -1159,7 +1160,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert (local / "stderr").read_text() == "stderr"
     assert finished.files.outputs.stdout.availability_state == "available"
     assert (local / "stdout").read_text() == "stdout"
-    assert {v.path.name for v in finished.files.outputs.versions_by_path().values()} == {"stdout", "stderr"}
+    assert {Path(_path).name for _path, v in finished.files.outputs.versions_by_path().items()} == {"stdout", "stderr"}
 
 
 def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypatch):
@@ -1176,7 +1177,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
         directory=local, remote_directory=remote, target=client.target,
         backend=BackendConfig("unavailable-test-backend"),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
+            outputs=OutputFiles((FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),), stdout_index=0),
             mapping=FileMapping(local, remote),
         ),
     )
@@ -1188,7 +1189,8 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     assert error is None
     assert (local / "stdout").read_text() == "result"
     assert files.outputs.stdout.availability_state == "available"
-    assert tuple(files.outputs.versions_by_path().values())[0].is_current()
+    _path, _version = next(iter(files.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
 
 
 def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypatch):
@@ -1202,7 +1204,7 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
         directory=local, target=target,
         remote_directory=remote,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
+            outputs=OutputFiles((FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),), stdout_index=0),
         ),
     )
 
@@ -1250,8 +1252,8 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     confirmed, error = finish_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING))
     files = confirmed.files
     assert error is None
-    assert len(files.outputs.entries) == 1
-    assert files.outputs.entries[0].availability_state == "skipped"
+    assert len(ordinary_outputs(files.outputs)) == 1
+    assert ordinary_outputs(files.outputs)[0].availability_state == "skipped"
     assert files.outputs.captured_at is not None
 
 
@@ -1270,7 +1272,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     (remote / "new.dat").write_text("another run's new output")
     pattern = local / "*.dat"
     files = capture_result_files(FileManifest(
-        outputs=OutputFiles((
+        outputs=named_outputs((
             FileEntry(output, remote / output.name,
                       availability_state="available"),
         ), stdout=FileEntry(local / "stdout", remote / "stdout",
@@ -1310,7 +1312,8 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     assert finalized == files
     assert output.read_text() == "original result"
     assert not (local / "new.dat").exists()
-    assert tuple(files.outputs.versions_by_path().values())[0].is_current()
+    _path, _version = next(iter(files.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
     assert finalized.outputs.stdout.availability_state == "failed"
     assert finalized.outputs.stdout.availability_message == "original failure"
 
@@ -1440,9 +1443,9 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         assert isinstance(error, OSError)
         assert "Published output changed before capture" in str(error)
         assert completed.outputs.captured_at is None
-        first = next(version for version in completed.outputs.versions_by_path().values() if version.path.name == "first-1.dat")
+        first = completed.outputs.versions_by_path()[str(local / "first-1.dat")]
         assert first.digest == tuple(partial.outputs.versions_by_path().values())[0].digest
-        assert not first.is_current()
+        assert not first.is_current(local / "first-1.dat")
         # A second retry must still reject the changed bytes.
         confirmed, error = finish_files(
             replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.with_outputs(completed.outputs.publish_results(retry_failed=True))),
@@ -1457,7 +1460,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     assert (local / "second-1.dat").read_text() == "second-1.dat"
     assert not (local / "second-new.dat").exists()
     if kind == "output":
-        assert {version.path.name for version in completed.outputs.versions_by_path().values()} == {"first-1.dat", "second-1.dat"}
+        assert {Path(_path).name for _path, version in completed.outputs.versions_by_path().items()} == {"first-1.dat", "second-1.dat"}
 
 
 def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, monkeypatch):
@@ -1486,8 +1489,8 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
     )
     files = confirmed.files
     assert isinstance(error, FileNotFoundError)
-    assert files.outputs.entries[0].availability_state == "available"
-    assert len(files.outputs.entries) == 1
+    assert ordinary_outputs(files.outputs)[0].availability_state == "available"
+    assert len(ordinary_outputs(files.outputs)) == 1
     assert files.outputs.failed_declarations[0].availability_state == "failed"
 
 
@@ -1507,7 +1510,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     record = RunRecord.new(store=None,
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputFiles((FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
+            outputs=named_outputs((FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
                      FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending")) if fail_kind == "output"
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),), caches=((FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
                     if fail_kind == "cache" else ()) + initial, stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
@@ -1575,7 +1578,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         directory=local, remote_directory=remote, target=target,
         backend=client.backend,
         files=FileManifest(
-            outputs=OutputFiles((
+            outputs=named_outputs((
                 FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
                 FileEntry(local / "second*.dat", remote / "second*.dat", kind="pattern", availability_state="pending"),
                 FileEntry(local / "empty*.dat", remote / "empty*.dat", kind="pattern", optional=True, availability_state="pending"),
@@ -1593,7 +1596,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     def fail_first(self, source, destination, **kwargs):
         saved = manager.store.get(record.id)
         assert saved.file_state == RunFileState.COLLECTING
-        assert {entry.local_path for entry in saved.files.outputs.entries if entry.kind == "file"} == {
+        assert {entry.local_path for entry in ordinary_outputs(saved.files.outputs) if entry.kind == "file"} == {
             str(local / "first.dat"), str(local / "second.dat"),
         }
         raise OSError("connection lost")
@@ -1621,7 +1624,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     monkeypatch.setattr(file_transport, "get_files", download)
     finished = manager.collect_files(pending)
     assert finished.state == RunState.FINISHED
-    assert {version.path.name for version in finished.files.outputs.versions_by_path().values()} == {
+    assert {Path(_path).name for _path, version in finished.files.outputs.versions_by_path().items()} == {
         "stdout", "first.dat", "second.dat",
     }
     assert not (local / "empty-new.dat").exists()
@@ -1665,7 +1668,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     (local / "later.dat").write_text("unrelated")
     from kkrunner.files.availability import snapshot_result_files
     captured = snapshot_result_files(observed.files)
-    assert captured.outputs.entries == frozen.outputs.entries
+    assert ordinary_outputs(captured.outputs) == ordinary_outputs(frozen.outputs)
     assert captured.outputs.captured_at is not None
     assert tuple(captured.outputs.versions_by_path().values()) == ()
 
@@ -1708,7 +1711,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     files = confirmed.files
     assert error is None
     assert digests == [str(remote / "present.dat")]
-    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {"present.dat"}
+    assert {Path(_path).name for _path, version in files.outputs.versions_by_path().items()} == {"present.dat"}
     assert {entry.local_path: entry.availability_state for _, entries in files.outputs.result_groups() for entry in entries} == {
         str(local / "present.dat"): "available",
         str(local / "absent.dat"): "skipped",
@@ -1784,7 +1787,7 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
 
     monkeypatch.setattr(file_transport, "get_files", observe_download)
     manifest = FileManifest(
-        outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
+        outputs=OutputFiles(tuple(FileEntry(path, version=v) for path, v in zip(paths, versions, strict=True)),
                             captured_at="2026-10-13T08:00:00+00:00", materialized=True),
 
         mapping=FileMapping(local, remote),
@@ -1798,8 +1801,8 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert restored.files.outputs.versions_by_path() == manifest.outputs.versions_by_path()
-    assert len(restored.files.outputs.entries) == 3
-    outputs = {entry.local_path: entry for entry in restored.files.outputs.entries}
+    assert len(ordinary_outputs(restored.files.outputs)) == 3
+    outputs = {entry.local_path: entry for entry in ordinary_outputs(restored.files.outputs)}
     assert outputs[str(paths[0])].availability_state == "available"
     assert outputs[str(paths[1])].availability_state == "failed"
     assert outputs[str(paths[1])].availability_message
@@ -1828,7 +1831,7 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     manifest = FileManifest(
         inputs=(entry,) if role == "stdin" else (),
         stdin_path=path if role == "stdin" else None,
-        outputs=OutputFiles(stdout=entry if role in ("stdout", "merged") else None,
+        outputs=named_outputs(stdout=entry if role in ("stdout", "merged") else None,
                                    stderr=entry if role in ("stderr", "merged") else None),
         mapping=FileMapping(local, remote),
     )
@@ -1893,11 +1896,11 @@ def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypa
         monkeypatch.setattr(SshTarget, "call_stream", download)
     restored = manager.retrieve_result_files(record)
     assert not (local / "first").exists()
-    assert restored.files.outputs.entries[0].availability_state == "failed"
-    assert restored.files.outputs.entries[0].availability_message == str(error)
+    assert ordinary_outputs(restored.files.outputs)[0].availability_state == "failed"
+    assert ordinary_outputs(restored.files.outputs)[0].availability_message == str(error)
     assert not (local / "second").exists()
-    assert restored.files.outputs.entries[1].availability_state == "failed"
-    assert restored.files.outputs.entries[1].availability_message == str(error)
+    assert ordinary_outputs(restored.files.outputs)[1].availability_state == "failed"
+    assert ordinary_outputs(restored.files.outputs)[1].availability_message == str(error)
     assert not list(local.glob(".*.tmp"))
     assert manager.store.get(record.id) == restored
 
@@ -1915,7 +1918,7 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path, remote_cont
     path.write_text("original")
     before = FileVersion.capture(local / "sub" / ".." / path.name, require_digest=True)
     source = remote / "captured-result.dat"
-    initial = FileEntry(before.path, source, version=before)
+    initial = FileEntry(path, source, version=before)
     inputs, outputs = (), (initial,)
     if overlap != "none":
         path.write_text("changed")
@@ -1967,7 +1970,7 @@ def test_historical_paths_observed_once_across_input_and_output_entries(tmp_path
     captured = membership == "captured"
     inputs = (FileEntry(path, version=before),) if membership != "declared" else ()
     outputs = (OutputFiles((FileEntry(path, version=after),), captured_at="2026-10-13T08:00:00+00:00", materialized=True)
-               if captured else OutputFiles((FileEntry(path, optional=True),),
+               if captured else named_outputs((FileEntry(path, optional=True),),
                                             stdout=FileEntry(path, "/remote/stdout"), stderr=FileEntry(path, "/remote/stderr")))
     files = FileManifest(inputs=inputs, inputs_materialized=True, outputs=outputs)
     original = os.stat
@@ -2078,7 +2081,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     session = attached_file_fixture(target, record.files)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
-    assert {entry.local_path for entry in frozen.outputs.entries if not entry.is_pattern()} == expected
+    assert {entry.local_path for entry in ordinary_outputs(frozen.outputs) if not entry.is_pattern()} == expected
     record = manager.store.update(record, lambda current: replace(current, files=frozen, state=RunState.FINISHED, file_state=RunFileState.COLLECTING))
     record = manager.store.get(record.id)
     assert record.files == frozen
@@ -2156,7 +2159,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     target = SshTarget("loopback")
     record = RunRecord.new(store=None,
         directory=local, remote_directory=remote, target=target,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(destination, source)),
+        files=FileManifest(outputs=OutputFiles((FileEntry(destination, source),), stdout_index=0),
                            mapping=FileMapping(local, remote)),
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
@@ -2195,9 +2198,9 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     )
     session = file_fixture(_OperationLoopbackTransport(), files)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert len(frozen.outputs.entries) == 2
-    assert all(entry.availability_state == "pending" for entry in frozen.outputs.entries)
-    assert all(entry.optional == optional for entry in frozen.outputs.entries)
+    assert len(ordinary_outputs(frozen.outputs)) == 2
+    assert all(entry.availability_state == "pending" for entry in ordinary_outputs(frozen.outputs))
+    assert all(entry.optional == optional for entry in ordinary_outputs(frozen.outputs))
     versions = {}
     if published:
         first.write_text(first.name)
@@ -2265,7 +2268,7 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     confirmed, error = finish_files(record.update_native(status))
     partial = confirmed.files
     assert isinstance(error, OSError)
-    assert [entry.availability_state for entry in partial.outputs.entries] == ["skipped", "failed"]
+    assert [entry.availability_state for entry in ordinary_outputs(partial.outputs)] == ["skipped", "failed"]
     (remote / skipped).write_text("later file")
     fail = False
     confirmed, error = finish_files(
@@ -2287,7 +2290,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     target = SshTarget("loopback")
     out = FileEntry(local / "out", remote / "out", availability_state="pending")
     missing = FileEntry(local / "err", remote / "err", availability_state="pending")
-    files = FileManifest( outputs=OutputFiles((out,), caches=(out,), stdout=out, stderr=missing, materialized=True), mapping=FileMapping(local, remote), output_sync="always")
+    files = FileManifest( outputs=named_outputs((out,), caches=(out,), stdout=out, stderr=missing, materialized=True), mapping=FileMapping(local, remote), output_sync="always")
     record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
     record = record.update_native(ExecutionStatus(RunState.RUNNING))
     record = record.update_files(file_state=RunFileState.WAITING)
@@ -2313,8 +2316,8 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     assert str(error) == "second transfer failed"
     partial = confirmed.files
     assert partial.outputs.stdout.availability_state == "available"
-    assert partial.outputs.stdout.version is partial.outputs.entries[0].version
-    assert partial.outputs.stdout.version.is_current()
+    assert partial.outputs.stdout.version is ordinary_outputs(partial.outputs)[0].version
+    assert partial.outputs.stdout.version.is_current(partial.outputs.stdout.local_path)
     assert partial.outputs.stderr.availability_state == "failed"
     assert partial.outputs.stderr.version is None
     assert partial.outputs.caches[0].version is None
@@ -2336,7 +2339,7 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     declaration = FileEntry(local / path, kind="pattern", collect=False)
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
-        files=FileManifest( outputs=OutputFiles(caches=(declaration,), stdout=stream, materialized=True),
+        files=FileManifest( outputs=OutputFiles((stream,), stdout_index=0, caches=(declaration,), materialized=True),
                            mapping=FileMapping(local, remote), output_sync="always"),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
@@ -2345,7 +2348,7 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     assert error is None
     files = confirmed.files
     assert files.outputs.stdout.availability_state == "available"
-    assert files.outputs.stdout.version.is_current()
+    assert files.outputs.stdout.version.is_current(files.outputs.stdout.local_path)
     assert files.outputs.caches == (declaration,)
     assert (local / path).read_text() == "literal output"
 
@@ -2369,7 +2372,7 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"), stderr=FileEntry(second, remote / second.name, availability_state="pending"), materialized=True),
+            outputs=named_outputs(stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"), stderr=FileEntry(second, remote / second.name, availability_state="pending"), materialized=True),
             mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
@@ -2404,7 +2407,7 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     assert "Published output changed before capture" in files.outputs.stdout.availability_message
     assert files.outputs.stdout.version is original
     assert files.outputs.stderr.availability_state == "available"
-    assert files.outputs.stderr.version.is_current()
+    assert files.outputs.stderr.version.is_current(files.outputs.stderr.local_path)
     assert second.read_text() == "independent result"
 
 
@@ -2424,7 +2427,7 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(path, remote / path.name, version=original, availability_state="available"), materialized=True),
+            outputs=OutputFiles((FileEntry(path, remote / path.name, version=original, availability_state="available"),), stdout_index=0, materialized=True),
             mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
@@ -2444,7 +2447,7 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
         assert error is None
         assert path.read_text() == "original result"
         assert files.outputs.stdout.version.digest == original.digest
-        assert files.outputs.stdout.version.is_current()
+        assert files.outputs.stdout.version.is_current(files.outputs.stdout.local_path)
         assert files.outputs.captured_at is not None
 
 
@@ -2494,15 +2497,15 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
             manager.retrieve_result_files(record)
     assert len(published) == 1
     current = manager.store.get(record.id)
-    for entry in current.files.outputs.entries:
+    for entry in ordinary_outputs(current.files.outputs):
         complete = entry.local_path in published
         assert (entry.availability_state == "available") == complete
         assert (local / entry.local_path).exists() == complete
         if complete:
             assert (local / entry.local_path).read_text() == (local / entry.local_path).name
     restored = manager.retrieve_result_files(current)
-    assert all(entry.availability_state == "available" for entry in restored.files.outputs.entries)
-    assert [entry.version for entry in restored.files.outputs.entries] == [entry.version for entry in entries]
+    assert all(entry.availability_state == "available" for entry in ordinary_outputs(restored.files.outputs))
+    assert [entry.version for entry in ordinary_outputs(restored.files.outputs)] == [entry.version for entry in entries]
 
 
 def test_interrupted_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):
@@ -2527,14 +2530,14 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
         files=FileManifest(
             mapping=FileMapping(str(work), str(remote)),
-            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(path), str(source), version=version), materialized=True),
+            outputs=OutputFiles((FileEntry(str(path), str(source), version=version),), stdout_index=0, captured_at="2026-10-13T08:00:00+00:00", materialized=True),
         ),
     ))
     record = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
         execution=record.execution.submitted("historical"), file_state=RunFileState.DONE,
     )
-    proposed = RunRecord.new(store=manager.store, directory=work, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(path)))))
+    proposed = RunRecord.new(store=manager.store, directory=work, files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(path)))))
     entered, release = Event(), Event()
     check = manager._check_conflicts
 
@@ -2669,7 +2672,7 @@ def test_captured_history_selects_final_source_without_reordering_inputs(tmp_pat
             FileEntry(first, "/remote/input", version=FileVersion.capture(first)),
             FileEntry(shared, "/remote/original", version=before),
         ),
-        outputs=OutputFiles((
+        outputs=named_outputs((
             FileEntry(shared, "/remote/final", version=final),
             FileEntry(last, "/remote/other", version=FileVersion.capture(last)),
             FileEntry(shared, "/remote/unpublished"),

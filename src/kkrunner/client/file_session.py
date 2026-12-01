@@ -127,8 +127,7 @@ def map_submission(target, files, directory, mapping):
     outputs = files.outputs
     files = replace(files, mapping=mapping, inputs=tuple(map(mapped, files.inputs)),
                     outputs=replace(outputs, entries=tuple(map(mapped, outputs.entries)),
-                                    caches=tuple(map(mapped, outputs.caches)),
-                                    stdout=mapped(outputs.stdout), stderr=mapped(outputs.stderr)),
+                                    caches=tuple(map(mapped, outputs.caches))),
                     **policy)
     return replace(directory, remote=mapped_path(directory.local)), files
 
@@ -403,7 +402,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
                 if target not in present:
                     del plan[target]
         selected = (
-            (entry, FileVersion(entry.local_path, fingerprint=None, digest=digests[target])
+            (entry, FileVersion(fingerprint=None, digest=digests[target])
              if entry.kind == "file" and digests.get(target) is not None else None)
             for target, entry in plan.items() if target in input_targets
         )
@@ -599,9 +598,7 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
                              else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
                 if not unchanged:
                     raise FileVersionCaptureError(f"Published output changed before capture: {local}")
-            updates.setdefault(local, {})["version"] = (
-                version if os.fspath(version.path) == local else replace(version, path=local)
-            )
+            updates.setdefault(local, {})["version"] = version
         updates.setdefault(local, {})["availability"] = state, message
 
     error = None
@@ -631,8 +628,8 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
     try:
         if not remote and local_stream_decision is not None:
             files = files.with_outputs(files.outputs.publish_results({
-                entry.local_path: {"availability": local_stream_decision} for entry in files.outputs.stream_entries
-                if entry.local_path is not None
+                path: {"availability": local_stream_decision} for path in files.outputs.stream_paths()
+                if path is not None
             }))
         files = discover_result_files(files, remote_target=target if remote else None,
                                       require_outputs=required)
@@ -648,7 +645,6 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
 
             files = files.with_outputs(replace(
                 outputs, entries=tuple(map(optional, outputs.entries)),
-                stdout=optional(outputs.stdout), stderr=optional(outputs.stderr),
             ))
     except Exception as exc:
         return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc

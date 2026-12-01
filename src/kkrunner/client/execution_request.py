@@ -38,6 +38,7 @@ def target_request(spec, directory, files, *, selected_entries):
         return quote_pattern_root(name, root) if entry.is_pattern() else name
 
     primary, stdin = files.input, files.stdin
+    stdout, stderr = files.outputs.stdout, files.outputs.stderr
     protected, staged, patterns = {}, {}, {}
     # Use the concrete materialization directly for both cleanup and argument
     # mapping. Cache declarations still protect target-side files not staged.
@@ -66,11 +67,12 @@ def target_request(spec, directory, files, *, selected_entries):
         "directory": directory.target,
         "input_file": None if primary is None else path(primary),
         "stdin": None if stdin is None else path(stdin),
-        "output_file": None if files.outputs.stdout is None else path(files.outputs.stdout),
-        "error_file": None if files.outputs.stderr is None else path(files.outputs.stderr),
+        "output_file": None if stdout is None else path(stdout),
+        "error_file": None if stderr is None else path(stderr),
         "protected_files": list(protected),
         "protected_patterns": list(patterns),
-        "output_declarations": [[path(entry), entry.kind] for entry in files.outputs.entries],
+        "output_declarations": [[path(entry), entry.kind] for entry in files.outputs.entries
+                                if entry is not stdout and entry is not stderr],
     }
     # Validate before contacting a target, without decoding the request again.
     json.dumps(request, allow_nan=False)

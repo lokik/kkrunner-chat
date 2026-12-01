@@ -27,10 +27,11 @@ Applications own file templates, callbacks and descriptive metadata.
 FileEntry is a resolved persistent location plus transfer/publication state.
 Local file identities are absolute, lexically normalized names, never resolved
 symlink targets. FilePlan resolves relative declarations against its working
-directory; standalone FileEntry and FileVersion paths use the caller's current
-directory. Normalize before observing content or metadata, including `..`.
+directory; standalone FileEntry paths use the caller's current directory.
+Normalize before observing content or metadata, including `..`.
 Aliases are resolved separately when checking containment and conflicts.
-A version attached to a file entry must identify exactly its local name.
+FileVersion stores only fingerprint and digest; the owning entry or observation
+supplies the path. Refresh and currentness take that path explicitly.
 
 FileManifest owns the authoritative declarations, cache baselines and captured
 versions. `input_file` identifies the main input for tracking and transfer;
@@ -260,8 +261,11 @@ Collected members are literal paths; uncollected expressions remain only as
 footprint entries. Availability and captured versions can change without
 reopening discovery. The capture timestamp belongs to OutputFiles; an
 unresolved output declaration cannot represent a captured result.
-OutputFiles owns named stdout/stderr roles and cache entries directly. FileManifest has no separate stream or cache fields. Streams
-remain literal named files, including when both roles identify the same path.
+OutputFiles stores all output members in one tuple, with named stream members
+in its stable prefix. stdout_index and stderr_index select these members,
+including remote-only names; both roles may select the same immutable member.
+Discovery, mapping and publication preserve the prefix. Cache members remain
+separate because their transfer and provenance policy differs.
 Cache declarations and observations use one collection:
 exact paths own their pre-launch baselines immediately; remote-only observations
 are bound to expanded cache members at discovery, or retained for cleanup.
@@ -291,7 +295,7 @@ confirmed fingerprint in the cache. Failed content capture drops cached metadata
 A refreshed directory listing invalidates its cached fingerprint.
 `invalidate()` clears the cache.
 
-`FileVersion.state()` is the sole live currentness check. It must not be
+`FileVersion.state(path)` is the sole live currentness check. It must not be
 replaced by an observation cached for batch import.
 Each refreshed observation is independent. Callers must refresh dependent
 directory queries separately or invalidate the whole cache when a

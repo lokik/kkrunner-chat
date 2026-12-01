@@ -1,4 +1,5 @@
 from kkrunner.runs.records import RunRecord
+from tests._helpers import named_outputs
 from kkrunner.files import OutputFiles
 from kkrunner import FilePlan
 import argparse
@@ -256,7 +257,7 @@ def test_follow_captured_output_does_not_depend_on_pending_postprocessing(tmp_pa
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=True,
         files=FileManifest(
-            outputs=OutputFiles(captured_at="captured", stdout=FileEntry(stream, version=FileVersion.capture(stream)), materialized=True),
+            outputs=OutputFiles((FileEntry(stream, version=FileVersion.capture(stream)),), stdout_index=0, captured_at="captured", materialized=True),
         ),
         file_state=SimpleNamespace(value="ready"), return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
@@ -348,7 +349,7 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
         files=FileManifest(
-            outputs=OutputFiles((other_entry,), captured_at="captured", stdout=None if streams in ("none", "stderr-only") else out_entry, stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry, materialized=True),
+            outputs=named_outputs((other_entry,), captured_at="captured", stdout=None if streams in ("none", "stderr-only") else out_entry, stderr=None if streams == "none" else out_entry if streams == "shared" else err_entry, materialized=True),
         ),
         file_state=RunFileState.DONE, return_code=0,
         message=None, failure_phase=None, file_failure_phase=None, file_message=None,
@@ -577,7 +578,7 @@ def test_historical_replay_freezes_multichunk_range_before_callback(tmp_path, mo
     out.write_bytes(data)
     record = SimpleNamespace(
         state=RunState.FINISHED, is_active=False,
-        files=FileManifest(outputs=OutputFiles(captured_at="captured", stdout=FileEntry(out, version=FileVersion.capture(out)), materialized=True)),
+        files=FileManifest(outputs=OutputFiles((FileEntry(out, version=FileVersion.capture(out)),), stdout_index=0, captured_at="captured", materialized=True)),
         file_state=RunFileState.DONE, return_code=0, message=None, failure_phase=None,
         file_failure_phase=None, file_message=None,
     )

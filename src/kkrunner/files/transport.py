@@ -123,7 +123,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
                 results[os.fspath(path)] = receipt
             else:
                 _, _, fingerprint, digest = receipt
-                results[os.fspath(path)] = FileVersion(path, FileFingerprint(*fingerprint), digest)
+                results[os.fspath(path)] = FileVersion(FileFingerprint(*fingerprint), digest)
     return results
 
 

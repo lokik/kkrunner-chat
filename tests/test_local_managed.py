@@ -1,5 +1,6 @@
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
+from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission, acknowledge_native
 
@@ -64,7 +65,7 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, submission_key=RUN_ID, backend=BackendConfig("kkrunner")),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None, stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None),
+            outputs=named_outputs(stdout=FileEntry(local_path=str(tmp_path / "out.txt")) if stdout else None, stderr=FileEntry(local_path=str(tmp_path / "err.txt")) if stderr else None),
         ),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
@@ -167,7 +168,7 @@ def test_wildcards_track_concrete_file_availability(tmp_path):
     files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
     status = ExecutionStatus(RunState.FINISHED)
     updated = local_manifest(files, status)
-    member, = updated.outputs.entries
+    member, = ordinary_outputs(updated.outputs)
     assert member.local_path == str(tmp_path / "one.dat")
     assert member.kind == "file"
     assert member.availability_state == "available"
@@ -270,7 +271,7 @@ def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch
 def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
     out = tmp_path / "out.txt"
     out.write_bytes(b"partial output\n")
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(out), availability_state="pending")))
+    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(out), availability_state="pending"),), stdout_index=0))
     manifest = local_manifest(files, ExecutionStatus(RunState.CANCELLED))
     assert manifest.outputs.stdout.availability_state == "available"
     assert out.read_bytes() == b"partial output\n"

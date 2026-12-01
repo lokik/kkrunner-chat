@@ -149,7 +149,7 @@ def test_project_move_during_result_processing_preserves_outcome(tmp_path, fails
     output.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     pending = save_snapshot(
         record,
@@ -193,7 +193,7 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
     output.write_text("answer")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, project_id=first.id, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record,

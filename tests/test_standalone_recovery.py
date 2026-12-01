@@ -1,6 +1,7 @@
 """Behavioral contracts introduced by the extraction, without application imports."""
 
 from kkrunner.runs.records import RunRecord
+from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -35,7 +36,7 @@ def pending(manager, directory):
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=directory,
         processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
         metadata={"example": {"label": "answer", "tags": ["one"]}},
     ))
     return save_snapshot(
@@ -310,7 +311,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     output.write_text("42")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job-1"))
@@ -323,9 +324,9 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     (completed,) = manager.refresh((pending,))
     assert completed.state == RunState.FINISHED
     assert completed.files.outputs.captured_at is not None
-    assert completed.files.outputs.stdout.version.is_current()
+    assert completed.files.outputs.stdout.version.is_current(completed.files.outputs.stdout.local_path)
     output.write_text("changed")
-    assert not completed.files.outputs.stdout.version.is_current()
+    assert not completed.files.outputs.stdout.version.is_current(completed.files.outputs.stdout.local_path)
 
 
 def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
@@ -397,7 +398,7 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
     files = FileManifest(
-        outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
+        outputs=named_outputs((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
                            availability_message="interrupted"),), stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"), materialized=True),
     )
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
@@ -422,8 +423,8 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     assert reopened.state == RunState.FAILED
     assert reopened.return_code == 7
     assert reopened.files.outputs.stdout == files.outputs.stdout
-    assert reopened.files.outputs.entries[0].availability_state == "pending"
-    assert reopened.files.outputs.entries[0].availability_message is None
+    assert ordinary_outputs(reopened.files.outputs)[0].availability_state == "pending"
+    assert ordinary_outputs(reopened.files.outputs)[0].availability_message is None
     assert manager.store.get(failed.id) == reopened
 
 
@@ -437,7 +438,7 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
     manager = RunManager(store)
     output = tmp_path / "answer"
     output.write_text("answer")
-    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(
+    manifest = FileManifest(outputs=named_outputs(stdout=FileEntry(
         local_path=str(output), availability_state="available" if processing else "failed",
     )))
     if processing:
@@ -450,7 +451,7 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
                                 file_failure_phase=(FailurePhase.POSTPROCESSING if processing
                                                     else FailurePhase.DOWNLOAD),
                                 file_message="interrupted")
-    writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))))
+    writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(output)))))
     competing = manager.reserve(writer)
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
     with pytest.raises(DuplicateSubmissionError) as error:

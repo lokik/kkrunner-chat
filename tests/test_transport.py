@@ -1,6 +1,7 @@
 """Tests for command/file targets."""
 
 from kkrunner.runs.records import RunRecord
+from tests._helpers import ordinary_outputs
 import asyncio
 import hashlib
 import json
@@ -184,8 +185,8 @@ def test_ssh_batch_tar_upload_and_download_share_pipeline(tmp_path):
             str(downloaded / "nested" / name): file_digest(source / "nested" / name)
             for name in ("one.dat", "two.dat")
         }
-        assert all(version.is_current() and version.fingerprint is not None
-                   for version in received.values())
+        assert all(version.is_current(path) and version.fingerprint is not None
+                   for path, version in received.items())
 
     check()
     for name in ("one.dat", "two.dat"):
@@ -1022,7 +1023,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     restored = manager.retrieve_result_files(record)
     assert len(batches) == 1
     assert not bad.exists()
-    failed, available = restored.files.outputs.entries
+    failed, available = ordinary_outputs(restored.files.outputs)
     assert failed.availability_state == "failed"
     if transport_failure:
         assert not good.exists()
@@ -1144,7 +1145,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         expected = hashlib.sha256(b"stable result").hexdigest()
         version = _download_one(transport, source, destination)
         assert version.digest == expected
-        assert version.fingerprint is not None and version.is_current()
+        assert version.fingerprint is not None and version.is_current(destination)
         assert destination.read_bytes() == b"stable result"
         destination.unlink()
 
@@ -1155,7 +1156,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
         version = _download_one(transport,
             source, destination, expected_digest=expected, overwrite=False,
         )
-        assert version.digest == expected and version.is_current()
+        assert version.digest == expected and version.is_current(destination)
         destination.unlink()
 
         class FailedProducer(Target):
@@ -1229,7 +1230,7 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     source.symlink_to(inside)
     version = _download_one(transport, source, confined, source_directory=source_dir,
                                              overwrite=False)
-    assert version.is_current()
+    assert version.is_current(confined)
     assert confined.read_bytes() == b"inside"
 
 
@@ -1320,7 +1321,7 @@ def test_ssh_download_publication_waits_for_producer_success(tmp_path, batch):
     }
     received = download(_LoopbackSshTransport(compression=None))
     assert set(received) == {str(destination / name) for name in names}
-    assert all(version.is_current() for version in received.values())
+    assert all(version.is_current(path) for path, version in received.items())
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == {
         name: b"new" for name in names
     }
@@ -1458,10 +1459,10 @@ def test_ssh_download_maps_one_source_to_multiple_destinations(tmp_path):
         (("file", "first"), ("file", "nested/second")), source, destination,
     )
     assert list(versions) == [str(destination / "first"), str(destination / "nested/second")]
-    for version in versions.values():
+    for path, version in versions.items():
         assert version.digest == hashlib.sha256(b"payload").hexdigest()
-        assert version.is_current()
-        assert version.path.read_bytes() == b"payload"
+        assert version.is_current(path)
+        assert Path(path).read_bytes() == b"payload"
 
 
 @pytest.mark.parametrize("failure", ["publication", "archive"])
@@ -1493,7 +1494,7 @@ def test_ssh_download_reports_only_committed_publications(tmp_path, monkeypatch,
     # Publication preserves reverse order and stops at the first failure.
     expected = () if failure == "archive" else ("third",)
     assert set(published) == {str(destination / name) for name in expected}
-    assert all(version.is_current() for version in published.values())
+    assert all(version.is_current(path) for path, version in published.items())
     assert {name: (destination / name).read_bytes() for name in names} == {
         name: b"new" if name in expected else b"old" for name in names
     }
@@ -1517,12 +1518,12 @@ def test_ssh_metadata_only_download_does_not_hash_contents(tmp_path, monkeypatch
         )
     else:
         version = _download_one(transport, source / "file", destination / "first", digest=False)
-        versions = {str(version.path): version}
+        versions = {str(destination / "first"): version}
     assert len(versions) == (2 if batch else 1)
-    for version in versions.values():
+    for path, version in versions.items():
         assert version.digest is None
-        assert version.is_current()
-        assert version.path.read_bytes() == b"payload"
+        assert version.is_current(path)
+        assert Path(path).read_bytes() == b"payload"
 
 
 @pytest.mark.parametrize("matches", [True, False])
@@ -1634,8 +1635,8 @@ def test_policy_loopback_uses_production_archive_operations(tmp_path, monkeypatc
         for name in names:
             version = downloaded[str(destination / name)]
             assert version.digest == uploaded[str(remote / name)]
-            assert version.is_current()
-            assert version.path.read_bytes() == (source / name).read_bytes()
+            assert version.is_current(destination / name)
+            assert (destination / name).read_bytes() == (source / name).read_bytes()
         with pytest.raises(FileNotFoundError):
             transport.get_files(target, ("missing",), remote, destination)
 
@@ -1767,7 +1768,7 @@ def test_get_files_batches_independently_verified_destinations(tmp_path):
     assert operations == [send_archive]
     assert returned is results
     assert list(results) == [str(good), str(changed), str(missing)]
-    assert results[str(good)].is_current()
+    assert results[str(good)].is_current(good)
     assert "overwritten" in results[str(changed)]
     assert "not retrieved" in results[str(missing)]
     assert good.read_text() == "good"
@@ -1992,7 +1993,7 @@ def test_archive_download_publishes_on_caller_thread(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "publish_archive", publish_here)
     versions = module.get_files(_LoopbackSshTransport(compression=None), ["file"], source, destination)
     assert calls == [True]
-    assert versions[str(destination / "file")].is_current()
+    assert versions[str(destination / "file")].is_current(destination / "file")
     assert (destination / "file").read_bytes() == b"payload"
 
 

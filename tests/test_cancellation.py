@@ -1,6 +1,6 @@
 """Cancellation races across the Run submission and observation boundaries."""
 
-from tests._helpers import execution_configuration, configured_run
+from tests._helpers import execution_configuration, configured_run, ordinary_outputs
 
 from ._helpers import mapped_file_session
 from kkrunner import FilePlan
@@ -127,7 +127,7 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     cancelled = run.record
     assert cancelled.finished_at is not None
     assert run.record.files.outputs.captured_at is None
-    assert all(entry.availability_state == "skipped" for entry in run.record.files.outputs.entries)
+    assert all(entry.availability_state == "skipped" for entry in ordinary_outputs(run.record.files.outputs))
     assert run.cancel() is None
     for start in ((run.run, run.submit) if detached else (run.run,)):
         with pytest.raises(asyncio.CancelledError):

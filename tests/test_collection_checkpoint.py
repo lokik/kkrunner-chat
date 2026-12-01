@@ -32,7 +32,7 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
         output.write_text("result")
         record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, files=FileManifest(
-                outputs=OutputFiles(stdout=FileEntry(output, availability_state="pending")),
+                outputs=OutputFiles((FileEntry(output, availability_state="pending"),), stdout_index=0),
             ),
         )).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         run_id = record.id
