@@ -350,16 +350,14 @@ def local_manifest(files, status):
     )
 
 
-def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
-    """Synchronize and capture distinct concrete regular-file paths."""
-    versions = {}
+def snapshot_paths(versions, *, sync, digest_regular_files=True):
+    """Replace the selected paths' previous versions with verified versions in place."""
     directories = set()
-    previous = previous or {}
-    for path in sorted(paths):
+    for path in sorted(versions):
         if sync:
             sync_file_data(path)
             directories.add(os.path.dirname(path))
-        version = previous.get(path)
+        version = versions[path]
         if version is None:
             version = FileVersion.capture(path, digest=digest_regular_files,
                                           require_digest=digest_regular_files)
@@ -394,17 +392,19 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         raise ValueError("File capture requires materialized output membership")
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
-    paths, previous = set(), {}
+    versions = {}
     for entry in result_files.outputs.collected():
         path = entry.local_path
-        if entry.version is not None:
-            previous[path] = entry.version
         if path is None or entry.availability_state != "available":
             continue
         if entry.kind == "file":
-            paths.add(path)
+            versions[path] = None
         elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(path).st_mode):
             raise FileVersionCaptureError(f"Expected directory at {path}")
-    versions = snapshot_paths(paths, sync=sync, previous=previous,
-                              digest_regular_files=digest_regular_files)
+    # The last receipt for a selected lexical path is authoritative, even
+    # when another entry for that path supplied its available state.
+    for entry in result_files.outputs.collected():
+        if entry.version is not None and entry.local_path in versions:
+            versions[entry.local_path] = entry.version
+    snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files)
     return result_files.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat())
