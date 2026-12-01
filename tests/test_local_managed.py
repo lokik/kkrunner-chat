@@ -436,7 +436,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
 
     runner = _attached_job(tmp_path)
 
-    async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
+    async def follow(record, *, follow_options=None):
         raise StreamProtocolError("Unknown supervisor stream protocol")
 
     def status(execution):
@@ -493,7 +493,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
 
     job = _attached_job(tmp_path)
 
-    async def follow(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
+    async def follow(record, *, follow_options=None):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     def never_poll(backend_id):
@@ -530,16 +530,17 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
 
     job.add_output_listener(listener)
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
-        assert output_requested.enabled
-        on_output(b"first", "out")
-        await asyncio.wait_for(output_requested.wait_for_change(True), 1)
-        assert not output_requested.enabled
+    async def observe(record, *, follow_options=None):
+        subscription = job._output_observers
+        assert subscription.enabled
+        subscription.emit_bytes(b"first", "out")
+        await asyncio.wait_for(subscription.wait_for_change(True), 1)
+        assert not subscription.enabled
         assert not job.state.is_terminal
-        on_output(b"already in flight", "out")
+        subscription.emit_bytes(b"already in flight", "out")
         job.add_output_listener(listener)
-        await asyncio.wait_for(output_requested.wait_for_change(False), 1)
-        on_output(b"second", "out")
+        await asyncio.wait_for(subscription.wait_for_change(False), 1)
+        subscription.emit_bytes(b"second", "out")
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
     monkeypatch.setattr(job, "_observe_native", observe)

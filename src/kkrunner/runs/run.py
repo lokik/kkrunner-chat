@@ -639,9 +639,10 @@ class Run:
             return interrupted
         return None
 
-    def _submit_native(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False):
+    def _submit_native(self, request, *, follow_options, submit_only=False):
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
-        execution = self.execution
+        record = self.record
+        execution, detached = record.execution, record.detached
         request = dict(request, submission_key=execution.submission_key,
                        backend_options=dict(execution.backend.options), detached=detached)
         backend = execution.backend.implementation
@@ -660,9 +661,9 @@ class Run:
         interrupted = None
         if method != "submit":
             async def open_submission():
-                output = not submit_only and (output_requested is None or output_requested.enabled)
+                output = not submit_only and self._output_observers.enabled
                 self._call = await execution.target.open_call(
-                    operation, request, backend_execution.output_receiver(on_output, follow_options),
+                    operation, request, backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
                     observe_only=method != "stream", output=output,
                     local_io=local_io,
                 )
@@ -678,39 +679,17 @@ class Run:
         identity, status = backend_execution.confirm_submission(facts)
         return identity, status, interrupted
 
-    def _wait_native(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
-        """Own observation registration and wait for its actual completion."""
-        stop = self._observation_stopped if self._can_stop_observation() else None
-        if stop is not None and stop.is_set():
-            return None, None, None
-
-        async def observe():
-            self._observer = asyncio.current_task()
-            try:
-                # Register first: a concurrent stop either prevents observation
-                # or interrupts the registered task.
-                if stop is None or not stop.is_set():
-                    return await self._observe_native(
-                        backend_id, on_output, detached=detached,
-                        follow_options=follow_options, output_requested=output_requested,
-                    )
-            finally:
-                self._observer = None
-
-        return wait_on_client_loop(observe)
-
-    async def _observe_native(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
+    async def _observe_native(self, record, *, follow_options):
         """Return native facts and a separate, operation-local delivery error."""
-        execution = self.execution
-        receive = backend_execution.output_receiver(on_output, follow_options)
+        execution = record.execution
+        subscription = self._output_observers
+        receive = backend_execution.output_receiver(subscription.emit_bytes, follow_options)
         if self._call is None:
             facts = await backend_execution.follow_native(
-                execution.backend.implementation, execution.target, backend_id,
-                receive, **follow_options,
-                subscription=output_requested,
+                execution, receive, subscription=subscription, **follow_options,
             )
         else:
-            facts = await self._call.wait(output_requested)
+            facts = await self._call.wait(subscription)
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
             return status, OSError(facts["output_error"])
@@ -718,8 +697,8 @@ class Run:
         # submission that completes before the live follower starts. Replay
         # named streams only when their delivery has not been confirmed.
         # Attached native pipes are live-only even when a file sink is present.
-        if (output_requested is not None and output_requested.enabled
-                and not (self._call is not None and not detached and not self._call.observe_only)
+        if (subscription.enabled
+                and not (self._call is not None and not record.detached and not self._call.observe_only)
                 and status.state.is_terminal
                 and facts.get("output_drained") is not True
                 and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)):
@@ -728,7 +707,7 @@ class Run:
                 try:
                     replay = await execution.target.follow(
                         Operation.standalone(controlled_named_files), facts, receive,
-                        **follow_options, subscription=output_requested,
+                        **follow_options, subscription=subscription,
                     )
                 except Exception as exc:
                     return status, exc
@@ -766,10 +745,7 @@ class Run:
             interrupted = None
             try:
                 identity, status, interrupted = self._submit_native(
-                    request,
-                    self._output_observers.emit_bytes, detached=before.detached,
-                    output_requested=None if submit_only else self._output_observers,
-                    submit_only=submit_only, follow_options=follow_options,
+                    request, submit_only=submit_only, follow_options=follow_options,
                 )
             except SubmissionNotStarted as exc:
                 # A definite rejection is a confirmed native fact too. Keep
@@ -798,13 +774,21 @@ class Run:
             return
 
         before = self.record
+        stop = self._observation_stopped if self._can_stop_observation() else None
+
+        async def observe():
+            self._observer = asyncio.current_task()
+            try:
+                # A concurrent stop either prevents observation or interrupts
+                # the registered task, never the caller's publication.
+                if stop is None or not stop.is_set():
+                    return await self._observe_native(before, follow_options=follow_options)
+            finally:
+                self._observer = None
+
         interrupted = None
         try:
-            reply, error, interrupted = self._wait_native(
-                before.execution.backend_id, self._output_observers.emit_bytes,
-                detached=before.detached, follow_options=follow_options,
-                output_requested=self._output_observers,
-            )
+            reply, error, interrupted = (None, None, None) if stop is not None and stop.is_set() else wait_on_client_loop(observe)
             if error is not None:
                 raise error
         except BaseException as exc:

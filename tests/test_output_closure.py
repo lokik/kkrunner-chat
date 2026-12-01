@@ -107,7 +107,7 @@ def test_native_observation_does_not_close_caller_handles(tmp_path, monkeypatch)
     file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec, allow_live_streams=True)
     job = _managed_job()
 
-    async def disconnected(backend_id, _on_output, *, output_requested=None, follow_options=None, detached=None):
+    async def disconnected(record, *, follow_options=None):
         raise ConnectionError("remote FOLLOW interrupted")
 
     def unavailable(*executions):

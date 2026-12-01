@@ -42,15 +42,15 @@ class _RawRunner:
         return ExecutionStatus(self.state, return_code=self.return_code,
                          failure_phase=self.failure_phase, message=self.failure_message)
 
-    def submit(self, request, on_output, **options):
+    def submit(self, request, **options):
         if self.on_submit:
             self.on_submit()
         self.state = RunState.QUEUED
         return "native-1", self.status("native-1"), None
 
-    async def _observe(self, backend_id, on_output, **options):
+    async def _observe(self, record, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return self.status(backend_id), None
+        return self.status(record.execution.backend_id), None
 
     def close(self):
         return None, None

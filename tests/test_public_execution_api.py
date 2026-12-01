@@ -259,9 +259,9 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
     original = Run._observe_native
     observations = []
 
-    async def observe(self, backend_id, *args, **kwargs):
-        observations.append(backend_id)
-        return await original(self, backend_id, *args, **kwargs)
+    async def observe(self, record, *args, **kwargs):
+        observations.append(record.execution.backend_id)
+        return await original(self, record, *args, **kwargs)
 
     monkeypatch.setattr(Run, "_observe_native", observe)
     run = configured_run(execution_configuration(SupervisedBackend), 
@@ -301,16 +301,15 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
     calls = []
     run = None
 
-    def submit(self, request, on_output, *, output_requested=None, submit_only=False, follow_options=None, detached=None):
+    def submit(self, request, *, submit_only=False, follow_options=None):
         assert run.state == kkrunner.RunState.SUBMITTING
-        assert detached is run.record.detached
+        assert run.record.detached
         assert not hasattr(self, "_detached")
         assert run.return_code is None
         assert run.failure_phase is None
         assert run.failure_message is None
-        calls.append((self, None if output_requested is None else output_requested.enabled))
-        return launch(self, request, on_output, output_requested=output_requested,
-                            submit_only=submit_only, follow_options=follow_options, detached=detached)
+        calls.append((self, None if submit_only else self._output_observers.enabled))
+        return launch(self, request, submit_only=submit_only, follow_options=follow_options)
 
     monkeypatch.setattr(Run, "_submit_native", submit)
     client = execution_configuration(backend)

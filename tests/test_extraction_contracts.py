@@ -140,7 +140,7 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
     )
     run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()), spec, tracked=False)
 
-    def rejected(self, request, on_output, **options):
+    def rejected(self, request, **options):
         raise RuntimeError("lost submit response")
 
     monkeypatch.setattr(Run, "_submit_native", rejected)

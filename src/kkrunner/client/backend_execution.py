@@ -103,16 +103,16 @@ def cancel_native(execution):
     return decode_job_status(facts)
 
 
-async def follow_native(backend, target, backend_id, on_output, *, subscription=None, **options):
-    """Observe one backend; Slurm completion is shared on the client."""
+async def follow_native(execution, on_output, *, subscription, **options):
+    """Observe saved execution metadata; Slurm completion is shared on the client."""
+    backend = execution.backend.implementation
     if backend.name == "slurm":
         from kkrunner.client.slurm import follow_slurm
-        return await follow_slurm(target, backend_id, on_output,
+        return await follow_slurm(execution.target, execution.backend_id, on_output,
                                   subscription=subscription, **options)
     operation = Operation.for_backend(backend, "follow")
-    if subscription is not None:
-        options["subscription"] = subscription
-    return await target.follow(operation, backend_id, on_output, **options)
+    return await execution.target.follow(operation, execution.backend_id, on_output,
+                                         subscription=subscription, **options)
 
 
 def confirm_submission(facts):
