@@ -51,7 +51,7 @@ class _RawRunner:
         return "job-1", self.status("job-1"), None
 
     async def _observe(self, record, **options):
-        return self.status(record.execution.backend_id), None
+        return self.status(record.execution.backend_id), None, None
 
     async def cancel(self, backend_id):
         self.state = RunState.CANCELLED

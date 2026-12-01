@@ -59,7 +59,7 @@ class _BackendExecution:
 
     async def _observe(self, record, *, follow_options=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        return self.native_status, None
+        return self.native_status, None, None
 
     def status(self, backend_id):
         self.status_calls += 1
@@ -208,7 +208,7 @@ class _FinishedExecution:
 
     async def _observe(self, record, **options):
         self.events.append("observe" if self.submitted else "wait")
-        return self.status(record.execution.backend_id), self.delivery_error
+        return self.status(record.execution.backend_id), self.delivery_error, None
 
     def status(self, backend_id):
         return ExecutionStatus(
@@ -615,7 +615,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path, monkeypa
 
     async def observe(record, *, follow_options=None):
         assert await asyncio.to_thread(finish.wait, 5)
-        return ExecutionStatus(RunState.FAILED, return_code=7), None
+        return ExecutionStatus(RunState.FAILED, return_code=7), None, None
 
     execution.status = status
     execution._observe = observe
@@ -677,10 +677,9 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
             seen.clear()
             if initially_enabled:
                 binding.add_output_listener(listener)
-            status, error = await binding._observe_native(binding.record, follow_options=options)
+            await asyncio.to_thread(binding._monitor_native, None, follow_options=options)
             binding.remove_output_listener(listener)
-            assert error is None
-            assert status.return_code == 0
+            assert binding.return_code == 0
             assert "".join(data for kind, data in seen if kind == "out") == "saved\n"
             assert options["stdout_offset"] == 6
             assert options["stderr_offset"] is None
@@ -898,7 +897,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path, monk
     async def observe(record, *, follow_options=None):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
-        return ExecutionStatus(RunState.UNKNOWN), None
+        return ExecutionStatus(RunState.UNKNOWN), None, None
 
     def status(backend_id):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -980,7 +979,7 @@ def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path, monke
     execution.native_status = ExecutionStatus(RunState.CANCELLED)
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution"), None
+        return ExecutionStatus(RunState.FAILED, return_code=-15, failure_phase="execution"), None, None
 
     execution._observe = observe
     job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
@@ -1056,8 +1055,8 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
 
         execution = native_call_run(configured_backend(backend_name), Transport(), backend_id="accepted", detached=True)
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-        status, error = await execution._observe_native(execution.record, follow_options=options)
-        assert error is None
+        status, error, replay = await execution._observe_native(execution.record, follow_options=options)
+        assert error is replay is None
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
         assert execution.backend_id == "accepted"
@@ -1103,9 +1102,9 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
         subscription = binding._output_observers
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
-        status, error = await binding._observe_native(binding.record, follow_options=options)
+        status, error, replay = await binding._observe_native(binding.record, follow_options=options)
         assert status.return_code == 0
-        assert error is None
+        assert error is replay is None
         assert received == [("ved", "out")]
         assert options["stdout_offset"] == 5
 
@@ -1183,14 +1182,97 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
         seen = []
         if requested:
             binding.add_output_listener(lambda text, kind: seen.append(text))
-        status, error = await binding._observe_native(
-            binding.record, follow_options=dict(stdout_path=str(path), stderr_path=None,
-                                                stdout_offset=0, stderr_offset=None),
+        await asyncio.to_thread(
+            binding._monitor_native, None, follow_options=dict(stdout_path=str(path), stderr_path=None,
+                                                               stdout_offset=0, stderr_offset=None),
         )
-        assert status.return_code == 0
-        assert error is None
+        assert binding.return_code == 0
         replay = requested and drained is not True
         assert len(calls) == int(replay)
         assert "".join(seen) == ("saved" if replay else "")
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("failure", ["io", "stop", "interrupt", "pending", "late_listener"])
+def test_native_receipt_is_committed_before_optional_replay(failure, caplog, monkeypatch):
+    """Output delivery can neither erase a confirmed result nor require a status query."""
+    from tests._helpers import native_call_run
+
+    calls = []
+
+    class Target(TransportTarget):
+        async def follow(self, operation, identity, on_output, **options):
+            if operation.backend is not None:
+                calls.append("native")
+                return {"state": "finished", "return_code": 0,
+                        "output_pending": failure == "pending", "output_drained": False}
+            calls.append("replay")
+            assert run.record.state is RunState.FINISHED
+            assert run.record.return_code == 0
+            assert run._observer is asyncio.current_task()
+            if failure == "stop":
+                run.stop_observation()
+                await asyncio.sleep(0)
+                raise asyncio.CancelledError()
+            if failure == "interrupt":
+                raise KeyboardInterrupt("replay interrupted")
+            if failure == "late_listener":
+                on_output(b"saved", "out")
+                return {"state": "finished", "return_code": 0, "output_drained": True}
+            raise OSError("replay failed")
+
+        def call(self, *args, **kwargs):
+            pytest.fail("Confirmed native receipt requires no further status query")
+
+    run = native_call_run(BackendConfig("psij"), Target(), backend_id="accepted", detached=True)
+    seen = []
+    listener = lambda text, kind: seen.append((text, kind))
+    if failure == "late_listener":
+        publish = run._record_received
+
+        def publish_and_subscribe(*args, **kwargs):
+            interrupted = publish(*args, **kwargs)
+            run.add_output_listener(listener)
+            return interrupted
+
+        monkeypatch.setattr(run, "_record_received", publish_and_subscribe)
+    else:
+        run.add_output_listener(listener)
+    options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt, match="replay interrupted"):
+            run._monitor_native(None, follow_options=options)
+    else:
+        run._monitor_native(None, follow_options=options)
+    assert run.record.state is RunState.FINISHED
+    assert run.record.return_code == 0
+    assert run._observer is None
+    assert calls == (["native"] if failure == "pending" else ["native", "replay"])
+    if failure == "io":
+        assert "Output delivery failed: replay failed" in caplog.text
+    if failure == "pending":
+        assert run.record.file_state is RunFileState.WAITING
+    if failure == "late_listener":
+        assert seen == [("saved", "out")]
+
+
+def test_read_only_follow_uses_saved_execution_and_raw_bytes():
+    from kkrunner.runs.observation import follow_record
+    from tests._helpers import native_call_run
+
+    class Target(TransportTarget):
+        async def follow(self, operation, identity, on_output, **options):
+            assert identity == "saved"
+            assert operation.method == "follow"
+            assert options["subscription"] is None
+            on_output(b"output", "out")
+            return {"state": "finished", "return_code": 0}
+
+    run = native_call_run(BackendConfig("direct"), Target(), backend_id="saved")
+    seen = []
+    before = run.record
+    facts = follow_record(before, lambda data, kind: seen.append((data, kind)))
+    assert facts["state"] == "finished"
+    assert seen == [(b"output", "out")]
+    assert run.record is before

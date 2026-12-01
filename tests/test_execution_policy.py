@@ -100,7 +100,7 @@ class _UnknownExecution:
 
     async def _observe(self, record, **options):
         from kkrunner.execution import ExecutionStatus
-        return ExecutionStatus(RunState.UNKNOWN), None
+        return ExecutionStatus(RunState.UNKNOWN), None, None
 
     def close(self):
         return None, None

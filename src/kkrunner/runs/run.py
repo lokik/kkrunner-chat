@@ -30,7 +30,7 @@ from kkrunner.runs.processing import (
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import claim_file_ownership, resolve_record
-from kkrunner.support.client_loop import require_sync_caller, wait_on_client_loop
+from kkrunner.support.client_loop import require_sync_caller, run_on_client_loop_sync, wait_on_client_loop
 from kkrunner.targets.contracts import Operation
 
 
@@ -456,7 +456,7 @@ class Run:
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
             # Only disk-backed history requires a durability barrier.
-            allow_live_streams = self.execution.backend.name == "direct"
+            allow_live_streams = not self.execution.backend.implementation.independent_outcome
             request, files = prepare_submission(
                 self.execution.target, files, directory, spec=self._spec,
                 allow_live_streams=allow_live_streams,
@@ -667,10 +667,10 @@ class Run:
         request = dict(request, submission_key=execution.submission_key,
                        backend_options=dict(execution.backend.options), detached=detached)
         backend = execution.backend.implementation
-        method = ("stream" if backend.name == "direct" else "submit_and_follow"
-                  if backend.name == "kkrunner" and not submit_only else "submit")
+        streaming = hasattr(backend, "stream") and (not submit_only or not hasattr(backend, "submit"))
+        operation = Operation.for_backend(backend, "stream" if streaming else "submit")
         local_io = None
-        if method == "stream" and execution.target.is_local:
+        if streaming and not backend.independent_outcome and execution.target.is_local:
             from kkrunner.client.execution_request import local_call_io
 
             try:
@@ -678,14 +678,13 @@ class Run:
             except Exception as exc:
                 status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
                 raise SubmissionNotStarted(str(exc), status=status) from exc
-        operation = Operation.for_backend(backend, method)
         interrupted = None
-        if method != "submit":
+        if streaming:
             async def open_submission():
                 output = not submit_only and self._output_observers.enabled
                 self._call = await execution.target.open_call(
                     operation, request, backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
-                    observe_only=method != "stream", output=output,
+                    observe_only=backend.independent_outcome, output=output,
                     local_io=local_io,
                 )
                 return await self._call.wait(acceptance=True)
@@ -701,7 +700,7 @@ class Run:
         return identity, status, interrupted
 
     async def _observe_native(self, record, *, follow_options):
-        """Return native facts and a separate, operation-local delivery error."""
+        """Return confirmed status, delivery error and any remaining named replay."""
         execution = record.execution
         subscription = self._output_observers
         receive = backend_execution.output_receiver(subscription.emit_bytes, follow_options)
@@ -713,28 +712,19 @@ class Run:
             facts = await self._call.wait(subscription)
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
-            return status, OSError(facts["output_error"])
+            return status, OSError(facts["output_error"]), None
         # A subscription can cross the terminal frame, including a fast
         # submission that completes before the live follower starts. Replay
         # named streams only when their delivery has not been confirmed.
         # Attached native pipes are live-only even when a file sink is present.
-        if (subscription.enabled
-                and not (self._call is not None and not record.detached and not self._call.observe_only)
-                and status.state.is_terminal
-                and facts.get("output_drained") is not True
-                and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)):
-            if follow_options["stdout_path"] or follow_options["stderr_path"]:
-                from kkrunner.support.growing_file_tail import controlled_named_files
-                try:
-                    replay = await execution.target.follow(
-                        Operation.standalone(controlled_named_files), facts, receive,
-                        **follow_options, subscription=subscription,
-                    )
-                except Exception as exc:
-                    return status, exc
-                if replay.get("output_error") is not None:
-                    return status, OSError(replay["output_error"])
-        return status, None
+        replay = (
+            not (self._call is not None and not record.detached and not self._call.observe_only)
+            and status.state.is_terminal and not status.output_pending
+            and facts.get("output_drained") is not True
+            and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)
+            and (follow_options["stdout_path"] or follow_options["stderr_path"])
+        )
+        return status, None, facts if replay else None
 
     def _close_call(self):
         """Close an owned invocation, preserving native error and caller interruption."""
@@ -797,19 +787,24 @@ class Run:
         before = self.record
         stop = self._observation_stopped if self._can_stop_observation() else None
 
-        async def observe():
+        async def observe(operation, *args, **kwargs):
             self._observer = asyncio.current_task()
             try:
                 # A concurrent stop either prevents observation or interrupts
                 # the registered task, never the caller's publication.
                 if stop is None or not stop.is_set():
-                    return await self._observe_native(before, follow_options=follow_options)
+                    return await operation(*args, **kwargs)
             finally:
                 self._observer = None
 
         interrupted = None
         try:
-            reply, error, interrupted = (None, None, None) if stop is not None and stop.is_set() else wait_on_client_loop(observe)
+            if stop is not None and stop.is_set():
+                reply, error = None, None
+            else:
+                reply, error, interrupted = wait_on_client_loop(
+                    observe, self._observe_native, before, follow_options=follow_options,
+                )
             if error is not None:
                 raise error
         except BaseException as exc:
@@ -841,14 +836,33 @@ class Run:
             if not self.state.is_terminal:
                 self._observation_lost("Observation detached", before=before)
         else:
-            status, output_error = reply
-            if output_error is not None:
-                _logger.warning("Output delivery failed: %s", output_error)
+            status, output_error, replay = reply
             if not status.state.is_terminal and not self.state.is_terminal:
                 status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
                                  message=status.message or "Observation ended without terminal backend status")
             publication_interrupt = self._record_received(status, before=before)
             interrupted = interrupted or publication_interrupt
+            if output_error is not None:
+                _logger.warning("Output delivery failed: %s", output_error)
+            # Output delivery is optional and cannot invalidate a committed
+            # native receipt. A caller interruption must still be propagated.
+            if interrupted is None and replay is not None and self._output_observers.enabled:
+                from kkrunner.support.growing_file_tail import controlled_named_files
+
+                try:
+                    delivered = run_on_client_loop_sync(
+                        observe, before.execution.target.follow,
+                        Operation.standalone(controlled_named_files), replay,
+                        backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
+                        subscription=self._output_observers, **follow_options,
+                    )
+                    if delivered is not None and delivered.get("output_error") is not None:
+                        raise OSError(delivered["output_error"])
+                except asyncio.CancelledError:
+                    if stop is None or not stop.is_set():
+                        raise
+                except Exception as exc:
+                    _logger.warning("Output delivery failed: %s", exc)
         if interrupted is not None:
             raise interrupted
 

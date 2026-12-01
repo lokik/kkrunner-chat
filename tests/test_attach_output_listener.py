@@ -45,7 +45,7 @@ def replay_observer(monkeypatch):
     async def observe(self, record, *, follow_options=None):
         self._output_observers.emit_bytes(b"replayed output\n", "out")
         await asyncio.sleep(0)
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     monkeypatch.setattr(Run, "_observe_native", observe)
 

@@ -49,7 +49,7 @@ class _Runner:
         return self.status(backend_id)
 
     async def _observe(self, record, **options):
-        return self.status(record.execution.backend_id), None
+        return self.status(record.execution.backend_id), None, None
 
     def close(self):
         return None, None

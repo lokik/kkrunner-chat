@@ -55,7 +55,7 @@ def test_run_closes_only_acquired_output_handles(tmp_path, backend, merged, acqu
         return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_observe_native", observe)
@@ -81,7 +81,7 @@ def test_submission_closes_all_owned_handles_after_error(tmp_path, other, monkey
         return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_observe_native", observe)
@@ -135,7 +135,7 @@ def test_managed_job_cleanup_attempts_all_stages(tmp_path, monkeypatch, caplog, 
         calls.append("observe")
         if monitor_fails:
             raise errors[0]
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     def finish_bytes():
         calls.append("finish")
@@ -163,7 +163,7 @@ def test_confirmed_native_completion_survives_client_cleanup_error(tmp_path, mon
     job = _managed_job()
 
     async def finished(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     def close_decoder():
         raise error
@@ -183,7 +183,7 @@ def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monk
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
     async def finished(*args, **kwargs):
-        return status, OSError("delivery interrupted")
+        return status, OSError("delivery interrupted"), None
 
     def close_binding():
         return OSError("close interrupted"), None
@@ -211,7 +211,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
         return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def finished(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     monkeypatch.setattr(job, "_submit_native", submit)
     monkeypatch.setattr(job, "_observe_native", finished)
