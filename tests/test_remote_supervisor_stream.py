@@ -1011,7 +1011,7 @@ def test_follow_socket_allows_only_controlled_forward_live_cursor_gaps(
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("failure", ["write", "flush", "offset", None])
+@pytest.mark.parametrize("failure", ["write", "flush", "short", "offset", None])
 def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
     from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
 
@@ -1024,6 +1024,8 @@ def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
                 raise OSError("write failed")
             await asyncio.sleep(0)
             assert offsets["out"] == 3
+            if failure == "short":
+                return len(data) - 1
 
         def flush(self):
             assert offsets["out"] == 3
@@ -1048,7 +1050,8 @@ def test_follow_socket_commits_cursor_after_delivery(tmp_path, failure):
                 with pytest.raises(ValueError, match="offset mismatch"):
                     await asyncio.wait_for(following, 2)
             elif failure is not None:
-                with pytest.raises(OSError, match=f"{failure} failed") as error:
+                message = "Incomplete process output write" if failure == "short" else f"{failure} failed"
+                with pytest.raises(OSError, match=message) as error:
                     await asyncio.wait_for(following, 2)
                 assert not isinstance(error.value, SupervisorConnectionError)
             else:
