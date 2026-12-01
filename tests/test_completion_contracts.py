@@ -1100,6 +1100,7 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, message, launch_
         FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
         FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
         FileEntry(str(tmp_path / "pending"), availability_state="pending"),
+        FileEntry(str(tmp_path / "observed"), availability_state="available"),
     )).freeze())
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
@@ -1113,8 +1114,13 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, message, launch_
     assert confirmed.file_failure_phase is FailurePhase.FILES
     assert confirmed.file_message == (message or "File collection failed")
     assert str(error) == confirmed.file_message
-    if launch_failed:
-        assert confirmed.files.outputs.entries[2].availability_state == "skipped"
+    first, second, pending, available = confirmed.files.outputs.entries
+    assert (first.availability_state, first.availability_message) == ("failed", message)
+    assert (second.availability_state, second.availability_message) == ("failed", "later failure")
+    assert pending.availability_state == ("skipped" if launch_failed else "failed")
+    assert pending.availability_message == (None if launch_failed else confirmed.file_message)
+    assert available.availability_state == "available"
+    assert confirmed.files.outputs.captured_at is None
 
 
 def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):

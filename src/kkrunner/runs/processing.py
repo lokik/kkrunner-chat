@@ -48,6 +48,7 @@ def collection_fields(record, *, files=None, collection_error=None):
     elif (failed := files.outputs.first_failed_file):
         phase = collection_failure_phase(target, files, record.file_state)
         message = failed.availability_message or "File collection failed"
+        files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
     elif files.outputs.captured_at is None:
         state = record.file_state
     else:
