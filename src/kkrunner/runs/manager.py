@@ -349,11 +349,17 @@ class RunManager:
         Cancellation only publishes known facts. Refresh may additionally
         collect files and acknowledge their receipt after releasing ownership.
         """
-        if not record.file_state.is_finalizing:
+        if not (record.file_state.is_finalizing or (
+                record.state == RunState.CANCELLED
+                and record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING))):
             return record
         with self._try_file_ownership(record, read_busy=read_busy) as (latest, owned):
             if not owned:
                 return record if latest is None else latest
+            if (latest.state == RunState.CANCELLED
+                    and latest.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
+                # Captured results require no processor after cancellation.
+                return latest.update_files(file_state=RunFileState.DONE)
             if not self._collection_pending(latest):
                 return latest
             if not collect:
@@ -499,18 +505,8 @@ class RunManager:
                 current[key] = record
                 if handled:
                     continue
-            if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
-                if record.state == RunState.CANCELLED:
-                    # No processor may resume a cancelled calculation. An
-                    # existing owner still controls its own completion.
-                    with self._try_file_ownership(record, read_busy=False) as (latest, owned):
-                        if owned:
-                            if (latest.state == RunState.CANCELLED
-                                    and latest.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
-                                latest = latest.update_files(file_state=RunFileState.DONE)
-                            current[key] = latest
-                continue
-            if record.state.is_terminal and record.file_state.is_finalizing:
+            if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                    or self._collection_pending(record)):
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
                 current[key] = self._apply_file_observation(
