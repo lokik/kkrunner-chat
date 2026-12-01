@@ -196,10 +196,10 @@ class DirectBackend(Backend):
             prepare_target_outputs(request)
             child = stopping = exited = None
             tasks = []
-            with ExitStack() as resources:
+            with ExitStack() as resources, ExitStack() as launch_resources:
                 stdin_path = request.get("stdin")
                 input_stream = stdin if stdin is not None else (
-                    resources.enter_context(open(stdin_path, "rb")) if stdin_path else asyncio.subprocess.DEVNULL
+                    launch_resources.enter_context(open(stdin_path, "rb")) if stdin_path else asyncio.subprocess.DEVNULL
                 )
                 forwarded_input = None
                 if hasattr(input_stream, "read"):
@@ -219,13 +219,14 @@ class DirectBackend(Backend):
                     if kind not in outputs and path is not None:
                         if path not in opened:
                             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-                            opened[path] = resources.enter_context(open_new_output(path, buffering=0))
+                            owner = launch_resources if detached else resources
+                            opened[path] = owner.enter_context(open_new_output(path, buffering=0))
                         outputs[kind] = opened[path]
 
                 def stop():
                     nonlocal stopping
                     if stopping is None:
-                        stopping = asyncio.create_task(stop_process_group(child.pid, exited))
+                        stopping = asyncio.create_task(stop_process_group(child.pid))
 
                 async def read_control(stop_requested):
                     nonlocal output
@@ -240,16 +241,17 @@ class DirectBackend(Backend):
                             if command in (b"follow", b"unfollow"):
                                 output = command == b"follow"
                     finally:
-                        if child.returncode is None and not stop_requested.done():
+                        if not stop_requested.done():
                             stop_requested.set_result(False)
 
                 def native_exit(result):
                     nonlocal facts
-                    facts = result if detached else dict(result, output_pending=True)
+                    facts = dict(result, output_pending=True)
 
                 async def wait_native():
+                    nonlocal facts
                     code = await wait_detached_process(child)
-                    native_exit(process_exit_reply(code, cancelled=stopping is not None))
+                    facts = process_exit_reply(code, cancelled=stopping is not None)
                     if stopping is not None:
                         await asyncio.shield(stopping)
                     return facts
@@ -311,6 +313,7 @@ class DirectBackend(Backend):
                                 identity = f"ps:{child.pid}:{started_at}:{child.pid}"
                         except (OSError, ValueError, subprocess.CalledProcessError):
                             pass
+                    launch_resources.close()
                     if started is not None:
                         notification = started(outcome(status_reply("running")))
                         if inspect.isawaitable(notification):
@@ -348,18 +351,20 @@ class DirectBackend(Backend):
                             if task.done():
                                 task.result()
                 finally:
-                    async def cleanup():
-                        for task in tasks:
-                            task.cancel()
-                        if tasks:
-                            await asyncio.gather(*tasks, return_exceptions=True)
-                        if stopping is not None:
+                    if detached and stopping is not None:
+                        async def reap_stopped():
                             await stopping
                             if child.returncode is None:
                                 await wait_detached_process(child)
 
-                    if tasks or stopping is not None:
-                        retirement = asyncio.create_task(cleanup())
+                        retirement = asyncio.create_task(reap_stopped())
+                    elif tasks:
+                        for task in tasks:
+                            task.cancel()
+                        retirement = asyncio.gather(*tasks, return_exceptions=True)
+                    else:
+                        retirement = None
+                    if retirement is not None:
                         try:
                             await asyncio.shield(retirement)
                         except asyncio.CancelledError:
