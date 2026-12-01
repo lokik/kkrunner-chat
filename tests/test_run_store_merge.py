@@ -143,7 +143,7 @@ def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
     assert completed.return_code == 7
 
 
-def test_record_normalizes_native_and_file_failure_phases(tmp_path):
+def test_record_decodes_native_and_file_failure_phases_at_history_boundary(tmp_path):
     from kkrunner.execution import FailurePhase
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -152,15 +152,18 @@ def test_record_normalizes_native_and_file_failure_phases(tmp_path):
                                  file_state=RunFileState.WAITING)
     failed = waiting.update_native(ExecutionStatus(RunState.FAILED, failure_phase="execution"))
     assert failed.failure_phase is FailurePhase.EXECUTION
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError, match="typed failure phases"):
         save_snapshot(failed, file_state=RunFileState.FAILED,
-                      file_failure_phase="not-a-phase")
+                      file_failure_phase="download")
     assert manager.store.get(failed.id) == failed
 
     files_failed = save_snapshot(failed, file_state=RunFileState.FAILED,
-                                 file_failure_phase="download")
-    assert files_failed.file_failure_phase is FailurePhase.DOWNLOAD
-    assert files_failed.failure_phase is FailurePhase.EXECUTION
+                                 file_failure_phase=FailurePhase.DOWNLOAD)
+    restored = manager.store.get(files_failed.id)
+    assert restored.file_failure_phase is FailurePhase.DOWNLOAD
+    assert restored.failure_phase is FailurePhase.EXECUTION
+    assert restored.state is RunState.FAILED
+    assert restored.file_state is RunFileState.FAILED
 
 
 def test_file_failure_preserves_recorded_execution_facts(tmp_path):
