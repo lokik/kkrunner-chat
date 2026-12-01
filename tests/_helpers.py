@@ -168,15 +168,17 @@ def use_test_native(monkeypatch, client):
         return status(*executions)
 
     def recovery(execution, **options):
-        if matches(execution):
-            native.require_submission_recovery(execution.backend, execution.submission_key)
+        # Unsupported requests use the real operation and its diagnostics.
+        if (matches(execution) and execution.available
+                and execution.submission_key is not None
+                and hasattr(execution.backend.implementation, "recover")):
             return client.recover_submission(execution, **options)
         return recover(execution, **options)
 
     def receipt(execution, operation):
-        if matches(execution):
-            if native.receipt_identity(execution, operation) is None or not execution.target.available:
-                return False
+        identity = execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
+        if (matches(execution) and execution.available and identity is not None
+                and hasattr(execution.backend.implementation, operation)):
             return getattr(client, operation)(execution)
         return acknowledge(execution, operation)
 
