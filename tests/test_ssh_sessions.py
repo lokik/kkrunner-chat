@@ -904,7 +904,8 @@ def test_synchronous_rpc_timeout_retires_blocked_transport(loopback, pool_size):
         target.close()
 
 
-def test_queued_rpc_timeout_does_not_interrupt_active_session(loopback, tmp_path):
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_queued_rpc_cancellation_does_not_interrupt_active_session(loopback, tmp_path, asynchronous):
     from dataclasses import replace
     from concurrent.futures import ThreadPoolExecutor
 
@@ -918,8 +919,27 @@ def test_queued_rpc_timeout_does_not_interrupt_active_session(loopback, tmp_path
             active = callers.submit(target.call, operation, str(started), str(release))
             try:
                 asyncio.run(_until(started.exists))
-                with pytest.raises(TimeoutError):
-                    target.call(pid, rpc_timeout=0.1)
+                if asynchronous:
+                    async def cancel_queued():
+                        task = asyncio.create_task(target.call_async(pid))
+
+                        def queued():
+                            with sessions._CHANGED:
+                                return len(sessions._POOLS[target]._pending) == 2
+
+                        try:
+                            await _until(queued)
+                        finally:
+                            task.cancel()
+                            with pytest.raises(asyncio.CancelledError):
+                                await task
+
+                    asyncio.run(cancel_queued())
+                else:
+                    with pytest.raises(TimeoutError):
+                        target.call(pid, rpc_timeout=0.1)
+                with sessions._CHANGED:
+                    assert len(sessions._POOLS[target]._pending) == 1
                 assert not active.done()
             finally:
                 release.touch()
