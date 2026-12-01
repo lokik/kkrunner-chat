@@ -666,3 +666,31 @@ def test_completion_publishes_files_before_releasing_reservation(tmp_path, outco
     if outcome != "preprocessing-error":
         assert seen == [current.file_state]
         assert (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, monkeypatch, memory):
+    from contextlib import contextmanager
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    plan = FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),))
+    candidate = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(plan))
+    original = store.submission_lock
+
+    @contextmanager
+    def interrupted():
+        with original():
+            yield
+        raise KeyboardInterrupt("activation interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "submission_lock", interrupted)
+        with pytest.raises(KeyboardInterrupt, match="activation interrupted"):
+            with manager.preprocessing_reservation(plan):
+                pytest.fail("Activation did not complete")
+
+    assert not manager.conflicts(candidate)
+    assert not store.runs()
+    assert manager.reserve(candidate).store is store
