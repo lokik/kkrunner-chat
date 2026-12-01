@@ -127,7 +127,7 @@ async def check():
             print("unavailable")
             return
         path.write_bytes(b"output")
-        await asyncio.wait_for(changed.wait(), 2)
+        await asyncio.wait_for(changed(), 2)
         print("notified")
 
 asyncio.run(check())
