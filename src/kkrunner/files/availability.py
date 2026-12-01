@@ -23,14 +23,12 @@ from kkrunner.support.decorators import depends_on, portable
 
 def output_exclusion(files, *, remote=False):
     """Resolve protected names once for output discovery or snapshot selection."""
-    from kkrunner.files.paths import local_path_identities, local_references, reference_projector
+    from kkrunner.files.paths import file_references, local_path_identities, local_references
 
-    project = reference_projector(None, files, remote=remote)
-    references = (project(entry) for entry in chain(
+    protected = file_references(chain(
         files.inputs, files.outputs.caches,
         (entry for entry in files.outputs.entries if not entry.collect),
-    ))
-    protected = {ref for ref in references if ref is not None}
+    ), remote=remote, manifest=files)
     if not remote:
         protected = local_references(protected, local_path_identities)
     exact = {ref.path for ref in protected if not ref.pattern and not ref.directory}

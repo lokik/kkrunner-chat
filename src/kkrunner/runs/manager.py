@@ -8,10 +8,11 @@ from dataclasses import replace
 from itertools import chain
 from threading import Lock
 
+from kkrunner.files.paths import file_references
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import FailurePhase, RunFileState, RunState
 from kkrunner.runs.conflicts import (
-    FileReservation, conflicting_runs, filesystem_namespace, reservation_references,
+    FileReservation, conflicting_runs, filesystem_namespace,
 )
 from kkrunner.runs import files as run_files, observation as run_observation
 from kkrunner.runs.processing import (
@@ -192,7 +193,7 @@ class RunManager:
             if any(entry.local_path is None or entry.remote_path is not None for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
             scope = FileReservation(
-                local=(frozenset(), reservation_references(entries)),
+                local=(frozenset(), file_references(entries)),
             )
             owner = None
         else:
@@ -205,7 +206,7 @@ class RunManager:
             if execution.directory.remote is None and any(not os.path.isabs(entry.remote_path) for entry in entries):
                 raise ValueError("Relative remote file mutation requires a target working directory")
             scope = FileReservation(
-                target=(frozenset(), reservation_references(entries, execution.directory, remote=True)),
+                target=(frozenset(), file_references(entries, execution.directory, remote=True)),
                 namespace=filesystem_namespace(remote_of),
             )
             owner = store_for(remote_of, self.store)
