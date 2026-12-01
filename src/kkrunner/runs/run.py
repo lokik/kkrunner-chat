@@ -685,7 +685,7 @@ class Run:
             facts = await self._call.wait(subscription)
         status = decode_job_status(facts)
         if facts.get("output_error") is not None:
-            return status, OSError(facts["output_error"]), None
+            return status, OSError(facts["output_error"]), False
         # A subscription can cross the terminal frame, including a fast
         # submission that completes before the live follower starts. Replay
         # named streams only when their delivery has not been confirmed.
@@ -693,9 +693,9 @@ class Run:
             status.state.is_terminal and not status.output_pending
             and facts.get("output_drained") is not True
             and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)
-            and (follow_options["stdout_path"] or follow_options["stderr_path"])
+            and bool(follow_options["stdout_path"] or follow_options["stderr_path"])
         )
-        return status, None, facts if replay else None
+        return status, None, replay
 
     def _close_call(self):
         """Close an owned invocation, preserving native error and caller interruption."""
@@ -814,13 +814,13 @@ class Run:
             _logger.warning("Output delivery failed: %s", output_error)
         # Output delivery is optional and cannot invalidate a committed
         # native receipt. A caller interruption must still be propagated.
-        if interrupted is None and replay is not None and self._output_observers.enabled:
+        if interrupted is None and replay and self._output_observers.enabled:
             from kkrunner.support.growing_file_tail import controlled_named_files
 
             try:
                 delivered = run_on_client_loop_sync(
                     observe, before.execution.target.follow,
-                    Operation.standalone(controlled_named_files), replay,
+                    Operation.standalone(controlled_named_files), {},
                     backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
                     subscription=self._output_observers, **follow_options,
                 )

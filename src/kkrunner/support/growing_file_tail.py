@@ -242,8 +242,8 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
     descriptors are retained across pauses; no reading or watching takes
     place while unsubscribed. The completion
     awaitable owns the backend's native wait; a dict supplies already known
-    native facts for replay. None selects client-supplied completion through
-    the control channel; in that case return only delivery information.
+    completion (empty for delivery-only replay). None selects client-supplied
+    completion through the control channel, also returning only delivery facts.
     Only pending completion needs an owned future.
     Required named spools must exist when the terminal range is frozen;
     growing scheduler files may instead be absent. A Direct execution can provide its native cancellation callback.
@@ -367,7 +367,7 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
             and waiting.exception() is None else None
         )
         if not isinstance(facts, dict) or (
-            completion is not None and facts.get("state") not in ("finished", "failed", "cancelled")
+            facts and facts.get("state") not in ("finished", "failed", "cancelled")
         ):
             raise
         output_error = output_error or str(exc) or "Output observation interrupted"
