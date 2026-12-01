@@ -240,6 +240,49 @@ def test_repeated_interruption_waits_for_owned_process_group(tmp_path):
     asyncio.run(exercise())
 
 
+def test_repeated_interruption_waits_for_pipe_retirement(tmp_path):
+    async def exercise():
+        ready, retiring, release, retired = (asyncio.Event() for _ in range(4))
+        process, exited = await start_piped_process(
+            [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
+            cwd=tmp_path, stdin=subprocess.DEVNULL,
+        )
+
+        async def emit(kind, data):
+            ready.set()
+            try:
+                await asyncio.Future()
+            finally:
+                retiring.set()
+                await release.wait()
+                retired.set()
+
+        stop = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(collect_piped_process(process, exited, stop, emit))
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            task.cancel()
+            await asyncio.wait_for(retiring.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 5)
+            assert retired.is_set()
+            assert exited.done()
+        finally:
+            release.set()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if process.returncode is None:
+                await stop_process_group(process.pid, exited, timeout=0)
+            await process.wait()
+
+    asyncio.run(exercise())
+
+
 def test_cancelled_piped_spawn_reaps_child_before_return(tmp_path, monkeypatch):
     async def exercise():
         loop = asyncio.get_running_loop()
