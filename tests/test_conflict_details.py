@@ -387,11 +387,25 @@ def test_conflict_scan_resolves_candidate_namespace_once(tmp_path, monkeypatch):
         calls.append(record.id)
         return original(record)
 
+    projections = []
+    original_accesses = conflicts._reservation_accesses
+
+    def accesses(record, *, remote):
+        projections.append((record.id, remote))
+        return original_accesses(record, remote=remote)
+
     monkeypatch.setattr(conflicts, "filesystem_namespace", namespace)
+    monkeypatch.setattr(conflicts, "_reservation_accesses", accesses)
     assert [other for other, _ in conflicts.conflicting_runs(
         candidate, (first, second, third),
     )] == [first, third]
     assert calls == [candidate.id, first.id, second.id, third.id]
+    assert projections == [
+        (candidate.id, False), (candidate.id, True),
+        (first.id, False), (first.id, True),
+        (second.id, False),
+        (third.id, False), (third.id, True),
+    ]
 
 
 def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkeypatch):

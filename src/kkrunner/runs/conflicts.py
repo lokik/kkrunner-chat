@@ -113,14 +113,11 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
     produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
     upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
     reads, writes = set(), set()
-    for entry, ref in _manifest_references(files, directory, files.inputs, remote=remote):
-        reads.add(ref)
-        if upload or (not remote and entry.write):
-            writes.add(ref)
-    for entry, ref in _manifest_references(files, directory, caches, remote=remote):
-        reads.add(ref)
-        if produce or (not remote and entry.write):
-            writes.add(ref)
+    for entries, transfer_writes in ((files.inputs, upload), (caches, produce)):
+        for entry, ref in _manifest_references(files, directory, entries, remote=remote):
+            reads.add(ref)
+            if transfer_writes or (not remote and entry.write):
+                writes.add(ref)
     # Uncollected outputs on a separate filesystem have no local access,
     # unless the caller explicitly writes them.
     outputs = (entry for entry in outputs if not separate_local or entry.collect or entry.write)
@@ -235,40 +232,43 @@ class FileConflict:
     second_access: str
 
 
-def _conflicting_accesses(left_remote, left_namespace, right, left_accesses):
-    """Yield conflicting accesses lazily; both decisions and reports use this rule."""
-    def matches(first, second, namespace):
-        reads1, writes1 = first
-        reads2, writes2 = second
-        for access1, paths1, access2, paths2 in (
-            ("write", writes1, "write", writes2),
-            ("write", writes1, "read", reads2),
-            ("read", reads1, "write", writes2),
-        ):
-            if not paths1 or not paths2:
-                continue
-            # The projection already normalizes exact paths and includes their
-            # local aliases. Only patterns and directories need pairwise tests.
-            special = tuple(ref for ref in paths2 if ref.pattern or ref.directory)
-            for ref1 in paths1:
-                if ref1.pattern or ref1.directory:
-                    candidates = paths2
-                else:
-                    if ref1 in paths2:
-                        yield FileConflict(namespace, ref1.path, access1, ref1.path, access2)
-                    candidates = special
-                for ref2 in candidates:
-                    if ref1.overlaps(ref2):
-                        yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
+def _conflicting_accesses(first, second, namespace):
+    """Yield conflicting read/write pairs in one filesystem namespace."""
+    reads1, writes1 = first
+    reads2, writes2 = second
+    for access1, paths1, access2, paths2 in (
+        ("write", writes1, "write", writes2),
+        ("write", writes1, "read", reads2),
+        ("read", reads1, "write", writes2),
+    ):
+        if not paths1 or not paths2:
+            continue
+        # The projection already normalizes exact paths and includes their
+        # local aliases. Only patterns and directories need pairwise tests.
+        special = tuple(ref for ref in paths2 if ref.pattern or ref.directory)
+        for ref1 in paths1:
+            if ref1.pattern or ref1.directory:
+                candidates = paths2
+            else:
+                if ref1 in paths2:
+                    yield FileConflict(namespace, ref1.path, access1, ref1.path, access2)
+                candidates = special
+            for ref2 in candidates:
+                if ref1.overlaps(ref2):
+                    yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
+
+def _candidate_conflicts(left_local, left_target, left_namespace, right):
     right_local = _reservation_accesses(right, remote=False)
-    yield from matches(left_accesses(False), right_local, "local")
+    yield from _conflicting_accesses(left_local, right_local, "local")
     right_remote = _remote_reservation(right)
-    if left_remote or right_remote:
+    if left_target is not None or right_remote:
         right_namespace = filesystem_namespace(right)
         if left_namespace == right_namespace or ("unknown",) in (left_namespace, right_namespace):
             right_target = _reservation_accesses(right, remote=True) if right_remote else right_local
-            yield from matches(left_accesses(left_remote), right_target, "target")
+            yield from _conflicting_accesses(
+                left_local if left_target is None else left_target, right_target, "target",
+            )
 
 
 def conflicting_runs(left, candidates, *, all_details=False):
@@ -277,19 +277,15 @@ def conflicting_runs(left, candidates, *, all_details=False):
     Return each conflicting record and either the first collision or all
     sorted collision details. The projection is local to this invocation.
     """
-    @lru_cache(maxsize=2)
-    def left_accesses(remote):
-        return _reservation_accesses(left, remote=remote)
-
-    # No record can conflict with an operation that accesses no files.
-    # Do not consume the lazy candidate iterable (which can load history).
-    left_remote = _remote_reservation(left)
-    if not any(left_accesses(False)) and not (left_remote and any(left_accesses(True))):
+    left_local = _reservation_accesses(left, remote=False)
+    left_target = _reservation_accesses(left, remote=True) if _remote_reservation(left) else None
+    # Empty footprints must not consume the candidate iterable (which can load history).
+    if not any(left_local) and not (left_target is not None and any(left_target)):
         return
 
     left_namespace = filesystem_namespace(left)
     for right in candidates:
-        matches = _conflicting_accesses(left_remote, left_namespace, right, left_accesses)
+        matches = _candidate_conflicts(left_local, left_target, left_namespace, right)
         if all_details:
             details = tuple(sorted(set(matches), key=lambda item: (
                 item.namespace, item.first_access != "write", item.second_access != "write",
