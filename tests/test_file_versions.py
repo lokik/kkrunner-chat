@@ -628,3 +628,32 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
     assert restored.fingerprint == version.fingerprint
     encoded = json.loads(json.dumps(stored.to_dict()))
     assert encoded["files"]["inputs"]["entries"][0]["version"]["fingerprint"] == raw
+
+
+def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
+    import json
+    from kkrunner import RunManager, RunStore
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.fingerprints import file_fingerprint
+
+    path = tmp_path / "cache"
+    path.write_text("contents")
+    signature = tuple(file_fingerprint(path))
+    caches = (
+        FileEntry(path, "/work/cache", remote_baseline=signature),
+        FileEntry(remote_path="/work/tree", kind="directory", remote_baseline=("directory",)),
+    )
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunManager(store).new_record(
+        directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(caches=caches)),
+    ))
+    encoded = json.loads(json.dumps(record.to_dict()))
+    assert [entry["remote_baseline"] for entry in encoded["files"]["outputs"]["caches"]] == [
+        list(signature), ["directory"],
+    ]
+    assert store.get(record.id).files.caches == caches
+    with pytest.raises(TypeError, match="tuple"):
+        FileEntry(path, "/work/cache", remote_baseline=list(signature))
+    encoded["files"]["outputs"]["caches"][0]["remote_baseline"] = "invalid"
+    with pytest.raises(TypeError, match="array"):
+        FileManifest.from_dict(encoded["files"])
