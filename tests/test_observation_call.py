@@ -564,3 +564,46 @@ def test_follow_retires_once_without_replacing_primary_failure(retirement, inter
         call.close.assert_awaited_once_with()
 
     asyncio.run(exercise())
+
+
+def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypatch):
+    from threading import get_ident
+    from kkrunner.backends import DirectBackend
+    from tests._helpers import execution_configuration, native_call_run
+    from kkrunner.runs import run as run_module
+
+    client = execution_configuration(DirectBackend)
+    binding = native_call_run(client.backend, client.target)
+    caller = get_ident()
+    calls = []
+    error = OSError("native close failed")
+    interrupt = KeyboardInterrupt("requester interrupted")
+    original_wait = run_module.wait_on_client_loop
+
+    class Call:
+        async def close(self):
+            assert get_ident() != caller
+            calls.append("close")
+            raise error
+
+    def unexpected_loop(*args, **kwargs):
+        pytest.fail("No invocation needs to be closed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
+        assert binding._close_call() == (None, None)
+
+    binding._call = Call()
+
+    def wait(*args, **kwargs):
+        assert kwargs["cancel_on_interrupt"] is False
+        value, native_error, interrupted = original_wait(*args, **kwargs)
+        assert value is None and native_error is error and interrupted is None
+        return value, native_error, interrupt
+
+    monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", wait)
+    assert binding._close_call() == (error, interrupt)
+    monkeypatch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
+    assert binding._close_call() == (None, None)
+    assert binding._close_call() == (None, None)
+    assert calls == ["close"]
