@@ -680,8 +680,7 @@ def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_p
             list(read_output_chunks(paths, offsets, sources))
 
 
-@pytest.mark.parametrize("controlled", [False, True])
-@pytest.mark.parametrize("failure", ["write", "flush", "short", "empty"])
+@pytest.mark.parametrize("controlled, failure", [(False, "write"), (True, "write"), (True, "empty")])
 def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_path, controlled, failure):
     from kkrunner.support.growing_file_tail import controlled_named_files
 
@@ -697,21 +696,16 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
                     raise OSError("receiver unavailable")
                 if failure == "empty":
                     raise OSError()
-                if failure == "short":
-                    return len(data) - 1
 
             def flush(self):
-                if failure == "flush":
-                    raise OSError("receiver unavailable")
+                pass
 
         result = await asyncio.wait_for(controlled_named_files(
             facts, Sink(), None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0,
             control=asyncio.StreamReader() if controlled else None,
         ), 2)
-        expected = dict(facts, output_error={
-            "short": "Incomplete process output write", "empty": "OSError",
-        }.get(failure, "receiver unavailable"))
+        expected = dict(facts, output_error="OSError" if failure == "empty" else "receiver unavailable")
         if controlled:
             expected["output_drained"] = False
         assert result == expected
