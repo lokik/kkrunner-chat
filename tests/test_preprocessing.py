@@ -153,6 +153,12 @@ def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monke
         if cancelled:
             reserved = reserved.update_native(ExecutionStatus(RunState.CANCELLED))
         assert manager.refresh((reserved,))[0].file_state == RunFileState.PREPROCESSING
+    if cancelled:
+        from kkrunner import ProcessingPending
+
+        with pytest.raises(ProcessingPending, match="requires refresh"):
+            manager.attach(reserved).wait()
+        assert manager.store.get(record.id) == reserved
     recovered, = manager.refresh((reserved,))
     assert recovered == manager.store.get(record.id)
     assert recovered.state == (RunState.CANCELLED if cancelled else RunState.NEW)
@@ -163,6 +169,12 @@ def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monke
     assert recovered.files.outputs.captured_at is None
     assert output.read_text() == "preexisting"
     assert not recovered.is_active
+    if cancelled:
+        assert manager.attach(recovered).wait().state == RunState.CANCELLED
+    else:
+        with pytest.raises(RuntimeError, match="preprocessing was interrupted"):
+            manager.attach(recovered).wait()
+    assert manager.store.get(record.id) == recovered
 
 
 def test_memory_preprocessing_conflicts_with_disk_without_disk_history(tmp_path):

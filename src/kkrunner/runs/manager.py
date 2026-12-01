@@ -245,18 +245,14 @@ class RunManager:
         """
         with ExitStack() as ownership:
             current, _ = ownership.enter_context(try_file_ownership(run, self.store, required=True))
-            if not current.file_state.is_finalizing and current.file_completion_pending:
-                return run_observation.finish_observed_files(current, ownership)
-            if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
-                return current
-            if (not current.state.is_terminal or (
-                    not current.file_state.is_finalizing and not current.execution.target.available
-                )):
-                raise ValueError("File collection requires a confirmed exit and an available target")
-            if current.file_state == RunFileState.FAILED:
+            if not current.file_completion_pending:
+                if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
+                    return current
+                if not current.state.is_terminal or not current.execution.target.available:
+                    raise ValueError("File collection requires a confirmed exit and an available target")
+                if current.file_state != RunFileState.FAILED:
+                    raise ValueError("Backend output has not been confirmed ready for collection")
                 current = self._reopen_download_owned(current)
-            if not current.file_state.is_finalizing:
-                raise ValueError("Backend output has not been confirmed ready for collection")
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing and not current.execution.target.available:
                 raise ValueError("File collection requires a confirmed exit and an available target")
