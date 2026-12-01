@@ -17,7 +17,7 @@ from kkrunner.runs.conflicts import (
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
     ProcessingPending, check_processing, collection_fields, complete_processing,
-    finish_files, processing_claim_fields, publish_file_fields, verify_processing_files,
+    finish_files, publish_file_fields, verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record, validate_record_identity
 from kkrunner.runs.stores import resolve_record, store_for
@@ -434,10 +434,11 @@ class RunManager:
         with self._try_file_ownership(
             run, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
         ) as (record, _):
+            check_processing(record)
             if record.is_active:
-                claimed = record.update_files(**processing_claim_fields(record))
+                verify_processing_files(record)
+                claimed = record.update_files(file_state=RunFileState.POSTPROCESSING)
             else:
-                check_processing(record)
                 try:
                     claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
                     verify_processing_files(claimed)

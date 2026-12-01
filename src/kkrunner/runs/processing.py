@@ -143,13 +143,6 @@ def verify_processing_files(record):
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
 
-def processing_claim_fields(record):
-    """Validate a processing claim under existing file ownership."""
-    check_processing(record)
-    verify_processing_files(record)
-    return dict(file_state=RunFileState.POSTPROCESSING)
-
-
 def captured_outcome(files, status):
     """Expose only paths belonging to this calculation's captured artifacts.
 
@@ -299,11 +292,12 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
         if process_result is None:
             return record, None, None
         try:
-            fields = processing_claim_fields(record)
+            check_processing(record)
+            verify_processing_files(record)
         except BaseException as exc:
             fields = failed_file_fields(record, exc, phase=FailurePhase.POSTPROCESSING)
             return publish_completion(record, fields, exc, publish=publish)
-        claimed = (publish or record.update_files)(**fields)
+        claimed = (publish or record.update_files)(file_state=RunFileState.POSTPROCESSING)
         return complete_processing(claimed, process_result, publish=publish)
     except BaseException as exc:
         # In particular, a claim or checkpoint publication can fail after commit.
