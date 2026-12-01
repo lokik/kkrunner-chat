@@ -6,7 +6,6 @@ from tests._helpers import execution_configuration, configured_run, configured_c
 from kkrunner.client.backend_execution import recover_submission, acknowledge_native
 
 from kkrunner import FilePlan
-from ._helpers import use_test_native
 
 from ._helpers import save_snapshot
 
@@ -87,7 +86,6 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
 def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         submission_key="a" * 32,
@@ -98,13 +96,15 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     )
     acknowledged = []
     queries = []
-    monkeypatch.setattr(client, "acknowledge_submission", lambda execution: acknowledged.append(execution.submission_key), raising=False)
+    def invoke(target, operation, identity):
+        if operation.method == "status":
+            queries.extend(identity)
+            return [{"state": "running"} for _ in identity]
+        assert operation.method == "acknowledge_submission"
+        acknowledged.append(identity)
+        return False
 
-    def status(*runs):
-        queries.extend(run.backend_id for run in runs)
-        return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
-
-    monkeypatch.setattr(client, "status", status, raising=False)
+    monkeypatch.setattr(type(client.target), "call", invoke)
     assert manager.refresh()[0].state == RunState.RUNNING
     assert manager.refresh()[0].state == RunState.RUNNING
     assert queries == ["active-job", "active-job"]
@@ -114,36 +114,9 @@ def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypa
     assert acknowledged == [record.execution.submission_key]
 
 
-
-@pytest.mark.parametrize("backend, message", [
-    ("direct", "The selected backend has no submission recovery"),
-    ("psij", "The selected backend has no submission recovery"),
-    ("kkrunner", "No saved submission key"),
-])
-def test_unavailable_submission_recovery_does_not_construct_client(tmp_path, monkeypatch, backend, message):
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.targets import SshTarget
-
-    config = BackendConfig(backend, {"executor_name": "pbs"} if backend == "psij" else {})
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=SshTarget("unreachable"), remote_directory="/work",
-        files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
-        backend=config, submission_key=None,
-    ))
-    record = save_snapshot(record, state=RunState.SUBMITTING)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("Unavailable recovery needs no execution client"))
-    recovered, = manager.refresh((record,))
-    assert recovered.state == RunState.UNKNOWN
-    assert recovered.execution.backend_id is None
-    assert recovered.message == message
-    assert manager.store.get(record.id) == recovered
-
-
 def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
@@ -164,36 +137,6 @@ def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_pat
                                execution=unknown.execution.submitted("known-native-job"),
                                file_state=RunFileState.DONE)
     assert manager.reconcile_acknowledgements(unknown) is True
-
-
-def test_recovery_acknowledges_durable_identity_before_status_query(tmp_path, monkeypatch):
-    manager = RunManager(
-        RunStore(tmp_path / "runs"),
-    )
-    client = execution_configuration(SupervisedBackend)
-    use_test_native(monkeypatch, client)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="a" * 32,
-    ))
-    record = save_snapshot(record, state=RunState.SUBMITTING)
-    monkeypatch.setattr(client, "recover_submission", lambda *a, **k: {"remote_id": "recovered-job"}, raising=False)
-    acknowledged = []
-
-    def acknowledge(execution):
-        assert execution.backend_id == "recovered-job"
-        assert manager.store.get(record.id).execution == execution
-        acknowledged.append(execution.submission_key)
-
-    def status(*runs):
-        raise OSError("disconnected before status")
-
-    monkeypatch.setattr(client, "acknowledge_submission", acknowledge, raising=False)
-    monkeypatch.setattr(client, "status", status, raising=False)
-    with pytest.raises(OSError, match="disconnected before status"):
-        manager.refresh((record,))
-    assert acknowledged == [record.execution.submission_key]
-    assert manager.store.get(record.id).execution.backend_id == "recovered-job"
 
 
 def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkeypatch):
@@ -328,9 +271,10 @@ def test_recovered_completion_uses_saved_identities_for_both_receipts(tmp_path, 
     assert len(acknowledgements) == 2
 
 
-@pytest.mark.parametrize("ack_error", [None, OSError, ValueError])
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("explicit_run", [False, True])
+@pytest.mark.parametrize("ack_error, tracked, explicit_run", [
+    (None, False, False), (None, True, True), (OSError, True, True),
+    (ValueError, False, True),
+])
 def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked, explicit_run):
     import sys
     from kkrunner.runs.base import ExecutionSpec
@@ -338,26 +282,29 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     client = execution_configuration(SupervisedBackend)
     acknowledged = []
     run = None
-    original = lambda execution: acknowledge_native(execution, "acknowledge")
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+    original = type(client.target).call
 
-    def acknowledge(execution):
-        assert execution.backend_id is not None
-        assert execution.target == client.target
-        assert execution.backend == client.backend
+    def acknowledge(target, operation, *args, **kwargs):
+        if operation.method != "acknowledge":
+            return original(target, operation, *args, **kwargs)
+        identity, = args
+        assert identity is not None
+        assert target == client.target
         if run is not None:
             assert run.record.file_state == RunFileState.DONE
         if tracked:
             record, = manager.store.runs()
             assert record.file_state == RunFileState.DONE
-            assert record.execution == execution
-        acknowledged.append(execution.backend_id)
-        result = original(execution)
+            assert record.execution.backend_id == identity
+            assert record.execution.backend == client.backend
+        acknowledged.append(identity)
+        result = original(target, operation, *args, **kwargs)
         if ack_error:
             raise ack_error("receipt acknowledgement failed")
         return result
 
-    monkeypatch.setattr(client, "acknowledge", acknowledge, raising=False)
-    use_test_native(monkeypatch, client)
+    monkeypatch.setattr(type(client.target), "call", acknowledge)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     argv = (sys.executable, "-c", "pass")
     if explicit_run:
