@@ -1313,3 +1313,46 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
                             lambda *a, **k: pytest.fail("Unpublished stream must not be discovered"))
     result = availability.local_manifest(files, status)
     assert result.stdout.availability_state == expected
+
+
+def test_result_expansions_keep_root_positions_and_append_new_members(tmp_path):
+    root = tmp_path / "tree"
+    root.mkdir()
+    child = root / "child"
+    child.write_text("directory member")
+    exact = tmp_path / "exact"
+    exact.write_text("literal")
+    match = tmp_path / "part-a"
+    match.write_text("wildcard member")
+    files = FileManifest(outputs=OutputDeclarations((
+        FileEntry(tmp_path / "part-*", kind="pattern", optional=True),
+        FileEntry(root, kind="tree"),
+        FileEntry(exact),
+        FileEntry(tmp_path / "part-?", kind="pattern"),
+    )))
+    result = discover_local_files(files)
+    assert [(entry.local_path, entry.kind, entry.optional) for entry in result.outputs] == [
+        (str(root), "directory", False),
+        (str(exact), "file", False),
+        (str(match), "file", False),
+        (str(child), "file", False),
+    ]
+    assert discover_local_files(result) is result
+
+
+@pytest.mark.parametrize("same_source", [True, False])
+def test_required_remote_pattern_promotes_only_its_selected_source(tmp_path, same_source):
+    from kkrunner.files.availability import record_result_patterns
+
+    path = tmp_path / "part-a"
+    source = "/remote/part-a"
+    explicit = FileEntry(path, source if same_source else "/remote/other-a", optional=True)
+    pattern = FileEntry(tmp_path / "part-*", "/remote/part-*", kind="pattern")
+    files = FileManifest(outputs=OutputDeclarations((explicit, pattern)))
+    result = record_result_patterns(
+        files, [("output", pattern, [(source, "file")])],
+        remote_to_local=lambda _: path,
+    )
+    selected, = result.outputs
+    assert selected.remote_path == explicit.remote_path
+    assert selected.optional is not same_source
