@@ -631,8 +631,9 @@ def test_refresh_resolves_unavailable_native_configuration(
 
 @pytest.mark.parametrize("memory", [False, True])
 @pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
-def test_refresh_settles_cancelled_processing_only_after_owner_releases(
-    tmp_path, monkeypatch, memory, phase,
+@pytest.mark.parametrize("operation", ["refresh", "complete", "collect"])
+def test_settles_cancelled_processing_only_after_owner_releases(
+    tmp_path, monkeypatch, memory, phase, operation,
 ):
     from kkrunner import MemoryRunStore
 
@@ -653,15 +654,28 @@ def test_refresh_settles_cancelled_processing_only_after_owner_releases(
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.collect_result_files", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.processing_claim_fields", unexpected)
+    monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
+
+    def settle():
+        if operation == "complete":
+            return manager.complete(cancelled, ExecutionStatus(RunState.CANCELLED))
+        if operation == "collect":
+            return manager.collect_files(cancelled)
+        return manager.refresh((ready,))[0]
+
     owner = store.observation_lock(cancelled)
     assert owner.acquire(blocking=False)
     try:
-        assert manager.refresh((ready,)) == (cancelled,)
+        if operation == "refresh":
+            assert settle() == cancelled
+        else:
+            with pytest.raises(RuntimeError, match="live client"):
+                settle()
         assert store.get(record.id) == cancelled
     finally:
         owner.release()
 
-    settled, = manager.refresh((ready,))
+    settled = settle()
     assert settled.state == RunState.CANCELLED
     assert settled.file_state == RunFileState.DONE
     assert settled.files == ready.files
