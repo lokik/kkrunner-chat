@@ -637,3 +637,46 @@ def test_refresh_resolves_unavailable_native_configuration(
     assert manager.refresh((stale, stale)) == (current, current)
     assert reads == [stale.id]
 
+
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
+def test_refresh_settles_cancelled_processing_only_after_owner_releases(
+    tmp_path, monkeypatch, memory, phase,
+):
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    ready = save_snapshot(
+        record, state=RunState.FINISHED, file_state=phase,
+        files=capture_result_files(record.files),
+    )
+    cancelled = ready.update_native(ExecutionStatus(RunState.CANCELLED))
+    assert cancelled.file_state == phase
+    assert cancelled.is_active
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Settling captured cancelled files requires no backend, collection or processor")
+
+    monkeypatch.setattr(manager, "client_for", unexpected)
+    monkeypatch.setattr("kkrunner.runs.manager.collect_result_files", unexpected)
+    monkeypatch.setattr("kkrunner.runs.manager.begin_processing", unexpected)
+    owner = store.observation_lock(cancelled)
+    assert owner.acquire(blocking=False)
+    try:
+        assert manager.refresh((ready,)) == (cancelled,)
+        assert store.get(record.id) == cancelled
+    finally:
+        owner.release()
+
+    settled, = manager.refresh((ready,))
+    assert settled.state == RunState.CANCELLED
+    assert settled.file_state == RunFileState.DONE
+    assert settled.files == ready.files
+    assert settled.finished_at is not None
+    assert not settled.is_active
+    assert store.get(record.id) == settled
+    assert manager.refresh((cancelled,)) == (settled,)
+    assert manager.refresh() == ()
+
