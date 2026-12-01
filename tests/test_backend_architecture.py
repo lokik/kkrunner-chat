@@ -57,6 +57,26 @@ def test_backend_and_location_round_trip_independently(tmp_path, backend, option
     assert restored.target == target
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("backend", [None, SupervisedBackend])
+def test_process_backend_selection_is_explicit(tmp_path, monkeypatch, tracked, backend):
+    from kkrunner import RunManager, MemoryRunStore
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    manager = RunManager(MemoryRunStore()) if tracked else False
+    spec = ExecutionSpec((sys.executable, "-c", "print('ok')"),
+                         file_plan=FilePlan(directory=tmp_path, output_file="stdout"))
+    run = Run.create(spec, tracked=manager, backend=backend)
+    expected = DirectBackend if backend is None else SupervisedBackend
+    assert run.record.execution.backend == BackendConfig(expected.name)
+    assert run.record.execution.target == LocalTarget()
+    assert run.run().return_code == 0
+    assert (tmp_path / "stdout").read_text().strip() == "ok"
+    assert run.record.execution.backend.implementation is expected
+    if tracked:
+        assert manager.store.get(run.id).execution.backend.implementation is expected
+
+
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
 def test_same_ssh_endpoint_runs_selected_backend(tmp_path, monkeypatch, backend):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
@@ -282,4 +302,6 @@ def test_native_status_requires_explicit_state(tmp_path, monkeypatch, reply):
     with pytest.raises(ValueError, match="Invalid backend status reply"):
         status_executions(execution)
     assert decode_job_status({"state": "unknown"}).state == RunState.UNKNOWN
+    with pytest.raises(ValueError):
+        decode_job_status({"state": "collecting"})
 
