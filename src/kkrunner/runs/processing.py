@@ -188,10 +188,11 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
                         target, files, sync=record.durable,
                         digest_regular_files=record.requires_file_digests,
                     )
-                except BaseException as exc:
+                except Exception as exc:
                     error = exc
                 if error is not None and not isinstance(error, Exception):
-                    (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+                    if files is not record.files:
+                        (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
                     raise error
                 fields = collection_fields(record, files=files, collection_error=error)
                 if fields["file_state"].is_finalizing:
