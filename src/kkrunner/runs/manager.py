@@ -262,7 +262,8 @@ class RunManager:
         """Reserve files for a destructive operation within this client process.
 
         Entries specify exact local paths (or remote paths in remote_of's
-        target namespace) and file/directory kinds. Check existing tracked
+        target namespace) and file/directory kinds. Relative remote paths require
+        a recorded target working directory. Check existing tracked
         reservations, then keep a process-local reservation until the operation
         returns. Unrelated submissions remain possible. Other processes cannot
         see the temporary reservation; no run is added to history.
@@ -273,18 +274,18 @@ class RunManager:
                    or not os.path.isabs(entry.local_path) for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
             scope = FileReservation(
-                local_writes=reservation_references(entries, os.getcwd(), remote=False),
+                local_writes=reservation_references(entries, None, remote=False),
             )
             conflict_stores = ()
         else:
             execution = remote_of.execution
             if not requires_file_transfer(execution.target, shared_filesystem=remote_of.files.shared_filesystem):
                 raise ValueError("File mutation requires a separate target filesystem")
-            if execution.directory.remote is None:
-                raise ValueError("Remote file mutation requires a target working directory")
             if any(entry.remote_path is None or entry.local_path is not None
                    for entry in entries):
                 raise ValueError("Remote file mutation requires remote-only paths")
+            if execution.directory.remote is None and any(not os.path.isabs(entry.remote_path) for entry in entries):
+                raise ValueError("Relative remote file mutation requires a target working directory")
             scope = FileReservation(
                 remote_writes=reservation_references(entries, execution.directory.remote, remote=True),
                 target_namespace=filesystem_namespace(remote_of),
