@@ -78,7 +78,7 @@ def test_record_provides_backend_identity(tmp_path):
     endpoint = execution_configuration(PsijBackend)
     job = native_run(client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
     assert job.backend_id == "opaque-id"
-    assert job.record.observed_status().state is RunState.RUNNING
+    assert job.record.state is RunState.RUNNING
 
 
 @pytest.mark.parametrize("state, code, phase, message", [
@@ -267,7 +267,10 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
         assert first.state == RunState.UNKNOWN
         assert first.message == "Cannot query execution status: disconnected"
         assert run.refresh() == RunState.UNKNOWN
-        assert run.record.observed_status() == first
+        assert run.record.state == first.state
+        assert run.record.message == first.message
+        assert run.record.return_code == first.return_code
+        assert run.record.failure_phase == first.failure_phase
     else:
         message = {
             "invalid": "invalid native identity", "cardinality": "cardinality",

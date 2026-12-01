@@ -284,14 +284,14 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", pending)
     assert run.refresh() is RunState.FINISHED
-    assert run.record.observed_status().output_pending
+    assert run.file_state == RunFileState.WAITING
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lost)
     assert run.refresh() is RunState.FINISHED
-    status = run.record.observed_status()
-    assert status.state == RunState.FINISHED
-    assert status.return_code == 0
-    assert not status.output_pending
-    assert status.file_error == "publisher lost"
+    record = run.record
+    assert record.return_code == 0
+    assert record.file_state == RunFileState.DISCOVERING
+    assert record.file_failure_phase == FailurePhase.OUTPUT
+    assert record.file_message == "publisher lost"
     run.close()
 
 

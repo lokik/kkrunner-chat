@@ -636,7 +636,11 @@ class Run:
                          if record.submission_recovery_pending and backend_id is None
                          else RunState.UNKNOWN)
                 self._record_native(
-                    replace(record.observed_status(), state=state, failure_phase=None, message=message),
+                    ExecutionStatus(
+                        state, message=message,
+                        # Losing observation is not new producer publication evidence.
+                        file_error=record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None,
+                    ),
                     before=before, backend_id=backend_id,
                 )
 
@@ -971,7 +975,7 @@ class Run:
                 # Submission waits for this local transaction before launch.
                 with self._lock:
                     if not self.file_state.is_terminal:
-                        self._record_native(replace(self._record.observed_status(), state=RunState.CANCELLED))
+                        self._record_native(ExecutionStatus(RunState.CANCELLED))
             else:
                 with self._control_lock:
                     self._control_lock.wait_for(
