@@ -26,8 +26,10 @@ class SubmissionNotStarted(RuntimeError):
 
 def decode_job_status(reply):
     """Decode the shared JSON status reply at a backend invocation boundary."""
+    if not isinstance(reply, dict) or "state" not in reply:
+        raise ValueError("Invalid backend status reply")
     status = ExecutionStatus(
-        reply.get("state", "unknown"), return_code=reply.get("return_code"),
+        reply["state"], return_code=reply.get("return_code"),
         failure_phase=reply.get("failure_phase"), message=reply.get("error"),
         output_pending=reply.get("output_pending", False), file_error=reply.get("file_error"),
     )
