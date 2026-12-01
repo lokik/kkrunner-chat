@@ -135,11 +135,12 @@ class PsijBackend(Backend):
         if native_id is None:
             raise RuntimeError("PSI/J submission did not return a native job id")
         remote_id = _job_handle(options, native_id)
-        facts = psij_status(job.status)
-        return {
-            "remote_id": remote_id,
-            **facts,
-        }
+        try:
+            facts = psij_status(job.status)
+        except Exception as exc:
+            # The accepted identity is independent of the initial observation.
+            facts = status_reply(RunState.UNKNOWN, error=f"Cannot observe submitted PSI/J job: {exc}")
+        return {"remote_id": remote_id, **facts}
 
     @staticmethod
     def status(remote_ids):

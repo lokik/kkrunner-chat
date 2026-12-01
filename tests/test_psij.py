@@ -200,20 +200,30 @@ def test_submit_returns_native_identity_without_creating_client_monitor(monkeypa
     assert (tmp_path / "run.out").read_bytes() == b""
 
 
-def test_immediate_native_failure_preserves_submission_diagnostic(monkeypatch, tmp_path):
+@pytest.mark.parametrize("code", [7, "7"])
+def test_immediate_native_failure_preserves_submission_identity_and_diagnostic(monkeypatch, tmp_path, code):
+    from kkrunner.client.backend_execution import confirm_submission
+
     class FailedExecutor(NativeExecutor):
         def submit(self, job):
             super().submit(job)
-            job.update("FAILED", 7, "native failure")
+            job.update("FAILED", code, "native failure")
 
     executor = FailedExecutor()
     monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    facts = PsijBackend.submit(request_at(tmp_path))
-    assert decode_handle(facts["remote_id"])["native_id"] == "123"
-    assert facts["state"] == "failed"
-    assert facts["return_code"] == 7
-    assert facts["failure_phase"] == "execution"
-    assert facts["error"] == "native failure"
+    identity, status = confirm_submission(PsijBackend.submit(request_at(tmp_path)))
+    assert decode_handle(identity)["native_id"] == "123"
+    assert len(executor.submitted) == 1
+    if isinstance(code, int):
+        assert status.state == RunState.FAILED
+        assert status.return_code == code
+        assert status.failure_phase == FailurePhase.EXECUTION
+        assert status.message == "native failure"
+    else:
+        assert status.state == RunState.UNKNOWN
+        assert status.return_code is None
+        assert status.failure_phase is None
+        assert "return_code must be an integer" in status.message
 
 
 def test_scheduler_submission_error_is_uncertain_after_boundary(monkeypatch, tmp_path):
