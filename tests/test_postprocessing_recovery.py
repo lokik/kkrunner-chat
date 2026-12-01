@@ -10,111 +10,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from ._helpers import save_snapshot, inject_native_operations
+from ._helpers import save_snapshot
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import ProcessingPending, RunFileState
 from kkrunner.execution import ExecutionStatus
-from kkrunner import ExecutionOutcome, RunState, RunStore
+from kkrunner import RunState, RunStore
 from kkrunner.runs import FailurePhase
 
-from kkrunner.backends import SupervisedBackend
-from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
-
-class _RawRunner:
-    can_stop_observation = True
-
-    def __init__(self):
-        self.state = RunState.NEW
-        self.result = ExecutionOutcome(return_code=0)
-        self.exception = None
-        self.failure_phase = None
-        self.failure_message = None
-
-
-    @property
-    def return_code(self):
-        return self.result.return_code
-
-    def configure_detached(self, detached):
-        pass
-
-    def configure_observation(self, **observation):
-        pass
-
-    def status(self, backend_id):
-        return ExecutionStatus(self.state, return_code=self.return_code)
-
-    def submit(self, record, request, **options):
-        self.state = RunState.FINISHED
-        return "job-1", self.status("job-1"), None
-
-    async def _observe(self, record, **options):
-        return self.status(record.execution.backend_id), None, None
-
-    async def cancel(self, backend_id):
-        self.state = RunState.CANCELLED
-        return self.status(backend_id)
-
-    def close(self):
-        return None, None
-
-class _Executor:
-    def __init__(self):
-        self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
-
-    def acknowledge_submission(self, record):
-        pass
-
-    def acknowledge(self, record):
-        pass
-
-    def create_run(self, spec, **kwargs):
-        run = configured_run(self, spec, **kwargs)
-        self.runner = _RawRunner()
-        self.runner.spec = spec
-        inject_native_operations(run, self.runner)
-        return run
-
-def test_finished_run_is_persisted_before_callback(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    finished = Event()
-    run = _Executor().create_run(
-        ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path))), tracked=manager,
-        process_result=lambda outcome: outcome,
-        callback=lambda result: finished.set(),
-        metadata={"example": {"task": "DOS".upper()}},
-    )
-    run.run()
-    assert finished.is_set()
-    record = store.get(run.id)
-    assert record.state == RunState.FINISHED
-    assert record.finished_at is not None
-
-def test_result_processor_failure_is_postprocessing_failure(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    executor = _Executor()
-
-    def fail(_outcome):
-        raise ValueError("result parsing failed")
-
-    run = executor.create_run(
-        ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path))), tracked=manager,
-        process_result=fail,
-        metadata={"example": {"task": "DOS".upper()}},
-    )
-    with pytest.raises(ValueError, match="result parsing failed"):
-        run.run()
-    record = store.get(run.id)
-    assert record.state == RunState.FINISHED
-    assert record.file_state == RunFileState.FAILED
-    assert record.file_failure_phase == FailurePhase.POSTPROCESSING
-    assert record.file_message == "result parsing failed"
-    assert record.finished_at is not None
 
 @pytest.mark.parametrize("processor", [None, 42])
 def test_retry_without_processor_preserves_failed_result(tmp_path, processor, monkeypatch):

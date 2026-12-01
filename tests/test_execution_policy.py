@@ -17,7 +17,7 @@ from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest
 from kkrunner.files.paths import file_path
-from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
+from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.records import RunStore
 
@@ -53,42 +53,34 @@ def test_output_observer_failure_is_reported_but_does_not_fail_process(tmp_path)
     assert "".join(received) == "ok\n"
 
 
-def test_postprocessing_failure_does_not_change_raw_execution_state(tmp_path):
-    def fail(_outcome):
-        raise ValueError("parser failed")
+@pytest.mark.parametrize("parser_fails", [False, True])
+def test_completion_callback_failure_does_not_replace_execution_result(tmp_path, parser_fails):
+    error = ValueError("parser failed")
+    notified = []
 
-    runner = configured_run(execution_configuration(DirectBackend), _local_spec(tmp_path), tracked=False, process_result=fail)
-    with pytest.raises(ValueError, match="parser failed"):
-        runner.run()
-    assert runner.state == RunState.FINISHED
-    assert runner.file_state == RunFileState.FAILED
-    assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
-
-
-def test_callback_failure_does_not_change_local_execution_state(tmp_path):
-    runner = configured_run(execution_configuration(DirectBackend), _local_spec(tmp_path), tracked=False,
-        callback=lambda result: (_ for _ in ()).throw(ValueError("callback failed")),
-    )
-    assert runner.run().state == RunState.FINISHED
-    assert runner.state == RunState.FINISHED
-    assert runner.exception is None
-
-
-def test_completion_callback_does_not_replace_processing_failure(tmp_path):
     def fail(_):
-        raise ValueError("parser failed")
+        raise error
 
-    def callback(_):
+    def callback(result):
+        notified.append(result)
         raise RuntimeError("callback failed")
 
-    runner = configured_run(execution_configuration(DirectBackend), 
-        _local_spec(tmp_path), process_result=fail, callback=callback,
+    runner = configured_run(execution_configuration(DirectBackend),
+        _local_spec(tmp_path), process_result=fail if parser_fails else None, callback=callback,
     )
-    with pytest.raises(ValueError, match="parser failed"):
-        runner.run()
+    if parser_fails:
+        with pytest.raises(ValueError) as caught:
+            runner.run()
+        assert caught.value is error
+        assert runner.exception is error
+        assert runner.file_state == RunFileState.FAILED
+        assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
+    else:
+        assert runner.run().return_code == 0
+        assert runner.exception is None
+        assert runner.file_state == RunFileState.DONE
     assert runner.state == RunState.FINISHED
-    assert runner.file_state == RunFileState.FAILED
-    assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
+    assert notified == [runner.result]
 
 
 class _UnknownExecution:
@@ -119,43 +111,6 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     assert runner.result is outcome
     assert runner.state == RunState.UNKNOWN
     assert runner.failure_phase is None
-
-
-def _project_wrapper(tmp_path, monkeypatch, error):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(DirectBackend)
-    spec = ExecutionSpec(argv=("unused",), file_plan=FilePlan(directory=str(tmp_path)))
-    runner = configured_run(client, spec, tracked=manager)
-
-    def rejected(*args, **kwargs):
-        raise error
-
-    monkeypatch.setattr(runner, "_submit_native", rejected)
-    return manager, runner
-
-
-def test_definite_pre_submit_failure_becomes_submission_failure(tmp_path, monkeypatch):
-    manager, runner = _project_wrapper(tmp_path, monkeypatch, SubmissionNotStarted("submission rejected"))
-    with pytest.raises(SubmissionNotStarted, match="submission rejected"):
-        runner.run()
-    record = manager.store.get(runner.id)
-    assert record.state == RunState.FAILED
-    assert record.failure_phase == FailurePhase.SUBMISSION
-    assert record.file_state == RunFileState.DONE
-    assert record.execution.backend_id is None
-    assert record.message == "submission rejected"
-
-
-def test_uncertain_submit_without_reference_stays_submitting(tmp_path, monkeypatch):
-    manager, runner = _project_wrapper(tmp_path, monkeypatch, OSError("connection lost during submit"))
-    with pytest.raises(OSError, match="connection lost during submit"):
-        runner.run()
-    record = manager.store.get(runner.id)
-    assert record.state == RunState.SUBMITTING
-    assert record.execution.backend_id is None
-    assert record.message == "connection lost during submit"
-    assert runner.state == record.state
-    assert runner.failure_message == record.message
 
 
 def test_file_availability_failure_does_not_change_finished_state(tmp_path):
@@ -236,7 +191,6 @@ def test_remote_session_requires_named_primary_streams(tmp_path, value):
         mapped_file_session(client, spec.file_plan)
     with pytest.raises(ValueError, match="named file"):
         local_execution_request(ExecutionSpec(argv=("prog",), file_plan=FilePlan(directory=str(tmp_path), stdin=value)))
-
 
 
 def test_target_request_preserves_mpi_and_launch_contract(tmp_path):

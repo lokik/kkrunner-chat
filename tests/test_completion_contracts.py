@@ -125,18 +125,6 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
     assert calls == expected + ([] if release_fails else ["acknowledge"])
 
 
-def test_completion_callback_receives_finished_result(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    results = []
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(["true"], file_plan=FilePlan(directory=tmp_path)), tracked=False,
-        callback=results.append,
-    )
-    assert run.run().return_code == 0
-    assert results == [run.result]
-
-
 def test_untracked_detached_completion_skips_empty_resource_handoffs(tmp_path, monkeypatch):
     from kkrunner import ExecutionSpec
     from kkrunner.runs import run as run_module
@@ -835,8 +823,9 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
 
 @pytest.mark.parametrize("operation", ["run", "submit"])
 @pytest.mark.parametrize("definite", [False, True])
-def test_native_close_interrupt_does_not_replace_submission_failure(
-    tmp_path, monkeypatch, operation, definite,
+@pytest.mark.parametrize("interrupted_cleanup", [False, True])
+def test_submission_failure_preserves_acceptance_uncertainty(
+    tmp_path, monkeypatch, operation, definite, interrupted_cleanup,
 ):
     from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
 
@@ -850,9 +839,8 @@ def test_native_close_interrupt_does_not_replace_submission_failure(
         raise failure
 
     def close():
-        assert run._native_scope == "closing"
         closed.append(True)
-        return None, interruption
+        return None, interruption if interrupted_cleanup else None
 
     monkeypatch.setattr(run, "_submit_native", reject)
     monkeypatch.setattr(run, "_close_call", close)
@@ -860,8 +848,8 @@ def test_native_close_interrupt_does_not_replace_submission_failure(
         getattr(run, operation)()
     assert caught.value is failure
     assert closed == [True]
-    assert run._native_scope is None
     saved = manager.store.get(run.id)
+    assert run.record == saved
     assert saved.execution.backend_id is None
     if definite:
         assert saved.state is RunState.FAILED

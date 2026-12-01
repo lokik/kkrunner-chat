@@ -54,6 +54,8 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
 @pytest.mark.parametrize("kind", ["raw", "none", "parsed", "error"])
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind):
     delivered = []
+    notified_records = []
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     error = ValueError("parser failed")
 
     def process(outcome):
@@ -63,13 +65,15 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
 
     def completed(result):
         delivered.append(result)
+        if manager is not None:
+            notified_records.append(manager.store.get(run.id))
         # A completion callback cannot accidentally enter observation again.
         with pytest.raises(RuntimeError, match="observation already completed"):
             run.wait()
 
     run = Run.create(
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
-        tracked=RunManager(MemoryRunStore()) if tracked else False,
+        tracked=manager if tracked else False,
         process_result=None if kind == "raw" else process,
         callback=completed,
     )
@@ -87,6 +91,19 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     assert run.exception is exception
     assert run.record is record
     assert delivered == [result]
+    assert record.state == kkrunner.RunState.FINISHED
+    assert record.return_code == 0
+    if kind == "error":
+        from kkrunner.runs import FailurePhase
+        assert record.file_state == kkrunner.RunFileState.FAILED
+        assert record.file_failure_phase == FailurePhase.POSTPROCESSING
+        assert record.file_message == str(error)
+    else:
+        assert record.file_state == (kkrunner.RunFileState.DONE if kind == "raw" else kkrunner.RunFileState.POSTPROCESSED)
+    if tracked:
+        assert record.finished_at is not None
+        assert notified_records == [record]
+        assert manager.store.get(run.id) == record
 
 
 def test_submit_returns_started_run_without_waiting(tmp_path):
