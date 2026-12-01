@@ -317,15 +317,12 @@ class DirectBackend(Backend):
                         if inspect.isawaitable(notification):
                             await notification
                     if detached:
-                        facts, output_drained, observation_error = await observe_file_subscription(
+                        facts = await observe_file_subscription(
                             wait_native(),
                             paths,
                             {"out": stdout, "err": stderr}, {"out": 0, "err": 0}, control,
                             output=output, poll_interval=0.2, cancel=stop,
                         )
-                        facts["output_drained"] = output_drained
-                        if observation_error is not None:
-                            facts["output_error"] = observation_error
                     else:
                         if forwarded_input is not None:
                             tasks.append(asyncio.create_task(feed_input()))
