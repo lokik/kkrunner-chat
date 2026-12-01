@@ -220,3 +220,37 @@ def test_valid_native_identity_survives_invalid_status():
     assert caught.value.backend_id == "accepted"
     assert isinstance(caught.value.__cause__, ValueError)
 
+
+@pytest.mark.parametrize("outcome", ["accepted", "rejected", "pending"])
+def test_interruption_preserves_only_already_received_submission_facts(outcome):
+    import asyncio
+    from kkrunner.targets.calls import Call
+
+    async def exercise():
+        release = asyncio.Event()
+        facts = ({"state": "running", "remote_id": "accepted"} if outcome == "accepted"
+                 else {"state": "failed", "failure_phase": "launch"})
+
+        async def invoke(started):
+            await release.wait()
+            if outcome == "accepted":
+                started(facts)
+            waiter.cancel()
+            if outcome == "rejected":
+                return facts
+            await asyncio.Future()
+
+        call = Call(invoke, None)
+        waiter = asyncio.create_task(call.submission())
+        try:
+            await asyncio.sleep(0)
+            release.set()
+            if outcome == "pending":
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+            else:
+                assert await waiter == facts
+        finally:
+            await call.close()
+
+    asyncio.run(exercise())
