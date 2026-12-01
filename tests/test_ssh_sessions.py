@@ -354,7 +354,7 @@ def test_independent_runs_share_target_sessions(monkeypatch):
     second = Run.create("true", target=equivalent, backend="kkrunner")
 
     async def pid(run):
-        return await run.execution.target.call_async(Operation.standalone(_remote_pid))
+        return await run.record.execution.target.call_async(Operation.standalone(_remote_pid))
 
     try:
         initial = asyncio.run(pid(first))

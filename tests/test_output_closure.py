@@ -222,7 +222,7 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
     assert job.record.observed_status().failure_phase is None
     assert run.state is RunState.FINISHED
     assert run.file_state is RunFileState.FAILED
-    assert run.file_failure_phase is FailurePhase.DISCOVERY
+    assert run.record.file_failure_phase is FailurePhase.DISCOVERY
     assert output.close_calls == 1
     run.close()
     assert output.close_calls == 1
@@ -345,8 +345,8 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     assert submitted == ([] if remote else [True])
     assert not hasattr(run, "_file_session")
     if remote:
-        assert run.execution.directory.remote == "/remote"
-        assert run.files.outputs.stdout.remote_path == "/remote/out"
+        assert run.record.execution.directory.remote == "/remote"
+        assert run.record.files.outputs.stdout.remote_path == "/remote/out"
         assert run.file_state == RunFileState.FAILED
     else:
         assert run.backend_id == "native-1"

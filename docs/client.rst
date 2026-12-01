@@ -109,8 +109,11 @@ Do not call synchronous Run lifecycle methods from an output listener on
 the internal loop. Use an application thread for such work.
 Native execution facts and producer publication evidence are held only in
 the RunRecord.
-``Run.backend_id``, ``Run.detached`` and ``Run.files`` expose the committed
-record, not a second live snapshot. Staging commits concrete inputs; discovery
+``Run.id``, ``Run.backend_id``, ``Run.detached``, ``Run.state`` and
+``Run.file_state`` provide concise lifecycle access. Read execution metadata,
+files, return code and diagnostics from one ``Run.record`` snapshot (for
+example, ``record = run.record; record.files; record.return_code``).
+Staging commits concrete inputs; discovery
 commits concrete output membership before collection. Collection publishes file
 availability and captured identities without expanding declarations again.
 A terminal native status can arrive while files are still waiting for

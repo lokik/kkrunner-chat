@@ -243,8 +243,8 @@ def test_direct_ssh_uses_same_job_type_as_local_direct(tmp_path):
     )[0]
     assert type(local) is Run
     assert type(remote) is Run
-    assert local.execution.target.is_local
-    assert not remote.execution.target.is_local
+    assert local.record.execution.target.is_local
+    assert not remote.record.execution.target.is_local
 
 def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     root = tmp_path / "local"
@@ -338,7 +338,7 @@ def test_direct_ssh_preparation_preserves_spec(tmp_path):
     part_job, part_files = create_native_run_parts(client, spec)
     assert part_job.spec is spec
     assert not hasattr(part_files, "spec")
-    assert part_job.execution.target is client.target
+    assert part_job.record.execution.target is client.target
 
 
 def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
@@ -471,6 +471,6 @@ def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid
             run.run()
         assert run.backend_id is None
         if not parallel:
-            assert run.failure_phase == FailurePhase.LAUNCH
-            assert missing in run.failure_message
+            assert run.record.failure_phase == FailurePhase.LAUNCH
+            assert missing in run.record.message
             assert previous.read_text() == "previous result"

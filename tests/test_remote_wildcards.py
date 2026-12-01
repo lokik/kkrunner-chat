@@ -98,7 +98,7 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path, transf
     )
     runner = _processed_run(executor, spec)
     runner.run()
-    entries = {entry.local_path: entry for entry in runner.files.outputs.entries}
+    entries = {entry.local_path: entry for entry in runner.record.files.outputs.entries}
     assert exact.read_text() == "exact"
     assert overlap.read_text() == "a"
     for name, expected in (("part-b.dat", "b"), ("part-c.dat", "c")):
@@ -182,7 +182,7 @@ def test_exact_and_wildcard_caches_keep_individual_sync_states(tmp_path):
     )
     runner = _processed_run(executor, spec)
     runner.run()
-    entries = {entry.local_path: entry for entry in runner.files.outputs.caches}
+    entries = {entry.local_path: entry for entry in runner.record.files.outputs.caches}
     assert exact.read_text() == "before"
     assert unchanged.read_text() == "unchanged"
     assert (workdir / "generated-new.dat").read_text() == "new"
@@ -225,7 +225,7 @@ def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path, tr
     remote_b = remote_root / "calculation" / "restart-b.dat"
     assert sum((src == remote_a for src, _ in transfer_log.downloads)) == 1
     assert sum((src == remote_b for src, _ in transfer_log.downloads)) == 1
-    entries = {item.local_path: item for item in runner.files.outputs.caches}
+    entries = {item.local_path: item for item in runner.record.files.outputs.caches}
     assert entries[str(exact)].availability_state == "available"
     assert str(pattern) not in entries
     assert exact.read_text() == "new"
@@ -277,7 +277,7 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
         skipped = policy == FileSyncPolicy.MISSING and filename == "part-a.dat"
         assert (workdir / filename).read_text() == ("stale local copy" if skipped else expected)
         assert sum((source == remote_root / "calculation" / filename for source, _ in transfer_log.downloads)) == (0 if skipped else 1)
-    entries = {item.local_path: item for item in runner.files.outputs.entries}
+    entries = {item.local_path: item for item in runner.record.files.outputs.entries}
     assert set(entries) == {str(workdir / "part-a.dat"), str(workdir / "part-b.dat")}
     assert all(entry.kind == "file" for entry in entries.values())
     first, second = (entries[str(workdir / name)] for name in ("part-a.dat", "part-b.dat"))
@@ -285,7 +285,7 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     assert second.optional
     assert first.availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
     assert second.availability_state == "available"
-    assert not runner.files.outputs.failed_declarations
+    assert not runner.record.files.outputs.failed_declarations
 
 
 def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
@@ -300,7 +300,7 @@ def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
     runner = _processed_run(executor, spec)
     result = runner.run()
     assert result.return_code == 0
-    entries = {entry.local_path: entry for entry in runner.files.outputs.entries}
+    entries = {entry.local_path: entry for entry in runner.record.files.outputs.entries}
     assert entries[str(optional_file)].availability_state == "skipped"
 
 
@@ -348,7 +348,7 @@ def test_remote_collects_exact_cache_created_during_run(tmp_path, transfer_log):
     remote_cache = remote_root / "calculation" / "fresh-cache.dat"
     assert all((source != cache_file for source, _ in transfer_log.uploads))
     assert sum((source == remote_cache for source, _ in transfer_log.downloads)) == 1
-    entries = {entry.local_path: entry for entry in runner.files.outputs.caches}
+    entries = {entry.local_path: entry for entry in runner.record.files.outputs.caches}
     assert entries[str(cache_file)].availability_state == "available"
 
 
@@ -394,7 +394,7 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
     assert runner.run().return_code == 0
     assert not (workdir / "result-a.dat").exists()
     assert transfer_log.downloads == []
-    states = {entry.local_path: entry.availability_state for entry in runner.files.outputs.entries}
+    states = {entry.local_path: entry.availability_state for entry in runner.record.files.outputs.entries}
     assert str(pattern) not in states
     assert states[str(workdir / "result-a.dat")] == "skipped"
 
@@ -447,7 +447,7 @@ def test_mapped_wildcard_retires_original_declaration(tmp_path, kind):
     )
     run = _processed_run(executor, spec)
     assert run.run().return_code == 0
-    entries = run.files.outputs.entries if kind == "output" else run.files.outputs.caches
+    entries = run.record.files.outputs.entries if kind == "output" else run.record.files.outputs.caches
     declared = {entry.local_path: entry for entry in entries if entry.local_path is not None}
     assert str(pattern) not in declared
     assert str(workdir / "part-*.dat") not in declared
@@ -508,8 +508,8 @@ def test_literal_cache_member_does_not_exclude_another_output(tmp_path):
     assert run.run().return_code == 0
     assert (workdir / "cache1.dat").read_text() == "result"
     assert (workdir / "cache[1].dat").read_text() == "cache"
-    assert "cache1.dat" in {version.path.name for version in run.files.outputs.versions_by_path().values()}
-    assert "cache[1].dat" not in {version.path.name for version in run.files.outputs.versions_by_path().values()}
+    assert "cache1.dat" in {version.path.name for version in run.record.files.outputs.versions_by_path().values()}
+    assert "cache[1].dat" not in {version.path.name for version in run.record.files.outputs.versions_by_path().values()}
 
 
 
@@ -533,12 +533,12 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
     assert run.run().return_code == 0
     assert source.read_text() == "literal stream\n"
     assert (workdir / "stdout1.log").read_text() == "unrelated"
-    assert run.state.value == "finished", (run.failure_phase, run.failure_message)
-    stream = run.files.outputs.stdout if role == "output_file" else run.files.outputs.stderr
-    assert stream.local_path == str(source), run.files
-    assert stream.availability_state == "available", run.files
-    assert run.files.outputs.captured_at is not None, run.files
-    assert tuple(version.path for version in run.files.outputs.versions_by_path().values()) == (source,), run.files
+    assert run.state.value == "finished", (run.record.failure_phase, run.record.message)
+    stream = run.record.files.outputs.stdout if role == "output_file" else run.record.files.outputs.stderr
+    assert stream.local_path == str(source), run.record.files
+    assert stream.availability_state == "available", run.record.files
+    assert run.record.files.outputs.captured_at is not None, run.record.files
+    assert tuple(version.path for version in run.record.files.outputs.versions_by_path().values()) == (source,), run.record.files
 
 
 def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
@@ -648,7 +648,7 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     assert first.read_text() == ("x" if preserved else "a")
     second_preserved = local_copy in ("both-present", "during-recheck") and policy == FileSyncPolicy.MISSING
     assert second.read_text() == ("x" if second_preserved else "b")
-    entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs.entries}
+    entries = {entry.local_path: entry.availability_state for entry in runner.record.files.outputs.entries}
     assert entries[str(first)] == ("skipped" if preserved else "available")
     assert entries[str(second)] == ("skipped" if second_preserved else "available")
 

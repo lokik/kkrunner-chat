@@ -185,28 +185,8 @@ class Run:
         return self._record.detached
 
     @property
-    def execution(self):
-        return self._record.execution
-
-    @property
-    def files(self):
-        return self._record.files
-
-    @property
     def exception(self):
         return self._exception
-
-    @property
-    def failure_phase(self):
-        return self._record.failure_phase
-
-    @property
-    def failure_message(self):
-        return self._record.message
-
-    @property
-    def return_code(self):
-        return self._record.return_code
 
     @property
     def state(self):
@@ -216,14 +196,6 @@ class Run:
     @property
     def file_state(self):
         return self._record.file_state
-
-    @property
-    def file_failure_phase(self):
-        return self._record.file_failure_phase
-
-    @property
-    def file_message(self):
-        return self._record.file_message
 
     def _commit_record(self, operation, *args, **kwargs):
         """Adopt a record transition; reconcile an uncertain store publication."""
@@ -470,7 +442,7 @@ class Run:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
-                if not self.execution.target.is_local:
+                if not self._record.execution.target.is_local:
                     # Remote producers never borrow client output handles.
                     closing, handles = handles, ()
                     if closing:
@@ -480,7 +452,7 @@ class Run:
             except Exception as exc:
                 raise SubmissionNotStarted(str(exc)) from exc
             if validate_inputs is not None:
-                validate_inputs(self.files)
+                validate_inputs(self._record.files)
                 if self.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before submission")
 

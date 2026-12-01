@@ -197,8 +197,8 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     assert result.error == b""
     assert seen == [("HELLO\n", "out")]
     assert runner.backend_id is not None
-    assert runner.execution.target is executor.target
-    assert Path(runner.execution.directory.remote) == remote_root
+    assert runner.record.execution.target is executor.target
+    assert Path(runner.record.execution.directory.remote) == remote_root
     assert not hasattr(runner, "_file_session")
 
 
@@ -342,8 +342,8 @@ def test_remote_never_policy_ignores_missing_declared_file(tmp_path, direction, 
     assert result.return_code == 0
     assert not missing.exists()
     if direction == "input":
-        assert run.files.inputs_materialized
-        assert str(missing) not in {entry.local_path for entry in run.files.inputs}
+        assert run.record.files.inputs_materialized
+        assert str(missing) not in {entry.local_path for entry in run.record.files.inputs}
         assert all((src != missing for src, _ in transfer_log.uploads))
     else:
         assert all((dst != missing for _, dst in transfer_log.downloads))
@@ -442,7 +442,7 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
         "available" if generated_value is not None
         and (download or local_value == generated_value) else "skipped"
     )
-    entry = next(x for x in runner.files.outputs.entries if x.local_path == str(artifact))
+    entry = next(x for x in runner.record.files.outputs.entries if x.local_path == str(artifact))
     assert entry.availability_state == state
 
 
@@ -466,7 +466,7 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path, policy):
         runner.run()
     assert not remote_artifact.exists()
     assert artifact.read_text() == "old local result"
-    entry = next(x for x in runner.files.outputs.entries if x.local_path == str(artifact))
+    entry = next(x for x in runner.record.files.outputs.entries if x.local_path == str(artifact))
     assert entry.availability_state == "failed"
 
 
@@ -512,7 +512,7 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
     else:
         assert (local / "value.dat").read_text() == expected
     assert ((remote / "value.dat", local / "value.dat") in transfer_log.downloads) == transfer
-    entry = next(x for x in runner.files.outputs.entries if x.local_path == str(local))
+    entry = next(x for x in runner.record.files.outputs.entries if x.local_path == str(local))
     assert entry.availability_state == state
 
 
@@ -724,12 +724,12 @@ def test_remote_preparation_failure_has_one_classification(tmp_path, preflight):
             file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
         # File preparation alone does not submit or mutate Run state.
         assert runner.state == RunState.NEW
-        assert runner.failure_phase is None
+        assert runner.record.failure_phase is None
 
     with pytest.raises(SubmissionNotStarted, match="Local input file"):
         runner.submit()
-    assert runner.file_failure_phase == FailurePhase.PREPROCESSING
-    assert "Local input file" in runner.file_message
+    assert runner.record.file_failure_phase == FailurePhase.PREPROCESSING
+    assert "Local input file" in runner.record.file_message
     assert runner.backend_id is None
     assert runner.state == RunState.NEW
     assert runner.file_state == RunFileState.FAILED
@@ -779,13 +779,13 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
         getattr(runner, method)()
     assert caught.value is runner.exception is failure
     assert calls == ["stream" if method == "run" else "submit"]
-    assert runner.failure_phase is None
-    assert runner.file_failure_phase is None
+    assert runner.record.failure_phase is None
+    assert runner.record.file_failure_phase is None
     assert runner.backend_id is None
     # Keep an uncertain acceptance recoverable without a native identity.
     assert runner.state == RunState.SUBMITTING
     assert runner.file_state == RunFileState.WAITING
-    assert "backend submission uncertain" in runner.failure_message
+    assert "backend submission uncertain" in runner.record.message
 
 
 @pytest.mark.parametrize("policy,remote_value,expected,upload", [
@@ -820,16 +820,16 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
         _expose_shared_input(remote_root, "input.txt", b"hello")
     runner = _processed_run(executor, spec)
     assert runner.run(validate_inputs=lambda _: None).return_code == 0
-    assert input_version(runner.files, local) is None
-    version = input_version(runner.files, local / "value")
+    assert input_version(runner.record.files, local) is None
+    version = input_version(runner.record.files, local / "value")
     assert version.digest == file_digest(remote / "value")
-    primary = input_version(runner.files, local.parent / "input.txt")
+    primary = input_version(runner.record.files, local.parent / "input.txt")
     assert primary.digest is not None
     assert ((local / "value", remote / "value") in transfer_log.uploads) == upload
     assert (remote / "value").read_text() == expected
     if remote_value == "old":
         assert (remote / "obsolete").read_text() == "obsolete"
-        assert input_version(runner.files, local / "obsolete").digest == file_digest(remote / "obsolete")
+        assert input_version(runner.record.files, local / "obsolete").digest == file_digest(remote / "obsolete")
     assert (remote / "empty").is_dir() == (policy != "never")
 
 
@@ -1391,7 +1391,7 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
     assert observed == ([first, True] if len(copy) == len("remote") else [first])
     assert artifact.read_text() == copy
     assert all(destination != artifact for _, destination in transfer_log.downloads)
-    entry = next(entry for entry in runner.files.outputs.entries if entry.local_path == str(artifact))
+    entry = next(entry for entry in runner.record.files.outputs.entries if entry.local_path == str(artifact))
     assert entry.availability_state == "skipped"
 
 
@@ -1833,13 +1833,13 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
     outcome = run.run()
     assert outcome.return_code == 0
     assert outcome.input_file == str(local / primary)
-    assert input_version(run.files, local / primary).digest == original(remote / primary)
-    assert input_version(run.files, local / remote_only) is None
+    assert input_version(run.record.files, local / primary).digest == original(remote / primary)
+    assert input_version(run.record.files, local / remote_only) is None
     if policy in (FileSyncPolicy.CHANGED, FileSyncPolicy.ALWAYS):
         assert (remote / auxiliary).read_text() == "new"
     else:
         assert (remote / auxiliary).read_text() == "old"
-    assert input_version(run.files, local / auxiliary) is None
+    assert input_version(run.record.files, local / auxiliary) is None
     assert sorted(hashed) == sorted({
         FileSyncPolicy.ALWAYS: [],
         FileSyncPolicy.CHANGED: [primary, auxiliary],

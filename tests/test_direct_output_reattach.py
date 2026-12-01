@@ -48,7 +48,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
     run = open_native_run_parts(endpoint, execution, files)
     assert run.backend_id == "legacy-opaque-id"
     assert not hasattr(run, "_file_session")
-    assert run.files == files
+    assert run.record.files == files
     options = run._configure_observation()
     assert options["stdout_path"] == str(output)
     from concurrent.futures import ThreadPoolExecutor

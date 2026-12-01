@@ -139,7 +139,7 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     )
     client = execution_configuration(DirectBackend)
     part_job, part_files = create_native_run_parts(client, spec)
-    request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.execution.directory, spec=spec)
+    request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.record.execution.directory, spec=spec)
     prepare_native_submission(part_job, request)
     assert drive_native(part_job, request=request).return_code == 0
     assert part_job.state is RunState.FINISHED
@@ -150,9 +150,9 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     from kkrunner import RunFileState
     assert run.state is RunState.FINISHED
     assert run.file_state is RunFileState.FAILED
-    assert run.files.outputs.first_failed_file is not None
-    assert run.failure_phase is None
-    assert run.file_failure_phase is FailurePhase.DISCOVERY
+    assert run.record.files.outputs.first_failed_file is not None
+    assert run.record.failure_phase is None
+    assert run.record.file_failure_phase is FailurePhase.DISCOVERY
 
 
 def test_local_direct_spec_retains_declared_paths_during_execution(tmp_path):

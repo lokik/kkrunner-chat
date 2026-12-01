@@ -142,7 +142,7 @@ def test_ssh_execution_detach_and_reconnect_without_application(docker_execution
                 check=True,
             )
         outcome = attached.wait()
-        assert outcome.return_code == 0, (attached.state, attached.failure_message, other.store.get(run.id))
+        assert outcome.return_code == 0, (attached.state, attached.record.message, other.store.get(run.id))
         assert attached.backend_id == backend_id
         assert other.store.get(run.id).state == RunState.FINISHED
         assert (local / "answer.txt").read_text() == "42"

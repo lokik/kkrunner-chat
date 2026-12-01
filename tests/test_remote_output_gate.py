@@ -103,7 +103,7 @@ def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
     assert outcome.error_file is None
     assert run.state == RunState.FINISHED
     assert destination.read_bytes() == b"streamed\n"
-    assert run.files.outputs.availability_state == "available"
+    assert run.record.files.outputs.availability_state == "available"
     assert transport.follow_calls == 1
     assert transport.status_calls == 0
 
@@ -141,17 +141,17 @@ def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, ex
         run.wait()
     assert run.state == state
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.DOWNLOAD
-    assert run.failure_phase == expected_phase
-    assert run.files.outputs.stdout.availability_state == "failed"
-    assert run.files.outputs.stdout.availability_message == "download unavailable"
+    assert run.record.file_failure_phase == FailurePhase.DOWNLOAD
+    assert run.record.failure_phase == expected_phase
+    assert run.record.files.outputs.stdout.availability_state == "failed"
+    assert run.record.files.outputs.stdout.availability_message == "download unavailable"
 
 
 def test_file_finalization_owns_pending_file_failures(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     run, _, destination = _run(tmp_path)
-    session = attached_file_fixture(run.execution.target, run.files)
+    session = attached_file_fixture(run.record.execution.target, run.record.files)
     (tmp_path / "authoritative.out").unlink()
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     discover_fixture(session, status)
@@ -171,7 +171,7 @@ def test_remote_transport_failure_is_recoverable_unknown(tmp_path, kind):
     result = run.wait()
     assert result.return_code is None
     assert run.state == RunState.UNKNOWN
-    assert run.failure_phase is None
+    assert run.record.failure_phase is None
 
 
 def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_path, caplog):
@@ -184,7 +184,7 @@ def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_pa
     assert transport.status_calls == 1
     assert destination.read_bytes() == b"streamed\n"
     assert run.state == RunState.FINISHED
-    assert run.failure_phase is None
+    assert run.record.failure_phase is None
 
 
 @pytest.mark.parametrize("terminal", (RunState.FINISHED, RunState.FAILED, RunState.CANCELLED))
@@ -204,8 +204,8 @@ def test_untracked_refresh_after_observation_loss_reports_pending_download(tmp_p
         assert run.refresh() == expected
         assert run.state == expected
         assert destination.read_bytes() == b"old local output"
-        assert run.files.outputs.stdout.availability_state == "pending"
-    assert run.return_code == (0 if terminal == RunState.FINISHED else 17 if terminal == RunState.FAILED else None)
+        assert run.record.files.outputs.stdout.availability_state == "pending"
+    assert run.record.return_code == (0 if terminal == RunState.FINISHED else 17 if terminal == RunState.FAILED else None)
     assert run.refresh() == terminal
     assert transport.follow_calls == 1
 

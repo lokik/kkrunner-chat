@@ -808,7 +808,7 @@ def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, m
     stream = io.BytesIO()
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=stream))
     run = configured_run(execution_configuration(DirectBackend), spec)
-    request = target_request(spec, run.execution.directory, run.files, selected_entries=())
+    request = target_request(spec, run.record.execution.directory, run.record.files, selected_entries=())
 
     def execute(*, request, submit_only, local_io, follow_options):
         assert local_io() == ({"out": stream}, None)

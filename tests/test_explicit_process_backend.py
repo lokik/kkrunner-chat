@@ -31,8 +31,8 @@ def test_supervised_mode_is_explicit_and_persistable(tmp_path):
     assert backend.target == LocalTarget()
     assert backend.backend == BackendConfig("kkrunner")
     run = configured_run(backend, spec)
-    assert run.execution.backend.implementation is SupervisedBackend
-    assert run.execution.backend != Run.create(spec).execution.backend
+    assert run.record.execution.backend.implementation is SupervisedBackend
+    assert run.record.execution.backend != Run.create(spec).record.execution.backend
 
 
 def test_native_client_capabilities_match_backend(tmp_path):

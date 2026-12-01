@@ -314,8 +314,8 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 def _restore_fake_files(monkeypatch, run, staging, tmp_path):
     def validate(target, manifest):
         assert not hasattr(run, "_file_session")
-        assert target is run.execution.target
-        assert run.execution.directory == staging.working_directory
+        assert target is run.record.execution.target
+        assert run.record.execution.directory == staging.working_directory
         assert manifest == run.record.files == staging.files
         staging.events.append("restore")
         return manifest
@@ -367,9 +367,9 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path, monkeyp
         run.run()
     assert run.state == RunState.FINISHED
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.DOWNLOAD
-    assert run.files.outputs.stdout.availability_state == "failed"
-    assert run.files.outputs.stdout.availability_message == "download unavailable"
+    assert run.record.file_failure_phase == FailurePhase.DOWNLOAD
+    assert run.record.files.outputs.stdout.availability_state == "failed"
+    assert run.record.files.outputs.stdout.availability_message == "download unavailable"
     assert events[-1] == "sync"
     assert events.count("close") == 1
 
@@ -394,7 +394,7 @@ def test_local_run_keeps_backend_outcome_despite_observation_failure(
     run.wait()
     assert observed == ["wait"]
     assert run.state is expected_state
-    assert run.failure_phase is expected_phase
+    assert run.record.failure_phase is expected_phase
     if backend_state is RunState.FINISHED:
         assert run.exception is None
         assert any("local FOLLOW stream interrupted" in message for message in caplog.messages)
@@ -410,7 +410,7 @@ def test_untracked_run_postprocesses_confirmed_success_after_failed_local_follow
                         process_result=lambda outcome: observed.append("processed"))
     run.wait()
     assert run.state is RunState.FINISHED
-    assert run.failure_phase is None
+    assert run.record.failure_phase is None
     assert observed == ["wait", "processed"]
 
 
@@ -436,7 +436,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path, caplog, 
     run.wait()
     assert run.state is RunState.FINISHED
     assert any("FOLLOW stream truncated" in message for message in caplog.messages)
-    assert all(entry.availability_state == "available" for _, entries in run.files.outputs.result_groups() for entry in entries)
+    assert all(entry.availability_state == "available" for _, entries in run.record.files.outputs.result_groups() for entry in entries)
 
 
 @pytest.mark.parametrize("when", ["before_start", "observing"])
@@ -552,7 +552,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert caught.value.__cause__ is error
     assert execution.status_calls == int(error_type is OSError and not terminal)
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
-    assert job.return_code == (0 if terminal else None)
+    assert job.record.return_code == (0 if terminal else None)
     if not terminal:
         assert job.record.message == str(error)
     assert job._native_scope is None
@@ -679,7 +679,7 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
                 binding.add_output_listener(listener)
             await asyncio.to_thread(binding._monitor_native, None, follow_options=options)
             binding.remove_output_listener(listener)
-            assert binding.return_code == 0
+            assert binding.record.return_code == 0
             assert "".join(data for kind, data in seen if kind == "out") == "saved\n"
             assert options["stdout_offset"] == 6
             assert options["stderr_offset"] is None
@@ -1186,7 +1186,7 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
             binding._monitor_native, None, follow_options=dict(stdout_path=str(path), stderr_path=None,
                                                                stdout_offset=0, stderr_offset=None),
         )
-        assert binding.return_code == 0
+        assert binding.record.return_code == 0
         replay = requested and drained is not True
         assert len(calls) == int(replay)
         assert "".join(seen) == ("saved" if replay else "")
