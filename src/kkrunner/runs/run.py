@@ -581,10 +581,7 @@ class Run:
             if record.native_status_queryable:
                 observed, = backend_execution.status_executions(record.execution)
                 record = self._record_native(observed, before=record)
-            if record.file_completion_pending:
-                confirmed, _ = finish_files(record, publish=self._set_file_state, retrieve_ended=False)
-                if record.file_state.is_finalizing:
-                    acknowledge_receipts(confirmed, result=True)
+            run_observation.apply_file_observation(record, collect=True, publish=self._set_file_state)
         return self.state
 
     def close(self):
@@ -936,7 +933,7 @@ class Run:
             if record.store is not None:
                 self._record = run_observation.apply_file_observation(record)
             else:
-                finish_files(record, publish=self._set_file_state, collect=False)
+                run_observation.apply_file_observation(record, publish=self._set_file_state)
 
     def cancel(self):
         """Cancel synchronously, sharing the result of a concurrent request."""

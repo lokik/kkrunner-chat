@@ -795,13 +795,13 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
 
 
 @pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
 @pytest.mark.parametrize("phase", [RunFileState.WAITING, RunFileState.DISCOVERING, RunFileState.DONE])
-def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase):
-    from kkrunner.backends import DirectBackend
+def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase, backend):
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.run import Run
 
-    client = execution_configuration(DirectBackend)
+    client = execution_configuration(backend)
     manager = _manager(tmp_path) if tracked else None
     record = RunRecord.new(
         directory=tmp_path, target=client.target, backend=client.backend,
@@ -820,17 +820,32 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     assert record.return_code is None
 
     queries = []
+    acknowledged = []
+    run = Run(record=record)
 
     def query(self, operation, identities):
+        if operation.method == "acknowledge":
+            assert identities == "native"
+            confirmed = manager.store.get(record.id) if tracked else run.record
+            assert confirmed.file_state == RunFileState.DONE
+            assert confirmed.files.outputs.captured_at is not None
+            if tracked:
+                owner = manager.store.observation_lock(record)
+                assert owner.acquire(blocking=False)
+                owner.release()
+            acknowledged.append(identities)
+            return True
         assert operation.method == "status"
         queries.append(identities)
         return [{"state": "finished", "return_code": 0}]
 
     monkeypatch.setattr(type(client.target), "call", query)
-    run = Run(record=record)
     assert run.refresh() == RunState.FINISHED
     pending = phase == RunFileState.WAITING
     assert queries == ([["native"]] if pending else [])
     assert run.record.return_code == (0 if pending else None)
     assert run.file_state == RunFileState.DONE
     assert run.record.files.outputs.captured_at is not None
+    assert run.refresh() == RunState.FINISHED
+    assert queries == ([["native"]] if pending else [])
+    assert acknowledged == (["native"] if backend == "kkrunner" and phase != RunFileState.DONE else [])
