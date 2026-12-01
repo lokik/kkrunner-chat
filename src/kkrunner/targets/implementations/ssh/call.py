@@ -11,7 +11,7 @@ class SshCall(_Call):
     def __init__(self, process, on_output, *, observe_only=False, output=True, submitting=True):
         super().__init__(observe_only=observe_only, output=output, submitting=submitting)
         self._process = process
-        self._start(follow_framed_command(
+        self._task = asyncio.create_task(follow_framed_command(
             process, on_output, on_started=self._started if submitting else None,
         ))
 

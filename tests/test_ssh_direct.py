@@ -24,7 +24,7 @@ from kkrunner.targets.rpc import operation_result
 
 _QUERY_SOURCE = operation_command(Operation.standalone(query_files), python=(sys.executable,))[-1]
 WORKER_SOURCE = operation_command(
-    Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,), framed="execute",
+    Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,), submitting=True,
 )[-1]
 
 

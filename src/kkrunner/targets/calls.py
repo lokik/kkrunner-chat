@@ -29,13 +29,9 @@ class _Call:
         self.observe_only = observe_only
         self._output_enabled = output
         self._accepted = asyncio.get_running_loop().create_future() if submitting else None
-        self._task = None
 
     def _started(self, facts):
         self._accepted.set_result(facts)
-
-    def _start(self, coroutine):
-        self._task = asyncio.create_task(coroutine)
 
     async def submission(self):
         """Acceptance facts, or the completed result if launch was rejected."""
@@ -61,10 +57,6 @@ class _Call:
             raise RuntimeError("Observation-only calls do not accept cancellation commands")
         await self._send_control(b"cancel")
 
-    async def set_output(self, enabled):
-        await self._send_control(b"follow" if enabled else b"unfollow")
-        self._output_enabled = enabled
-
     async def wait(self, subscription=None, *, completion=None):
         """Await native facts, optionally forwarding subscription and completion."""
         if self._task.done() or (subscription is None and completion is None):
@@ -75,7 +67,8 @@ class _Call:
             while True:
                 enabled = await subscription.wait_for_change(self._output_enabled)
                 try:
-                    await self.set_output(enabled)
+                    await self._send_control(b"follow" if enabled else b"unfollow")
+                    self._output_enabled = enabled
                 except (ConnectionError, OSError):
                     # An execution can finish concurrently with a control write.
                     # Its terminal reply, rather than that write, owns the result.

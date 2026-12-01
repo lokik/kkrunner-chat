@@ -55,24 +55,25 @@ class SshTarget(Target):
 
     supports_file_transfer = True
 
-    async def _start_framed(self, operation, argument, options, *, mode):
-        command = operation_command(operation, python=self.python_command, framed=mode)
-        return await self._start_command((*command, operation_payload((argument,), options)))
+    async def _open_framed_call(self, operation, argument, on_output, *, submitting, observe_only, output, options):
+        from .call import SshCall
+        command = operation_command(operation, python=self.python_command, submitting=submitting)
+        process = await self._start_command((*command, operation_payload((argument,), options)))
+        return SshCall(process, on_output, observe_only=observe_only, output=output, submitting=submitting)
 
     async def open_call(self, operation, request, on_output, *, local_io=None,
                         observe_only=False, output=True):
-        from .call import SshCall
-        process = await self._start_framed(
-            operation, request, {} if output else {"output": False}, mode="execute",
+        return await self._open_framed_call(
+            operation, request, on_output, submitting=True, observe_only=observe_only,
+            output=output, options={} if output else {"output": False},
         )
-        return SshCall(process, on_output, observe_only=observe_only, output=output)
 
     async def follow(self, operation, identity, on_output, *, subscription=None, completion=None, **options):
-        from .call import SshCall
         enabled = options.get("output", True) if subscription is None else subscription.enabled
         options["output"] = enabled
-        process = await self._start_framed(operation, identity, options, mode="observe")
-        call = SshCall(process, on_output, observe_only=True, output=enabled, submitting=False)
+        call = await self._open_framed_call(
+            operation, identity, on_output, submitting=False, observe_only=True, output=enabled, options=options,
+        )
         return await call.observe(subscription, completion)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
