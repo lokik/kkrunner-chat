@@ -201,7 +201,10 @@ class RunRecord:
 
         def update(latest):
             changes = _native_changes(observed, latest, status, backend_id=backend_id)
-            native = changes.get("state", latest.state)
+            if "state" not in changes:
+                # A stale native reply cannot decide producer publication either.
+                return _changed_record(latest, **changes)
+            native = changes["state"]
             if (latest.state == RunState.NEW and native == RunState.CANCELLED
                     and latest.file_state == RunFileState.NEW
                     and latest.execution.backend_id is None and backend_id is None):
@@ -229,8 +232,8 @@ class RunRecord:
                     elif status.output_pending:
                         changes.update(file_state=RunFileState.WAITING,
                                        file_failure_phase=None, file_message=None)
-                elif "state" in changes and (status.file_error is not None
-                                             or latest.file_failure_phase == FailurePhase.OUTPUT):
+                elif (status.file_error is not None
+                      or latest.file_failure_phase == FailurePhase.OUTPUT):
                     # An error before a confirmed exit is diagnostic only.
                     changes.update(file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
                                    file_message=status.file_error)
