@@ -284,3 +284,38 @@ def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, 
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_direct_stop_reason_distinguishes_cancel_from_control_eof(tmp_path, explicit):
+    from io import BytesIO
+
+    async def check():
+        ready = asyncio.Event()
+        control = asyncio.StreamReader()
+
+        class Sink(BytesIO):
+            def write(self, data):
+                ready.set()
+                return super().write(data)
+
+        task = asyncio.create_task(DirectBackend.stream(
+            {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c",
+             "import time; print('ready'); time.sleep(30)"], "detached": False},
+            stdout=Sink(), stderr=BytesIO(), control=control,
+        ))
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            if explicit:
+                control.feed_data(b"cancel\n")
+            else:
+                control.feed_eof()
+            facts = await asyncio.wait_for(task, 5)
+            assert facts["state"] == ("cancelled" if explicit else "failed")
+            assert facts["return_code"] == -signal.SIGTERM
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
