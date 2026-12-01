@@ -336,10 +336,7 @@ class DirectBackend(Backend):
                         control_task = asyncio.create_task(read_control(stop_requested))
                         tasks.append(control_task)
                         owns_pipes = True
-                        facts = await collect_piped_process(
-                            child, exited, stop_requested, emit,
-                            on_exit=lambda code, cancelled: process_exit_reply(code, cancelled=cancelled),
-                        )
+                        facts = await collect_piped_process(child, exited, stop_requested, emit)
                         if control_task.done():
                             control_task.result()
                     if input_task is not None and input_task.done():
