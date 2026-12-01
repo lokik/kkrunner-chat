@@ -70,15 +70,15 @@ def test_durable_write_propagates_directory_barrier_failure(tmp_path, monkeypatc
     assert not tuple(tmp_path.glob(".*.tmp"))
 
 
-@pytest.mark.parametrize("parents", (False, True))
+@pytest.mark.parametrize("nested", (False, True))
 @pytest.mark.parametrize("already_exists", (False, True))
-def test_durable_mkdir_syncs_parent_directory_entries(tmp_path, monkeypatch, already_exists, parents):
+def test_durable_mkdir_syncs_parent_directory_entries(tmp_path, monkeypatch, already_exists, nested):
     directory = tmp_path / "one"
     if already_exists:
         directory.mkdir()
         target = directory
         expected = [tmp_path]
-    elif parents:
+    elif nested:
         target = directory / "two"
         expected = [tmp_path, directory]
     else:
@@ -86,7 +86,7 @@ def test_durable_mkdir_syncs_parent_directory_entries(tmp_path, monkeypatch, alr
         expected = [tmp_path]
     synced = []
     monkeypatch.setattr(durability, "fsync_directory", lambda parent: synced.append(Path(parent)))
-    durability.durable_mkdir(target, parents=parents, exist_ok=already_exists)
+    durability.durable_mkdir(target)
     assert target.is_dir()
     assert synced == expected
 
@@ -106,7 +106,7 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     store.save(record)
     assert len(calls) == 1
     assert calls[0][0].name == f"{record.id}.json"
-    assert calls[0][1]["mode"] == 384
+    assert stat.S_IMODE(calls[0][0].stat().st_mode) == 0o600
 
     # Status polling that changes nothing must not rewrite durable history.
     assert record.update_native(ExecutionStatus(RunState.NEW)) == record
@@ -246,7 +246,7 @@ def test_private_mode_remains_enforced_with_permissive_umask(tmp_path):
     path = tmp_path / "private.json"
     previous_umask = os.umask(0)
     try:
-        durability.durable_write_json(path, {"private": True}, mode=0o600)
+        durability.durable_write_json(path, {"private": True})
     finally:
         os.umask(previous_umask)
     assert stat.S_IMODE(path.stat().st_mode) == 0o600

@@ -15,6 +15,6 @@ def test_durable_write_keeps_chmod_best_effort(tmp_path, monkeypatch):
         raise OSError("chmod unsupported")
 
     monkeypatch.setattr(durability.os, "chmod", fail_chmod)
-    durability.durable_write_text(path, "state", mode=384)
+    durability.durable_write_text(path, "state")
     assert path.read_text() == "state"
     assert stat.S_IMODE(path.stat().st_mode) & 63 == 0

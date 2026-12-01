@@ -374,12 +374,11 @@ class ProjectRepository:
 
     def _write(self, project: Project) -> None:
         try:
-            durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
+            durable_mkdir(self.directory)
             durable_write_json(
                 self._json_path(project.id),
                 {"schema_version": _PROJECT_SCHEMA_VERSION,
                  **{item.name: getattr(project, item.name) for item in fields(Project)}},
-                mode=0o600,
                 indent=2,
             )
         except OSError as exc:

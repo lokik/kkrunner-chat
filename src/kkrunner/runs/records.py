@@ -484,7 +484,7 @@ class RunStore:
             return
         if destination.exists():
             raise CorruptRunRecord(destination, "duplicate run identity across date shards")
-        durable_mkdir(destination.parent, parents=True, exist_ok=True, mode=0o700)
+        durable_mkdir(destination.parent)
         durable_replace(source, destination)
 
     def _run_lock_path(self, run_id):
@@ -545,13 +545,12 @@ class RunStore:
         if previous_path is not None and previous_path != path:
             self._move_record(previous_path, path)
         else:
-            durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
+            durable_mkdir(path.parent)
         if record.store is not self:
             record = replace(record, store=self)
         durable_write_json(
             path,
             data,
-            mode=0o600,
             sort_keys=True,
             default=self._json_default,
         )
@@ -560,7 +559,7 @@ class RunStore:
 
     @contextmanager
     def submission_lock(self):
-        durable_mkdir(self.directory, parents=True, exist_ok=True, mode=0o700)
+        durable_mkdir(self.directory)
         with FileLock(self.directory / ".submit.lock"):
             if not self._layout_marker.is_file():
                 if ((self.directory / ".active-layout").exists()
@@ -570,7 +569,7 @@ class RunStore:
                         self.directory, "Unsupported unmarked run store; finish or recover existing "
                         "runs with their original KKRunner version and archive the old store",
                     )
-                durable_write_text(self._layout_marker, "1\n", mode=0o600)
+                durable_write_text(self._layout_marker, "1\n")
             yield
 
     def save(self, record: RunRecord):

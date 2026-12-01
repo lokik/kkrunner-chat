@@ -46,8 +46,8 @@ def publish_submission(run_id, remote_id):
     path = _submission_ticket(run_id)
     if not isinstance(remote_id, str) or not remote_id:
         raise ValueError("Invalid submission identity")
-    durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
-    durable_write_json(path, {"remote_id": remote_id}, mode=0o600)
+    durable_mkdir(path.parent)
+    durable_write_json(path, {"remote_id": remote_id})
 
 
 def recover_submission(run_id):
@@ -84,8 +84,8 @@ def publish_state(receipt_id, facts):
     """The worker alone replaces its state; the final snapshot is the receipt."""
     _validate_state(facts)
     path = _path(receipt_id)
-    durable_mkdir(path.parent, parents=True, exist_ok=True, mode=0o700)
-    durable_write_json(path, facts, separators=(",", ":"), mode=0o600)
+    durable_mkdir(path.parent)
+    durable_write_json(path, facts, separators=(",", ":"))
 
 
 def read_state(receipt_id):
