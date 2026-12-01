@@ -50,10 +50,13 @@ def test_cancelled_execution_keeps_its_file_reservation(tmp_path, durable):
 def test_processor_receives_native_outcome(tmp_path, tracked, code):
     manager = RunManager(MemoryRunStore()) if tracked else False
     outcomes = []
+    entered, release = Event(), Event()
 
     def process(outcome):
         assert (tmp_path / "out").read_text() == "result\n"
         outcomes.append(outcome)
+        entered.set()
+        assert release.wait(5)
         return outcome
 
     run = configured_run(execution_configuration(DirectBackend),
@@ -63,8 +66,19 @@ def test_processor_receives_native_outcome(tmp_path, tracked, code):
         ),
         tracked=manager, process_result=process,
     )
-    result = run.run()
     expected = RunState.FINISHED if code == 0 else RunState.FAILED
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(run.run)
+        try:
+            assert entered.wait(5)
+            assert run.state == expected
+            assert run.file_state == RunFileState.POSTPROCESSING
+            assert not future.done()
+            if tracked:
+                assert manager.store.get(run.id).file_state == RunFileState.POSTPROCESSING
+        finally:
+            release.set()
+        result = future.result(timeout=5)
     assert outcomes == [result]
     record = run.record
     assert (result.state, result.return_code) == (expected, code)

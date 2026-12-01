@@ -90,94 +90,62 @@ def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
     assert manager.store.get(bad.id) == bad
 
 
-def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tmp_path, monkeypatch):
-    manager, initial = _record(tmp_path)
-    output = tmp_path / "run.out"
-    output.write_bytes(b"partial")
-    initial = save_snapshot(
-        initial, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=initial.files.with_outputs(initial.files.outputs.freeze()),
-        execution=initial.execution.submitted("existing-backend")
-    )
-    failed_files = initial.files.with_outputs(initial.files.outputs.publish_results({str(output): {"availability": ("failed", "interrupted transfer")}}))
-    failed = save_snapshot(
-        initial,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.DOWNLOAD,
+@pytest.mark.parametrize("local", [False, True])
+def test_retry_failed_download_keeps_available_members_and_native_outcome(tmp_path, monkeypatch, local):
+    from kkrunner.files.availability import snapshot_result_files
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    output, other = tmp_path / "stdout", tmp_path / "other"
+    output.write_text("already available")
+    other.write_text("partial")
+    target = LocalTarget() if local else SshTarget("cluster")
+    mapping = None if local else FileMapping(tmp_path, "/remote")
+    record = manager.store.save(RunRecord.new(store=manager.store,
+        directory=tmp_path, target=target, remote_directory=None if local else "/remote",
+        files=FileManifest(
+            outputs=named_outputs((FileEntry(
+                str(other), None if local else "/remote/other",
+                availability_state="failed", availability_message="interrupted transfer",
+            ),), stdout=FileEntry(str(output), None if local else "/remote/stdout",
+                                 availability_state="available")),
+            mapping=mapping,
+        ), processing_required=local,
+    ))
+    failed = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
         file_message="interrupted transfer",
-        files=failed_files,
+        files=record.files.with_outputs(record.files.outputs.freeze()),
+        execution=record.execution.submitted("existing-backend"),
     )
 
-    def collect(target, manifest, status, **kwargs):
-        resumed = manager.store.get(initial.id)
+    def collect(target, manifest, status=None, **kwargs):
+        resumed = manager.store.get(record.id)
         assert manifest == resumed.files
-        assert resumed.state is RunState.FINISHED
-        assert resumed.file_state is RunFileState.COLLECTING
+        assert resumed.state == RunState.FINISHED
+        assert resumed.file_state == RunFileState.COLLECTING
         assert resumed.execution == failed.execution
-        assert resumed.files.outputs.stdout.availability_state == "pending"
-        assert resumed.files.outputs.stdout.availability_message is None
-        assert resumed.finished_at is None
-        assert resumed.file_failure_phase is None
-        assert output.read_bytes() == b"partial"
-        assert manager.store.get(initial.id) == resumed
+        assert resumed.finished_at is None and resumed.file_failure_phase is None
+        assert resumed.files.outputs.stdout.availability_state == "available"
+        pending, = ordinary_outputs(resumed.files.outputs)
+        assert pending.availability_state == "pending" and pending.availability_message is None
+        assert output.read_text() == "already available" and other.read_text() == "partial"
         with pytest.raises(RuntimeError, match="live client"):
             manager.collect_files(resumed)
-        output.write_bytes(b"complete")
-        from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(resumed.files.with_outputs(resumed.files.outputs.publish_results({str(output): {"availability": ("available", None)}}))), None
+        other.write_text("retrieved")
+        return snapshot_result_files(manifest.with_outputs(manifest.outputs.publish_results({
+            str(other): {"availability": ("available", None)},
+        }))), None
 
     monkeypatch.setattr(file_session_module, "collect_results", collect)
-    complete = manager.collect_files(initial.id)
-    assert complete.state is RunState.FINISHED
+    complete = manager.collect_files(record.id)
+    assert complete.state == RunState.FINISHED and complete.return_code == 0
+    assert complete.execution == failed.execution
+    assert complete.file_state == (RunFileState.READY if local else RunFileState.DONE)
     assert complete.files.outputs.first_failed_file is None
     assert complete.files.outputs.captured_at is not None
-    assert len(complete.files.outputs.versions_by_path()) == 1
-    assert all(version.is_current(_path) for _path, version in complete.files.outputs.versions_by_path().items())
-
-
-def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "stdout"
-    other = tmp_path / "other"
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(
-            outputs=named_outputs((
-                FileEntry(
-                    local_path=str(other), availability_state="failed", availability_message="temporary transport error"
-                ),
-            ), stdout=FileEntry(local_path=str(output), availability_state="available")),
-        ),
-        metadata={"test": {"task": "DOS"}},
-        processing_required=True,
-    ))
-    record = save_snapshot(
-        record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=record.files.with_outputs(record.files.outputs.freeze()),
-        execution=record.execution.submitted("existing-backend")
-    )
-    save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.DOWNLOAD,
-    )
-
-    def collect(target, manifest, status, **kwargs):
-        retried = manager.store.get(record.id)
-        assert manifest == retried.files
-        assert retried.files.outputs.stdout.availability_state == "available"
-        assert ordinary_outputs(retried.files.outputs)[0].availability_state == "pending"
-        assert ordinary_outputs(retried.files.outputs)[0].availability_message is None
-        output.write_text("already available")
-        other.write_text("retrieved")
-        from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(retried.files.with_outputs(retried.files.outputs.publish_results({str(other): {"availability": ("available", None)}}))), None
-
-    monkeypatch.setattr(file_session_module, "collect_results", collect)
-    assert manager.collect_files(record.id).file_state == RunFileState.READY
-
+    assert set(complete.files.outputs.versions_by_path()) == {str(output), str(other)}
+    assert all(version.is_current(path) for path, version in complete.files.outputs.versions_by_path().items())
+    assert output.read_text() == "already available" and other.read_text() == "retrieved"
 
 
 @pytest.mark.parametrize("state, code, phase", [
@@ -185,33 +153,43 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     (RunState.FAILED, 17, FailurePhase.EXECUTION),
     (RunState.CANCELLED, None, None),
 ])
-@pytest.mark.parametrize("sync_failure", [False, True])
-def test_collection_captures_diagnostics_without_changing_native_outcome(tmp_path, monkeypatch, state, code, phase, sync_failure):
+@pytest.mark.parametrize("route", ["refresh", "update", "sync_failure"])
+def test_collection_captures_diagnostics_without_changing_native_outcome(tmp_path, monkeypatch, state, code, phase, route):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.files import availability
 
+    sync_failure = route == "sync_failure"
+    processing = route != "refresh"
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend, processing_required=sync_failure,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend, processing_required=processing,
         files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(path), availability_state="pending"),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.RUNNING,
                            execution=record.execution.submitted("native-job"))
     status = ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome")
-    if sync_failure:
-        def fail_sync(path):
-            raise OSError("cannot synchronize diagnostic")
-        monkeypatch.setattr(availability, "sync_file_data", fail_sync)
-        saved = manager.collect_files(record.update_native(status))
-    else:
+    monkeypatch.setattr(SupervisedBackend, "acknowledge", staticmethod(lambda token: True))
+    monkeypatch.setattr(SupervisedBackend, "acknowledge_submission", staticmethod(lambda token: True))
+    if route == "refresh":
         monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda tokens: [{
             "state": state.value, "return_code": code,
             "failure_phase": None if phase is None else phase.value, "error": "native outcome",
         } for _ in tokens]))
-        monkeypatch.setattr(SupervisedBackend, "acknowledge", staticmethod(lambda token: True))
-        monkeypatch.setattr(SupervisedBackend, "acknowledge_submission", staticmethod(lambda token: True))
         (saved,) = manager.refresh((record,))
+    else:
+        pending = record.update_native(status)
+        assert pending.file_state == RunFileState.DISCOVERING
+        assert pending.files.outputs.captured_at is None
+        assert pending in manager.store.runs(active=True)
+        monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda *_: pytest.fail("No new native observation")))
+        if sync_failure:
+            def fail_sync(path):
+                raise OSError("cannot synchronize diagnostic")
+            monkeypatch.setattr(availability, "sync_file_data", fail_sync)
+            saved = manager.collect_files(pending)
+        else:
+            saved, = manager.refresh((pending,))
     assert saved.state is state
     assert saved.return_code == code
     assert saved.failure_phase is phase
@@ -224,11 +202,13 @@ def test_collection_captures_diagnostics_without_changing_native_outcome(tmp_pat
         assert "cannot synchronize diagnostic" in saved.file_message
         assert saved.files.outputs.captured_at is None
     else:
-        assert saved.file_state == RunFileState.DONE
+        expected = RunFileState.READY if processing and state != RunState.CANCELLED else RunFileState.DONE
+        assert saved.file_state == expected
         assert saved.files.outputs.captured_at is not None
         (name, version), = saved.files.outputs.versions_by_path().items()
         assert version.is_current(name)
-    assert saved.finished_at is not None
+    assert (saved.finished_at is not None) == saved.file_state.is_terminal
+    assert saved in manager.store.runs(active=not saved.file_state.is_terminal)
     assert manager.store.get(record.id) == saved
 
 

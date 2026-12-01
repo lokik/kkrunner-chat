@@ -273,7 +273,8 @@ def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memor
         assert reads == [record.id]
 
 
-def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_reply", [{"state": "running"}, {"state": "failed", "return_code": 1}, {"state": "unknown"}])
+def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch, old_reply):
     manager = _manager(tmp_path)
     executor = execution_configuration(SupervisedBackend)
     record = manager.store.save(RunRecord.new(store=manager.store,
@@ -301,7 +302,7 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         assert not reads
         assert operation.method == "status"
         calls.append(identities)
-        return [{"state": "running"}]
+        return [old_reply]
 
     monkeypatch.setattr(manager.store, "get", read)
     monkeypatch.setattr(type(executor.target), "call", query)

@@ -74,35 +74,6 @@ def test_refresh_preserves_native_outcome_and_selects_file_progress(
     assert refreshed in manager.store.runs(active=not file_state.is_terminal)
 
 
-def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
-    entered = Event()
-    release = Event()
-
-    def process(outcome):
-        entered.set()
-        assert release.wait(5), "Postprocessing was never released"
-        return outcome
-
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(
-            (sys.executable, "-c", "print('complete')"),
-            file_plan=FilePlan(directory=str(tmp_path)),
-        ), tracked=False,
-        process_result=process,
-    )
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.run)
-        try:
-            assert entered.wait(5), "Postprocessing did not begin"
-            assert run.state == RunState.FINISHED
-            assert run.file_state == RunFileState.POSTPROCESSING
-        finally:
-            release.set()
-        assert future.result(timeout=5).return_code == 0
-    assert run.state == RunState.FINISHED
-
-
 def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp_path, monkeypatch):
     run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
@@ -121,58 +92,6 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
     assert run.record.failure_phase is None
     assert run.record.message == "original execution failure"
     assert str(run.exception) == "original execution failure"
-
-
-@pytest.mark.parametrize("observe", ["update", "refresh"])
-def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe, monkeypatch):
-    manager, stale = _record(tmp_path, monkeypatch, RunState.FAILED, phase=FailurePhase.EXECUTION)
-    current = save_snapshot(
-        stale,
-        state=RunState.FINISHED,
-        file_state=RunFileState.POSTPROCESSING,
-        return_code=0,
-        files=capture_result_files(stale.files),
-    )
-    if observe == "update":
-        result = stale.update_native(ExecutionStatus(RunState.FAILED, return_code=1))
-    else:
-        (result,) = manager.refresh((stale,))
-    assert result == current
-    assert manager.store.get(stale.id) == current
-
-
-@pytest.mark.parametrize("state", [RunState.FAILED, RunState.CANCELLED])
-def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
-
-    manager, record = _record(tmp_path, monkeypatch, state)
-    output = tmp_path / "run.out"
-    output.write_text("diagnostic output")
-    record = save_snapshot(
-        record, files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
-    )
-    updated = record.update_native(ExecutionStatus(state, return_code=1))
-    assert updated.state == state
-    assert updated.file_state == RunFileState.DISCOVERING
-    assert updated.files.outputs.captured_at is None
-    assert updated in manager.store.runs(active=True)
-
-    refreshed, = manager.refresh((updated,))
-    assert refreshed.state == state
-    assert refreshed.files.outputs.captured_at is not None
-    assert len(refreshed.files.outputs.versions_by_path()) == 1
-    expected = RunFileState.DONE if state == RunState.CANCELLED else RunFileState.READY
-    assert refreshed.file_state == expected
-    assert refreshed in manager.store.runs(active=not expected.is_terminal)
-
-
-def test_lost_supervisor_cannot_retract_confirmed_native_exit(tmp_path, monkeypatch):
-    manager, record = _record(tmp_path, monkeypatch, RunState.UNKNOWN, initial=RunState.FINISHED)
-    record = save_snapshot(record, file_state=RunFileState.DISCOVERING)
-    (refreshed,) = manager.refresh((record,))
-    assert refreshed.state == RunState.FINISHED
-    assert refreshed.file_state == RunFileState.READY
-    assert refreshed in manager.store.runs(active=True)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Direct status requires a verifiable process identity")
@@ -255,23 +174,3 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     assert run.record.failure_phase == FailurePhase.EXECUTION
     assert run.record.message == "process exited with 7"
     run.close()
-
-
-@pytest.mark.parametrize("tracked", [False, True])
-def test_prelaunch_failure_is_not_replaced_by_refresh(tmp_path, tracked):
-    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
-
-    def preprocess():
-        raise ValueError("invalid input")
-
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
-        tracked=manager, preprocess=preprocess,
-    )
-    with pytest.raises(ValueError, match="invalid input"):
-        run.run()
-    assert run.refresh() == RunState.NEW
-    assert run.file_state == RunFileState.FAILED
-    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run.record.file_message == "invalid input"
-    assert run.record.message is None

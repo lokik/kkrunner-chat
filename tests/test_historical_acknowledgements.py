@@ -25,38 +25,33 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 
 
-@pytest.mark.parametrize("submission_error", [False, True])
-def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatch, submission_error):
+@pytest.mark.parametrize("mode, submission_error", [("active", False), ("finished", False), ("finished", True)])
+def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, monkeypatch, mode, submission_error):
+    from threading import get_ident
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="a" * 32,
+    record = store.save(RunRecord.new(store=store,
+        directory=tmp_path, target=client.target, backend=client.backend, submission_key="a" * 32,
     ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING,
-        execution=record.execution.submitted("historical-job"),
-    )
-    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.DONE)
+    record = save_snapshot(record, state=RunState.RUNNING,
+                           execution=record.execution.submitted("native-job"))
+    if mode == "finished":
+        record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
 
-    # Reopening history must not trigger any acknowledgement.
-    manager = RunManager(store)
-    acknowledged = []
-    from threading import get_ident
-    caller = get_ident()
-    calls = []
-
+    caller, calls, acknowledged = get_ident(), [], []
     def invoke(target, operation, identity):
         assert get_ident() == caller
         calls.append(operation.method)
+        if operation.method == "status":
+            assert mode == "active" and identity == ["native-job"]
+            return [{"state": "running"}]
         if operation.method == "acknowledge_submission":
             assert identity == record.execution.submission_key
             if submission_error:
                 raise OSError("submission ACK failed")
             return False
-        assert operation.method == "acknowledge"
+        assert mode == "finished" and operation.method == "acknowledge"
         assert identity == record.execution.backend_id
         if acknowledged:
             return False
@@ -64,54 +59,23 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
         return True
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-
-    assert manager.refresh() == ()
+    manager = RunManager(store)
+    for _ in range(2):
+        refreshed = manager.refresh()
+        assert tuple(item.state for item in refreshed) == ((RunState.RUNNING,) if mode == "active" else ())
+    assert calls == (["status", "status"] if mode == "active" else [])
+    assert not acknowledged
+    calls.clear()
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Explicit ACK must not enter the loop"))
-    assert acknowledged == []
-
-    def unexpected_history_scan(*args, **kwargs):
-        pytest.fail("Retrying a selected receipt does not enumerate history")
-
-    monkeypatch.setattr(store, "runs", unexpected_history_scan)
-    assert manager.reconcile_acknowledgements(record.id) is True
-    assert acknowledged == [record.id]
-    assert calls == ["acknowledge_submission", "acknowledge"]
+    monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
+    expected = ["acknowledge_submission"] + (["acknowledge"] if mode == "finished" else [])
+    assert manager.reconcile_acknowledgements(record.id) is (mode == "finished")
+    assert calls == expected
     calls.clear()
     assert manager.reconcile_acknowledgements(record.id) is False
-    assert calls == ["acknowledge_submission", "acknowledge"]
-    assert acknowledged == [record.id]
-
-
-def test_active_status_refresh_does_not_repeat_submission_ack(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="a" * 32,
-    ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING,
-        execution=record.execution.submitted("active-job"),
-    )
-    acknowledged = []
-    queries = []
-    def invoke(target, operation, identity):
-        if operation.method == "status":
-            queries.extend(identity)
-            return [{"state": "running"} for _ in identity]
-        assert operation.method == "acknowledge_submission"
-        acknowledged.append(identity)
-        return False
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    assert manager.refresh()[0].state == RunState.RUNNING
-    assert manager.refresh()[0].state == RunState.RUNNING
-    assert queries == ["active-job", "active-job"]
-    assert acknowledged == []
-
-    assert manager.reconcile_acknowledgements(record.id) is False
-    assert acknowledged == [record.execution.submission_key]
+    assert calls == expected
+    assert acknowledged == ([record.id] if mode == "finished" else [])
 
 
 def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_path, monkeypatch):
