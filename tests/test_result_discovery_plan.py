@@ -38,7 +38,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
                                    require_outputs=require_outputs)
         # No successful prefix of a failed remote discovery becomes a plan.
         assert files.outputs[0] == first
-        assert all(entry.kind in ("pattern", "tree") for entry in files.result_files)
+        assert all(entry.kind in ("pattern", "tree") for _, entries in files.outputs.result_groups() for entry in entries)
         return
 
     result = record_result_patterns(files, observations, remote_to_local=mapping,
@@ -48,8 +48,9 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
     member, = [entry for entry in result.outputs if entry.local_path == str(local / "first-one.dat")]
     assert member.kind == "file"
     assert member.availability_state == ("pending" if remote else "available")
-    assert bool(result.failed_files) == required
-    remaining = [entry for entry in result.result_files if entry.local_path == missing.local_path]
+    assert (result.first_failed_file is not None) == required
+    remaining = [entry for entry in (*result.outputs.entries, *result.outputs.caches, *result.failed_declarations)
+                 if entry.local_path == missing.local_path]
     if required:
         assert remaining[0].availability_state == "failed"
     elif kind == "tree":
@@ -141,7 +142,7 @@ def test_collection_and_capture_require_materialized_outputs(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
-def test_collection_mapping_validation_uses_result_membership(tmp_path, monkeypatch, kind):
+def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
     from kkrunner.client.file_session import validate_collection
     from kkrunner.targets import SshTarget
 
@@ -154,10 +155,6 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, monkeypa
         failed_declarations=(FileEntry(tmp_path / "*.dat", kind="pattern", availability_state="failed"),) if kind == "failed" else (),
     )
 
-    def unexpected(self):
-        pytest.fail("Mapping validation must not construct the result file projection")
-
-    monkeypatch.setattr(FileManifest, "result_files", property(unexpected))
     if kind in ("output", "cache", "failed"):
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             validate_collection(SshTarget("cluster"), files)

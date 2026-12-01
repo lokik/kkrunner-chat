@@ -344,7 +344,7 @@ def test_capture_discovery_failure_does_not_freeze_partial_manifest(tmp_path):
     first.write_text("available")
     files = FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(first)), FileEntry(local_path=str(second)))))
     captured = capture_result_files(files)
-    assert captured.failed_files
+    assert captured.first_failed_file is not None
     assert captured.captured_at is None
     assert not captured.outputs.versions_by_path()
 

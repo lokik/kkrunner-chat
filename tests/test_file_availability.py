@@ -559,8 +559,9 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
     )
     assert files.outputs.stream_entries == (stdout, stderr)
     assert tuple(files.namespace_entries()) == (source, stdin, output, uncollected, cache, stdout, stderr)
-    assert uncollected not in files.result_files
-    assert cache not in files.result_files
+    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups()) == (
+        ("output", (stdout, stderr, output)), ("cache", ()),
+    )
     assert not tuple(FileManifest().namespace_entries())
 
 
@@ -747,7 +748,7 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
         failed, = found.failed_declarations
         assert failed.availability_state == expected
         assert failed.availability_message is not None
-        assert found.result_files == (failed,)
+        assert found.first_failed_file is failed
     else:
         assert not found.failed_declarations
     if excluded:
@@ -774,10 +775,6 @@ def test_collection_reports_first_failed_file(tmp_path, monkeypatch, message, tr
         remote_directory="/remote" if transfers else None,
     ).update_native(ExecutionStatus(RunState.FINISHED))
 
-    def unexpected(self):
-        pytest.fail("A collection decision must not construct the full failure projection")
-
-    monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
     assert files.first_failed_file is files.outputs[0]
     assert files.availability_message == message
     fields = collection_fields(record, file_state=RunFileState.COLLECTING)
@@ -896,7 +893,6 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     assert skipped_files.caches[1] is remote_cache
     assert {remote, remote_cache} <= set(files.namespace_entries())
     assert files.output_files == (stream.local_path,)
-    assert files.result_files == (duplicate, cache)
     assert matching_file(files, stream.local_path) is stream
     assert matching_file(files, skipped.local_path) is None
     assert skipped in files.namespace_entries()
@@ -978,7 +974,7 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     skipped = mapped.settle_pending_files()
     assert skipped.inputs is mapped.inputs
     assert skipped.outputs[1] == mapped.outputs[1]
-    assert all(item.availability_state == "skipped" for item in skipped.result_files)
+    assert all(item.availability_state == "skipped" for _, entries in skipped.outputs.result_groups() for item in entries)
     assert skipped.mapping == mapped.mapping
     assert skipped.settle_pending_files() is skipped
 
@@ -1052,14 +1048,14 @@ def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path)
         FileEntry(tmp_path / "out-[[]x].dat", kind="pattern"),
     )))
     found = discover_local_files(files)
-    failed, = found.failed_files
+    failed, = found.failed_declarations
     assert failed.is_pattern()
     assert failed.local_path == str(literal)
     assert found.failed_declarations == (failed,)
     member, = found.outputs
     assert member.local_path == str(literal)
     assert member.availability_state == "available"
-    assert set(found.result_files) == {failed, member}
+    assert found.first_failed_file is failed
     assert found.availability_state == "failed"
     assert found.availability_message == failed.availability_message
 
@@ -1171,8 +1167,7 @@ def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, 
     assert diagnostic.kind == kind
     assert diagnostic.local_path == str(path)
     assert diagnostic.availability_state == "failed"
-    assert failed.failed_files == (diagnostic,)
-    assert failed.result_files == (diagnostic,)
+    assert failed.first_failed_file is diagnostic
     assert not failed.outputs
     assert not tuple(failed.namespace_entries())
     assert failed.retry_failed_files() is failed

@@ -468,7 +468,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path, caplog):
     run.wait()
     assert run.state is RunState.FINISHED
     assert any("FOLLOW stream truncated" in message for message in caplog.messages)
-    assert all(entry.availability_state == "available" for entry in run.files.result_files)
+    assert all(entry.availability_state == "available" for _, entries in run.files.outputs.result_groups() for entry in entries)
 
 
 @pytest.mark.parametrize("when", ["before_start", "observing"])

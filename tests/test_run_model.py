@@ -88,10 +88,10 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
     })
     assert manifest.outputs[0].availability_state == "available"
     assert manifest.outputs[1].availability_state == "failed"
-    assert manifest.failed_files == (manifest.outputs[1],)
+    assert manifest.first_failed_file is manifest.outputs[1]
     assert manifest.availability_state == "failed"
     manifest = manifest.publish_results(availability={"/local/cache": ("skipped", None)})
-    assert [entry.availability_state for entry in manifest.result_files] == ["available", "failed", "skipped"]
+    assert [entry.availability_state for _, entries in manifest.outputs.result_groups() for entry in entries] == ["available", "failed", "skipped"]
     assert manifest.availability_message == "connection lost"
     assert FileManifest.from_dict(asdict(manifest)) == manifest
 
@@ -108,12 +108,11 @@ def test_individual_wildcard_matches_are_recorded_separately():
     assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
-def test_merged_stdout_stderr_has_only_one_file_status():
+def test_merged_stdout_stderr_publishes_both_role_entries():
     manifest = FileManifest(
         outputs=OutputDeclarations(stdout=FileEntry("/local/combined", "/remote/combined", "pending"), stderr=FileEntry("/local/combined", "/remote/combined", "pending")),
     )
     manifest = manifest.publish_results(availability={"/local/combined": ("available", None)})
-    assert len(manifest.result_files) == 1
     assert manifest.stdout.availability_state == "available"
     assert manifest.stderr.availability_state == "available"
     assert FileManifest.from_dict(asdict(manifest)) == manifest
@@ -599,10 +598,9 @@ def test_directory_output_conflicts_with_named_stream(tmp_path):
     ("failed", "available", "failed"),
     ("available", "failed", "failed"),
 ])
-def test_availability_uses_all_role_entries_not_the_deduplicated_result_view(first, second, expected):
+def test_availability_uses_all_role_entries(first, second, expected):
     path = "/local/combined"
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state=first), stderr=FileEntry(path, availability_state=second)))
-    assert len(files.result_files) == 1
     assert files.availability_state == expected
 
 

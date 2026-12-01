@@ -912,7 +912,8 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         assert source.read_text() == "original input"
         assert version.state() is FileState.CURRENT
     assert restored == record
-    assert restored.files.result_files == ()
+    assert not any(entry for _, entries in restored.files.outputs.result_groups() for entry in entries)
+    assert not restored.files.failed_declarations
     assert manager.store.get(record.id) == record
 
 
@@ -1476,8 +1477,8 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     assert isinstance(error, OSError)
     assert (local / "first-1.dat").read_text() == "first-1.dat"
     assert not (local / "second-1.dat").exists()
-    first, = (entry for entry in partial.result_files if entry.local_path == str(local / "first-1.dat"))
-    second, = (entry for entry in partial.result_files if entry.local_path == str(local / "second-1.dat"))
+    first, = (entry for _, entries in partial.outputs.result_groups() for entry in entries if entry.local_path == str(local / "first-1.dat"))
+    second, = (entry for _, entries in partial.outputs.result_groups() for entry in entries if entry.local_path == str(local / "second-1.dat"))
     assert first.availability_state == "available"
     assert (first.version is not None) == (kind == "output")
     assert second.availability_state == "failed"
@@ -1513,7 +1514,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         assert fields["files"].captured_at is None
         return
     assert error is None
-    assert {entry.availability_state for entry in completed.result_files} == {"available"}
+    assert {entry.availability_state for _, entries in completed.outputs.result_groups() for entry in entries} == {"available"}
     assert calls == [str(remote / name) for name in ("first-1.dat", "second-1.dat", "second-1.dat")]
     assert (local / "first-1.dat").read_text() == ("another producer" if rewrite else "first-1.dat")
     assert (local / "second-1.dat").read_text() == "second-1.dat"
@@ -1610,7 +1611,8 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert fields["file_failure_phase"].value == "discovery"
     assert len(queries) == 2
     assert not tuple(local.iterdir())
-    assert all(entry.kind in ("pattern", "file") for entry in files.result_files)
+    assert all(entry.kind in ("pattern", "file") for _, entries in files.outputs.result_groups() for entry in entries)
+    assert all(entry.kind == "pattern" for entry in files.failed_declarations)
     assert files.failed_declarations
     assert files.caches == initial
     assert set(initial) <= set(files.namespace_entries())
@@ -1776,7 +1778,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     assert error is None
     assert digests == [str(remote / "present.dat")]
     assert {version.path.name for version in files.outputs.versions_by_path().values()} == {"present.dat"}
-    assert {entry.local_path: entry.availability_state for entry in files.result_files} == {
+    assert {entry.local_path: entry.availability_state for _, entries in files.outputs.result_groups() for entry in entries} == {
         str(local / "present.dat"): "available",
         str(local / "absent.dat"): "skipped",
     }
@@ -1853,10 +1855,6 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
-    def unexpected(self):
-        pytest.fail("Historical publication must not construct the presentation projection")
-
-    monkeypatch.setattr(FileManifest, "result_files", property(unexpected))
     restored = manager.retrieve_result_files(record)
     assert restored.files.outputs.versions_by_path() == manifest.outputs.versions_by_path()
     assert len(restored.files.outputs) == 2
@@ -2343,7 +2341,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     assert sorted(calls) == sorted(str(remote / name) for name in
         ("result.dat", "result-1.dat", "other.dat"))
     assert not (local / "result-later.dat").exists()
-    assert {entry.availability_state for entry in fields["files"].result_files} == {"available"}
+    assert {entry.availability_state for _, entries in fields["files"].outputs.result_groups() for entry in entries} == {"available"}
 
 
 @pytest.mark.parametrize("role", ["input", "output"])

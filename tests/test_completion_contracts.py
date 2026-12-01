@@ -1027,7 +1027,6 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
     fields = collection_fields(observed)
     if launch_failed:
         assert fields["files"].outputs[2].availability_state == "skipped"
-    monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
     with manager.store.observation_lock(record):
         from kkrunner.runs.processing import publish_completion
         _, run.result, run._exception = publish_completion(
@@ -1057,7 +1056,7 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
     def unexpected(_):
         pytest.fail("Completion must not classify already classified files again")
 
-    monkeypatch.setattr(FileManifest, "failed_files", property(unexpected))
+    monkeypatch.setattr(FileManifest, "first_failed_file", property(unexpected))
     with manager.store.observation_lock(record):
         run._set_file_state(**fields)
     assert run.exception is None

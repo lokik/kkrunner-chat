@@ -257,7 +257,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     assert final.captured_at is None
     assert not final.outputs.versions_by_path()
     assert not final.caches
-    assert all(entry.availability_state == "skipped" for entry in final.result_files)
+    assert all(entry.availability_state == "skipped" for _, entries in final.outputs.result_groups() for entry in entries)
     assert (local / "result.dat").read_text() == "not produced by this run"
 
 
