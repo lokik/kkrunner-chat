@@ -19,9 +19,9 @@ def relative_transfer_name(value, directory, path_type=PurePath):
     return path.as_posix()
 
 
-def relative_file_pairs(files, source_directory, destination_directory, *,
+def relative_file_map(files, source_directory, destination_directory, *,
                         source_path=PurePath, destination_path=PurePath):
-    """Normalize exact paths without globbing or resolving their identities.
+    """Map exact relative destinations to sources without resolving identities.
 
     A single name denotes the same relative path on both sides. A pair
     explicitly specifies a rename. Absolute paths must be within their root.
@@ -43,7 +43,7 @@ def relative_file_pairs(files, source_directory, destination_directory, *,
         previous = pairs.setdefault(destination, source)
         if previous != source:
             raise ValueError(f"Different sources map to {destination}")
-    return tuple((source, destination) for destination, source in pairs.items())
+    return pairs
 
 
 @portable
@@ -110,7 +110,8 @@ def transfer_path(root, name, *, source):
 def send_archive(directory, compression="", *, stream, files, allow_member_errors=False):
     """Stream exact file pairs with tarfile's native codec.
 
-    An incomplete stream is always fatal. When requested, source failures
+    Files are normalized destination-to-source paths. An incomplete stream
+    is always fatal. When requested, source failures
     outside an in-progress TAR member are reported at the completion marker.
     """
     import json
@@ -122,8 +123,7 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
     failures = {}
     with tarfile.open(fileobj=stream, mode="w|" + compression,
                       format=tarfile.PAX_FORMAT) as archive:
-        for value in files:
-            source, destination = (value, value) if isinstance(value, str) else value
+        for destination, source in files.items():
             writing = False
             try:
                 path = transfer_path(root, source, source=True)

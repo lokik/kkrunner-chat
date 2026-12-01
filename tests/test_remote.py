@@ -55,11 +55,11 @@ class _OperationLoopbackTransport(LoopbackFileTransfer):
 
 
 def observed_pairs(files, source_directory, destination_directory):
-    from kkrunner.files.transfer import relative_file_pairs
+    from kkrunner.files.transfer import relative_file_map
 
     source, destination = Path(source_directory), Path(destination_directory)
     return [(source / first, destination / second)
-            for first, second in relative_file_pairs(files, source, destination)]
+            for second, first in relative_file_map(files, source, destination).items()]
 
 
 def _processed_run(executor, spec):
