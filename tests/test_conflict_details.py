@@ -851,25 +851,32 @@ def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
     )))
 
 
-def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics(tmp_path):
+@pytest.mark.parametrize("mapping_root", ["alias", "parent", "none", "escaped"])
+def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics(tmp_path, mapping_root):
+    import glob
     from kkrunner.files import FileMapping
     from kkrunner.files.availability import output_exclusion
+    from kkrunner.files.snapshots import check_destination
     from kkrunner.runs.conflicts import referenced_paths
 
     actual = tmp_path / "project[1]"
     actual.mkdir()
-    alias = tmp_path / "mount"
+    alias = tmp_path / ("mount[2]" if mapping_root == "escaped" else "mount")
     alias.symlink_to(actual, target_is_directory=True)
+    root = alias if mapping_root == "alias" else tmp_path
+    prefix = glob.escape(str(alias)) if mapping_root == "escaped" else str(alias)
     files = FileManifest(
-        mapping=FileMapping(alias, "/work"),
-        outputs=OutputFiles(caches=(FileEntry(alias / "*.dat", kind="pattern"),)),
+        mapping=None if mapping_root == "none" else FileMapping(root, "/work"),
+        outputs=OutputFiles(caches=(FileEntry(prefix + "/result*.dat", kind="pattern"),)),
     )
     record = RunRecord.new(directory=alias, files=files)
     refs = referenced_paths(record, remote=False)
     excluded = output_exclusion(files)
+    source = tmp_path / "snapshot-source"
     for path, expected in ((alias / "result.dat", True),
                            (actual / "result.dat", True),
-                           (tmp_path / "project1" / "result.dat", False)):
+                           (tmp_path / "project1" / "result.dat", False),
+                           (actual / "other.dat", False)):
         writer = RunRecord.new(directory=tmp_path, files=FileManifest(
             outputs=OutputFiles((FileEntry(path),)),
         ))
@@ -877,3 +884,8 @@ def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics
         assert submission_conflicts(writer, record) is expected
         assert any(file_reference_overlaps(str(path), ref) for ref in refs) is expected
         assert excluded(path) is expected
+        if expected:
+            with pytest.raises(ValueError, match="overlaps"):
+                check_destination(files, source, path)
+        else:
+            assert check_destination(files, source, path) == path

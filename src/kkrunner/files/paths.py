@@ -242,13 +242,17 @@ def paths_overlap(first, second, *, first_pattern=None, second_pattern=None,
 
     # A recursive wildcard may match zero path components. The literal
     # prefix before the first wildcard is still a necessary prefix.
-    def prefix(pattern):
-        # glob.escape() encodes literal metacharacters in committed roots.
-        literal = re.match(r"(?:[^*?\[]|\[[*?\[]\])*", pattern).group()
-        return re.sub(r"\[([*?\[])\]", r"\1", literal)
-
-    a, b = prefix(first), prefix(second)
+    a, _ = _split_glob_prefix(first)
+    b, _ = _split_glob_prefix(second)
     return a.startswith(b) or b.startswith(a)
+
+
+def _split_glob_prefix(pattern, *, complete_components=False):
+    """Decode literal glob tokens, stopping at the first wildcard."""
+    end = re.match(r"(?:[^*?\[]|\[[*?\[]\])*", pattern).end()
+    if complete_components and end < len(pattern):
+        end = pattern.rfind(os.sep, 0, end) + 1
+    return re.sub(r"\[([*?\[])\]", r"\1", pattern[:end]), pattern[end:]
 
 
 @dataclass(frozen=True)
@@ -296,14 +300,17 @@ def local_references(references, identities):
     """Expand lexical local references with resolved names, never glob members."""
     selected = set()
     for ref in references:
-        for path in identities(ref.path):
-            if path == ref.path:
-                selected.add(ref)
-                continue
-            root = ref.pattern_root
-            if root is not None:
-                # The alias has a different spelling of the same literal root.
-                # Escape that spelling, not the original mapping root.
-                root = os.path.realpath(root)
-            selected.add(replace(ref, path=path, pattern_root=root))
+        selected.add(ref)
+        root, suffix = ref.path, ""
+        if ref.pattern:
+            # Resolve only the literal path, never a pathname containing glob
+            # expressions. The resolved prefix may itself contain metacharacters.
+            root, suffix = _split_glob_prefix(
+                quote_pattern_root(ref.path, ref.pattern_root), complete_components=True,
+            )
+            root = os.path.normpath(root)
+        for path in identities(root):
+            if path != root:
+                selected.add(replace(ref, path=os.path.join(path, suffix) if suffix else path,
+                                     pattern_root=path if ref.pattern else None))
     return selected
