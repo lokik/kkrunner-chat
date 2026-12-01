@@ -256,11 +256,10 @@ class RunManager:
         """
         entries = tuple(entries)
         if remote_of is None:
-            if any(entry.local_path is None or entry.remote_path is not None
-                   or not os.path.isabs(entry.local_path) for entry in entries):
+            if any(entry.local_path is None or entry.remote_path is not None for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
             scope = FileReservation(
-                local=(frozenset(), reservation_references(entries, None, remote=False)),
+                local=(frozenset(), reservation_references(entries)),
             )
             owner = None
         else:
@@ -273,7 +272,7 @@ class RunManager:
             if execution.directory.remote is None and any(not os.path.isabs(entry.remote_path) for entry in entries):
                 raise ValueError("Relative remote file mutation requires a target working directory")
             scope = FileReservation(
-                target=(frozenset(), reservation_references(entries, execution.directory.remote, remote=True)),
+                target=(frozenset(), reservation_references(entries, execution.directory, remote=True)),
                 namespace=filesystem_namespace(remote_of),
             )
             owner = self._store_for(remote_of)

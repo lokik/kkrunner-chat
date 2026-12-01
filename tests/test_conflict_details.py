@@ -171,7 +171,8 @@ def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
     assert details[0].first_access == details[0].second_access == "write"
 
 
-def test_unmapped_target_conflicts_with_mapped_target(tmp_path):
+@pytest.mark.parametrize("has_remote_directory", [False, True])
+def test_unmapped_target_conflicts_with_mapped_target(tmp_path, has_remote_directory):
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
 
@@ -185,10 +186,13 @@ def test_unmapped_target_conflicts_with_mapped_target(tmp_path):
             mapping=FileMapping(str(local), str(remote)),
         ),
     )
+    unmapped = tmp_path / "unmapped" if has_remote_directory else remote
     right = manager.new_record(
-        directory=remote, target=target,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(remote / "result")))),
+        directory=unmapped, target=target, remote_directory=str(remote) if has_remote_directory else None,
+        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(unmapped / "result")))),
     )
+    from kkrunner.runs.conflicts import referenced_paths
+    assert referenced_paths(right) == {FileReference(str(remote / "result"))}
     details = conflicting_files(left, right)
     assert [(item.namespace, item.first_path, item.second_path) for item in details] == [
         ("target", str(remote / "result"), str(remote / "result")),

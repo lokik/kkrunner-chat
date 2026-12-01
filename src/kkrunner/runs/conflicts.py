@@ -57,28 +57,23 @@ class FileReservation:
                    target, namespace, record.key)
 
 
-def reservation_references(entries, directory, *, remote):
-    """Project explicit operation paths without inferring the other side."""
-    return frozenset(ref for _, ref in _entry_references(entries, directory, remote=remote))
+def reservation_references(entries, directory=None, *, remote=False, unmapped=False):
+    """Project names on the selected filesystem, inferring unmapped declarations only on request."""
+    return frozenset(ref for _, ref in _entry_references(
+        entries, directory, remote=remote, unmapped=unmapped,
+    ))
 
 
-def _entry_references(entries, directory, *, remote, local_root=None):
+def _entry_references(entries, directory, *, remote, unmapped):
     for entry in entries:
         path = entry.remote_path if remote else entry.local_path
-        if remote and path is None and local_root is not None and entry.local_path is not None:
+        if remote and path is None and unmapped and entry.local_path is not None:
             # Unmapped target declarations follow the local working directory.
-            path = os.path.relpath(entry.local_path, local_root)
+            path = os.path.relpath(entry.local_path, directory.local)
         if path is not None:
             if remote:
-                path = os.path.normpath(path if os.path.isabs(path) else os.path.join(directory, path))
+                path = os.path.normpath(path if os.path.isabs(path) else os.path.join(directory.remote, path))
             yield entry, FileReference(path, entry.is_pattern(), entry.kind in ("directory", "tree"))
-
-
-def _manifest_references(files, directory, entries, *, remote):
-    return _entry_references(
-        entries, directory.remote if remote else None, remote=remote,
-        local_root=directory.local if remote and files.mapping is None else None,
-    )
 
 
 def _manifest_accesses(files, directory=None, *, remote=False, collecting=False):
@@ -102,7 +97,7 @@ def _manifest_accesses(files, directory=None, *, remote=False, collecting=False)
     for entries, read, write, collected_only in groups:
         if collected_only:
             entries = (entry for entry in entries if entry.collect or entry.write)
-        for entry, ref in _manifest_references(files, directory, entries, remote=remote):
+        for entry, ref in _entry_references(entries, directory, remote=remote, unmapped=files.mapping is None):
             # Uncollected outputs on a separate local filesystem reserve
             # only an explicit caller write, not a transfer.
             if not collected_only or entry.collect:
@@ -154,7 +149,7 @@ def _record_accesses(record, *, remote):
          for entry in entries if (captured and entry.version is not None)
          or (entry.kind == "directory" and entry.availability_state == "available")),
     )
-    return reservation_references(selected, None, remote=False), set()
+    return reservation_references(selected), set()
 
 
 def filesystem_namespace(record):
@@ -177,7 +172,8 @@ def referenced_paths(record, *, remote=None):
     """All recorded namespace references, without expanding globs."""
     if remote is None:
         remote = record.execution.directory.remote is not None
-    references = {ref for _, ref in _manifest_references(record.files, record.execution.directory, record.files.namespace_entries(), remote=remote)}
+    references = reservation_references(record.files.namespace_entries(), record.execution.directory,
+                                        remote=remote, unmapped=record.files.mapping is None)
     if remote:
         return references
     return _local_references(references, lru_cache(maxsize=None)(local_path_identities))
