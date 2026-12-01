@@ -53,20 +53,6 @@ def test_remote_endpoint_status_queries_opaque_handles_in_one_batch(monkeypatch)
     assert "missing executable" in statuses[1].message
 
 
-def test_remote_terminal_status_does_not_claim_client_completion(monkeypatch):
-    executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
-    calls = []
-
-    def request(self, operation, *args, **kwargs):
-        calls.append((operation.method, args, kwargs))
-        return [{"state": "finished", "return_code": 0}]
-
-    monkeypatch.setattr(SshTarget, "call", request)
-    (status,) = executor.status(_run("opaque-process", backend="kkrunner").execution)
-    assert status.state == RunState.FINISHED
-    assert calls == [("status", (["opaque-process"],), {})]
-
-
 def test_remote_endpoint_status_rejects_reference_for_other_backend():
     executor = ExecutionClient("kkrunner", target=SshTarget("cluster"))
     with pytest.raises(ValueError, match="different transport or backend"):
@@ -116,6 +102,7 @@ def test_status_reports_backend_facts_without_claiming_client_transfer(facts, ex
     def request(self, operation, *args, **kwargs):
         assert operation.method == "status"
         assert args == (["opaque-job"],)
+        assert kwargs == {}
         return [dict(facts)]
 
     monkeypatch.setattr(SshTarget, "call", request)
