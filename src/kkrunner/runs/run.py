@@ -259,15 +259,6 @@ class Run:
         from kkrunner.client.file_access import snapshot_file
         return snapshot_file(self.record, file, destination=destination)
 
-    def _needs_native_observation(self, record):
-        if not record.state.is_terminal or record.file_state in (RunFileState.NEW, RunFileState.WAITING):
-            return True
-        # A caller explicitly subscribing to output may still need stream replay
-        # even though publication has been confirmed. Collection needs no query.
-        return (record.file_state.is_finalizing
-                and self._has_output_listeners and record.execution.available
-                and record.execution.backend_id is not None)
-
     def _configure_observation(self, *, starting=False):
         record = self._record
         stdout, stderr = record.files.stream_paths(remote=not record.execution.target.is_local)
@@ -288,7 +279,13 @@ class Run:
         if accepted:
             # Observation setup is not a completion attempt.
             try:
-                observe = record.is_active and self._needs_native_observation(record)
+                # Explicit output replay is independent of native completion.
+                observe = record.is_active and (
+                    record.native_observation_pending or (
+                        record.file_state.is_finalizing and self._has_output_listeners
+                        and record.execution.available and record.execution.backend_id is not None
+                    )
+                )
                 if observe:
                     follow_options = self._configure_observation()
             except BaseException as exc:
@@ -632,11 +629,9 @@ class Run:
             with self._lock:
                 self._record = (refreshed if self._record is record else
                                 resolve_record(record, record.store))
-        elif record.execution.backend_id is not None:
-            if not (record.state.is_terminal and record.return_code is not None
-                    and record.file_state != RunFileState.WAITING):
-                observed, = backend_execution.status_executions(record.execution)
-                self._record_native(observed, before=record)
+        elif record.execution.backend_id is not None and record.native_observation_pending:
+            observed, = backend_execution.status_executions(record.execution)
+            self._record_native(observed, before=record)
         return self.state
 
     def close(self):
@@ -849,9 +844,7 @@ class Run:
                 # A failed connection may still have a confirmed native
                 # result. Never query after terminal output publication.
                 queried = self.record
-                observed = queried.observed_status()
-                if (queried.execution.backend_id is not None
-                        and (not observed.state.is_terminal or observed.output_pending)):
+                if queried.execution.backend_id is not None and queried.native_observation_pending:
                     try:
                         status, = backend_execution.status_executions(queried.execution)
                     except Exception:
