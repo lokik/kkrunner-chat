@@ -110,7 +110,7 @@ def test_foreign_record_update_uses_owner(tmp_path):
     memory_record = b.new_record(directory=tmp_path, run_id=dated_id("same"))
     disk.save(disk_record)
     memory.save(memory_record)
-    updated = a.update(memory_record, ExecutionStatus(RunState.SUBMITTING))
+    updated = memory_record.update_native(ExecutionStatus(RunState.SUBMITTING))
     assert updated.store is memory
     assert disk.get(dated_id("same")).state == RunState.NEW
     assert memory.get(dated_id("same")).state == RunState.SUBMITTING
@@ -262,8 +262,11 @@ def test_conflicting_ids_have_distinct_file_details(tmp_path):
     proposed = a.new_record(directory=tmp_path)
     one = a.new_record(directory=tmp_path, run_id=dated_id("same"))
     two = b.new_record(directory=tmp_path, run_id=dated_id("same"))
-    error = DuplicateSubmissionError(proposed, (one, two))
-    assert set(error.file_conflicts) == {one.key, two.key}
+    from kkrunner.runs.conflicts import FileConflict
+    first = (FileConflict('local', 'one', 'write', 'one', 'read'),)
+    second = (FileConflict('local', 'two', 'write', 'two', 'read'),)
+    error = DuplicateSubmissionError(proposed, ((one, first), (two, second)))
+    assert error.file_conflicts == {one.key: first, two.key: second}
 
 
 def test_file_operations_follow_record_owner(tmp_path):
@@ -272,19 +275,23 @@ def test_file_operations_follow_record_owner(tmp_path):
     path.write_text("test")
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a, b = RunManager(disk), RunManager(memory)
-    disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
+    other = disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
+    other = save_snapshot(other, state=RunState.FAILED, file_state=RunFileState.DONE)
     record = b.store.save(b.new_record(directory=tmp_path, run_id=dated_id("same"), files=FileManifest(
         input_path=str(path),
         inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
     )))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
-    assert a.input_file_is_current(record)
-    assert a.retrieve_result_files(record).store is memory
-    assert not a.input_file_is_current(dated_id("same"))
+    recovered = a.retrieve_result_files(record)
+    assert recovered.store is memory
+    assert recovered.files.input_version(path).is_current()
+    selected = a.retrieve_result_files(dated_id("same"))
+    assert selected.store is disk
+    assert selected.files.input_version(path) is None
     # File helpers must not retain an independently configured default store.
-    c = RunManager()
-    assert c.input_file_is_current(record)
-    assert c.retrieve_result_files(record).store is memory
+    recovered = RunManager().retrieve_result_files(record)
+    assert recovered.store is memory
+    assert recovered.files.input_version(path).is_current()
 
 
 
@@ -406,11 +413,12 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
                                 backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native"))
-    async def fail(*args, **kwargs):
+    def fail(*executions):
+        assert executions == (record.execution,)
         lock = store.observation_lock(record)
         assert not lock.acquire(blocking=False)
         raise OSError("cannot open streams")
-    monkeypatch.setattr(client, "open_execution_async", fail)
+    monkeypatch.setattr(client, "status", fail)
     with pytest.raises(OSError, match="cannot open streams"):
         manager.attach(record, client=client)
     lock = store.observation_lock(record)
@@ -421,8 +429,6 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
 def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(tmp_path, monkeypatch):
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.file_session import FileSession
-
     store = MemoryRunStore()
     manager = RunManager(store)
     client = ExecutionClient(DirectBackend)
@@ -433,17 +439,16 @@ def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(
     def unexpected(*args, **kwargs):
         pytest.fail("Native observation must not open or close a file session")
 
-    async def invoke(name, identity):
-        assert name == "status"
-        assert identity == record.execution.backend_id
-        return {"state": "running", "return_code": None}
+    def status(*executions):
+        assert executions == (record.execution,)
+        return (ExecutionStatus(RunState.RUNNING),)
 
     def fail(self, **kwargs):
         raise OSError("observer configuration failed")
 
-    monkeypatch.setattr(client, "_invoke", invoke)
-    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    monkeypatch.setattr(client, "status", status)
     from kkrunner.runs import run as run_module
+    monkeypatch.setattr(run_module, "collect_result_files", unexpected)
     monkeypatch.setattr(run_module, "_close_distinct", unexpected)
     run = manager.attach(record, client=client)
     monkeypatch.setattr(type(run), "_configure_observation", fail)
@@ -479,7 +484,9 @@ def test_execution_identity_is_enforced_by_store(store, tmp_path, field, message
     assert store.get(record.id) == record
 
 
-def test_unchanged_artifact_availability_keeps_history_timestamp(store, tmp_path):
+def test_unchanged_file_availability_keeps_history_timestamp(store, tmp_path):
+    from kkrunner.runs.files import _update_file_availabilities
+
     manager = RunManager(store)
     output = str(tmp_path / "output")
     record = manager.store.save(manager.new_record(
@@ -487,11 +494,11 @@ def test_unchanged_artifact_availability_keeps_history_timestamp(store, tmp_path
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(output, availability_state="pending"))),
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
-    failed = manager.update_artifact_availability(record, output, "failed", "missing")
+    failed = _update_file_availabilities(record, {output: ("failed", "missing")})
     assert failed.files.stdout.availability_state == "failed"
-    assert manager.update_artifact_availability(failed, output, "failed", "missing") == failed
+    assert _update_file_availabilities(failed, {output: ("failed", "missing")}) == failed
     assert store.get(record.id) == failed
-    restored = manager.update_artifact_availability(failed, output, "available")
+    restored = _update_file_availabilities(failed, {output: ("available", None)})
     assert restored.files.stdout.availability_state == "available"
     assert restored.files.stdout.availability_message is None
     assert store.get(record.id) == restored
@@ -748,7 +755,7 @@ def test_preprocessing_recovery_observes_foreign_owner_without_claiming_busy_fil
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, memory):
-    from kkrunner.client.file_session import FileSession
+    from kkrunner.files import availability
 
     disk, transient = RunStore(tmp_path / "runs"), MemoryRunStore()
     owner, other = (transient, disk) if memory else (disk, transient)
@@ -762,14 +769,14 @@ def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, 
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.DISCOVERING)
     unrelated = other.save(manager.new_record(directory=tmp_path, run_id=dated_id("same")))
-    finalize = FileSession.finalize_async
+    snapshot = availability.snapshot_result_files
     calls = []
 
-    async def observe(session, status, *, sync=True, **kwargs):
+    def observe(files, *, sync=True, **kwargs):
         calls.append(sync)
-        return await finalize(session, status, sync=sync, **kwargs)
+        return snapshot(files, sync=sync, **kwargs)
 
-    monkeypatch.setattr(FileSession, "finalize_async", observe)
+    monkeypatch.setattr(availability, "snapshot_result_files", observe)
     completed = manager.collect_files(record)
     assert calls == [owner.durable]
     assert completed.file_state == RunFileState.DONE
