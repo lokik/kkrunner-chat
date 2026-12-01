@@ -187,3 +187,42 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
 
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
     assert calls == [{first.execution.backend_id, second.execution.backend_id}]
+
+
+@pytest.mark.parametrize("merged,changed", [(True, False), (False, False), (False, True)])
+def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_path, monkeypatch, merged, changed):
+    from dataclasses import replace
+    from kkrunner.files.manifest import FileEntry, OutputFiles
+    from kkrunner.files.versions import FileVersion
+    from kkrunner.runs.observation import follow_record
+
+    out = tmp_path / "out"
+    err = out if merged else tmp_path / "err"
+    out.write_bytes(b"stdout")
+    if not merged:
+        err.write_bytes(b"stderr")
+    stdout = FileEntry(out, version=FileVersion.capture(out), availability_state="available")
+    stderr = stdout if merged else FileEntry(err, version=FileVersion.capture(err), availability_state="available")
+    original = _run("native")
+    record = replace(
+        original, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.DONE, finished_at=original.updated_at,
+        files=FileManifest(outputs=OutputFiles(stdout=stdout, stderr=stderr,
+                                               captured_at=original.updated_at)),
+    )
+    if changed:
+        err.write_bytes(b"changed stderr")
+    received = []
+    monkeypatch.setattr(type(record.execution.target), "call",
+                        lambda *args, **kwargs: pytest.fail("Historical replay must not contact the target"))
+
+    if changed:
+        with pytest.raises(ValueError, match="Captured output has changed"):
+            follow_record(record, lambda data, kind: received.append((kind, data)), from_start=True)
+        assert not received
+    else:
+        facts = follow_record(record, lambda data, kind: received.append((kind, data)), from_start=True)
+        assert facts["state"] == "finished"
+        assert received == ([("out", b"stdout")] if merged else
+                            [("out", b"stdout"), ("err", b"stderr")])
+
