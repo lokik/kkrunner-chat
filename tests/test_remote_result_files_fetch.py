@@ -1339,6 +1339,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
             collect_fixture(session, status)
         assert session.files == files
+    from kkrunner.client import file_session as file_session_module
     monkeypatch.setattr(file_session_module, "collect_results", lambda *args, **kwargs: pytest.fail("No collection needed"))
     fields, error = collect_result_files(record)
     finalized = fields["files"]

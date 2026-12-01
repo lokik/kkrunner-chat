@@ -282,9 +282,10 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     output.mkdir()
     (output / "data").write_text("new")
     found = discover_local_files(FileManifest.from_plan(spec.file_plan))
-    assert len(found.outputs) == 1
-    assert found.outputs[0].local_path == str(output)
-    assert found.outputs[0].availability_state == "available"
+    assert {(entry.local_path, entry.kind) for entry in found.outputs} == {
+        (str(output), "directory"), (str(output / "data"), "file"),
+    }
+    assert all(entry.availability_state == "available" for entry in found.outputs)
 
 
 def test_literal_directory_output_still_protects_contained_input(tmp_path):
@@ -392,12 +393,12 @@ def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, 
 
 
 def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_path, monkeypatch):
-    from kkrunner.files import transport as file_transport
+    from kkrunner.support import client_loop
 
     def unexpected(*args, **kwargs):
         pytest.fail("Local staging must not enter the event loop")
 
-    monkeypatch.setattr(file_transport, "run_on_client_loop_sync", unexpected)
+    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
     from kkrunner import ExecutionClient, FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
@@ -832,7 +833,7 @@ def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, m
     stream = io.BytesIO()
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=stream))
     run = ExecutionClient(DirectBackend).create_run(spec)
-    request = local_execution_request(spec)
+    request = target_request(spec, run.execution.directory, run.files, allow_live_streams=True)
 
     def execute(*, request, submit_only, local_io, follow_options):
         assert local_io() == ({"out": stream}, None)
@@ -1111,4 +1112,4 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
         assert files.input is files.stdin is None
     encoded = asdict(files)
     assert "input" not in encoded and "stdin" not in encoded
-    assert FileManifest.from_dict(json.loads(json.dumps(encoded))) == files
+    assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
