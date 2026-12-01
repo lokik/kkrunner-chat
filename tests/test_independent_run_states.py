@@ -1079,8 +1079,11 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("durable", [False, True])
-def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monkeypatch, durable):
+@pytest.mark.parametrize("live", [False, True])
+def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monkeypatch, durable, live):
     from kkrunner.targets import SshTarget
+    from kkrunner.runs.run import Run
+    from kkrunner.runs.processing import finish_files
 
     store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
     manager = RunManager(store)
@@ -1095,7 +1098,14 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
 
     monkeypatch.setattr(store, "update", unexpected)
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    assert manager.refresh((record,), retrieve_ended=False) == (record,)
+    if live:
+        run = Run(record=record, manager=manager)
+        with store.observation_lock(record):
+            confirmed, error = finish_files(run.record, publish=run._set_file_state, retrieve_ended=False)
+        assert error is None
+        assert confirmed == run.record == record
+    else:
+        assert manager.refresh((record,), retrieve_ended=False) == (record,)
     assert store.get(record.id) == record
 
 
