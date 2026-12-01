@@ -778,22 +778,17 @@ class Run:
             finally:
                 self._observer = None
 
-        interrupted = None
+        reply = failure = interrupted = None
         try:
-            if stop is not None and stop.is_set():
-                reply, error = None, None
-            else:
-                reply, error, interrupted = wait_on_client_loop(
+            if stop is None or not stop.is_set():
+                reply, failure, interrupted = wait_on_client_loop(
                     observe, self._observe_native, before, follow_options=follow_options,
                 )
-            if error is not None:
-                raise error
         except BaseException as exc:
-            recover = isinstance(exc, Exception)
-            stopped = isinstance(exc, asyncio.CancelledError) and self._observation_stopped.is_set()
-            if recover and self._call is None:
-                # An owned Call supplies its surviving reply at close.
-                # Otherwise an independent query may recover missing evidence.
+            failure = exc
+        if failure is not None:
+            reply = None
+            if isinstance(failure, Exception) and self._call is None:
                 queried = self.record
                 if queried.native_status_queryable:
                     try:
@@ -803,47 +798,39 @@ class Run:
                     if status is not None and (status.state.is_terminal or status.file_error is not None):
                         publication_interrupt = self._record_received(status, before=queried)
                         interrupted = interrupted or publication_interrupt
-            if not self.state.is_terminal:
-                self._observation_lost("Observation detached" if stopped else str(exc), before=before)
-            elif recover:
-                _logger.warning("Output observation interrupted: %s", exc)
-            if interrupted is not None:
-                raise interrupted from exc
-            if not (recover or stopped):
-                raise
-            return
-
         if reply is None:
-            if not self.state.is_terminal:
-                self._observation_lost("Observation detached", before=before)
-        else:
-            status, output_error, replay = reply
-            if not status.state.is_terminal and not self.state.is_terminal:
-                status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
-                                 message=status.message or "Observation ended without terminal backend status")
-            publication_interrupt = self._record_received(status, before=before)
-            interrupted = interrupted or publication_interrupt
-            if output_error is not None:
-                _logger.warning("Output delivery failed: %s", output_error)
-            # Output delivery is optional and cannot invalidate a committed
-            # native receipt. A caller interruption must still be propagated.
-            if interrupted is None and replay is not None and self._output_observers.enabled:
-                from kkrunner.support.growing_file_tail import controlled_named_files
+            # The caller settles its owned invocation before declaring loss.
+            stopped = failure is None or (
+                isinstance(failure, asyncio.CancelledError) and self._observation_stopped.is_set()
+            )
+            return before, failure, interrupted, stopped
+        status, output_error, replay = reply
+        if not status.state.is_terminal and not self.state.is_terminal:
+            status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
+                             message=status.message or "Observation ended without terminal backend status")
+        publication_interrupt = self._record_received(status, before=before)
+        interrupted = interrupted or publication_interrupt
+        if output_error is not None:
+            _logger.warning("Output delivery failed: %s", output_error)
+        # Output delivery is optional and cannot invalidate a committed
+        # native receipt. A caller interruption must still be propagated.
+        if interrupted is None and replay is not None and self._output_observers.enabled:
+            from kkrunner.support.growing_file_tail import controlled_named_files
 
-                try:
-                    delivered = run_on_client_loop_sync(
-                        observe, before.execution.target.follow,
-                        Operation.standalone(controlled_named_files), replay,
-                        backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
-                        subscription=self._output_observers, **follow_options,
-                    )
-                    if delivered is not None and delivered.get("output_error") is not None:
-                        raise OSError(delivered["output_error"])
-                except asyncio.CancelledError:
-                    if stop is None or not stop.is_set():
-                        raise
-                except Exception as exc:
-                    _logger.warning("Output delivery failed: %s", exc)
+            try:
+                delivered = run_on_client_loop_sync(
+                    observe, before.execution.target.follow,
+                    Operation.standalone(controlled_named_files), replay,
+                    backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
+                    subscription=self._output_observers, **follow_options,
+                )
+                if delivered is not None and delivered.get("output_error") is not None:
+                    raise OSError(delivered["output_error"])
+            except asyncio.CancelledError:
+                if stop is None or not stop.is_set():
+                    raise
+            except Exception as exc:
+                _logger.warning("Output delivery failed: %s", exc)
         if interrupted is not None:
             raise interrupted
 
@@ -899,14 +886,23 @@ class Run:
                             RunState.CANCELLED, message="Cancelled before backend submission",
                         ))
                         raise
-                self._monitor_native(request, on_submitted, submit_only=submit_only,
-                                     follow_options=follow_options)
+                loss = self._monitor_native(request, on_submitted, submit_only=submit_only,
+                                            follow_options=follow_options)
             finally:
                 # The scope owns pending cancellation from its registration,
                 # not just from the first invocation of the backend.
                 interrupted = self._close_native()
-            # Raise a deferred cleanup interruption only if native execution
-            # returned normally. In particular, never hide a definite rejection.
+            if loss is not None:
+                before, failure, observation_interrupt, stopped = loss
+                if not self.state.is_terminal:
+                    self._observation_lost("Observation detached" if stopped else str(failure), before=before)
+                elif isinstance(failure, Exception):
+                    _logger.warning("Output observation interrupted: %s", failure)
+                if observation_interrupt is not None:
+                    raise observation_interrupt from failure
+                if not stopped and not isinstance(failure, Exception):
+                    raise failure
+            # A cleanup interruption must not hide an earlier primary error.
             if interrupted is not None:
                 raise interrupted
         finally:

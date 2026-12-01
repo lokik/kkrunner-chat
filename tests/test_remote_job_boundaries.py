@@ -984,7 +984,8 @@ def test_read_only_follow_uses_saved_execution_and_raw_bytes():
 
 
 @pytest.mark.parametrize("observation_failure", [False, True])
-def test_run_publishes_exit_received_during_owned_call_retirement(observation_failure, monkeypatch):
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_run_publishes_exit_received_during_owned_call_retirement(observation_failure, confirmed, monkeypatch):
     from kkrunner.targets.calls import Call
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -994,6 +995,7 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
     from tests._helpers import native_call_run, drive_native, prepare_native_submission
 
     entered = Event()
+    retired = []
 
     class Target(TransportTarget):
         async def open_call(self, operation, request, on_output, **options):
@@ -1003,18 +1005,18 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
                 try:
                     await asyncio.Future()
                 except asyncio.CancelledError:
-                    return {"state": "failed", "return_code": 7, "output_drained": True}
+                    retired.append(run.state)
+                    if confirmed:
+                        return {"state": "failed", "return_code": 7, "output_drained": True}
+                    raise
 
             async def send(command):
-                pass
+                assert command == b"follow"
+                raise RuntimeError("observation control disconnected")
 
             return Call(invoke, send, output=options["output"])
 
     run = native_call_run(BackendConfig("direct"), Target(), detached=True)
-    if observation_failure:
-        async def fail(*args, **kwargs):
-            raise OSError("observer disconnected")
-        monkeypatch.setattr(run, "_observe_native", fail)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("Use the existing invocation's reply"))
     request = prepare_native_submission(run, {"directory": "."})
@@ -1022,11 +1024,14 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
         future = pool.submit(drive_native, run, request=request)
         try:
             assert entered.wait(5)
-            if not observation_failure:
+            if observation_failure:
+                run.add_output_listener(lambda *_: None)
+            else:
                 run.stop_observation()
         finally:
             if not observation_failure:
                 run.stop_observation()
         result = future.result(timeout=5)
-    assert result.state == RunState.FAILED
-    assert result.return_code == 7
+    assert retired == [RunState.RUNNING]
+    assert result.state == (RunState.FAILED if confirmed else RunState.UNKNOWN)
+    assert result.return_code == (7 if confirmed else None)
