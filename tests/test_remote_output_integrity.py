@@ -65,4 +65,4 @@ def test_matching_output_is_not_rewritten(tmp_path, monkeypatch):
     collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert local_out.stat().st_mtime_ns == before[0].st_mtime_ns
     assert local_err.stat().st_mtime_ns == before[1].st_mtime_ns
-    assert session.files.failed_files == ()
+    assert session.files.first_failed_file is None

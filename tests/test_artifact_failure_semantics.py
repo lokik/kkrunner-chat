@@ -142,7 +142,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
     monkeypatch.setattr(file_session_module, "collect_results", collect)
     complete = manager.collect_files(initial.id)
     assert complete.state is RunState.FINISHED
-    assert complete.files.failed_files == ()
+    assert complete.files.first_failed_file is None
     assert complete.files.captured_at is not None
     assert len(complete.files.outputs.versions_by_path()) == 1
     assert all(version.is_current() for version in complete.files.outputs.versions_by_path().values())

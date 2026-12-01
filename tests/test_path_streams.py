@@ -200,7 +200,7 @@ def test_shared_workspace_disables_all_file_transfers(tmp_path, monkeypatch):
     assert (tmp_path / "result.dat").read_text() == "result"
     assert (tmp_path / "cache.dat").read_text() == "cache"
     assert (tmp_path / "restart-a.dat").read_text() == "restart"
-    assert all(entry.availability_state == "available" for entry in run.files.result_files)
+    assert all(entry.availability_state == "available" for _, entries in run.files.outputs.result_groups() for entry in entries)
 
 
 @pytest.mark.parametrize("remote", [False, True])

@@ -272,7 +272,8 @@ def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
     from dataclasses import asdict
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
     assert restored == manifest
-    assert restored.failed_files == (declaration,)
+    assert restored.failed_declarations == (declaration,)
+    assert restored.first_failed_file is restored.failed_declarations[0]
     assert not tuple(restored.namespace_entries())
 
 

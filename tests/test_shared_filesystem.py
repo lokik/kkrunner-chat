@@ -87,7 +87,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "outdir" / "result").write_text("directory")
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert files.shared_filesystem
-    assert not files.failed_files
+    assert files.first_failed_file is None
     assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
         "stdout", "stderr", "result.dat", "result",
     }

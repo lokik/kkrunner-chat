@@ -124,7 +124,7 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert manifest.caches[0].optional
     assert all(entry.availability_state is None for entry in manifest.inputs)
     assert manifest.outputs[1].availability_state is None
-    assert all(entry.availability_state == "pending" for entry in manifest.result_files)
+    assert all(entry.availability_state == "pending" for _, entries in manifest.outputs.result_groups() for entry in entries)
     local = local_execution_request(spec)
     assert local["output_declarations"] == [[str(tmp_path / "log"), "file"], [str(tmp_path / "tree"), "tree"]]
     remote = mapped_request(spec)
@@ -529,9 +529,10 @@ def test_manifest_output_views_preserve_stream_roles_and_unique_local_paths(tmp_
                  FileEntry(remote_path="/remote/only")), caches=(cache,), stdout=stream, stderr=stream),
     )
     assert manifest.output_files == (stream.local_path, output.local_path)
-    assert manifest.result_files == (replacement, output, cache)
+    assert tuple((role, tuple(entries)) for role, entries in manifest.outputs.result_groups()) == (
+        ("output", (stream, stream, output, replacement)), ("cache", (cache,)),
+    )
     assert FileManifest().output_files == ()
-    assert FileManifest().result_files == ()
 
 
 def test_execution_spec_normalizes_single_pass_declarations(tmp_path):

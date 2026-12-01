@@ -591,28 +591,10 @@ class FileManifest:
         return self.outputs.stderr
 
     @property
-    def result_files(self):
-        """Output streams, outputs and caches, deduplicated by concrete or pattern identity."""
-        unique = {entry._local_identity(): entry
-                  for _, entries in self.outputs.result_groups() for entry in entries}
-        # A failed expression is a diagnostic, not a pathname. In
-        # particular it must not replace a literal result of the same spelling.
-        return (*unique.values(), *self.failed_declarations)
-
-    def _failed_entries(self):
-        return chain(
-            (entry for _, entries in self.outputs.result_groups() for entry in entries
-             if entry.availability_state == "failed"),
-            self.failed_declarations,
-        )
-
-    @property
     def first_failed_file(self):
-        return next(self._failed_entries(), None)
-
-    @property
-    def failed_files(self):
-        return tuple(dict.fromkeys(self._failed_entries()))
+        return next((entry for _, entries in self.outputs.result_groups() for entry in entries
+                     if entry.availability_state == "failed"),
+                    self.failed_declarations[0] if self.failed_declarations else None)
 
     @property
     def availability_state(self):

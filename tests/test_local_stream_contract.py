@@ -143,7 +143,7 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     from kkrunner import RunFileState
     assert run.state is RunState.FINISHED
     assert run.file_state is RunFileState.FAILED
-    assert run.files.failed_files
+    assert run.files.first_failed_file is not None
     assert run.failure_phase is None
     assert run.file_failure_phase is FailurePhase.DISCOVERY
 

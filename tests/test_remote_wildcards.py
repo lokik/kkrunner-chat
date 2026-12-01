@@ -425,7 +425,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
         _OperationLoopbackTransport(), files.freeze_outputs())
     files = collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert files.captured_at is not None
-    assert not files.failed_files
+    assert files.first_failed_file is None
     assert stale.read_text() == "unrelated old local data"
     assert (local / "result-new.dat").read_text() == "current result"
     assert not (local / "result-late.dat").exists()
@@ -688,7 +688,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         with pytest.raises(FileNotFoundError, match="did not match any files"):
             discover_fixture(session, status)
         assert calls == [(pattern,)]
-        assert session.files.failed_files
+        assert session.files.first_failed_file is not None
         assert not session.files.outputs
         assert all(entry.kind == "pattern" for entry in session.files.failed_declarations)
         return
@@ -699,7 +699,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     assert [entry.local_path for entry in concrete] == [member]
     assert not concrete[0].optional
     assert not any(entry.is_pattern() for entry in session.files.outputs)
-    assert not session.files.failed_files
+    assert session.files.first_failed_file is None
 
 
 @pytest.mark.parametrize("present", (False, True))
