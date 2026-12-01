@@ -901,18 +901,19 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
     )
 
     local_hashes = []
+    observe_contents = versions.observe_file_contents
 
-    def observe_hash(path, **kwargs):
+    def observe_hash(path, *args, **kwargs):
         local_hashes.append(Path(path).name)
-        return file_digest(path, **kwargs)
+        return observe_contents(path, *args, **kwargs)
 
     remote_hashes = []
 
-    def observe_remote_hash(path):
+    def observe_remote_hash(path, **kwargs):
         remote_hashes.append(Path(path).name)
-        return file_digest(path)
+        return file_digest(path, **kwargs)
 
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
     monkeypatch.setattr(queries, "file_digest", observe_remote_hash)
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
@@ -970,11 +971,13 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
                         source.write_text("same")
             return result
 
-    def observe_hash(path, **kwargs):
-        hashes.append(Path(path))
-        return file_digest(path, **kwargs)
+    observe_contents = versions.observe_file_contents
 
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    def observe_hash(path, *args, **kwargs):
+        hashes.append(Path(path))
+        return observe_contents(path, *args, **kwargs)
+
+    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
     spec = ExecutionSpec(
         ("unused",),
         file_plan=FilePlan(
@@ -991,164 +994,82 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
     assert staged_files.inputs.version(source).digest == file_digest(target)
 
 
-@pytest.mark.parametrize("rewrite", [False, True])
-def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rewrite):
-    from kkrunner.files import availability, versions
-    from kkrunner.files.versions import file_digest
+@pytest.mark.parametrize("policy, scenario", [
+    (FileSyncPolicy.ALWAYS, "unchanged"),
+    (FileSyncPolicy.ALWAYS, "rewrite"),
+    *((policy, scenario)
+      for policy in (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.NEVER)
+      for scenario in ("unchanged", "rewrite", "different_size")),
+])
+def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatch, policy, scenario):
     from kkrunner.execution import ExecutionStatus
+    from kkrunner.files import availability, versions
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
+    names = ("exact.dat", "part-1.dat", "part-2.dat")
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
-                return super().call(operation, *args, **kwargs)
-            digest = kwargs.get("digest", False)
-            assert not digest, "ALWAYS does not compare output digests"
+            if policy == FileSyncPolicy.ALWAYS and operation.resolve() is _query_files and "additional_sources" not in kwargs:
+                assert not kwargs.get("digest", False), "ALWAYS does not compare output digests"
             return super().call(operation, *args, **kwargs)
 
-    client = _executor(Target())
     spec = ExecutionSpec(
-        argv=("unused",),
+        ("unused",),
         file_plan=FilePlan(
-        directory=local,
-        output_files=("exact.dat", "part-*.dat"),
-        **_launch(local, remote, output_files=FileSyncPolicy.ALWAYS),
-    ),
+            directory=local, output_files=("exact.dat", "part-*.dat"),
+            **_launch(local, remote, output_files=policy),
+        ),
     )
-    staging_directory, session = mapped_file_session(client, spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    session = attached_file_fixture(session.target, staged_files)
-    for name in ("exact.dat", "part-1.dat", "part-2.dat"):
-        (local / name).write_text("old")
-        (remote / name).write_text("new " + name)
-
+    directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
+    _, staged = file_session_module.prepare_submission(
+        session.target, session.files, directory, spec=spec, sync=False,
+    )
+    session = attached_file_fixture(session.target, staged)
+    retained = policy != FileSyncPolicy.ALWAYS and scenario != "different_size"
+    for name in names:
+        (local / name).write_text(name if retained else "old")
+        (remote / name).write_text(name if retained else "new " + name)
+    digest = versions.file_digest
+    observe_contents = versions.observe_file_contents
     hashes = []
 
-    def observe_hash(path, **kwargs):
+    def observe_hash(path, *args, **kwargs):
+        if scenario == "different_size":
+            assert Path(path).read_text() == "new " + Path(path).name
         hashes.append(Path(path).name)
-        return file_digest(path, **kwargs)
+        return observe_contents(path, *args, **kwargs)
 
     def sync(path):
-        if rewrite and Path(path).name == "exact.dat":
+        if scenario == "rewrite" and Path(path).name == "exact.dat":
             Path(path).write_text("another producer")
 
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
-    monkeypatch.setattr(availability, "sync_file_data", sync)
+    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
+    if scenario != "different_size":
+        monkeypatch.setattr(availability, "sync_file_data", sync)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if rewrite:
-        with pytest.raises(OSError, match="Published output changed before capture"):
-            discover_and_collect(session, status)
-        assert hashes == ["exact.dat"]
-        assert session.files.outputs.captured_at is None
-        return
-    files = discover_and_collect(session, status)
-    assert not hashes
-    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
-        "exact.dat", "part-1.dat", "part-2.dat",
-    }
-    for version in files.outputs.versions_by_path().values():
-        assert version.path.read_text() == "new " + version.path.name
-        assert version.digest == file_digest(version.path)
-
-
-@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
-@pytest.mark.parametrize("rewrite", (False, True))
-def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, monkeypatch, policy, rewrite):
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.files import availability, versions
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    names = ("exact.dat", "part-1.dat", "part-2.dat")
-    client = _executor(_OperationLoopbackTransport())
-    spec = ExecutionSpec(
-        ("unused",),
-        file_plan=FilePlan(
-        directory=local,
-        output_files=("exact.dat", "part-*.dat"),
-        **_launch(local, remote, output_files=policy),
-    ),
-    )
-    staging_directory, session = mapped_file_session(client, spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    session = attached_file_fixture(session.target, staged_files)
-    for name in names:
-        (local / name).write_text(name)
-        (remote / name).write_text(name)
-    digest = versions.file_digest
-    hashes = []
-
-    def observe_hash(path, **kwargs):
-        hashes.append(Path(path).name)
-        return digest(path, **kwargs)
-
-    def sync(path):
-        if rewrite and Path(path).name == "exact.dat":
-            Path(path).write_text("changed after comparison")
-
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
-    monkeypatch.setattr(availability, "sync_file_data", sync)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if rewrite:
+    expected_hashes = list(names) if retained else []
+    if scenario == "rewrite":
         with pytest.raises(OSError, match="Published output changed before capture"):
             discover_and_collect(session, status)
         assert session.files.outputs.captured_at is None
-        assert sorted(hashes) == sorted((*names, "exact.dat"))
+        assert sorted(hashes) == sorted(expected_hashes + ["exact.dat"])
         return
+
     files = discover_and_collect(session, status)
-    assert sorted(hashes) == sorted(names)
-    assert {version.path.name for version in files.outputs.versions_by_path().values()} == set(names)
-    for version in files.outputs.versions_by_path().values():
-        assert version.digest == digest(version.path)
-        assert version.is_current()
-
-
-@pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
-def test_different_size_outputs_skip_local_comparison_hash(tmp_path, monkeypatch, policy):
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.files import versions
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    names = ("exact.dat", "part-1.dat", "part-2.dat")
-    client = _executor(_OperationLoopbackTransport())
-    spec = ExecutionSpec(
-        ("unused",),
-        file_plan=FilePlan(
-        directory=local,
-        output_files=("exact.dat", "part-*.dat"),
-        **_launch(local, remote, output_files=policy),
-    ),
-    )
-    staging_directory, session = mapped_file_session(client, spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    session = attached_file_fixture(session.target, staged_files)
-    for name in names:
-        (local / name).write_text("old")
-        (remote / name).write_text("new content")
-    digest = versions.file_digest
-    hashes = []
-
-    def observe_hash(path, **kwargs):
-        assert Path(path).read_text() == "new content"
-        hashes.append(Path(path).name)
-        return digest(path, **kwargs)
-
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
-    files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    if policy == FileSyncPolicy.CHANGED:
-        assert hashes == []
-        assert {version.path.name for version in files.outputs.versions_by_path().values()} == set(names)
-        assert all(version.is_current() for version in files.outputs.versions_by_path().values())
-    else:
-        assert hashes == []
-        assert tuple(files.outputs.versions_by_path().values()) == ()
+    assert sorted(hashes) == sorted(expected_hashes)
+    captured = tuple(files.outputs.versions_by_path().values())
+    if scenario == "different_size" and policy != FileSyncPolicy.CHANGED:
+        assert not captured
         assert all((local / name).read_text() == "old" for name in names)
+    else:
+        assert {version.path.name for version in captured} == set(names)
+        for version in captured:
+            assert version.path.read_text() == (remote / version.path.name).read_text()
+            assert version.digest == digest(version.path)
+            assert version.is_current()
 
 
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
@@ -1597,36 +1518,6 @@ def test_overlapping_input_directory_and_explicit_file_have_one_version(tmp_path
     assert transfer_log.uploads == ([(local / "tree" / "child.dat", remote / "tree" / "child.dat")]
                               if later_child == "changed" else [])
 
-def test_uploaded_directory_member_digest_reused_for_input_capture(tmp_path):
-    from kkrunner import FileSpec
-    from kkrunner.files.queries import file_digest
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    (local / "tree").mkdir(parents=True)
-    (local / "tree" / "data").write_bytes(b"payload")
-
-    class Target(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
-                return super().call(operation, *args, **kwargs)
-            digest = kwargs.get("digest", False)
-            if digest:
-                pytest.fail("A published member already has its content digest")
-            return super().call(operation, *args, **kwargs)
-
-    spec = ExecutionSpec(
-        ("unused",),
-        file_plan=FilePlan(
-        directory=local,
-        input_files=(FileSpec("tree", kind="directory"),),
-        **_launch(local, remote, input_files=FileSyncPolicy.ALWAYS),
-    ),
-    )
-    staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert staged_files.inputs.version(local / "tree" / "data").digest == file_digest(remote / "tree" / "data")
-
-
 def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
     from kkrunner import FileSpec
     from kkrunner.files.queries import file_digest
@@ -1726,44 +1617,43 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
                for name in ("before.dat", "after.dat", "tree/child"))
 
 
-def test_directory_and_explicit_input_do_not_invalidate_file_receipts(tmp_path):
+@pytest.mark.parametrize("overlap", [False, True])
+def test_uploaded_directory_and_explicit_members_reuse_transfer_receipts(tmp_path, overlap):
     from kkrunner import FileSpec
     from kkrunner.files.versions import file_digest
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (local / "tree").mkdir(parents=True)
-    (remote / "tree").mkdir(parents=True)
     (local / "tree" / "child.dat").write_text("new child")
-    (local / "outside.dat").write_text("new outside")
-    queries = []
+    inputs = (FileSpec("tree", kind="directory"),)
+    names = ["tree/child.dat"]
+    if overlap:
+        (remote / "tree").mkdir(parents=True)
+        (local / "outside.dat").write_text("new outside")
+        inputs = ("tree/child.dat", "outside.dat", *inputs)
+        names.append("outside.dat")
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "additional_sources" in kwargs:
-                return super().call(operation, *args, **kwargs)
-            sources = args[0]
-            digest = kwargs.get("digest", False)
-            sources = tuple(sources)
-            if digest:
-                queries.append(sources)
+            if operation.resolve() is _query_files and "additional_sources" not in kwargs:
+                assert not kwargs.get("digest", False), "A published member already has its content digest"
             return super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
         ("unused",),
         file_plan=FilePlan(
-        directory=local,
-        input_files=("tree/child.dat", "outside.dat", FileSpec("tree", kind="directory")),
-        **_launch(local, remote, input_files=FileSyncPolicy.ALWAYS),
-    ),
+            directory=local, input_files=inputs,
+            **_launch(local, remote, input_files=FileSyncPolicy.ALWAYS),
+        ),
     )
-    staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert not queries
-    assert staged_files.inputs.version(local / "tree" / "child.dat").digest == file_digest(
-        remote / "tree" / "child.dat"
+    directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
+    _, staged = file_session_module.prepare_submission(
+        session.target, session.files, directory, spec=spec, sync=False,
     )
-    assert staged_files.inputs.version(local / "outside.dat").digest == file_digest(remote / "outside.dat")
-    assert staged_files.inputs.version(local / "tree") is None
+    for name in names:
+        assert staged.inputs.version(local / name).digest == file_digest(remote / name)
+        assert (local / name).read_bytes() == (remote / name).read_bytes()
+    assert staged.inputs.version(local / "tree") is None
 
 
 @pytest.mark.parametrize("inside", [False, True])
@@ -2202,7 +2092,7 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
         pytest.fail("A received file must not be hashed again during capture")
 
     monkeypatch.setattr(transport, "receive_archive", observe)
-    monkeypatch.setattr(versions, "file_digest", unexpected_rehash)
+    monkeypatch.setattr(versions, "observe_file_contents", unexpected_rehash)
     spec = ExecutionSpec(
         ("unused",),
         file_plan=FilePlan(
