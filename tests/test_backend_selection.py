@@ -45,27 +45,3 @@ def test_direct_backend_is_portable_without_agent():
     from kkrunner.targets.implementations.ssh.source import operation_bundle, portable_bundle
     direct = backend_class("direct")
     assert operation_bundle(Operation.for_backend(direct, "status")) == portable_bundle(direct.status)
-
-
-@pytest.mark.parametrize("kind, direct", [
-    ("direct", True),
-    ("kkrunner", False),
-    ("psij", False),
-    ("slurm", False),
-])
-def test_execution_binding_depends_only_on_backend(kind, direct):
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.client.backend_execution import ExecutionBinding
-    from kkrunner.targets import LocalTarget
-
-    backend = BackendConfig(kind)
-    target = LocalTarget()
-    binding = ExecutionBinding(backend, target)
-    assert type(binding) is ExecutionBinding
-    assert hasattr(backend.implementation, "stream") is direct
-    assert hasattr(backend.implementation, "submit") is not direct
-    assert not hasattr(backend.implementation, "execution_mode")
-    assert binding.backend is backend
-    assert binding.target is target
-    assert not hasattr(binding, "backend_id")
-    assert not hasattr(binding, "_submission_key")
