@@ -51,7 +51,7 @@ class FileReservation:
         namespace = filesystem_namespace(record)
         directory = record.execution.directory
         include_target = directory.remote is not None and (
-            other_namespace is None or _same_namespace(namespace, other_namespace)
+            other_namespace is None or same_filesystem_namespace(namespace, other_namespace)
         )
         local, target = _accesses(record.files, directory, phase=record.file_state,
                                   include_target=include_target)
@@ -131,7 +131,8 @@ def _accesses(files, directory, *, phase, include_target):
     return tuple(map(frozenset, local)), _EMPTY_ACCESSES if target is None else tuple(map(frozenset, target))
 
 
-def _same_namespace(first, second):
+def same_filesystem_namespace(first, second):
+    """Compare execution namespaces conservatively when either is unknown."""
     return first == second or ("unknown",) in (first, second)
 
 
@@ -217,7 +218,7 @@ def _candidate_conflicts(left, right, aliases):
     yield from _conflicting_accesses(
         left.local, right.local, "local", first_aliases=aliases, second_aliases=aliases,
     )
-    if _same_namespace(left.namespace, right.namespace):
+    if same_filesystem_namespace(left.namespace, right.namespace):
         yield from _conflicting_accesses(left.target, right.target, "target")
 
 
