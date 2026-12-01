@@ -70,8 +70,8 @@ def test_manifest_versions_and_availability_roundtrip():
     )
     restored = FileManifest.from_dict(asdict(manifest))
     assert restored == manifest
-    assert restored.input_file == "/local/in"
-    assert restored.output_file == "/local/stdout"
+    assert restored.input_path == "/local/in"
+    assert restored.outputs.stdout.local_path == "/local/stdout"
     assert tuple(entry.local_path for entry in restored.inputs) == ("/local/in",)
     assert tuple(entry.local_path for entry in restored.outputs.collected()) == ("/local/stdout", "/local/stderr", "/local/data")
     assert all(entry.version is None for entry in restored.inputs)

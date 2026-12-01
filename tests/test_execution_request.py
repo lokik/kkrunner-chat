@@ -315,7 +315,7 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     auxiliary = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_files=("*.dat",)))
     files = FileManifest.from_plan(auxiliary.file_plan)
     assert files.input is None
-    assert files.input_file is None
+    assert files.input_path is None
     assert files.inputs[0].is_pattern()
     spec = replace(auxiliary, file_plan=replace(
         auxiliary.file_plan, input_file=FileSpec("input[1]", write=True),
@@ -323,7 +323,7 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     ))
     files = FileManifest.from_plan(spec.file_plan)
     primary = str(tmp_path / "input[1]")
-    assert files.input_file == primary
+    assert files.input_path == primary
     assert files.input.write
     assert len(files.inputs) == 2
     assert files.input is files.inputs[0]
@@ -333,7 +333,7 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     assert not files.output_excluded(str(tmp_path / "input1"))
     restored = FileManifest.from_dict(asdict(files))
     assert restored == files
-    assert restored.input_file == primary
+    assert restored.input_path == primary
 
 
 def test_cleanup_protects_missing_literal_cache_inside_directory_output(tmp_path):
@@ -1080,7 +1080,7 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     assert request["input_file"] == request["stdin"] == str(source)
     assert session.files is declared
     assert isinstance(files.inputs, InputFiles)
-    assert files.input_file == files.stdin_path == str(source)
+    assert files.input_path == files.stdin_path == str(source)
     if present:
         member, = files.inputs
         assert files.input is files.stdin is member

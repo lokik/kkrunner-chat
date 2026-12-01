@@ -654,14 +654,6 @@ class FileManifest:
     def stdin(self):
         return self._named_input(self.stdin_path)
 
-    @property
-    def input_file(self):
-        return self.input_path
-
-    @property
-    def output_file(self):
-        return self.outputs.stdout.local_path if self.outputs.stdout is not None else None
-
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
         return chain(self.inputs, self.outputs.entries, self.outputs.caches, self.outputs.stream_entries)
