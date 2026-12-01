@@ -156,13 +156,13 @@ def test_follow_growing_files_drains_both_channels_before_terminal(tmp_path):
     asyncio.run(check())
 
 
-def test_follow_growing_files_skips_undefined_channels(tmp_path):
+def test_follow_growing_files_drains_empty_collection(tmp_path):
 
     async def check():
         seen = []
 
         drained = await _read_files(
-            {"out": None, "err": None}, lambda kind, data: seen.append((kind, data)), _completed("done")
+            {}, lambda kind, data: seen.append((kind, data)), _completed("done")
         )
         assert drained is True
         assert seen == []
@@ -829,7 +829,7 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset,
         if already_completed:
             finished.set_result("finished")
         return await follow_growing_files(
-            {"out": None}, lambda *_: pytest.fail("No data available"), finished,
+            {}, lambda *_: pytest.fail("No data available"), finished,
             offsets={"out": offset}, sources={}, poll_interval=.02,
         )
 
@@ -855,7 +855,7 @@ def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
 
         monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", sizes)
         return await follow_growing_files(
-            {"out": None}, lambda *_: None, _completed("finished"),
+            {}, lambda *_: None, _completed("finished"),
             offsets={"out": 0}, sources={}, poll_interval=.02, stop=stop,
         )
 
@@ -1053,7 +1053,7 @@ def test_shared_reader_owns_wait_arguments(with_notification, monkeypatch):
         monkeypatch.setattr("kkrunner.support.growing_file_tail.output_notifications",
                             lambda paths: nullcontext(changed))
         result = await follow_growing_files(
-            {"out": None}, lambda *_: pytest.fail("Unexpected output"), wakeup,
+            {}, lambda *_: pytest.fail("Unexpected output"), wakeup,
             offsets={"out": 0}, sources={}, poll_interval=.25,
             stop=stop,
         )
