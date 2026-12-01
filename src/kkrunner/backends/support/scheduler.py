@@ -15,6 +15,8 @@ def scheduler_status(state, code=None, message=None):
         state = RunState.FAILED
     if code is not None and type(code) is not int:
         raise TypeError("ExecutionStatus.return_code must be an integer or None")
+    if message is not None and not isinstance(message, str):
+        raise TypeError("ExecutionStatus.message must be a string or None")
     return status_reply(state, code,
                         failure_phase=FailurePhase.EXECUTION if state == RunState.FAILED else None,
                         error=message)
