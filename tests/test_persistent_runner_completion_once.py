@@ -230,31 +230,38 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     assert manager.store.get(run.id).state == terminal
 
 
-def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
+@pytest.mark.parametrize("stale", [False, True])
+def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch, stale):
     run, job, manager, client = _run(tmp_path, monkeypatch)
-    entered = job.observation_entered
+    states = ((RunState.QUEUED,) if stale else
+              (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED))
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
         try:
-            assert entered.wait(5)
-            for state in (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED):
-                monkeypatch.setattr(client, "status", Mock(side_effect=lambda *records: tuple(
-                    ExecutionStatus(state,
-                              return_code=0 if state == RunState.FINISHED else None)
-                    for record in records
-                )), raising=False)
-                expected = state
-                assert run.refresh() == expected
-                assert run.record.state == expected
-                assert run.state == expected
+            assert job.observation_entered.wait(5)
+            for state in states:
+                status = ExecutionStatus(
+                    state, return_code=0 if state == RunState.FINISHED else None,
+                    message="requeued" if stale else None,
+                )
+                monkeypatch.setattr(client, "status", Mock(return_value=(status,)), raising=False)
+                assert run.refresh() == state
+                assert run.record.state == run.state == state
+                assert run.failure_message == status.message
                 assert run.record.is_active
-                assert run.record.file_state == (RunFileState.DISCOVERING if state.is_terminal else RunFileState.WAITING)
+                assert run.record.file_state == (
+                    RunFileState.DISCOVERING if state.is_terminal else RunFileState.WAITING
+                )
         finally:
-            job.finish(RunState.FINISHED)
+            if stale:
+                job.finish(RunState.UNKNOWN, "old observer disconnected")
+            else:
+                job.finish(RunState.FINISHED)
         future.result(timeout=5)
-    assert run.state == RunState.FINISHED
+    assert run.state == states[-1]
+    assert manager.store.get(run.id).state == states[-1]
+    if stale:
+        assert run.failure_message == job.record.observed_status().message == "requeued"
 
 
 def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
@@ -281,28 +288,6 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
         finally:
             release.set()
         assert future.result(timeout=5).state == RunState.FINISHED
-
-
-def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
-    run, job, manager, client = _run(tmp_path, monkeypatch)
-    entered = job.observation_entered
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.wait)
-        try:
-            assert entered.wait(5)
-            monkeypatch.setattr(client, "status", Mock(return_value=(
-                ExecutionStatus(RunState.QUEUED, message="requeued"),
-            )), raising=False)
-            assert run.refresh() == RunState.QUEUED
-            assert run.failure_message == "requeued"
-        finally:
-            job.finish(RunState.UNKNOWN, "old observer disconnected")
-        future.result(timeout=5)
-    assert run.state == RunState.QUEUED
-    assert run.failure_message == job.record.observed_status().message == "requeued"
-    assert manager.store.get(run.id).state == RunState.QUEUED
 
 
 def test_live_native_exit_is_immediately_visible_in_record(tmp_path, monkeypatch):

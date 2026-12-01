@@ -15,9 +15,8 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 from kkrunner.execution import ExecutionStatus
-from kkrunner import ExecutionOutcome, RunState, RunStore
+from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.execution import ExecutionStatus
 
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
@@ -27,16 +26,12 @@ class _RawRunner:
     def __init__(self, on_submit=None):
         self.on_submit = on_submit
         self.state = RunState.NEW
-        self.result = ExecutionOutcome(return_code=None)
+        self.return_code = None
         self.exception = None
 
         self.failure_phase = None
         self.failure_message = None
         self._done = Event()
-
-    @property
-    def return_code(self):
-        return self.result.return_code
 
     def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code,
@@ -56,7 +51,7 @@ class _RawRunner:
         return None, None
 
     def finish(self, return_code=0):
-        self.result.return_code = return_code
+        self.return_code = return_code
         if return_code == 0:
             self.state = RunState.FINISHED
             self.failure_phase = None
@@ -127,14 +122,14 @@ def test_submit_persists_submitting_before_backend_call(tmp_path):
     assert stored.metadata["test"]["task"] == "ARPES"
     assert stored.metadata["test"]["dataset"] == "case"
 
-@pytest.mark.parametrize(
-    "return_code, expected_state, expected_phase",
-    [
-        pytest.param(0, RunState.FINISHED, None, id="postprocess-success"),
-        pytest.param(7, RunState.FAILED, FailurePhase.EXECUTION, id="postprocess-failure"),
-    ],
-)
-def test_completion_postprocesses_native_outcomes(tmp_path, return_code, expected_state, expected_phase):
+@pytest.mark.parametrize("return_code, expected_state, expected_phase", [
+    pytest.param(0, RunState.FINISHED, None, id="postprocess-success"),
+    pytest.param(7, RunState.FAILED, FailurePhase.EXECUTION, id="postprocess-failure"),
+    pytest.param(None, RunState.CANCELLED, None, id="skip-postprocess-cancelled"),
+])
+def test_completion_collects_native_outcomes_and_processes_only_non_cancelled(
+    tmp_path, return_code, expected_state, expected_phase,
+):
     manager = _manager(tmp_path)
     executor = _Executor()
     processed = []
@@ -145,42 +140,26 @@ def test_completion_postprocesses_native_outcomes(tmp_path, return_code, expecte
     )
     run.submit()
     (tmp_path / "case.out").write_text("result")
-    executor.runners[0].finish(return_code)
+    if expected_state == RunState.CANCELLED:
+        run.cancel()
+    else:
+        executor.runners[0].finish(return_code)
     result = run.wait()
     assert result.return_code == return_code
-    assert processed == [result]
     assert result.state == expected_state
     stored = manager.store.get(run.id)
     assert stored.state == expected_state
     assert stored.failure_phase == expected_phase
-    assert stored.file_state == RunFileState.POSTPROCESSED
-    if return_code == 0:
-        assert stored.finished_at is not None
-    else:
-        assert stored.return_code == return_code
-
-
-def test_cancelled_run_collects_without_postprocessing(tmp_path):
-    manager = _manager(tmp_path)
-    executor = _Executor()
-    processed = []
-    run = executor.create_run(
-        _spec(tmp_path), tracked=manager,
-        process_result=processed.append,
-    )
-    run.submit()
-    (tmp_path / "case.out").write_text("partial result")
-    run.cancel()
-
-    result = run.wait()
-
-    assert result.state == RunState.CANCELLED
-    assert processed == []
-    stored = manager.store.get(run.id)
+    assert stored.return_code == return_code
     assert stored.processing_required
-    assert stored.state == RunState.CANCELLED
-    assert stored.file_state == RunFileState.DONE
+    assert stored.finished_at is not None
     assert stored.files.outputs.captured_at is not None
+    if expected_state == RunState.CANCELLED:
+        assert processed == []
+        assert stored.file_state == RunFileState.DONE
+    else:
+        assert processed == [result]
+        assert stored.file_state == RunFileState.POSTPROCESSED
 
 
 @pytest.mark.parametrize("file_state", [
