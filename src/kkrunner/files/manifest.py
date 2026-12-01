@@ -519,35 +519,31 @@ class FileManifest:
             return FileEntry(local_path=path, kind=kind, write=writable,
                              availability_state="pending" if result or stream else None)
 
-        primary = declared_entry(plan.input_file, literal=True)
-        if primary is not None and primary.optional:
-            raise ValueError(f"Primary input {primary.local_path} cannot be declared optional")
-
-        inputs = {}
-        for entry in (primary, *(declared_entry(value, required=True) for value in plan.input_files)):
+        inputs, named = {}, {}
+        for role, value in chain((("primary", plan.input_file),),
+                                 (("input", value) for value in plan.input_files),
+                                 (("stdin", plan.stdin),)):
+            entry = declared_entry(value, required=role == "input", literal=role != "input")
             if entry is None:
                 continue
+            if role == "primary" and entry.optional:
+                raise ValueError(f"Primary input {entry.local_path} cannot be declared optional")
             if not entry.collect:
                 raise ValueError("collect=False is only supported for output_files")
             key = entry._local_identity()
+            if role != "input":
+                named[role] = key
             previous = inputs.get(key)
             if previous is not None:
-                if previous.optional != entry.optional:
+                if role != "stdin" and previous.optional != entry.optional:
                     raise ValueError(f"Conflicting optionality for file {entry.local_path}: the same input cannot be both required and optional")
                 if previous.kind != entry.kind:
                     raise ValueError(f"Conflicting file kinds for input {entry.local_path}")
-                entry = replace(entry, write=previous.write or entry.write)
+            optional = entry.optional and role != "stdin"
+            write = entry.write or (previous is not None and previous.write)
+            if (optional, write) != (entry.optional, entry.write):
+                entry = replace(entry, optional=optional, write=write)
             inputs[key] = entry
-
-        stdin = declared_entry(plan.stdin, literal=True)
-        if stdin is not None:
-            if not stdin.collect:
-                raise ValueError("collect=False is only supported for output_files")
-            key = stdin._local_identity()
-            previous = inputs.get(key)
-            if previous is not None and previous.kind != stdin.kind:
-                raise ValueError(f"Conflicting file kinds for input {stdin.local_path}")
-            inputs[key] = replace(stdin, optional=False, write=stdin.write or (previous is not None and previous.write))
 
         for value in (plan.output_file, plan.error_file):
             if isinstance(value, FileSpec) and not value.collect:
@@ -583,10 +579,10 @@ class FileManifest:
                 members[key] = entry
         # Keep the named roles first, as in the staging order. A shared role
         # or auxiliary declaration addresses the same entry, not a second copy.
-        keys = dict.fromkeys((*[entry._local_identity() for entry in (primary, stdin) if entry is not None], *inputs))
+        keys = dict.fromkeys(chain(named.values(), inputs))
         return cls(
-            input_path=None if primary is None else primary.local_path,
-            stdin_path=None if stdin is None else stdin.local_path,
+            input_path=named.get("primary", (None, False))[0],
+            stdin_path=named.get("stdin", (None, False))[0],
             inputs=tuple(inputs[key] for key in keys),
             outputs=OutputDeclarations(tuple(outputs.values()), tuple(caches.values()),
                                        stdout=stdout, stderr=stderr),
