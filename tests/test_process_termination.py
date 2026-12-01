@@ -144,7 +144,6 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
         async def emit(kind, data):
             raise OSError("broken output")
 
-
         try:
             collecting = collect_piped_process(
                 process, exited, stop, emit,
