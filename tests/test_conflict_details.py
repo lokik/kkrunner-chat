@@ -735,3 +735,38 @@ def test_remote_mutation_reserves_paths_in_target_namespace(tmp_path, directory,
         with pytest.raises(ValueError, match="target working directory"):
             with manager.file_mutation((FileEntry(remote_path="relative"),), remote_of=owner):
                 pytest.fail("A relative path requires a known root")
+
+
+@pytest.mark.parametrize("materialized", [False, True])
+def test_processing_reserves_only_selected_content_and_directory_members(tmp_path, materialized):
+    from dataclasses import replace
+    from kkrunner import RunFileState, RunState
+    from kkrunner.files.versions import FileVersion
+
+    def versioned(name, **kwargs):
+        path = tmp_path / name
+        return FileEntry(path, version=FileVersion(path, None), **kwargs)
+
+    inputs = (versioned("input"), FileEntry(tmp_path / "input-dir", kind="directory",
+                                            availability_state="available"),
+              FileEntry(tmp_path / "unused"))
+    files = FileManifest(
+        inputs=InputFiles(inputs) if materialized else inputs,
+        outputs=OutputFiles(
+            (versioned("output"), versioned("scratch", collect=False),
+             FileEntry(tmp_path / "missing-dir", kind="directory", availability_state="skipped")),
+            caches=(FileEntry(tmp_path / "cache-dir", kind="directory"),
+                    FileEntry(remote_path="/remote/only")),
+            stdout=versioned("stdout"), captured_at="2026-12-01T12:00:00+00:00",
+        ),
+    )
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = replace(manager.new_record(directory=tmp_path, files=files, processing_required=True),
+                     state=RunState.FINISHED, file_state=RunFileState.READY)
+    for name, expected in (("input", materialized), ("input-dir/child", True), ("unused", False),
+                           ("output", True), ("stdout", True), ("scratch", False),
+                           ("missing-dir/child", False), ("cache-dir/child", True)):
+        writer = manager.new_record(directory=tmp_path,
+                                    files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / name))))
+        assert submission_conflicts(record, writer) is expected
+        assert submission_conflicts(writer, record) is expected

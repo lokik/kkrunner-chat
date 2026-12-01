@@ -95,11 +95,10 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
         return {ref for _, ref in _manifest_references(files, directory, entries, remote=remote)}
 
     caches = files.outputs.caches
-    outputs = chain(files.outputs.stream_entries, files.outputs.entries)
     if collecting:
         # Collection reads the producer's results. The client may also
         # need local inputs for subsequent interpretation.
-        results = chain((entry for entry in outputs if entry.collect), caches)
+        results = chain(files.outputs.collected(), caches)
         separate = directory.remote is not None and not files.shared_filesystem
         if remote and separate:
             return accesses(results), set()
@@ -120,7 +119,8 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
                 writes.add(ref)
     # Uncollected outputs on a separate filesystem have no local access,
     # unless the caller explicitly writes them.
-    outputs = (entry for entry in outputs if not separate_local or entry.collect or entry.write)
+    outputs = (entry for entry in chain(files.outputs.stream_entries, files.outputs.entries)
+               if not separate_local or entry.collect or entry.write)
     for entry, ref in _manifest_references(files, directory, outputs, remote=remote):
         if not separate_local or entry.collect:
             (writes if produce else reads).add(ref)
@@ -128,11 +128,6 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
             writes.add(ref)
     return reads, writes
 
-
-def _version_references(files):
-    inputs = files.inputs if isinstance(files.inputs, InputFiles) else ()
-    return {FileReference(entry.local_path)
-            for entry in chain(inputs, files.outputs.collected()) if entry.version is not None}
 
 
 def _local_references(references, identities):
@@ -175,17 +170,16 @@ def _record_accesses(record, *, remote):
 
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
-    reads = {ref for _, ref in _manifest_references(
-        files, directory, (entry for entry in files.outputs.caches if not entry.is_pattern()),
-        remote=False,
-    )}
-    # A recorded directory is a namespace declaration, not a content version.
-    reads.update(ref for _, ref in _manifest_references(
-        files, directory, (entry for entry in chain(files.inputs, files.outputs.collected())
-                 if entry.kind == "directory" and entry.availability_state == "available"),
-        remote=False,
-    ))
-    return reads | _version_references(files), set()
+    reads = {FileReference(entry.local_path, directory=entry.kind in ("tree", "directory"))
+             for entry in files.outputs.caches if entry.local_path is not None and not entry.is_pattern()}
+    for entries, captured in ((files.inputs, isinstance(files.inputs, InputFiles)),
+                              (files.outputs.collected(), True)):
+        for entry in entries:
+            if captured and entry.version is not None:
+                reads.add(FileReference(entry.local_path))
+            elif entry.kind == "directory" and entry.availability_state == "available" and entry.local_path is not None:
+                reads.add(FileReference(entry.local_path, directory=True))
+    return reads, set()
 
 
 def filesystem_namespace(record):
