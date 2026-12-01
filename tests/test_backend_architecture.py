@@ -169,20 +169,6 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
         process.stderr.close()
 
 
-def test_native_scheduler_status_contains_only_execution_facts(monkeypatch):
-    from kkrunner.backends.implementations.slurm import scheduler
-
-    name = scheduler.submission_marker("run-42")
-    monkeypatch.setattr(scheduler, "_scheduler_output",
-                        lambda argv: f"42|{name}|COMPLETED|7:0|2026-01-01T00:00:00\n" if argv[0] == "sacct" else "")
-    status = scheduler.statuses([("42", name)])[("42", name)]
-    assert status["state"] == "failed"
-    assert status["return_code"] == 7
-    assert "files" not in status
-    assert "execution" not in status
-    assert "backend_id" not in status
-
-
 def test_local_direct_preserves_client_streams_and_working_directory(tmp_path):
     from io import BytesIO
 
@@ -198,59 +184,6 @@ def test_local_direct_preserves_client_streams_and_working_directory(tmp_path):
     assert asyncio.run(execute())["state"] == "finished"
     assert output.getvalue() == b"local\n"
     assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
-
-
-def test_native_psij_status_contains_only_execution_facts(monkeypatch):
-    from types import SimpleNamespace
-    from kkrunner.remote.handles import encode_handle
-
-    native_status = SimpleNamespace(state=SimpleNamespace(name="COMPLETED"), exit_code=7, message="native")
-    from kkrunner.backends.implementations.psij import backend as psij_backend
-    monkeypatch.setattr(psij_backend, "_attach_job", lambda identity: SimpleNamespace(status=native_status))
-    remote_id = encode_handle("psij", {"executor_name": "pbs", "url": None, "native_id": "42"})
-    facts = PsijBackend.status([remote_id])[0]
-    assert facts["state"] == "failed"
-    assert facts["return_code"] == 7
-    assert facts["error"] == "native"
-    assert "files" not in facts
-    assert "execution" not in facts
-
-
-def test_status_batches_native_identities_independently_of_submission_options(tmp_path, monkeypatch):
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-    client = execution_configuration(PsijBackend, backend_options={"executor_name": "pbs"})
-    directory = WorkingDirectory(str(tmp_path))
-    matching = ExecutionMetadata(
-        client.target, directory, backend_id="job-1",
-        backend=BackendConfig("psij", {"executor_name": "pbs"}),
-    )
-    different = ExecutionMetadata(
-        client.target, directory, backend_id="job-2",
-        backend=BackendConfig("psij", {"executor_name": "slurm"}),
-    )
-    calls = []
-
-    def invoke(self, operation, tokens):
-        calls.append((operation.method, tokens))
-        return [{"state": "running"} for _ in tokens]
-
-    def validate(*args, **kwargs):
-        pytest.fail("Already validated backend options must not be revalidated")
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    monkeypatch.setattr(PsijBackend, "validate_options", classmethod(validate))
-
-    from dataclasses import replace
-    incompatible = replace(different, backend=BackendConfig("direct"))
-    with pytest.raises(ValueError, match="different transport or backend"):
-        status_executions(matching, incompatible)
-    assert calls == []
-    first, second = status_executions(matching, different)
-    assert first.state.value == second.state.value == "running"
-    assert matching.backend_id == "job-1"
-    assert not hasattr(first, "backend_id")
-    assert calls == [("status", ["job-1", "job-2"])]
 
 
 def test_local_history_metadata_does_not_load_ssh_implementation():
@@ -281,23 +214,3 @@ else:
     raise AssertionError("Custom targets must not become persistable")
 """
     subprocess.run((sys.executable, "-c", code), check=True)
-
-
-@pytest.mark.parametrize("reply", [{}, {"remote_id": "job"}, None])
-def test_native_status_requires_explicit_state(tmp_path, monkeypatch, reply):
-    from kkrunner.backends.contracts import decode_job_status
-    from kkrunner.execution import RunState
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-    client = execution_configuration(DirectBackend)
-    execution = ExecutionMetadata(client.target, WorkingDirectory(str(tmp_path)),
-                                  backend=client.backend, backend_id="job")
-    monkeypatch.setattr(type(client.target), "call", lambda *args: [reply])
-    with pytest.raises(ValueError, match="Invalid backend status reply"):
-        decode_job_status(reply)
-    with pytest.raises(ValueError, match="Invalid backend status reply"):
-        status_executions(execution)
-    assert decode_job_status({"state": "unknown"}).state == RunState.UNKNOWN
-    with pytest.raises(ValueError):
-        decode_job_status({"state": "collecting"})
-

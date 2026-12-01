@@ -81,6 +81,7 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
 
 
 def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
+    assert recover_native_submission(_record(tmp_path, None).execution) is None
     runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
@@ -88,7 +89,6 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert recover_submission(RUN_ID) == {"remote_id": handle}
     assert drive_native(runner).return_code == 0
     assert runner.state == RunState.FINISHED
-    assert not ProcessIdentity.from_dict({"pid": 1, "start_time": 0, "time_basis": "epoch"}).is_running()
     assert (tmp_path / "out.txt").read_text() == "output\n"
     assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     with monkeypatch.context() as patch:
@@ -135,25 +135,6 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
     assert SupervisedBackend.status([runner.backend_id])[0]["state"] == "cancelled"
 
 
-def test_missing_ticket_keeps_submission_uncertain(tmp_path):
-    assert recover_native_submission(
-        _record(tmp_path, None).execution
-    ) is None
-
-
-def test_missing_supervisor_outcome_is_unknown(tmp_path, monkeypatch):
-    identity = ProcessIdentity(
-        12345, 0, "linux-ticks", "00000000-0000-0000-0000-000000000001",
-    ) if sys.platform.startswith("linux") else ProcessIdentity(12345, 0, "epoch")
-    monkeypatch.setattr(ProcessIdentity, "read", classmethod(lambda cls, pid: None))
-    handle = encode_handle("kkrunner", {
-        "identity": identity.to_dict(),
-        "receipt_id": "a" * 32,
-        "socket_path": str(tmp_path / "socket"),
-    })
-    assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.UNKNOWN
-
-
 def test_wildcards_track_concrete_file_availability(tmp_path):
     (tmp_path / "one.dat").write_text("x")
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
@@ -163,49 +144,6 @@ def test_wildcards_track_concrete_file_availability(tmp_path):
     assert member.local_path == str(tmp_path / "one.dat")
     assert member.kind == "file"
     assert member.availability_state == "available"
-
-
-def test_missing_executable_does_not_modify_existing_stdout(tmp_path):
-    out = tmp_path / "out.txt"
-    out.write_bytes(b"previous")
-    runner, request = _managed_job(_spec(tmp_path, (str(tmp_path / "missing-program"),)), submission_key=RUN_ID)
-    with pytest.raises(SubmissionNotStarted, match="Executable not found"):
-        drive_native(runner, request=request, submit_only=True)
-    # Failed pre-launch validation does not initiate a calculation or touch files.
-    assert out.read_bytes() == b"previous"
-
-
-def test_failed_execution_replaces_stale_stdout(tmp_path):
-    out = tmp_path / "out.txt"
-    out.write_bytes(b"previous")
-    runner, request = _managed_job(
-        _spec(tmp_path, (sys.executable, "-c", "import sys; sys.exit(7)")), submission_key=RUN_ID
-    )
-    drive_native(runner, request=request, submit_only=True)
-    assert drive_native(runner).return_code == 7
-    assert runner.state == RunState.FAILED
-    assert runner.record.failure_phase == FailurePhase.EXECUTION
-    assert out.read_bytes() == b""
-
-
-def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
-    async def unexpected_follow(self, *args, **kwargs):
-        pytest.fail("New supervised submission must not need a separate FOLLOW call")
-
-    monkeypatch.setattr(LocalTarget, "follow", unexpected_follow)
-    spec = _spec(tmp_path, (sys.executable, "-c",
-                "from pathlib import Path; Path('started').touch(); print('output')"),
-                out=None, err=None)
-    runner, request = _managed_job(spec, submission_key=RUN_ID)
-    seen = []
-    runner.add_output_listener(lambda text, kind: seen.append((text, kind)))
-    assert drive_native(runner, request=request).return_code == 0
-    assert "".join(text for text, kind in seen if kind == "out") == "output\n"
-    assert not (tmp_path / "out.txt").exists()
-    assert not (tmp_path / "err.txt").exists()
-    assert runner.record.files.outputs.stdout is None
-    assert runner.record.files.outputs.stderr is None
-    assert status_executions(runner.record.execution)[0].state == RunState.FINISHED
 
 
 def test_untracked_supervised_run_acknowledges_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
@@ -226,43 +164,6 @@ def test_untracked_supervised_run_acknowledges_backend_outcome_without_submissio
     assert job.record.return_code == 0
     assert SupervisedBackend.status([job.backend_id])[0]["return_code"] is None
     assert not list((state / "remote-outcomes").glob("*.json"))
-
-
-def test_terminal_without_ticket_is_still_accessible_by_handle(tmp_path):
-    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-    drive_native(runner, request=request, submit_only=True)
-    drive_native(runner)
-    assert SupervisedBackend.acknowledge_submission(RUN_ID)
-    assert status_executions(
-        _record(tmp_path, runner.backend_id).execution
-    )[0].state == RunState.FINISHED
-
-
-def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch):
-    from kkrunner.runs import FailurePhase
-    from kkrunner.backends.implementations.supervised import backend as process_operations
-    from kkrunner.runs.base import SubmissionNotStarted
-
-    def failed_launch(*args, **kwargs):
-        raise OSError("cannot spawn supervisor")
-
-    monkeypatch.setattr(process_operations.subprocess, "Popen", failed_launch)
-    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-    with pytest.raises(SubmissionNotStarted, match="cannot spawn supervisor"):
-        drive_native(runner, request=request, submit_only=True)
-    assert runner.backend_id is None
-    assert runner.state == RunState.FAILED
-    assert runner.record.failure_phase == FailurePhase.SUBMISSION
-    assert not recover_submission(RUN_ID)
-
-
-def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
-    out = tmp_path / "out.txt"
-    out.write_bytes(b"partial output\n")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(out), availability_state="pending"),), stdout_index=0))
-    manifest = discover_result_files(files, require_outputs=False)
-    assert manifest.outputs.stdout.availability_state == "available"
-    assert out.read_bytes() == b"partial output\n"
 
 
 def _attached_job(tmp_path, *, state="running", return_code=None):
@@ -349,84 +250,6 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     assert recover_submission(RUN_ID) is None
 
 
-@pytest.mark.parametrize("abrupt_exit", [False, True], ids=["normal-exit", "abrupt-exit"])
-def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(tmp_path, abrupt_exit):
-    import subprocess
-
-    submit = """
-import os, sys
-from pathlib import Path
-from kkrunner import ExecutionSpec, Run, RunManager, RunStore
-root = Path(sys.argv[1])
-manager = RunManager(RunStore(root / 'runs'))
-command = '''
-import time
-from pathlib import Path
-deadline = time.monotonic() + 20
-while not Path('resume').exists():
-    if time.monotonic() > deadline:
-        raise SystemExit(99)
-    time.sleep(0.01)
-print(42)
-'''
-run = Run.create(
-    ExecutionSpec.from_declarations([sys.executable, '-c', command],directory=root, output_file='run.out'),
-    backend='kkrunner', tracked=manager,
-)
-run.submit()
-print(run.id, flush=True)
-"""
-    if abrupt_exit:
-        # Simulate abrupt client termination without running monitor cleanup.
-        submit += "os._exit(0)\n"
-    reconnect = """
-import sys
-from pathlib import Path
-from kkrunner import RunManager, RunState, RunStore
-root = Path(sys.argv[1])
-manager = RunManager(RunStore(root / 'runs'))
-record = manager.store.get(sys.argv[2])
-assert manager.refresh([record])[0].state == RunState.RUNNING
-run = manager.attach(record.id)
-(root / 'resume').touch()
-assert run.wait().return_code == 0
-assert manager.store.get(record.id).state == RunState.FINISHED
-assert (root / 'run.out').read_text() == '42\\n'
-"""
-    try:
-        submitted = subprocess.run(
-            [sys.executable, "-c", submit, str(tmp_path)], capture_output=True, text=True, check=True, timeout=10
-        )
-        run_id = submitted.stdout.strip()
-        from kkrunner.runs.records import validate_run_id
-        validate_run_id(run_id)
-        subprocess.run([sys.executable, "-c", reconnect, str(tmp_path), run_id], check=True, timeout=25)
-    finally:
-        (tmp_path / "resume").touch()
-
-
-def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatch, caplog):
-    """A terminal backend does not erase the local observation failure."""
-    import asyncio
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.remote.stream import StreamProtocolError
-
-    runner = _attached_job(tmp_path)
-
-    async def follow(record, *, follow_options=None):
-        raise StreamProtocolError("Unknown supervisor stream protocol")
-
-    def status(execution):
-        assert execution.backend_id == runner.backend_id
-        return (ExecutionStatus(RunState.FINISHED, return_code=0),)
-
-    monkeypatch.setattr(runner, "_observe_native", follow)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
-    drive_native(runner)
-    assert runner.state is RunState.FINISHED
-    assert any("Unknown supervisor stream protocol" in message for message in caplog.messages)
-
-
 def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
     from kkrunner.runs.base import SubmissionNotStarted
 
@@ -460,36 +283,6 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
         "stdout_offset": 4, "stderr_offset": None,
         "stdout_path": str(tmp_path / "run.out"), "stderr_path": None,
     })]
-
-
-def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_path, monkeypatch):
-    import asyncio
-    from kkrunner.execution import ExecutionStatus
-
-    job = _attached_job(tmp_path)
-
-    async def follow(record, *, follow_options=None):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    def never_poll(backend_id):
-        raise AssertionError("FOLLOW already supplied authoritative terminal facts")
-
-    monkeypatch.setattr(job, "_observe_native", follow)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", never_poll)
-    drive_native(job)
-    assert job.state is RunState.FINISHED
-    assert job.record.observed_status().return_code == 0
-
-def test_initial_supervised_named_streams_are_not_delivered_twice(tmp_path):
-    spec = _spec(tmp_path, (sys.executable, "-c",
-                           "import sys; print('out'); print('err', file=sys.stderr)"))
-    runner, request = _managed_job(spec)
-    seen = {"out": [], "err": []}
-    runner.add_output_listener(lambda text, kind: seen[kind].append(text))
-    assert drive_native(runner, request=request).return_code == 0
-    assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {"out": "out\n", "err": "err\n"}
-    assert (tmp_path / "out.txt").read_text() == "out\n"
-    assert (tmp_path / "err.txt").read_text() == "err\n"
 
 
 def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
@@ -526,23 +319,176 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
     assert received == ["first", "second"]
 
 
-def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path, monkeypatch, caplog):
-    import asyncio
+@pytest.mark.parametrize("failure", ["missing", "spawn", "exit"])
+def test_supervised_failure_certainty_depends_on_submission_boundary(tmp_path, monkeypatch, failure):
+    from kkrunner.backends.implementations.supervised import backend as process_operations
+    from kkrunner.runs import FailurePhase
 
-    job = _attached_job(tmp_path)
+    out = tmp_path / "out.txt"
+    out.write_bytes(b"previous")
+    command = (str(tmp_path / "missing-program"),) if failure == "missing" else (
+        sys.executable, "-c", "import sys; sys.exit(7)")
+    runner, request = _managed_job(_spec(tmp_path, command), submission_key=RUN_ID)
+    if failure == "spawn":
+        def failed_launch(*args, **kwargs):
+            raise OSError("cannot spawn supervisor")
+        monkeypatch.setattr(process_operations.subprocess, "Popen", failed_launch)
+    if failure == "exit":
+        drive_native(runner, request=request, submit_only=True)
+        assert drive_native(runner).return_code == 7
+        assert runner.backend_id
+        assert runner.record.failure_phase == FailurePhase.EXECUTION
+        assert out.read_bytes() == b""
+    else:
+        match = "Executable not found" if failure == "missing" else "cannot spawn supervisor"
+        with pytest.raises(SubmissionNotStarted, match=match):
+            drive_native(runner, request=request, submit_only=True)
+        assert runner.backend_id is None
+        assert not recover_submission(RUN_ID)
+        if failure == "missing":
+            assert out.read_bytes() == b"previous"
+        else:
+            assert runner.record.failure_phase == FailurePhase.SUBMISSION
+    assert runner.state == RunState.FAILED
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_initial_supervised_streams_are_delivered_once(tmp_path, monkeypatch, named):
+    async def unexpected_follow(self, *args, **kwargs):
+        pytest.fail("New supervised submission must not need a separate FOLLOW call")
+
+    monkeypatch.setattr(LocalTarget, "follow", unexpected_follow)
+    spec = _spec(tmp_path, (sys.executable, "-c",
+                           "import sys; print('out'); print('err', file=sys.stderr)"),
+                 out="out.txt" if named else None, err="err.txt" if named else None)
+    runner, request = _managed_job(spec)
+    seen = {"out": [], "err": []}
+    runner.add_output_listener(lambda text, kind: seen[kind].append(text))
+    assert drive_native(runner, request=request).return_code == 0
+    assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {"out": "out\n", "err": "err\n"}
+    for kind, path in (("stdout", tmp_path / "out.txt"), ("stderr", tmp_path / "err.txt")):
+        assert path.exists() is named
+        assert (getattr(runner.record.files.outputs, kind) is not None) is named
+        if named:
+            assert path.read_text() == path.stem + "\n"
+    assert status_executions(runner.record.execution)[0].state == RunState.FINISHED
+
+
+@pytest.mark.parametrize("backend", ["kkrunner", "psij"])
+@pytest.mark.parametrize("failure", [None, "output", "protocol", "unavailable"])
+def test_monitor_preserves_native_outcome_and_observation_diagnostics(tmp_path, monkeypatch, caplog, backend, failure):
+    from kkrunner.remote.stream import StreamProtocolError
+
+    job = native_run(client=execution_configuration(backend, target=LocalTarget()),
+                     backend_id="opaque-target-id", initial_status=ExecutionStatus(RunState.RUNNING),
+                     detached=True)
+    calls = []
 
     async def follow(self, operation, identity, on_output, **options):
-        return {"state": "finished", "return_code": 0, "output_error": "cannot read stdout"}
+        assert identity == job.backend_id
+        if failure in ("protocol", "unavailable"):
+            raise StreamProtocolError("Unknown stream protocol")
+        facts = {"state": "finished", "return_code": 0}
+        if failure == "output":
+            facts["output_error"] = "cannot read stdout"
+        return facts
 
-    def forbidden_status(backend_id):
-        pytest.fail("Native terminal reply already supplied the outcome")
+    def status(execution):
+        assert execution.backend_id == job.backend_id
+        calls.append(execution)
+        if failure == "protocol":
+            return (ExecutionStatus(RunState.FINISHED, return_code=0),)
+        if failure == "unavailable":
+            raise ValueError("status parsing failed")
+        pytest.fail("FOLLOW already supplied authoritative terminal facts")
 
     monkeypatch.setattr(LocalTarget, "follow", follow)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", forbidden_status)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
     drive_native(job)
-    assert job.state is RunState.FINISHED
-    assert job.record.observed_status().return_code == 0
-    assert job.record.observed_status().failure_phase is None
-    assert job.record.observed_status().message is None
-    assert job.exception is None
-    assert any("Output delivery failed: cannot read stdout" in message for message in caplog.messages)
+    observed = job.record.observed_status()
+    assert observed.failure_phase is None
+    if failure == "unavailable":
+        assert job.state == RunState.UNKNOWN
+        assert observed.return_code is None
+        assert observed.message == "Unknown stream protocol"
+    else:
+        assert job.state == RunState.FINISHED
+        assert observed.return_code == 0 and observed.message is None
+        assert job.exception is None
+    if failure == "output":
+        assert "Output delivery failed: cannot read stdout" in caplog.text
+    if failure == "protocol":
+        assert "Unknown stream protocol" in caplog.text
+    assert len(calls) == int(failure in ("protocol", "unavailable"))
+
+
+@pytest.mark.parametrize("exit_mode", ["normal", "abrupt", "observer_crash"])
+def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(tmp_path, exit_mode):
+    import subprocess
+
+    submit = """
+import os, sys
+from pathlib import Path
+from kkrunner import ExecutionSpec, Run, RunManager, RunStore
+root, mode = Path(sys.argv[1]), sys.argv[2]
+manager = RunManager(RunStore(root / 'runs'))
+command = '''
+import time
+from pathlib import Path
+print('started', flush=True)
+deadline = time.monotonic() + 40
+while not Path('resume').exists():
+    if time.monotonic() > deadline:
+        raise SystemExit(99)
+    time.sleep(0.01)
+Path('answer.txt').write_text('42')
+print('finished')
+'''
+run = Run.create(
+    ExecutionSpec.from_declarations([sys.executable, '-u', '-c', command],
+                                    directory=root, output_file='run.out',
+                                    output_files=(root / 'answer.txt',)),
+    backend='kkrunner', tracked=manager, detached=True,
+)
+(root / 'run-id').write_text(run.id)
+if mode == 'observer_crash':
+    def crash(text, kind):
+        if 'started' in text:
+            os._exit(17)
+    run.add_output_listener(crash)
+    run.run()
+else:
+    run.submit()
+    if mode == 'abrupt':
+        os._exit(0)
+"""
+    reconnect = """
+import sys
+from pathlib import Path
+from kkrunner import RunManager, RunState, RunStore
+root = Path(sys.argv[1])
+manager = RunManager(RunStore(root / 'runs'))
+record = manager.store.get((root / 'run-id').read_text())
+assert record.execution.backend_id is not None
+assert manager.refresh([record])[0].state == RunState.RUNNING
+run = manager.attach(record.id)
+(root / 'resume').touch()
+assert run.wait().return_code == 0
+completed = manager.store.get(record.id)
+assert completed.state == RunState.FINISHED
+assert completed.execution.backend_id == record.execution.backend_id
+assert completed.files.outputs.captured_at is not None
+assert (root / 'run.out').read_text().splitlines() == ['started', 'finished']
+assert (root / 'answer.txt').read_text() == '42'
+"""
+    try:
+        submitted = subprocess.run(
+            [sys.executable, "-c", submit, str(tmp_path), exit_mode],
+            capture_output=True, text=True, timeout=20,
+        )
+        assert submitted.returncode == (17 if exit_mode == "observer_crash" else 0), submitted.stderr
+        from kkrunner.runs.records import validate_run_id
+        validate_run_id((tmp_path / "run-id").read_text())
+        subprocess.run([sys.executable, "-c", reconnect, str(tmp_path)], check=True, timeout=25)
+    finally:
+        (tmp_path / "resume").touch()

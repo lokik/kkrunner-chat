@@ -228,68 +228,6 @@ def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypat
     assert other.store.get(run.id).state == RunState.FINISHED
 
 
-
-@pytest.mark.skipif(sys.platform == "win32", reason="The supervisor requires POSIX")
-def test_tracked_execution_survives_observer_process_death(tmp_path, monkeypatch):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-    store = tmp_path / "runs"
-    release = tmp_path / "release"
-    script = """
-import os, sys
-from pathlib import Path
-from kkrunner import ExecutionSpec, RunStore
-from kkrunner.backends import SupervisedBackend
-
-from kkrunner.runs.manager import RunManager
-
-root = Path(sys.argv[1])
-manager = RunManager(RunStore(root / "runs"))
-run = configured_run(execution_configuration(SupervisedBackend), 
-    ExecutionSpec.from_declarations(
-        (sys.executable, "-u", "-c", sys.argv[2]),directory=root, output_file=root / "stdout.txt", output_files=(root / "answer.txt",)),
-    tracked=manager, detached=True,
-)
-(root / "run-id").write_text(run.id)
-
-def crash(text, kind):
-    if "started" in text:
-        os._exit(17)
-
-run.add_output_listener(crash)
-run.run()
-"""
-    calculation = (
-        "import time; from pathlib import Path\n"
-        "print('started', flush=True)\n"
-        "deadline = time.monotonic() + 40\n"
-        "while not Path('release').exists():\n"
-        "    if time.monotonic() >= deadline: raise TimeoutError('not released')\n"
-        "    time.sleep(.05)\n"
-        "Path('answer.txt').write_text('42')\n"
-        "print('finished', flush=True)\n"
-    )
-    try:
-        child = subprocess.run(
-            [sys.executable, "-c", script, str(tmp_path), calculation], timeout=20,
-        )
-        assert child.returncode == 17
-        run_id = (tmp_path / "run-id").read_text()
-        other = RunManager(RunStore(store))
-        record = other.store.get(run_id)
-        assert not record.state.is_terminal
-        assert record.execution.backend_id is not None
-        attached = other.attach(run_id)
-    finally:
-        release.touch()
-    assert attached.wait().return_code == 0
-    completed = other.store.get(run_id)
-    assert completed.state == RunState.FINISHED
-    assert completed.execution.backend_id == record.execution.backend_id
-    assert completed.files.outputs.captured_at is not None
-    assert (tmp_path / "stdout.txt").read_text().splitlines() == ["started", "finished"]
-    assert (tmp_path / "answer.txt").read_text() == "42"
-
-
 def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
     from kkrunner.backends import DirectBackend

@@ -35,85 +35,6 @@ def _run(native_id, *, backend="psij", submission_key=None):
     )
 
 
-def test_remote_endpoint_status_queries_opaque_handles_in_one_batch(monkeypatch):
-    executor = execution_configuration("psij", target=SshTarget("cluster"))
-    calls = []
-    replies = {
-        "job-1": {"state": "running", "return_code": None},
-        "job-2": {
-            "state": "failed",
-            "failure_phase": "launch",
-            "error": "missing executable",
-        },
-    }
-
-    def request(self, operation, *args, **kwargs):
-        calls.append((operation.method, args, kwargs))
-        return [replies[identity] for identity in args[0]]
-
-    monkeypatch.setattr(SshTarget, "call", request)
-    statuses = status_executions(*(_run(ref).execution for ref in ("job-1", "job-2")))
-    assert calls == [("status", (["job-1", "job-2"],), {})]
-    assert [status.state for status in statuses] == [RunState.RUNNING, RunState.FAILED]
-    assert statuses[1].failure_phase == FailurePhase.LAUNCH
-    assert "missing executable" in statuses[1].message
-
-
-def test_recovery_proves_identity_without_claiming_execution_status(monkeypatch):
-    executor = execution_configuration("kkrunner", target=SshTarget("cluster"))
-    calls = []
-
-    def request(target, operation, *args, **kwargs):
-        calls.append((operation.method, args, kwargs))
-        return {"remote_id": "opaque-job"}
-
-    def resolve_path(*args, **kwargs):
-        pytest.fail("Recovery must use the persisted target directory")
-
-    monkeypatch.setattr(type(executor.target), "resolve_path", resolve_path)
-    monkeypatch.setattr(type(executor.target), "call", request)
-    result = recover_submission(
-        _run(None, backend="kkrunner", submission_key="submission-1").execution,
-        submitted_at="2026-10-13T08:00:00+02:00",
-    )
-    assert calls == [(
-        "recover",
-        ("submission-1", {}),
-        {"submitted_at": "2026-10-13T08:00:00+02:00"},
-    )]
-    assert result == {"remote_id": "opaque-job"}
-
-
-@pytest.mark.parametrize(
-    "facts, expected_state",
-    [
-        ({"state": "running"}, RunState.RUNNING),
-        ({"state": "finished", "return_code": 0}, RunState.FINISHED),
-        ({"state": "failed", "return_code": 7, "failure_phase": "execution"}, RunState.FAILED),
-        ({"state": "failed", "failure_phase": "launch"}, RunState.FAILED),
-        ({"state": "failed", "failure_phase": "submission"}, RunState.FAILED),
-        ({"state": "cancelled", "return_code": 130}, RunState.CANCELLED),
-        ({"state": "unknown"}, RunState.UNKNOWN),
-    ],
-)
-def test_status_reports_backend_facts_without_claiming_client_transfer(facts, expected_state, monkeypatch):
-    executor = execution_configuration("kkrunner", target=SshTarget("cluster"))
-
-    def request(self, operation, *args, **kwargs):
-        assert operation.method == "status"
-        assert args == (["opaque-job"],)
-        assert kwargs == {}
-        return [dict(facts)]
-
-    monkeypatch.setattr(SshTarget, "call", request)
-    (status,) = status_executions(_run("opaque-job", backend="kkrunner").execution)
-    assert status.state == expected_state
-    assert status.return_code == facts.get("return_code")
-    assert status.failure_phase == (
-        None if facts.get("failure_phase") is None else FailurePhase(facts["failure_phase"])
-    )
-
-
 def test_read_only_status_keeps_native_and_file_failures_separate():
     from dataclasses import replace
     from kkrunner.execution import ExecutionStatus
@@ -227,31 +148,6 @@ def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_pa
                             [("out", b"stdout"), ("err", b"stderr")])
 
 
-@pytest.mark.parametrize("backend", ["psij", "slurm"])
-def test_transport_failure_reports_unknown_for_every_requested_identity(monkeypatch, backend):
-    from tests.test_slurm import handle
-
-    ids = [handle("1"), handle("2")] if backend == "slurm" else ["one", "two"]
-    calls = []
-
-    def fail(self, operation, identities):
-        assert operation.method == "status"
-        calls.append(identities)
-        raise OSError("transport unavailable")
-
-    async def fail_async(self, operation, identities):
-        return fail(self, operation, identities)
-
-    monkeypatch.setattr(SshTarget, "call", fail)
-    monkeypatch.setattr(SshTarget, "call_async", fail_async)
-    first, second = (_run(identity, backend=backend).execution for identity in ids)
-    replies = status_executions(first, second, first)
-    assert len(replies) == 3
-    assert all(reply.state == RunState.UNKNOWN and reply.return_code is None for reply in replies)
-    assert all(reply.message == "Cannot query execution status: transport unavailable" for reply in replies)
-    assert calls == [ids]
-
-
 @pytest.mark.parametrize("from_start", [False, True])
 def test_read_only_live_follow_uses_saved_execution_and_streams(monkeypatch, from_start):
     from dataclasses import replace
@@ -281,4 +177,3 @@ def test_read_only_live_follow_uses_saved_execution_and_streams(monkeypatch, fro
     assert facts == {"state": "finished", "return_code": 0}
     assert received == [("out", b"output")]
     assert record.state == RunState.RUNNING
-

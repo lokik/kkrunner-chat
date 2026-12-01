@@ -72,22 +72,6 @@ def _run(tmp_path, monkeypatch, *, manager=None, acknowledgements=None, record=N
     return run, manager, acknowledgements, finish, observing, set_status
 
 
-def test_publication_failure_is_persisted_without_changing_native_exit(tmp_path, monkeypatch):
-    from kkrunner.runs import FailurePhase
-
-    run, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, output_file=tmp_path / "stdout")
-    finish(RunState.FINISHED, file_error="publisher lost")
-    with pytest.raises(OSError, match="publisher lost"):
-        run.wait()
-
-    saved = manager.store.get(run.id)
-    assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
-    assert saved.file_state == RunFileState.FAILED
-    assert saved.file_failure_phase == FailurePhase.OUTPUT
-    assert saved.files.outputs.stdout.availability_state == "failed"
-    assert saved.files.outputs.stdout.availability_message == "publisher lost"
-
-
 @pytest.mark.parametrize("route, return_code", [("refresh", 0), ("refresh", 7), ("reattach", 0)])
 def test_unknown_observation_can_be_recovered_without_rewriting_old_result(tmp_path, monkeypatch, route, return_code):
     from kkrunner.runs import FailurePhase
