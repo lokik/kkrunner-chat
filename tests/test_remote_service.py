@@ -25,7 +25,7 @@ def worker_socket_path():
     import os
     from tempfile import TemporaryDirectory
 
-    with TemporaryDirectory(prefix="kkrunner-test-") as directory:
+    with TemporaryDirectory(prefix="kkrunner-test-", dir="/tmp") as directory:
         yield os.path.join(directory, "socket")
 
 
@@ -804,7 +804,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         async def broken_spawn(*args, **kwargs):
             raise FileNotFoundError("calculation executable missing")
 
-        monkeypatch.setattr(remote_process_worker, "_start_process", broken_spawn)
+        monkeypatch.setattr(remote_process_worker, "start_piped_process", broken_spawn)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     reader, writer = os.pipe()
     receipt_id = "d" * 32 if launch_failure else "e" * 32
@@ -1024,10 +1024,12 @@ def test_launcher_preserves_accepted_startup_failure(tmp_path, monkeypatch, atta
     ],
 )
 def test_follow_uses_confirmed_launch_failure_after_connection_loss(
-    tmp_path, monkeypatch, wire, state, phase, expected_error
+    tmp_path, monkeypatch, wire, state, phase, expected_error, worker_socket_path
 ):
+    from pathlib import Path
+
     handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = str(tmp_path / "socket")
+    handle["socket_path"] = worker_socket_path
     remote_id = encode_handle(handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     facts = messages.status_reply(state, 127, failure_phase=phase)
@@ -1036,7 +1038,7 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
     else:
         monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
         if state == RunState.RUNNING:
-            (tmp_path / "active").write_text(json.dumps(facts))
+            Path(worker_socket_path).with_name("active").write_text(json.dumps(facts))
 
     async def close_connection(reader, writer):
         try:
@@ -1069,9 +1071,9 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
     (False, "Invalid out output offset"),
     (1, "Live-only output cannot be recovered"),
 ])
-def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, monkeypatch, offset, message):
+def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, monkeypatch, offset, message, worker_socket_path):
     handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = str(tmp_path / "absent.sock")
+    handle["socket_path"] = worker_socket_path
     remote_id = encode_handle(handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     remote_mailbox.publish_outcome(handle["receipt_id"], messages.status_reply(
