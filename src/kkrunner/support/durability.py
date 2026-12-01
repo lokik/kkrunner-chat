@@ -39,19 +39,6 @@ def fsync_directory(directory):
     return True
 
 
-def _check_directory_fsync(policy):
-    if policy not in ("strict", "best_effort"):
-        raise ValueError("directory_fsync must be 'strict' or 'best_effort'")
-
-
-def _sync_directory_for_replace(directory, policy):
-    try:
-        fsync_directory(directory)
-    except OSError:
-        if policy == "strict":
-            raise
-
-
 def durable_mkdir(path, *, parents=False, exist_ok=False, mode=0o777):
     """Create a directory and durably publish its path where supported.
 
@@ -76,31 +63,23 @@ def durable_mkdir(path, *, parents=False, exist_ok=False, mode=0o777):
     return path
 
 
-def durable_replace(source, destination, *, directory_fsync="strict"):
-    """Atomically replace *destination* and synchronize its name.
-
-    With directory_fsync='best_effort' only directory synchronization errors
-    are ignored; a failed replacement still raises. The strict default is
-    required for persistent execution state.
-    """
-    _check_directory_fsync(directory_fsync)
+def durable_replace(source, destination):
+    """Atomically replace *destination* and synchronize both affected directories."""
     source = Path(source)
     destination = Path(destination)
     os.replace(source, destination)
-    _sync_directory_for_replace(destination.parent, directory_fsync)
+    fsync_directory(destination.parent)
     if source.parent != destination.parent:
-        _sync_directory_for_replace(source.parent, directory_fsync)
+        fsync_directory(source.parent)
 
 
-def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsync="strict"):
+def durable_write_text(path, text, *, encoding="utf-8", mode=None):
     """Atomically publish text after synchronizing contents and its new name.
 
     mode controls new-file permissions (e.g. 0o600 for private data).
-    directory_fsync='best_effort' relaxes only the final directory barrier;
-    file-content fsync and publication errors always propagate. A failed
-    strict directory barrier may raise *after* publication.
+    File-content and directory fsync errors always propagate. A failed
+    directory barrier may raise *after* publication.
     """
-    _check_directory_fsync(directory_fsync)
     path = Path(path)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -128,16 +107,15 @@ def durable_write_text(path, text, *, encoding="utf-8", mode=None, directory_fsy
         raise
     # Replacement consumed the temporary name. A directory barrier failure
     # must propagate without attempting to clean that name.
-    _sync_directory_for_replace(path.parent, directory_fsync)
+    fsync_directory(path.parent)
 
 
-def durable_write_json(path, data, *, mode=None, directory_fsync="strict", **json_options):
+def durable_write_json(path, data, *, mode=None, **json_options):
     """Serialize JSON and commit it with :func:`durable_write_text`."""
     durable_write_text(
         path,
         json.dumps(data, **json_options),
         mode=mode,
-        directory_fsync=directory_fsync,
     )
 
 
