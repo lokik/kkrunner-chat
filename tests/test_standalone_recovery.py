@@ -178,7 +178,7 @@ def test_managed_execution_needs_no_result_processor(tmp_path, monkeypatch):
     assert isinstance(run.run(), ExecutionOutcome)
     record = manager.store.get(run.id)
     assert record.state == RunState.FINISHED
-    assert record.files.captured_at is not None
+    assert record.files.outputs.captured_at is not None
 
 
 def test_required_processing_can_be_supplied_after_restart(tmp_path, monkeypatch):
@@ -285,7 +285,7 @@ run.run()
     completed = other.store.get(run_id)
     assert completed.state == RunState.FINISHED
     assert completed.execution.backend_id == record.execution.backend_id
-    assert completed.files.captured_at is not None
+    assert completed.files.outputs.captured_at is not None
     assert (tmp_path / "stdout.txt").read_text().splitlines() == ["started", "finished"]
     assert (tmp_path / "answer.txt").read_text() == "42"
 
@@ -309,11 +309,11 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     pending = record.update_native(status)
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.DISCOVERING
-    assert pending.files.captured_at is None
+    assert pending.files.outputs.captured_at is None
     monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (status,)))
     (completed,) = manager.refresh((pending,))
     assert completed.state == RunState.FINISHED
-    assert completed.files.captured_at is not None
+    assert completed.files.outputs.captured_at is not None
     assert completed.files.outputs.stdout.version.is_current()
     output.write_text("changed")
     assert not completed.files.outputs.stdout.version.is_current()

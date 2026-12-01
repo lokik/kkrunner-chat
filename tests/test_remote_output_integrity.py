@@ -26,7 +26,7 @@ def _session(tmp_path, *, stdout=b"same", stderr=b"error"):
     )
     session = file_fixture(
         LoopbackFileTransfer(),
-        manifest.freeze_outputs(),
+        manifest.with_outputs(manifest.outputs.freeze()),
     )
     return session, local_out, local_err, remote_out, remote_err
 
@@ -65,4 +65,4 @@ def test_matching_output_is_not_rewritten(tmp_path, monkeypatch):
     collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert local_out.stat().st_mtime_ns == before[0].st_mtime_ns
     assert local_err.stat().st_mtime_ns == before[1].st_mtime_ns
-    assert session.files.first_failed_file is None
+    assert session.files.outputs.first_failed_file is None

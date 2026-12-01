@@ -25,7 +25,7 @@ from kkrunner.support.durability import (
 )
 from kkrunner.support.file_locks import FileLock
 
-_RUN_RECORD_SCHEMA_VERSION = 17
+_RUN_RECORD_SCHEMA_VERSION = 18
 
 
 class ActiveRunDeletionError(RuntimeError):
@@ -270,7 +270,7 @@ class RunRecord:
                     file_message=None):
         """Compute the file transition without publishing it."""
         changes = {}
-        if files is not None and self.files.captured_at is None:
+        if files is not None and self.files.outputs.captured_at is None:
             changes["files"] = files
         if file_state is not None:
             changes.update(file_state=file_state, file_failure_phase=file_failure_phase,

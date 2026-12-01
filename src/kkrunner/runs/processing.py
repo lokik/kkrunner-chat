@@ -18,8 +18,8 @@ def collection_failure_phase(target, files, file_state=RunFileState.COLLECTING):
 
 def skipped_collection_fields(target, files):
     """No producer ran; skip pending outputs but retain existing file failures."""
-    files = files.settle_pending_files()
-    failed = files.first_failed_file
+    files = files.with_outputs(files.outputs.settle_pending_files())
+    failed = files.outputs.first_failed_file
     return dict(
         files=files,
         file_state=RunFileState.FAILED if failed else RunFileState.DONE,
@@ -36,15 +36,15 @@ def collection_fields(record, *, files=None, collection_error=None):
     state = RunFileState.FAILED
     if record.file_failure_phase == FailurePhase.OUTPUT and record.file_message is not None:
         phase, message = FailurePhase.OUTPUT, record.file_message
-        files = files.settle_pending_files(message)
+        files = files.with_outputs(files.outputs.settle_pending_files(message))
     elif collection_error is not None:
         phase, message = collection_failure_phase(target, files, record.file_state), str(collection_error)
     elif record.failure_phase in NO_EXECUTION_FAILURES:
         return skipped_collection_fields(target, files)
-    elif (failed := files.first_failed_file):
+    elif (failed := files.outputs.first_failed_file):
         phase = collection_failure_phase(target, files, record.file_state)
         message = failed.availability_message or "File collection failed"
-    elif files.captured_at is None:
+    elif files.outputs.captured_at is None:
         state = record.file_state
     else:
         state = (RunFileState.READY if record.processing_required and record.state != RunState.CANCELLED
@@ -71,7 +71,7 @@ def collect_result_files(record, *, close_error=None, publish=None, retrieve_end
         if fields["file_failure_phase"] == FailurePhase.OUTPUT:
             return record, fields, OSError(fields["file_message"])
         return record, collection_fields(
-            record, files=files.settle_pending_files(str(close_error)), collection_error=close_error,
+            record, files=files.with_outputs(files.outputs.settle_pending_files(str(close_error))), collection_error=close_error,
         ), close_error
     if not fields["file_state"].is_finalizing or (
         not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
@@ -82,7 +82,7 @@ def collect_result_files(record, *, close_error=None, publish=None, retrieve_end
         validate_collection(target, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
         return record, collection_fields(
-            record, files=files.settle_pending_files(str(exc)), collection_error=exc,
+            record, files=files.with_outputs(files.outputs.settle_pending_files(str(exc))), collection_error=exc,
         ), exc
 
     if record.file_state == RunFileState.DISCOVERING:
@@ -128,7 +128,7 @@ def check_processing(record):
             or (record.file_state == RunFileState.FAILED
                 and record.file_failure_phase == FailurePhase.POSTPROCESSING)):
         raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
-    if record.files.captured_at is None:
+    if record.files.outputs.captured_at is None:
         raise ValueError("Postprocessing requires captured artifacts")
 
 
@@ -137,9 +137,9 @@ def verify_processing_files(record):
     from kkrunner.files.versions import FileState
 
     manifest = record.files
-    if failed := manifest.first_failed_file:
+    if failed := manifest.outputs.first_failed_file:
         raise OSError(failed.availability_message or "Output artifacts unavailable")
-    if manifest.state is not FileState.CURRENT:
+    if manifest.outputs.state is not FileState.CURRENT:
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
 
@@ -176,7 +176,7 @@ def captured_outcome(files, status):
             version = files.inputs.version(path)
             current = version is not None and version.is_current()
         else:
-            current = files.captured_at is None and os.path.isfile(path)
+            current = files.outputs.captured_at is None and os.path.isfile(path)
         if not current:
             outcome.input_file = None
     if files.outputs.stdout is None or files.outputs.stdout.version is None:
@@ -197,7 +197,7 @@ def complete_processing(record, process_result, *, publish=None):
                                   publish=publish, make_outcome=True)
     try:
         result = process_result(captured_outcome(record.files, record))
-        if record.files.state is not FileState.CURRENT:
+        if record.files.outputs.state is not FileState.CURRENT:
             raise RuntimeError("Historical artifacts changed during postprocessing")
     except BaseException as exc:
         return publish_completion(record, failed_file_fields(record, exc), exc, publish=publish)

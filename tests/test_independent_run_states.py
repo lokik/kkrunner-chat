@@ -322,7 +322,7 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == FailurePhase.DISCOVERY
-    assert saved.files.captured_at is None
+    assert saved.files.outputs.captured_at is None
 
 
 def test_late_publication_error_cannot_undo_confirmed_collection(tmp_path):
@@ -344,8 +344,8 @@ def test_capture_discovery_failure_does_not_freeze_partial_manifest(tmp_path):
     first.write_text("available")
     files = FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(first)), FileEntry(local_path=str(second)))))
     captured = capture_result_files(files)
-    assert captured.first_failed_file is not None
-    assert captured.captured_at is None
+    assert captured.outputs.first_failed_file is not None
+    assert captured.outputs.captured_at is None
     assert not captured.outputs.versions_by_path()
 
 
@@ -368,7 +368,7 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
         files=capture_result_files(record.files),
     )
     assert record.file_state == RunFileState.READY
-    assert record.files.captured_at is not None
+    assert record.files.outputs.captured_at is not None
     assert not record.files.outputs.versions_by_path()
     if cancelled:
         with pytest.raises(ValueError, match="Cancelled calculations cannot be postprocessed"):
@@ -405,7 +405,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     saved, = manager.refresh((record,))
     assert saved.file_state == RunFileState.READY
     assert saved.message == latest.message
-    assert saved.files.captured_at is not None
+    assert saved.files.outputs.captured_at is not None
     assert manager.retry_postprocessing(saved, lambda outcome: outcome.output_file) == str(output)
     assert manager.refresh((record,))[0].file_state == RunFileState.POSTPROCESSED
 
@@ -433,7 +433,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
                         lambda *a, **k: pytest.fail("No new native observation"))
     saved = manager.collect_files(stale)
     assert saved.file_state == RunFileState.READY
-    assert saved.files.captured_at is not None
+    assert saved.files.outputs.captured_at is not None
     assert manager.collect_files(saved) == saved
     assert manager.retry_postprocessing(saved, lambda outcome: outcome.output_file) == str(output)
 
@@ -462,7 +462,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         # A collection policy can skip an output even when a local path exists.
         assert not hasattr(run, "_file_session")
         return capture_result_files(
-            files.publish_results(availability={str(output): ("skipped", None)}), require_outputs=False,
+            files.with_outputs(files.outputs.publish_results(availability={str(output): ("skipped", None)})), require_outputs=False,
         ), None
 
     monkeypatch.setattr(file_session_module, "collect_results", finalize)
@@ -495,7 +495,7 @@ def test_normal_completion_does_not_import_local_files(tmp_path, monkeypatch, tr
     result = run.run()
     assert result.return_code == 0
     assert run.file_state == RunFileState.DONE
-    assert run.files.captured_at is not None
+    assert run.files.outputs.captured_at is not None
     assert len(run.files.outputs.versions_by_path()) == 1
     assert (tmp_path / "out").read_text() == "output\n"
     if tracked:
@@ -587,7 +587,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     )))
     saved = save_snapshot(
         run.record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.COLLECTING, files=manifest.freeze_outputs(),
+        file_state=RunFileState.COLLECTING, files=manifest.with_outputs(manifest.outputs.freeze()),
     )
     assert not hasattr(run, "_file_session")
     opened = []
@@ -649,7 +649,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     assert cancelled.state == RunState.CANCELLED
     assert cancelled.return_code == -15
     assert cancelled.file_state == (RunFileState.WAITING if pending else RunFileState.DISCOVERING)
-    assert cancelled.files.captured_at is None
+    assert cancelled.files.outputs.captured_at is None
     assert cancelled.is_active
     assert manager.store.get(record.id) == cancelled
     assert manager.cancel(record.id) == cancelled
@@ -776,7 +776,7 @@ def test_explicit_refresh_recovers_local_collection_without_backend(tmp_path, mo
 
     saved = manager.store.get(record.id)
     assert saved.file_state == (RunFileState.READY if processing_required else RunFileState.DONE)
-    assert saved.files.captured_at is not None
+    assert saved.files.outputs.captured_at is not None
     assert output.read_text() == "finished output"
 
 def test_owned_completion_preserves_new_native_diagnostic_without_extra_read(tmp_path, monkeypatch):
@@ -892,7 +892,7 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
     assert recovered.files.outputs[0].availability_state == live.record.files.outputs[0].availability_state
     assert recovered.state == live.state == RunState.FINISHED
     assert recovered.return_code == live.return_code == 0
-    assert bool(recovered.files.captured_at) == bool(live.record.files.captured_at)
+    assert bool(recovered.files.outputs.captured_at) == bool(live.record.files.outputs.captured_at)
 
 
 @pytest.mark.parametrize("state,pending,error,observed", [
@@ -957,7 +957,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="pending")))
     record = RunRecord.new(directory=tmp_path, files=files)
     if decision == "captured":
-        files = snapshot_result_files(files.settle_pending_files().freeze_outputs())
+        files = snapshot_result_files(files.with_outputs(files.outputs.settle_pending_files().freeze()))
         record = replace(record, files=files)
     status = (
         ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
@@ -1141,7 +1141,7 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     assert result.return_code == 0
     assert result.input_file == str(source)
     assert result.output_file == str(output)
-    assert run.files.captured_at is not None
+    assert run.files.outputs.captured_at is not None
     assert run.files.inputs.version(source).is_current()
     assert tuple(run.files.outputs.versions_by_path().values())[0].is_current()
     expected = {"raw": [], "tracked": ["input.dat", "out"],
@@ -1195,7 +1195,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     record = RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ).update_files(file_state=RunFileState.COLLECTING)
-    progress = files.publish_results(availability={str(path): ("available", None)})
+    progress = files.with_outputs(files.outputs.publish_results(availability={str(path): ("available", None)}))
     saved = []
 
     def interrupted(target, files, status, **kwargs):
@@ -1232,7 +1232,7 @@ def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monke
     def interrupted(target, files, status, **kwargs):
         assert not hasattr(run, "_file_session")
         assert status.state is RunState.FINISHED
-        return files.publish_results(availability={str(output): ("available", None)}), asyncio.CancelledError("collection interrupted")
+        return files.with_outputs(files.outputs.publish_results(availability={str(output): ("available", None)})), asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(file_session_module, "collect_results", interrupted)
     original = run._set_file_state

@@ -25,7 +25,7 @@ def receipt_ready_to_acknowledge(run):
         return False
     if not run.file_state.is_terminal and not (
         run.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-        and run.files.captured_at is not None
+        and run.files.outputs.captured_at is not None
     ):
         return False
     return run.file_failure_phase != FailurePhase.DOWNLOAD
@@ -51,7 +51,7 @@ def acknowledge_receipts(record, *, submission=False, result=False):
 
 def _historical_files(files, *, include_outputs=True):
     """Select literal sources and content evidence without expanding declarations."""
-    captured = files.captured_at is not None
+    captured = files.outputs.captured_at is not None
     paths, versions = {}, {}
 
     materialized = isinstance(files.inputs, InputFiles)
@@ -102,9 +102,9 @@ def _update_file_availabilities(record, updates):
         return record
 
     def update(latest):
-        if latest.is_active and latest.files.captured_at is None:
+        if latest.is_active and latest.files.outputs.captured_at is None:
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        files = latest.files.publish_results(availability=updates)
+        files = latest.files.with_outputs(latest.files.outputs.publish_results(availability=updates))
         return _changed_record(latest, files=files)
 
     return record.update(update)
@@ -119,7 +119,7 @@ def retrieve_result_files(record, *, reserve):
         return record  # There is no separate target copy to restore.
     if not record.execution.target.available:
         return record
-    if record.execution.backend_id is None and record.files.captured_at is None:
+    if record.execution.backend_id is None and record.files.outputs.captured_at is None:
         return record
     missing, versions, result_paths = _historical_files(
         record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES

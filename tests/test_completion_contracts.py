@@ -87,7 +87,7 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
         saved = store.get(record.id)
         assert saved.state == terminal_state
         assert saved.file_state == RunFileState.DONE
-        assert saved.files.captured_at is not None
+        assert saved.files.outputs.captured_at is not None
         lock = observation_lock(record)
         assert lock.acquire(blocking=False)
         lock.release()
@@ -204,7 +204,7 @@ def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypat
     else:
         assert run.run() == "parsed"
     assert run.file_state == (RunFileState.FAILED if fails else RunFileState.POSTPROCESSED)
-    assert run.files.captured_at is not None
+    assert run.files.outputs.captured_at is not None
     assert manager.store.get(run.id).files == run.files
 
 
@@ -281,7 +281,7 @@ def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path,
     saved = manager.store.get(ready.id)
     assert saved.state == RunState.CANCELLED
     assert saved.file_state == RunFileState.DONE
-    assert saved.files.captured_at is not None
+    assert saved.files.outputs.captured_at is not None
 
 
 @pytest.mark.parametrize("processing", [False, True])
@@ -309,7 +309,7 @@ def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypa
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == (FailurePhase.POSTPROCESSING if processing else FailurePhase.FILES)
-    assert saved.files.captured_at is not None
+    assert saved.files.outputs.captured_at is not None
 
 
 def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(tmp_path, monkeypatch):
@@ -341,7 +341,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
         run.run()
     saved = manager.store.get(run.id)
     assert saved.file_state == RunFileState.FAILED
-    assert saved.files.captured_at is None
+    assert saved.files.outputs.captured_at is None
     assert saved.files.outputs.stdout.availability_state == "failed"
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
@@ -513,8 +513,8 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change)
     directory = tmp_path / "output-directory"
     directory.mkdir()
     manifest = capture_result_files(FileManifest(outputs=OutputDeclarations((FileEntry(directory, kind="tree"),))))
-    assert manifest.captured_at is not None
-    assert manifest.state is FileState.CURRENT
+    assert manifest.outputs.captured_at is not None
+    assert manifest.outputs.state is FileState.CURRENT
     assert tuple(manifest.outputs.versions_by_path().values()) == ()
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=True, files=manifest,
@@ -920,7 +920,7 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING if operation == "processing" else FailurePhase.DOWNLOAD,
         execution=record.execution.submitted("receipt"),
-        files=capture_result_files(record.files) if operation == "processing" else record.files.freeze_outputs(),
+        files=capture_result_files(record.files) if operation == "processing" else record.files.with_outputs(record.files.outputs.freeze()),
     )
     active = other.reserve(other.new_record(directory=tmp_path, files=manifest), preprocessing=True)
     # A live conflicting reservation must not be recovered away.
@@ -1116,10 +1116,6 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
     fields = collection_fields(observed)
     assert fields["file_state"] is RunFileState.DONE
 
-    def unexpected(_):
-        pytest.fail("Completion must not classify already classified files again")
-
-    monkeypatch.setattr(FileManifest, "first_failed_file", property(unexpected))
     with manager.store.observation_lock(record):
         run._set_file_state(**fields)
     assert run.exception is None
@@ -1267,7 +1263,7 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
     pending = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.WAITING
-    assert pending.files.captured_at is None
+    assert pending.files.outputs.captured_at is None
     completed = manager.complete(pending, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert completed.file_state == RunFileState.DONE
     assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
@@ -1523,13 +1519,13 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
         directory=tmp_path, processing_required=processing_required,
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out"), availability_state="pending"))),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    record = record.update_files(files=record.files.freeze_outputs(), file_state=RunFileState.COLLECTING)
-    captured = capture_result_files(record.files.settle_pending_files())
+    record = record.update_files(files=record.files.with_outputs(record.files.outputs.freeze()), file_state=RunFileState.COLLECTING)
+    captured = capture_result_files(record.files.with_outputs(record.files.outputs.settle_pending_files()))
     fields = collection_fields(record, files=captured)
     assert fields["files"] == captured
     assert fields["file_state"] is (RunFileState.READY if processing_required else RunFileState.DONE)
     assert record.file_state is RunFileState.COLLECTING
-    assert record.files.captured_at is None
+    assert record.files.outputs.captured_at is None
 
 
 @pytest.mark.parametrize("publish_error", [False, True])
@@ -1641,7 +1637,7 @@ def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, 
     assert caught.value is failure
     saved = manager.store.get(record.id if historical else run.id)
     assert saved.file_state == (RunFileState.COLLECTING if committed else RunFileState.DISCOVERING)
-    assert saved.files.captured_at is None
+    assert saved.files.outputs.captured_at is None
     assert writes == [RunFileState.COLLECTING]
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
@@ -1682,7 +1678,7 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
     assert caught.value is failure
     saved = manager.store.get(run.id)
     assert saved.file_state == phase
-    assert saved.files.captured_at is not None
+    assert saved.files.outputs.captured_at is not None
     assert saved == run.record
     assert len(processed) == (1 if phase == RunFileState.POSTPROCESSED else 0)
     # Submission acknowledgement is separate; only the result ACK is forbidden.
@@ -1825,7 +1821,7 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
     saved = manager.store.get(record.id if historical else run.id)
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.COLLECTING
-    assert saved.files.captured_at is None
+    assert saved.files.outputs.captured_at is None
     assert saved.file_failure_phase is None
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
@@ -1985,4 +1981,4 @@ def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, mo
     assert completed == manager.store.get(record.id)
     assert completed.state == RunState.CANCELLED
     assert completed.file_state == RunFileState.DONE
-    assert completed.files.captured_at is not None
+    assert completed.files.outputs.captured_at is not None

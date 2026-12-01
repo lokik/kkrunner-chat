@@ -990,7 +990,7 @@ def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp
     found = discover_local_files(FileManifest.from_plan(spec.file_plan))
     assert {entry.local_path for entry in found.outputs} == {str(literal), str(member)}
     assert all(entry.kind == "file" for entry in found.outputs)
-    assert found.availability_state == "available"
+    assert found.outputs.availability_state == "available"
 
 
 def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):

@@ -281,10 +281,10 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
             snapshot_result_files(files, sync=False, digest_regular_files=digest)
     else:
         captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
-        assert captured.captured_at is not None
+        assert captured.outputs.captured_at is not None
         assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
         assert captured.outputs.stdout.version.is_current()
-    assert files.captured_at is None
+    assert files.outputs.captured_at is None
     assert files.outputs.stdout.version is version
     assert files.outputs.stderr.version is None
 
@@ -333,9 +333,9 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     files = FileManifest(
                          outputs=OutputFiles(caches=caches, stdout=FileEntry(output, availability_state="available", version=version)))
     if failure == "transfer":
-        files = files.publish_results(availability={
+        files = files.with_outputs(files.outputs.publish_results(availability={
             str(tmp_path / "cache.dat"): ("failed", "download failed"),
-        })
+        }))
         assert snapshot_result_files(files, sync=False) is files
     elif failure == "capture":
         output.write_bytes(b"changed")
@@ -343,7 +343,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
             snapshot_result_files(files, sync=False)
     else:
         completed = snapshot_result_files(files, sync=False)
-        assert completed.captured_at is not None
+        assert completed.outputs.captured_at is not None
         assert tuple(completed.outputs.versions_by_path().values()) == (version,)
         assert completed.outputs.caches == tuple(replace(entry, remote_baseline=None) for entry in files.outputs.caches)
         assert not any(entry.remote_baseline is not None for entry in completed.outputs.caches)
@@ -352,7 +352,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
         ]
         assert snapshot_result_files(completed, sync=False) is completed
 
-    assert files.captured_at is None
+    assert files.outputs.captured_at is None
     assert {entry.remote_path: entry.remote_baseline for entry in files.outputs.caches
             if entry.remote_baseline is not None} == baselines
 
@@ -386,13 +386,13 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     version = FileVersion.capture(path)
     entry = FileEntry(path, availability_state="available")
     files = FileManifest(outputs=OutputDeclarations(stdout=entry, stderr=entry))
-    captured = files.publish_results(versions={str(path): version})
+    captured = files.with_outputs(files.outputs.publish_results(versions={str(path): version}))
     assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
     assert tuple(captured.outputs.versions_by_path().values()) == (version,)
     assert tuple(files.outputs.versions_by_path().values()) == ()
-    assert tuple(captured.publish_results(versions={}).outputs.versions_by_path().values()) == ()
+    assert tuple(captured.with_outputs(captured.outputs.publish_results(versions={})).outputs.versions_by_path().values()) == ()
     with pytest.raises(ValueError, match="concrete collected file"):
-        FileManifest().publish_results(versions={str(path): version})
+        OutputDeclarations().publish_results(versions={str(path): version})
     with pytest.raises(TypeError):
         FileManifest(output_versions=(version,))
     # Content equality must not suppress a new fingerprint on the same entry.
@@ -400,7 +400,7 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
     assert updated == version
-    assert captured.publish_results(versions={str(path): updated}).outputs.stdout.version is updated
+    assert captured.with_outputs(captured.outputs.publish_results(versions={str(path): updated})).outputs.stdout.version is updated
 
 
 
@@ -473,12 +473,12 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
         pytest.fail("Publication must not compare content identities")
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
-    refreshed = files.publish_results(versions={str(path): updated})
+    refreshed = files.with_outputs(files.outputs.publish_results(versions={str(path): updated}))
     assert refreshed.outputs.stdout.version is refreshed.outputs[0].version is updated
     assert refreshed.outputs[1] is scratch
     assert refreshed.outputs.caches[0] is cache
-    assert refreshed.publish_results(versions={str(path): updated}) is refreshed
-    assert refreshed.publish_results(availability={str(path): ("available", None)}) is refreshed
+    assert refreshed.with_outputs(refreshed.outputs.publish_results(versions={str(path): updated})) is refreshed
+    assert refreshed.with_outputs(refreshed.outputs.publish_results(availability={str(path): ("available", None)})) is refreshed
 
 
 def test_result_publication_updates_identity_and_availability_together(tmp_path):
@@ -491,18 +491,18 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     cache = FileEntry(path, availability_state="pending")
     scratch = FileEntry(path, collect=False)
     files = FileManifest(outputs=OutputDeclarations((scratch,), (cache,), stdout=output))
-    published = files.publish_results(
+    published = files.with_outputs(files.outputs.publish_results(
         availability={str(path): ("available", None)}, versions={str(path): version},
-    )
+    ))
     assert published.outputs.stdout.version is version
     assert published.outputs.stdout.availability_state == "available"
     assert published.outputs.caches[0].availability_state == "available"
     assert published.outputs.caches[0].version is None
     assert published.outputs[0] is scratch
-    assert published.publish_results(availability={str(path): ("available", None)},
-                                     versions={str(path): version}) is published
-    assert published.publish_results(availability={str(path): ("failed", "error")}).outputs.stdout.version is version
-    assert published.publish_results(versions={}).outputs.stdout.version is None
+    assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("available", None)},
+                                     versions={str(path): version})) is published
+    assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("failed", "error")})).outputs.stdout.version is version
+    assert published.with_outputs(published.outputs.publish_results(versions={})).outputs.stdout.version is None
 
 
 def test_file_state_reads_final_literal_versions(tmp_path):
@@ -518,9 +518,9 @@ def test_file_state_reads_final_literal_versions(tmp_path):
         captured_at="2026-11-30T12:00:00+00:00",
     ))
 
-    assert files.state is FileState.CURRENT
+    assert files.outputs.state is FileState.CURRENT
     path.write_text("different")
-    assert files.state is FileState.OVERWRITTEN
+    assert files.outputs.state is FileState.OVERWRITTEN
 
 
 def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tmp_path, monkeypatch):
@@ -545,14 +545,14 @@ def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tm
     monkeypatch.setattr(model, "replace", observe_replace)
     captured = snapshot_result_files(files, sync=False)
     assert updates == [OutputFiles, FileManifest]
-    assert captured.captured_at is not None
+    assert captured.outputs.captured_at is not None
     assert captured.outputs[0].version.is_current()
     assert captured.outputs.caches[0].remote_baseline is None
     assert captured.outputs.caches[0].remote_path == remote_cache.remote_path
     assert captured.outputs.caches[1] is unchanged
     assert files.outputs.caches[0] is remote_cache
     assert files.outputs[0] is output
-    assert files.captured_at is None
+    assert files.outputs.captured_at is None
 
 
 def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):

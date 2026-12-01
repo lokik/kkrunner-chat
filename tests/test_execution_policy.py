@@ -172,8 +172,8 @@ def test_file_availability_failure_does_not_change_finished_state(tmp_path):
         record, {str(tmp_path / "out"): (FileAvailabilityState.FAILED, "ssh disconnected")}
     )
     assert record.state == RunState.FINISHED
-    assert record.files.availability_state == FileAvailabilityState.FAILED
-    assert record.files.availability_message == "ssh disconnected"
+    assert record.files.outputs.availability_state == FileAvailabilityState.FAILED
+    assert record.files.outputs.availability_message == "ssh disconnected"
 
 
 def test_file_path_resolves_named_files_and_tolerates_unnamed(tmp_path):

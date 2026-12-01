@@ -358,7 +358,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
         elif method == "acknowledge":
             assert identity == "native-job"
             assert saved.file_state == RunFileState.DONE
-            assert saved.files.captured_at is not None
+            assert saved.files.outputs.captured_at is not None
         else:
             pytest.fail(f"Unexpected remote operation: {method}")
         return True
@@ -371,7 +371,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
         assert saved.files == files
         calls.append("collect")
         output.write_text("result")
-        files = files.publish_results(availability={str(output): ("available", None)})
+        files = files.with_outputs(files.outputs.publish_results(availability={str(output): ("available", None)}))
         return snapshot_result_files(files, **kwargs), None
 
     monkeypatch.setattr(SshTarget, "call", invoke)
@@ -389,12 +389,12 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
     else:
         assert recovered.file_state == RunFileState.DISCOVERING
         assert not output.exists()
-        assert recovered.files.captured_at is None
+        assert recovered.files.outputs.captured_at is None
         assert calls == expected
         recovered, = manager.refresh((recovered,), retrieve_ended=True)
         expected += ["collect", "acknowledge"]
     assert recovered.file_state == RunFileState.DONE
-    assert recovered.files.captured_at is not None
+    assert recovered.files.outputs.captured_at is not None
     assert output.read_text() == "result"
     assert manager.store.get(record.id) == recovered
     assert calls == expected

@@ -119,7 +119,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     ))
     running = save_snapshot(original, state=RunState.RUNNING)
     completed = manager.complete(running, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert completed.files.captured_at is not None
+    assert completed.files.outputs.captured_at is not None
     assert len(completed.files.outputs.versions_by_path()) == 1
     late = running.update_native(ExecutionStatus(RunState.RUNNING))
     assert late.files == completed.files
@@ -282,7 +282,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
     assert saved.file_state == RunFileState.FAILED
-    assert saved.files.captured_at is None
+    assert saved.files.outputs.captured_at is None
 
 
 def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path, monkeypatch):
@@ -514,7 +514,7 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
     collecting = save_snapshot(original, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     captured = capture_result_files(collecting.files)
-    assert captured.captured_at is not None
+    assert captured.outputs.captured_at is not None
     completed = save_snapshot(collecting, files=captured, file_state=RunFileState.DONE)
     with pytest.raises(ValueError, match="declared processor"):
         manager.retry_postprocessing(completed, lambda _: pytest.fail("unexpected processor"))
@@ -727,7 +727,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="available", version=version)))
-    requested = files.publish_results(versions={str(path): updated})
+    requested = files.with_outputs(files.outputs.publish_results(versions={str(path): updated}))
     assert requested == files
     record = RunRecord.new(directory=tmp_path, files=files)
     store = None
@@ -747,7 +747,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
         assert refreshed.update_files(files=refreshed.files) is refreshed
 
     # Final capture stays immutable, including on a later stale publication.
-    files_to_capture = refreshed.files.freeze_outputs()
+    files_to_capture = refreshed.files.with_outputs(refreshed.files.outputs.freeze())
     captured = refreshed.update_files(files=replace(
         files_to_capture, outputs=replace(files_to_capture.outputs, captured_at="2026-01-01T00:00:00+00:00"),
     ))
@@ -790,7 +790,7 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     assert publish_file_fields(record, fields) is record
     assert writes == []
-    fields["files"] = files.publish_results(versions={str(path): updated})
+    fields["files"] = files.with_outputs(files.outputs.publish_results(versions={str(path): updated}))
     refreshed = publish_file_fields(record, fields)
     assert writes == [True]
     assert refreshed.files.outputs.stdout.version.fingerprint == updated.fingerprint

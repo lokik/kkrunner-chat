@@ -401,7 +401,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
     # Supply a prepared diagnostic to exercise rejection after the mapping
     # has been committed and the remote staging session released.
     def prepare(endpoint, manifest, directory, **kwargs):
-        return {"directory": directory.target}, manifest.settle_pending_files("existing file failure")
+        return {"directory": directory.target}, manifest.with_outputs(manifest.outputs.settle_pending_files("existing file failure"))
 
     def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")

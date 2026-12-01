@@ -212,12 +212,12 @@ def test_dated_history_lookup_and_order(tmp_path):
 def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
     declaration = FileEntry(tmp_path / "*.out", kind="pattern",
                             availability_state="failed", availability_message="not created")
-    manifest = FileManifest(failed_declarations=(declaration,))
+    manifest = FileManifest(outputs=OutputDeclarations(failed_declarations=(declaration,)))
     from dataclasses import asdict
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
     assert restored == manifest
-    assert restored.failed_declarations == (declaration,)
-    assert restored.first_failed_file is restored.failed_declarations[0]
+    assert restored.outputs.failed_declarations == (declaration,)
+    assert restored.outputs.first_failed_file is restored.outputs.failed_declarations[0]
     assert not tuple(restored.namespace_entries())
 
 
@@ -242,15 +242,15 @@ def test_output_membership_round_trips_independently_of_publication(entries):
     from dataclasses import asdict
 
     files = FileManifest(outputs=OutputDeclarations(entries))
-    frozen = files.freeze_outputs()
+    frozen = files.with_outputs(files.outputs.freeze())
     assert frozen.outputs == OutputFiles(entries)
-    assert frozen.captured_at is None
+    assert frozen.outputs.captured_at is None
     data = asdict(frozen)
-    assert set(data["outputs"]) == {"entries", "caches", "stdout", "stderr", "captured_at"}
+    assert set(data["outputs"]) == {"entries", "caches", "stdout", "stderr", "captured_at", "failed_declarations"}
     assert data["outputs"]["captured_at"] is None
     restored = FileManifest.from_dict(json.loads(json.dumps(data)))
     assert restored == frozen
-    assert restored.freeze_outputs() is restored
+    assert restored.with_outputs(restored.outputs.freeze()) is restored
     assert type(files.outputs) is OutputDeclarations
     captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
     data = json.loads(json.dumps(asdict(captured)))
@@ -280,7 +280,7 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     data = asdict(declared)
     assert "stdout" not in data and "stderr" not in data
     assert FileManifest.from_dict(json.loads(json.dumps(data))) == declared
-    frozen = declared.freeze_outputs()
+    frozen = declared.with_outputs(declared.outputs.freeze())
     assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream)
     assert frozen.stdout is frozen.outputs.stdout
     assert frozen.stderr is frozen.outputs.stderr

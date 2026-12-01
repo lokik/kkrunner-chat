@@ -552,7 +552,7 @@ class Run:
             if definitely_absent:
                 if not submitted and not cancelled:
                     fields = dict(
-                        files=files.settle_pending_files(),
+                        files=files.with_outputs(files.outputs.settle_pending_files()),
                         file_state=RunFileState.FAILED,
                         file_failure_phase=FailurePhase.PREPROCESSING,
                         file_message=str(exc),
