@@ -128,6 +128,9 @@ class _Waiters:
 async def _observe_slurm(target, identities, unknown, recent_output=None):
     if not identities:
         return []
+    # Reject corrupt identities before joining a batch of unrelated jobs.
+    for identity in identities:
+        decode_handle(identity, expected_kind="slurm")
     loop = asyncio.get_running_loop()
     futures = [loop.create_future() for _ in identities]
     group = _groups.get(target)
@@ -157,10 +160,6 @@ async def _observe_slurm(target, identities, unknown, recent_output=None):
 
 async def status_slurm(target, identities):
     """Request fresh facts, joining an outstanding poll where possible."""
-    # Reject corrupt historical identities before they can invalidate a
-    # shared batch containing unrelated live executions.
-    for identity in identities:
-        decode_handle(identity, expected_kind="slurm")
     return await _observe_slurm(target, identities, None)
 
 
@@ -171,9 +170,10 @@ async def wait_slurm(target, identity, *, recent_output=None):
 
 async def follow_slurm(target, identity, on_output, *, subscription=None, **options):
     """Keep native scheduler coordination separate from optional file delivery."""
-    decode_handle(identity, expected_kind="slurm")
     if not (options.get("stdout_path") or options.get("stderr_path")):
         return await wait_slurm(target, identity)
+    # Named output must not be opened before validating the job identity.
+    decode_handle(identity, expected_kind="slurm")
     last_output = float("-inf")
 
     def receive(data, kind):
