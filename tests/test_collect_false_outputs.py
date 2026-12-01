@@ -135,40 +135,39 @@ def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
         ).file_plan)
 
 
-@pytest.mark.parametrize("excluded,kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
-def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind):
+@pytest.mark.parametrize("excluded, kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
+@pytest.mark.parametrize("result_exists", [False, True])
+def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind, result_exists):
     ignored = tmp_path / "scratch.dat"
     result = tmp_path / "result.dat"
     ignored.write_text("temporary")
-    result.write_text("result")
-    spec = ExecutionSpec(
-        ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat")),
-    )
-    files = capture_result_files(FileManifest.from_plan(spec.file_plan))
-    assert {version.path for version in files.outputs.versions_by_path().values()} == {result}
+    if result_exists:
+        result.write_text("result")
+    plan = FilePlan(directory=tmp_path, output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"))
+    files = capture_result_files(FileManifest.from_plan(plan))
+    assert files.outputs.first_failed_file is None
+    assert {version.path for version in files.outputs.versions_by_path().values()} == ({result} if result_exists else set())
     assert ignored not in {Path(entry.local_path) for _, entries in files.outputs.result_groups() for entry in entries}
     assert matching_file(files, ignored) is None
-    assert matching_file(files, result) is not None
+    assert (matching_file(files, result) is not None) == result_exists
+    assert ignored.read_text() == "temporary"
+    if not result_exists:
+        assert files.outputs.availability_state == "skipped"
 
 
-def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp_path):
-    (tmp_path / "scratch.dat").write_text("temporary")
-    files = FileManifest.from_plan(ExecutionSpec(
-        ("true",),
-        file_plan=FilePlan(directory=tmp_path, output_files=(FileSpec("scratch.dat", collect=False), "*.dat")),
-    ).file_plan)
-    files = capture_result_files(files)
-    assert files.outputs.first_failed_file is None
-    assert not files.outputs.versions_by_path()
-    assert len(files.outputs.entries) == 1
-    assert files.outputs.availability_state == "skipped"
-
-
-@pytest.mark.parametrize("excluded,kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
-def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded, kind):
+@pytest.mark.parametrize("excluded, kind, alias", [
+    ("scratch.dat", "file", False),
+    ("scratch*.dat", "pattern", False),
+    ("scratch*.dat", "pattern", True),
+])
+def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded, kind, alias):
     from .test_remote import _text_run, _processed_run
 
+    if alias:
+        workdir = tmp_path / "local" / "calculation"
+        workdir.mkdir(parents=True)
+        (workdir / "alias").symlink_to(workdir, target_is_directory=True)
+        excluded = workdir / "alias" / excluded
     executor, spec, workdir, remote_root = _text_run(
         tmp_path, declared_output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat"),
         code="from pathlib import Path; Path('scratch.dat').write_text('temporary'); Path('result.dat').write_text('result')",
@@ -179,26 +178,6 @@ def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded,
     assert not (workdir / "scratch.dat").exists()
     assert (workdir / "result.dat").read_text() == "result"
     assert matching_file(runner.files, workdir / "scratch.dat") is None
-
-
-def test_remote_output_glob_exclusion_uses_mapped_path(tmp_path):
-    from .test_remote import _text_run, _processed_run
-
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    (workdir / "alias").symlink_to(workdir, target_is_directory=True)
-    executor, spec, workdir, remote_root = _text_run(
-        tmp_path, declared_output_files=(
-            FileSpec(workdir / "alias" / "scratch*.dat", kind="pattern", collect=False),
-            "*.dat",
-        ),
-        code="from pathlib import Path; Path('scratch.dat').write_text('temporary'); Path('result.dat').write_text('result')",
-    )
-    runner = _processed_run(executor, spec)
-    runner.run()
-    assert (remote_root / "calculation" / "scratch.dat").exists()
-    assert not (workdir / "scratch.dat").exists()
-    assert (workdir / "result.dat").exists()
 
 
 @pytest.mark.parametrize("remote", [False, True])

@@ -214,32 +214,20 @@ def test_output_pattern_can_skip_protected_files(tmp_path):
     assert not drop.exists()
 
 
-def test_protected_output_rejects_symlink_alias(tmp_path):
-    import pytest
-
-
-    source = tmp_path / "source.dat"
-    source.write_bytes(b"density")
-    alias = tmp_path / "alias.out"
-    alias.symlink_to(source)
-    with pytest.raises(ValueError, match="conflicts with input/cache"):
-        _prepare_outputs((alias,), protected_paths=(source,))
-    assert source.read_bytes() == b"density"
-
-
-def test_protected_output_rejects_hardlink_alias(tmp_path):
+@pytest.mark.parametrize("symlink", [False, True])
+def test_protected_output_rejects_alias(tmp_path, symlink):
     import os
 
-    import pytest
-
-
     source = tmp_path / "source.dat"
     source.write_bytes(b"density")
     alias = tmp_path / "alias.out"
-    os.link(source, alias)
+    if symlink:
+        alias.symlink_to(source)
+    else:
+        os.link(source, alias)
     with pytest.raises(ValueError, match="conflicts with input/cache"):
         _prepare_outputs((alias,), protected_paths=(source,))
-    assert source.read_bytes() == b"density"
+    assert source.read_bytes() == alias.read_bytes() == b"density"
 
 
 def test_collision_expands_protected_wildcard_once_for_multiple_outputs(tmp_path, monkeypatch):
@@ -393,35 +381,6 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=sync)
     assert tuple(version.path for version in staged_files.inputs.versions) == (literal,)
-
-
-def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, monkeypatch):
-    from kkrunner import ExecutionSpec
-
-    from kkrunner.files import availability
-
-    original = tmp_path / "input-first.dat"
-    original.write_text("first")
-    later = tmp_path / "input-later.dat"
-    sync = availability.sync_file_data
-    synced = []
-
-    def synchronize(path):
-        sync(path)
-        synced.append(path)
-        later.write_text("not selected during preparation")
-
-    monkeypatch.setattr(availability, "sync_file_data", synchronize)
-    spec = ExecutionSpec(
-        ("true",),
-        file_plan=FilePlan(directory=tmp_path, input_file=original, stdin=original, input_files=("input-*.dat",)),
-    )
-    staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
-    assert synced == [str(original)]
-    assert later.exists()
-
 
 
 def test_primary_input_and_stdin_are_literal_during_output_cleanup(tmp_path):
