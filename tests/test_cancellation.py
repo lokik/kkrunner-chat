@@ -11,7 +11,7 @@ from threading import Event
 
 import pytest
 
-from kkrunner import ExecutionSpec, FileSpec, RunState
+from kkrunner import ExecutionSpec, FileSpec, RunFileState, RunState
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import FailurePhase, ExecutionStatus
 from kkrunner.client import ExecutionClient
@@ -106,9 +106,11 @@ def test_public_run_latches_cancel_before_submit(tmp_path):
     run = job
     run.cancel()
     assert run.state is RunState.CANCELLED
-    assert not execution.entered.is_set()
-    with pytest.raises(asyncio.CancelledError):
-        run.run()
+    assert run.file_state is RunFileState.DONE
+    assert run.backend_id is None
+    for start in (run.run, run.submit):
+        with pytest.raises(asyncio.CancelledError):
+            start()
     assert not execution.entered.is_set()
 
 
@@ -116,10 +118,19 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path):
     path = tmp_path / "input"
     path.write_text("data")
     run = ExecutionClient().create_run(
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=path)),
+        ExecutionSpec(("true",), file_plan=FilePlan(
+            directory=tmp_path, input_file=path, output_files=("missing.out", "*.result"),
+        )),
+        process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"),
     )
     assert run.cancel() is None
     assert run.state is RunState.CANCELLED
+    assert run.file_state is RunFileState.DONE
+    assert not run.record.is_active
+    assert run.files.captured_at is None
+    assert all(entry.availability_state == "skipped" for entry in run.files.outputs.entries)
+    with pytest.raises(asyncio.CancelledError):
+        run.run()
     run.close()
     assert path.read_text() == "data"
 
@@ -148,6 +159,7 @@ def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path
             assert entered.wait(5)
             assert run.cancel() is None
             assert run.state is RunState.CANCELLED
+            assert run.file_state is RunFileState.PREPROCESSING
             assert path.read_text() == "data"
         finally:
             release.set()
@@ -155,6 +167,7 @@ def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path
             outcome.result(timeout=5)
     assert path.read_text() == "data"
     assert run.backend_id is None
+    assert run.file_state is RunFileState.DONE
 
 
 @pytest.mark.parametrize("submit_only", [False, True])

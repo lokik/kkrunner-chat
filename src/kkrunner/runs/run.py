@@ -433,7 +433,9 @@ class Run:
         record = self._record
         if self._spec is None:
             raise SubmissionNotStarted("An observation-only Run cannot submit")
-        if (record.state not in (RunState.NEW, RunState.CANCELLED)
+        if record.state == RunState.CANCELLED and record.execution.backend_id is None:
+            raise asyncio.CancelledError("Run was cancelled before submission")
+        if (record.state != RunState.NEW
                 or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
             raise RuntimeError(f"Run is already {record.state.value}")
         mapping = self._submission_mapping
