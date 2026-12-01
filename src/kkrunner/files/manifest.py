@@ -396,17 +396,17 @@ class OutputDeclarations:
     def publish_results(self, *, availability=None, versions=None, captured_at=None):
         """Publish concrete local result facts together.
 
-        Availability changes address exact paths; supplied versions, keyed by
-        absolute path, replace the complete output identity set (omitting
-        versions leaves it untouched).
-        Cache entries never acquire output content identities. Final capture
-        publishes its timestamp and retires all cache baselines in this update.
+        Availability and version changes address exact paths. Only final
+        capture replaces the complete version set, removing unselected
+        identities and retiring all cache baselines in the same update.
+        Cache entries never acquire output content identities.
         """
         if captured_at is not None and (versions is None or not isinstance(self, OutputFiles)):
             raise ValueError("Final capture requires materialized outputs and versions")
-        if not availability and versions is None:
+        if not availability and not versions and captured_at is None:
             return self
         availability = availability or {}
+        versions = versions or {}
         matched = set()
 
         def publish(entry, role):
@@ -416,17 +416,20 @@ class OutputDeclarations:
                 entry.local_path, (entry.availability_state, entry.availability_message),
             )
             version = entry.version
-            if versions is not None and role == "output" and entry.kind == "file":
+            if role == "output" and entry.kind == "file":
                 path = entry.local_path
-                version = versions.get(path)
-                if version is not None:
-                    matched.add(path)
+                if path in versions:
+                    version = versions[path]
+                    if version is not None:
+                        matched.add(path)
+                elif captured_at is not None:
+                    version = None
             if (state, message) == (entry.availability_state, entry.availability_message) and version is entry.version:
                 return entry
             return replace(entry, availability_state=state, availability_message=message, version=version)
 
         outputs = self._map_results(publish, captured_at=captured_at)
-        if versions is not None and matched != versions.keys():
+        if matched != versions.keys():
             raise ValueError("An output version requires a concrete collected file")
         return outputs
 

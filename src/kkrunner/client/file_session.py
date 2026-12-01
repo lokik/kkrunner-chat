@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
+from collections import ChainMap
 from dataclasses import replace
 from functools import cache, partial
 from pathlib import Path, PurePosixPath
@@ -593,7 +594,8 @@ def _collect_result_group(target, mapping, entries, *, policy, kind, required,
 def _collect_remote_results(target, manifest, required, *, policy, digest_regular_files=True):
     """Observe and transfer concrete results once per role."""
     required = required and policy != FileSyncPolicy.NEVER
-    versions = manifest.outputs.versions_by_path()
+    published = {}
+    versions = ChainMap(published, manifest.outputs.versions_by_path())
     availability = {}
 
     def mark(local, state, message=None, *, version=None, capture=True):
@@ -604,7 +606,7 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
                              else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
                 if not unchanged:
                     raise FileVersionCaptureError(f"Published output changed before capture: {local}")
-            versions[local] = version if os.fspath(version.path) == local else replace(version, path=local)
+            published[local] = version if os.fspath(version.path) == local else replace(version, path=local)
         availability[local] = state, message
 
     error = None
@@ -617,7 +619,7 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
             )
     except BaseException as exc:
         error = exc
-    return manifest.with_outputs(manifest.outputs.publish_results(availability=availability, versions=versions)), error
+    return manifest.with_outputs(manifest.outputs.publish_results(availability=availability, versions=published)), error
 
 
 def _check_finalization(files, status):
