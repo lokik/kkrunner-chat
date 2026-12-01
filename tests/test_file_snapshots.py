@@ -222,7 +222,7 @@ def test_snapshot_recorded_remote_name_is_absolute_and_resolved_on_target(tmp_pa
     name = "result.dat" if relative else str(remote / "unused" / ".." / "result.dat")
     entry = replace(ordinary_outputs(record.files.outputs)[0], remote_path=name)
     record = replace(record, files=replace(record.files, outputs=replace(
-        record.files.outputs, entries=(entry,),
+        record.files.outputs, declarations=(entry,),
     )))
     if relative:
         with pytest.raises(ValueError, match="Remote snapshot path must be absolute"):
@@ -239,7 +239,7 @@ def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
     alias.symlink_to(local.parent, target_is_directory=True)
     alias_source = alias / local.name / source.name
     files = replace(
-        run.files, outputs=replace(run.files.outputs, entries=(
+        run.files, outputs=replace(run.files.outputs, declarations=(
             replace(ordinary_outputs(run.files.outputs)[0], local_path=str(alias_source)),
         )),
     )
@@ -297,7 +297,7 @@ def test_snapshot_uses_literal_member_without_expanding_magic(tmp_path, remote, 
         assert matching_file(literal, member.local_path) == member
         assert matching_file(literal, local / decoy) is None
     else:
-        outputs = replace(run.files.outputs, entries=(member, *run.files.outputs.entries), stdout_index=0)
+        outputs = replace(run.files.outputs, declarations=(member, *run.files.outputs.entries), stdout_index=0)
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=outputs),
     ))
@@ -322,7 +322,7 @@ def test_remote_snapshot_with_literal_mapped_root(tmp_path):
     stream = FileEntry(local / "stdout[1].log", source_root / "stdout[1].log")
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=replace(latest.files.outputs,
-            entries=(stream, *latest.files.outputs.entries), stdout_index=0)),
+            declarations=(stream, *latest.files.outputs.entries), stdout_index=0)),
     ))
     (source_root / "stdout[1].log").write_bytes(b"literal")
     (source_root / "result.dat").write_bytes(b"pattern member")
@@ -404,7 +404,7 @@ def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path, monkeypa
         ("stdout-other.dat", pattern), ("another.dat", pattern), ("another.txt", fallback)):
         assert matching_file(manifest, tmp_path / name) is expected
     # Without a later catch-all, a non-collected pattern cannot authorize access.
-    assert matching_file(FileManifest(outputs=OutputFiles(declarations=(ignored_pattern,))), tmp_path / "ignored-one.txt") is None
+    assert matching_file(FileManifest(outputs=OutputFiles(uncollected=(ignored_pattern,))), tmp_path / "ignored-one.txt") is None
     original = OutputFiles.result_groups
     calls = []
     def groups(self, **kwargs):
