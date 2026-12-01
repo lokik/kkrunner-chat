@@ -247,18 +247,18 @@ def _resolve_inputs(endpoint, manifest):
 def _stage_regular_inputs(endpoint, manifest, plan, digests):
     """Stage resolved regular files and remove absent optional members from the plan."""
     policy = FileSyncPolicy(manifest.input_sync)
-    group = {target: entry for target, entry in plan.items() if entry.kind == "file"}
     uploads = []
-    candidates = group
-    if policy == FileSyncPolicy.ALWAYS:
-        candidates = {}
-        for target, entry in group.items():
+    candidates = {}
+    for target, entry in plan.items():
+        if entry.kind != "file":
+            continue
+        if policy == FileSyncPolicy.ALWAYS:
             if _local_stat(entry.local_path, regular_only=True) is not None:
                 uploads.append((entry.local_path, target))
-            elif not entry.optional:
+                continue
+            if not entry.optional:
                 raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
-            else:
-                candidates[target] = entry
+        candidates[target] = entry
 
     observed, local_info = _observe_file_pairs(
         endpoint, candidates,
@@ -293,7 +293,7 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
             digest=[target for _, target in uploads if target in digests],
         )
         digests.update((target, digest) for target, digest in received.items()
-                       if target in group and digest is not None)
+                       if digest is not None)
 
 
 def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_paths, digests):
