@@ -9,10 +9,10 @@ from kkrunner import RunState
 from kkrunner.execution import ExecutionStatus
 from kkrunner.support import client_loop
 from kkrunner.support.client_loop import run_on_client_loop_sync
-from tests._helpers import native_run, live_cancel, NativeBinding
+from tests._helpers import native_run, live_cancel
 
 
-class Binding(NativeBinding):
+class Binding:
     @live_cancel
     async def cancel(self, identity, *, detached):
         raise AssertionError("Unexpected native cancellation")

@@ -70,15 +70,11 @@ def test_scheduler_rejects_attached_configuration(tmp_path):
         client.create_run(spec, detached=False)
 
 
-def test_client_execution_binding_provides_backend_identity(tmp_path):
+def test_record_provides_backend_identity(tmp_path):
     from kkrunner.backends import PsijBackend
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.backend_execution import ExecutionBinding
     endpoint = ExecutionClient(PsijBackend)
-    execution = ExecutionBinding(
-        endpoint.backend, endpoint.target,
-    )
-    job = native_run(execution, client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+    job = native_run(client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
     assert job.backend_id == "opaque-id"
     assert job.record.observed_status().state is RunState.RUNNING
 
@@ -258,7 +254,6 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 @pytest.mark.parametrize("failure", ["transport", "invalid", "cardinality", "missing_state", "bad_state"])
 def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
     client = ExecutionClient(kind)
@@ -285,8 +280,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
     monkeypatch.setattr(client.backend.implementation, "status", staticmethod(status))
     from kkrunner import ExecutionSpec
 
-    binding = ExecutionBinding(client.backend, client.target)
-    run = native_run(binding, client=client,
+    run = native_run(client=client,
                      spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), backend_id=identity,
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 

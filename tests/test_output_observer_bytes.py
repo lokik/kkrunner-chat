@@ -7,7 +7,6 @@ import pytest
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client.output import OutputObserverWarning
-from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.targets import LocalTarget
 from kkrunner.backends import DirectBackend
 from kkrunner.client.output import OutputObservers
@@ -32,7 +31,7 @@ def test_emit_bytes_decodes_nonempty_chunks(data, expected):
 @pytest.mark.parametrize("kind", ("out", "err"))
 def test_observed_output_delivers_decoded_bytes(kind):
     received = []
-    job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
+    job = native_run(detached=True)
     job.add_output_listener(lambda text, stream: received.append((text, stream)))
     job._observed_output(b"message:\xff", kind)
     job._observed_output(b"", kind)
@@ -41,7 +40,7 @@ def test_observed_output_delivers_decoded_bytes(kind):
 
 def test_observed_output_without_file_sink_decodes_bytes():
     received = []
-    job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
+    job = native_run(detached=True)
     job.add_output_listener(lambda text, kind: received.append((text, kind)))
     job._observed_output("výstup".encode("utf8"), "out")
     assert received == [("výstup", "out")]
@@ -128,7 +127,7 @@ def test_subscription_updates_on_listener_changes_not_output_chunks(leave, monke
     import asyncio
 
     async def exercise():
-        job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
+        job = native_run(detached=True)
         subscription = job._output_subscription
         changes = []
         original_notify = subscription.notify
@@ -172,7 +171,7 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
     import asyncio
 
     async def exercise():
-        job = native_run(ExecutionBinding(BackendConfig("direct"), LocalTarget()), detached=True)
+        job = native_run(detached=True)
         subscription = job._output_subscription
         changes = []
 

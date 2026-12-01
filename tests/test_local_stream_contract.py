@@ -69,14 +69,14 @@ def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
     from tests.test_cancellation import _join_cancel
 
     accepted, cancelling, release = Event(), Event(), Event()
-    original = run._binding.cancel
+    original = run._cancel_native
 
     def cancel(*args, **kwargs):
         cancelling.set()
         assert release.wait(5)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(run._binding, "cancel", cancel)
+    monkeypatch.setattr(run, "_cancel_native", cancel)
     with ThreadPoolExecutor(max_workers=3) as pool:
         future = pool.submit(run.run, on_submitted=lambda _: accepted.set())
         assert accepted.wait(5)

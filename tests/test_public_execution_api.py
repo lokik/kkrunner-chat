@@ -262,16 +262,15 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
 
 
 def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
-    from kkrunner.client.backend_execution import ExecutionBinding
 
-    original = ExecutionBinding._observe
+    original = Run._observe_native
     observations = []
 
     async def observe(self, backend_id, *args, **kwargs):
         observations.append(backend_id)
         return await original(self, backend_id, *args, **kwargs)
 
-    monkeypatch.setattr(ExecutionBinding, "_observe", observe)
+    monkeypatch.setattr(Run, "_observe_native", observe)
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec(
             (sys.executable, "-c", "print(42)"),
@@ -304,9 +303,8 @@ def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
 
 @pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
 def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
-    from kkrunner.client.backend_execution import ExecutionBinding
 
-    launch = ExecutionBinding.submit
+    launch = Run._submit_native
     calls = []
     run = None
 
@@ -321,7 +319,7 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
         return launch(self, request, on_output, output_requested=output_requested,
                             submit_only=submit_only, local_io=local_io, follow_options=follow_options, detached=detached)
 
-    monkeypatch.setattr(ExecutionBinding, "submit", submit)
+    monkeypatch.setattr(Run, "_submit_native", submit)
     client = ExecutionClient(backend)
     seen = []
     for submit_only in (False, True):
@@ -380,9 +378,10 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     def unexpected_configuration(*args, **kwargs):
         pytest.fail("A published terminal Run needs no observation configuration or collection")
 
-    monkeypatch.setattr(run._binding, "_observe", unexpected)
+    monkeypatch.setattr(run, "_observe_native", unexpected)
     monkeypatch.setattr(run, "_configure_observation", unexpected_configuration)
-    monkeypatch.setattr(run_module, "collect_result_files", unexpected_configuration)
+    from kkrunner.runs import processing
+    monkeypatch.setattr(processing, "collect_result_files", unexpected_configuration)
     if processed:
         with pytest.raises(ProcessingPending, match="Another observer processed"):
             run.wait()

@@ -53,10 +53,7 @@ def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callb
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),
         )
-    from kkrunner.client.backend_execution import ExecutionBinding
-
-    binding = ExecutionBinding(client.backend, client.target)
-    run = Run(binding, manager=manager, record=record, callback=callback,
+    run = Run(manager=manager, record=record, callback=callback,
               initial_status=ExecutionStatus(RunState.RUNNING))
     job = run
     complete = Event()
@@ -169,7 +166,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     async def unexpected_cancel(backend_id, *, detached):
         pytest.fail("Native execution already finished")
 
-    monkeypatch.setattr(job._binding, "cancel", unexpected_cancel)
+    monkeypatch.setattr(job, "_cancel_native", unexpected_cancel)
     assert run.cancel() is None
 
 
@@ -346,7 +343,7 @@ def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, mon
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job._binding, "_observe", observe)
+    monkeypatch.setattr(job, "_observe_native", observe)
     attempted = []
 
     def fail_commit(record, updater):

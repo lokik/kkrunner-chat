@@ -285,12 +285,7 @@ def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
 
 def _attached_job(tmp_path, *, state="running", return_code=None):
     """Build a managed Run with real backend identity and cached facts."""
-    from kkrunner.client.backend_execution import ExecutionBinding
-
-    binding = ExecutionBinding(
-        BackendConfig("kkrunner"), LocalTarget(),
-    )
-    return native_run(binding, backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)
+    return native_run(client=ExecutionClient("kkrunner"), backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
@@ -466,7 +461,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
         assert execution.backend_id == runner.backend_id
         return (ExecutionStatus(RunState.FINISHED, return_code=0),)
 
-    monkeypatch.setattr(runner._binding, "_observe", follow)
+    monkeypatch.setattr(runner, "_observe_native", follow)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
     drive_native(runner)
     assert runner.state is RunState.FINISHED
@@ -522,7 +517,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
     def never_poll(backend_id):
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
 
-    monkeypatch.setattr(job._binding, "_observe", follow)
+    monkeypatch.setattr(job, "_observe_native", follow)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", never_poll)
     drive_native(job)
     assert job.state is RunState.FINISHED
@@ -565,7 +560,7 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
         on_output(b"second", "out")
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(job._binding, "_observe", observe)
+    monkeypatch.setattr(job, "_observe_native", observe)
     drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0

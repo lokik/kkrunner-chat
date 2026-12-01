@@ -407,8 +407,8 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     def unexpected_job(*args, **kwargs):
         pytest.fail("File collection must not construct a native execution binding")
 
-    from kkrunner.client.backend_execution import ExecutionBinding
-    monkeypatch.setattr(ExecutionBinding, "__init__", unexpected_job)
+    from kkrunner import Run
+    monkeypatch.setattr(Run, "__init__", unexpected_job)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected_job)
     completed = manager.collect_files(failed)
     assert completed.return_code == 0

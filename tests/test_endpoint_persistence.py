@@ -81,7 +81,7 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
         assert not hasattr(attached, "_file_session")
         assert attached.backend_id == "native-job-42"
         assert attached._native_scope is None
-        assert attached._binding._call is None
+        assert attached._call is None
         assert len(openings) == 1
     finally:
         attached.close()

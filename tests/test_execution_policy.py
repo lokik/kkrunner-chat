@@ -11,7 +11,7 @@ from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.client.execution_request import target_request
-from tests._helpers import local_execution_request, NativeBinding
+from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest
 from kkrunner.files.paths import file_path
@@ -89,7 +89,7 @@ def test_completion_callback_does_not_replace_processing_failure(tmp_path):
     assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
 
 
-class _UnknownExecution(NativeBinding):
+class _UnknownExecution:
 
 
     def submit(self, request, on_output, **options):
@@ -128,7 +128,7 @@ def _project_wrapper(tmp_path, monkeypatch, error):
     def rejected(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(runner._binding, "submit", rejected)
+    monkeypatch.setattr(runner, "_submit_native", rejected)
     return manager, runner
 
 

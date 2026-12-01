@@ -13,7 +13,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
 from kkrunner.targets.contracts import Operation
-from kkrunner.client.backend_execution import ExecutionBinding
+from tests._helpers import native_call_run
 from kkrunner.targets import LocalTarget
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
@@ -104,7 +104,7 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
 
     monkeypatch.setattr(LocalTarget, "call", unexpected_rpc)
     monkeypatch.setattr(LocalTarget, "call_async", unexpected_rpc)
-    execution = ExecutionBinding(BackendConfig("direct"), LocalTarget())
+    execution = native_call_run(BackendConfig("direct"), LocalTarget())
     missing = tmp_path / "embscfMPI"
     request = mpi_request(tmp_path, missing)
     stale = tmp_path / "old.out"
@@ -112,14 +112,14 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     request["output_declarations"] = [[str(stale), "file"]]
     try:
         with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
-            execution.submit(
+            execution._submit_native(
                 request, lambda *_args: None, detached=False,
                 follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
             )
         assert str(missing) in str(error.value)
         assert stale.read_text() == "previous result"
     finally:
-        execution.close()
+        execution._close_call()
 
 
 @pytest.mark.parametrize("use_mpi", [False, True])

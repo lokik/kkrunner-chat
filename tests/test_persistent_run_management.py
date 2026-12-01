@@ -79,11 +79,11 @@ def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
         elif entrypoint == "client":
             ExecutionClient("direct").cancel(record.execution)
         else:
-            from kkrunner.client.backend_execution import ExecutionBinding
+            from tests._helpers import native_call_run
 
             client = ExecutionClient("direct")
-            binding = ExecutionBinding(client.backend, client.target)
-            binding.cancel(record.execution.backend_id, detached=record.detached)
+            binding = native_call_run(client.backend, client.target)
+            binding._cancel_native(record.execution.backend_id, detached=record.detached)
     assert manager.store.get(record.id) == record
 
 

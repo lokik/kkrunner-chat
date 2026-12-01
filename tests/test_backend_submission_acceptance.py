@@ -1,10 +1,12 @@
 """Native submission confirmation follows the certainty of the reply."""
 
+from kkrunner.targets import Target as TransportTarget
+
 import pytest
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotStarted, decode_job_status
-from kkrunner.client.backend_execution import ExecutionBinding
+from tests._helpers import native_call_run
 
 
 @pytest.mark.parametrize("backend", ["direct", "kkrunner", "psij", "slurm"])
@@ -26,7 +28,7 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
         async def submission(self):
             return facts
 
-    class Target:
+    class Target(TransportTarget):
         async def open_call(self, *args, **kwargs):
             return Call()
 
@@ -34,27 +36,27 @@ def test_submission_confirmation_preserves_identity_and_certainty(backend, facts
             return facts
 
     def exercise():
-        binding = ExecutionBinding(configured_backend(backend), Target())
+        binding = native_call_run(configured_backend(backend), Target())
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         if "remote_id" in facts:
-            identity, status, interrupted = binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
+            identity, status, interrupted = binding._submit_native({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert identity == "accepted"
             assert interrupted is None
             assert status == decode_job_status(facts)
-            assert not hasattr(binding, "backend_id")
+            assert binding.backend_id is None
             return
         rejected = facts["state"] == "failed" and (
             facts.get("failure_phase") in ("launch", "submission")
         )
         if rejected:
             with pytest.raises(SubmissionNotStarted) as exc:
-                binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
+                binding._submit_native({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
             assert exc.value.status == decode_job_status(facts)
             assert str(exc.value) == facts.get("error", "Backend rejected submission")
         else:
             with pytest.raises(ObservationUnavailable):
-                binding.submit({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
-        assert not hasattr(binding, "backend_id")
+                binding._submit_native({}, lambda *_: None, submit_only=True, follow_options=options, detached=True)
+        assert binding.backend_id is None
 
     exercise()
 
@@ -71,18 +73,18 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
             return {"state": "failed", "failure_phase": "launch", "error": "cannot launch",
                     "mpi_warning": "without MPI"}
 
-    class Target:
+    class Target(TransportTarget):
         async def open_call(self, *args, **kwargs):
             return Call()
 
     def exercise():
-        binding = ExecutionBinding(configured_backend("direct"), Target())
+        binding = native_call_run(configured_backend("direct"), Target())
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
         with warnings.catch_warnings():
             warnings.simplefilter("error", MpiNotFoundWarning)
             expected = ObservationUnavailable if accepted else SubmissionNotStarted
             with pytest.raises(expected) as error:
-                binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+                binding._submit_native({}, lambda *_: None, detached=True, follow_options=options)
         if accepted:
             assert error.value.backend_id == "accepted"
             assert isinstance(error.value.__cause__, MpiNotFoundWarning)
@@ -103,17 +105,17 @@ def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage)
 
     call = Call()
 
-    class Target:
+    class Target(TransportTarget):
         async def open_call(self, operation, request, on_output, **options):
             if stage == "open":
                 raise failure
             return call
 
     def exercise():
-        binding = ExecutionBinding(configured_backend(backend), Target())
+        binding = native_call_run(configured_backend(backend), Target())
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
         with pytest.raises(OSError) as error:
-            binding.submit({}, lambda *_: None, detached=True, follow_options=options)
+            binding._submit_native({}, lambda *_: None, detached=True, follow_options=options)
         assert error.value is failure
         assert binding._call is (call if stage == "acceptance" else None)
 
@@ -137,17 +139,17 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid):
         async def submission(self):
             return {"remote_id": "accepted", "state": "running"}
 
-    class Target:
+    class Target(TransportTarget):
         async def open_call(self, operation, request, on_output, **options):
             assert options["local_io"] is resources
             calls.append("open")
             return Call()
 
     def exercise():
-        binding = ExecutionBinding(configured_backend("direct"), Target())
+        binding = native_call_run(configured_backend("direct"), Target())
         options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
         if valid:
-            identity, _, interrupted = binding.submit(
+            identity, _, interrupted = binding._submit_native(
                 {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
             )
             assert identity == "accepted"
@@ -155,7 +157,7 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid):
             assert calls == ["validate", "open"]
         else:
             with pytest.raises(SubmissionNotStarted) as error:
-                binding.submit(
+                binding._submit_native(
                     {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
                 )
             assert error.value.__cause__ is failure
@@ -168,10 +170,10 @@ def test_direct_validates_borrowed_streams_before_opening_invocation(valid):
 
 @pytest.mark.parametrize("backend", ["direct", "kkrunner"])
 def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypatch):
-    from kkrunner.client import backend_execution
+    from kkrunner.runs import run as run_module
 
     interrupt = KeyboardInterrupt("submission waiter interrupted")
-    original_wait = backend_execution.wait_on_client_loop
+    original_wait = run_module.wait_on_client_loop
 
     def wait(*args, **kwargs):
         facts, error, deferred = original_wait(*args, **kwargs)
@@ -183,13 +185,13 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
         async def submission(self):
             return {"remote_id": "accepted", "state": "running"}
 
-    class Target:
+    class Target(TransportTarget):
         async def open_call(self, *args, **kwargs):
             return Call()
 
-    monkeypatch.setattr(backend_execution, "wait_on_client_loop", wait)
-    binding = ExecutionBinding(configured_backend(backend), Target())
-    identity, status, deferred = binding.submit(
+    monkeypatch.setattr(run_module, "wait_on_client_loop", wait)
+    binding = native_call_run(configured_backend(backend), Target())
+    identity, status, deferred = binding._submit_native(
         {}, lambda *_: None, detached=True,
         follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
     )

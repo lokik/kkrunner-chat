@@ -13,7 +13,7 @@ from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client import ExecutionClient
-from kkrunner.client.backend_execution import ExecutionBinding
+from kkrunner import Run
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -45,7 +45,7 @@ def replay_observer(monkeypatch):
         await asyncio.sleep(0)
         return ExecutionStatus(RunState.FINISHED, return_code=0), None
 
-    monkeypatch.setattr(ExecutionBinding, "_observe", observe)
+    monkeypatch.setattr(Run, "_observe_native", observe)
 
 
 def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, replay_observer):
@@ -67,7 +67,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
 
     with monkeypatch.context() as patch:
         patch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
-        patch.setattr("kkrunner.client.backend_execution.wait_on_client_loop", unexpected_loop)
+        patch.setattr("kkrunner.runs.run.wait_on_client_loop", unexpected_loop)
         runner = manager.attach(record, **options)
     assert output == []
     result = runner.wait()

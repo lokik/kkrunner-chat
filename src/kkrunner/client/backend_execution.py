@@ -1,14 +1,7 @@
-"""Bind native backend operations to a transport for one client execution.
-
-Run uses this single interface. Session-bound execution retains a live call;
-managed execution receives an opaque reference and may observe its initial
-submission through a live call. The binding does not own Run persistence
-or file synchronization.
-"""
+"""Stateless native operations and reply interpretation."""
 
 from __future__ import annotations
 
-import asyncio
 import warnings
 from subprocess import SubprocessError
 
@@ -18,7 +11,7 @@ from kkrunner.backends.contracts import (
 )
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
-from kkrunner.support.client_loop import run_on_client_loop_sync, wait_on_client_loop
+from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
@@ -133,184 +126,74 @@ async def follow_native(backend, target, backend_id, on_output, *, subscription=
     return await target.follow(operation, backend_id, on_output, **options)
 
 
-class ExecutionBinding:
-    """One client owner of an optional live backend invocation."""
-
-    def __init__(self, backend, transport):
-        self.backend = backend
-        self.target = transport
-        self._call = None
-        self._observer = None
-
-    def submit(self, request, on_output, *, detached, follow_options, output_requested=None, submit_only=False, local_io=None):
-        """Submit on the caller; return accepted identity, status and any deferred interruption."""
-        request = {
-            "submission_key": None, **request,
-            "backend_options": dict(self.backend.options), "detached": detached,
-        }
-        direct = self.backend.name == "direct"
-        method = ("stream" if direct else "submit_and_follow"
-                  if self.backend.name == "kkrunner" and not submit_only else "submit")
-        if direct:
-            try:
-                if any(follow_options[key] not in (None, 0)
-                       for key in ("stdout_offset", "stderr_offset")):
-                    raise ValueError("Session-bound execution requires empty output streams")
-                local_io = local_io(detached) if local_io is not None else None
-            except Exception as exc:
-                status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
-                raise SubmissionNotStarted(str(exc), status=status) from exc
-        operation = Operation.for_backend(self.backend.implementation, method)
-        interrupted = None
-        if method != "submit":
-            async def open_submission():
-                # Read subscription on the loop at the actual invocation boundary.
-                output = not submit_only and (output_requested is None or output_requested.enabled)
-                self._call = await self.target.open_call(
-                    operation,
-                    request, self._output_receiver(on_output, follow_options),
-                    observe_only=not direct, output=output, local_io=local_io if direct else None,
-                )
-                return await self._call.submission()
-
-            facts, error, interrupted = wait_on_client_loop(open_submission)
-            if error is not None:
-                if interrupted is not None and not isinstance(error, (SubmissionNotStarted, ObservationUnavailable)):
-                    raise interrupted from error
-                raise error
-        else:
-            facts = self.target.call(operation, request)
-        # An identity confirms acceptance even if execution has already failed.
-        # Without it, only an explicit pre-execution failure proves rejection.
-        token = facts.get("remote_id")
+def prepare_native_submission(execution, request, *, detached, follow_options, submit_only, local_io):
+    """Select and validate the native submission before opening transport resources."""
+    request = {
+        "submission_key": None, **request,
+        "backend_options": dict(execution.backend.options), "detached": detached,
+    }
+    direct = execution.backend.name == "direct"
+    method = ("stream" if direct else "submit_and_follow"
+              if execution.backend.name == "kkrunner" and not submit_only else "submit")
+    if direct:
         try:
-            status = decode_job_status(facts)
-        except (TypeError, ValueError) as exc:
-            if token:
-                raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
-            raise
-        if token:
-            if facts.get("mpi_warning") is not None:
-                try:
-                    warnings.warn(facts["mpi_warning"], MpiNotFoundWarning, stacklevel=2)
-                except Exception as exc:
-                    raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
-            return str(token), status, interrupted
-        if status.state == RunState.FAILED and status.failure_phase in (
-            FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
-        ):
-            raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
-        raise ObservationUnavailable("Backend returned no execution identity")
+            if any(follow_options[key] not in (None, 0)
+                   for key in ("stdout_offset", "stderr_offset")):
+                raise ValueError("Session-bound execution requires empty output streams")
+            local_io = local_io(detached) if local_io is not None else None
+        except Exception as exc:
+            status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
+            raise SubmissionNotStarted(str(exc), status=status) from exc
+    operation = Operation.for_backend(execution.backend.implementation, method)
+    return operation, request, local_io if direct else None
 
-    @staticmethod
-    def _output_receiver(on_output, follow_options):
-        def receive(data, kind):
-            key = f"std{kind}_offset"
-            offset = follow_options[key]
-            if offset is not None:
-                follow_options[key] = offset + len(data)
-            on_output(data, kind)
-        return receive
 
-    def observe(self, backend_id, on_output, *, detached, follow_options,
-                output_requested=None, stop_requested=None):
-        """Observe on the shared loop and retain its reply, error and interruption."""
-        if stop_requested is not None and stop_requested():
-            return None, None, None
-        return wait_on_client_loop(
-            self._observe_live, backend_id, on_output, detached=detached,
-            follow_options=follow_options, output_requested=output_requested,
-            stop_requested=stop_requested,
-        )
-
-    async def _observe_live(self, backend_id, on_output, *, stop_requested, **options):
-        self._observer = asyncio.current_task()
-        try:
-            # Register before testing the stop flag so a concurrent stop
-            # either prevents observation or interrupts the registered task.
-            if stop_requested is not None and stop_requested():
-                return None
-            return await self._observe(backend_id, on_output, **options)
-        finally:
-            self._observer = None
-
-    def stop_observation(self):
-        """Interrupt an existing follower without starting an event loop."""
-        observer = self._observer
-        if observer is not None:
-            observer.get_loop().call_soon_threadsafe(observer.cancel)
-
-    async def _observe(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
-        """Return native facts and a separate, operation-local delivery error."""
-        if self._call is None:
-            facts = await follow_native(
-                self.backend.implementation, self.target, backend_id,
-                self._output_receiver(on_output, follow_options), **follow_options,
-                subscription=output_requested,
-            )
-        else:
-            facts = await self._call.wait(output_requested)
+def confirm_submission(facts):
+    """Classify a native acceptance independently of the transport lifetime."""
+    # An identity confirms acceptance even if execution has already failed.
+    # Without it, only an explicit pre-execution failure proves rejection.
+    token = facts.get("remote_id")
+    try:
         status = decode_job_status(facts)
-        if facts.get("output_error") is not None:
-            return status, OSError(facts["output_error"])
-        # A subscription can cross the terminal frame, including a fast
-        # submission that completes before the live follower starts. Replay
-        # named streams only when their delivery has not been confirmed.
-        # Attached native pipes are live-only even when a file sink is present.
-        if (output_requested is not None and output_requested.enabled
-                and not (self._call is not None and not detached and not self._call.observe_only)
-                and status.state.is_terminal
-                and facts.get("output_drained") is not True
-                and status.failure_phase not in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION)):
-            if follow_options["stdout_path"] or follow_options["stderr_path"]:
-                from kkrunner.support.growing_file_tail import controlled_named_files
-                try:
-                    replay = await self.target.follow(
-                        Operation.standalone(controlled_named_files), facts, self._output_receiver(on_output, follow_options),
-                        **follow_options, subscription=output_requested,
-                    )
-                except Exception as exc:
-                    return status, exc
-                if replay.get("output_error") is not None:
-                    return status, OSError(replay["output_error"])
-        return status, None
+    except (TypeError, ValueError) as exc:
+        if token:
+            raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
+        raise
+    if token:
+        if facts.get("mpi_warning") is not None:
+            try:
+                warnings.warn(facts["mpi_warning"], MpiNotFoundWarning, stacklevel=2)
+            except Exception as exc:
+                raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
+        return str(token), status
+    if status.state == RunState.FAILED and status.failure_phase in (
+        FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
+    ):
+        raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
+    raise ObservationUnavailable("Backend returned no execution identity")
 
-    def close(self):
-        """Close an owned invocation, preserving native error and caller interruption."""
-        call = self._call
-        if call is None:
-            return None, None
-        _, error, interrupted = wait_on_client_loop(
-            call.close, cancel_on_interrupt=False,
-        )
-        self._call = None
-        return error, interrupted
 
-    def cancel(self, backend_id, *, detached):
-        """Return native status, native error and any deferred caller interruption.
+def output_receiver(on_output, follow_options):
+    def receive(data, kind):
+        key = f"std{kind}_offset"
+        offset = follow_options[key]
+        if offset is not None:
+            follow_options[key] = offset + len(data)
+        on_output(data, kind)
+    return receive
 
-        Only the process-owning live call requires the client loop. An
-        independent request uses the ordinary synchronous transport.
-        """
-        call = self._call
-        if call is None or call.observe_only:
-            return cancel_native(self.backend, self.target, backend_id), None, None
-        return wait_on_client_loop(
-            self._cancel_live, call, detached=detached, cancel_on_interrupt=False,
-        )
 
-    @staticmethod
-    async def _cancel_live(call, *, detached):
-        if not detached:
-            return await call.cancel()
-        # A detached caller may close this invocation immediately after
-        # cancellation returns. Keep it alive until the process-owning
-        # operation has handled the request and produced its native outcome.
-        # This also works when independent PID-based cancellation is unavailable.
-        try:
-            await call.cancel()
-        except (ConnectionError, OSError):
-            # The process may already have completed. Read its reply rather
-            # than reporting a failed write as a failed cancellation.
-            pass
-        return decode_job_status(await call.wait())
+async def cancel_live(call, *, detached):
+    if not detached:
+        return await call.cancel()
+    # A detached caller may close this invocation immediately after
+    # cancellation returns. Keep it alive until the process-owning
+    # operation has handled the request and produced its native outcome.
+    # This also works when independent PID-based cancellation is unavailable.
+    try:
+        await call.cancel()
+    except (ConnectionError, OSError):
+        # The process may already have completed. Read its reply rather
+        # than reporting a failed write as a failed cancellation.
+        pass
+    return decode_job_status(await call.wait())

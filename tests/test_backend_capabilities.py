@@ -1,5 +1,7 @@
 """Backend capabilities belong to immutable configurations, not transport endpoints."""
 
+from kkrunner.targets import Target as TransportTarget
+
 import pytest
 
 from kkrunner.backends import (
@@ -113,9 +115,9 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
     ssh = ExecutionClient(backend, target=SshTarget("example.org"))
     assert Operation.for_backend(local.backend.implementation, "status").backend is PsijBackend
     assert Operation.for_backend(ssh.backend.implementation, "status").backend is PsijBackend
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
 
-    class Target:
+    class Target(TransportTarget):
         def call(self, operation, request):
             assert operation.method == "submit"
             assert operation.backend is PsijBackend
@@ -123,8 +125,8 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
             assert request["submission_key"] == "id"
             return {"remote_id": "accepted", "state": "running"}
 
-    binding = ExecutionBinding(ssh.backend, Target())
-    identity, status, interrupted = binding.submit(
+    binding = native_call_run(ssh.backend, Target())
+    identity, status, interrupted = binding._submit_native(
         {"submission_key": "id"}, lambda *_: None, detached=True,
         follow_options={}, submit_only=True,
     )
@@ -253,9 +255,8 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
         return status_reply(RunState.RUNNING)
 
     monkeypatch.setattr(backend_type, "cancel", staticmethod(cancel))
-    from kkrunner.client.backend_execution import ExecutionBinding
-    monkeypatch.setattr(ExecutionBinding, "__init__",
-                        lambda *args, **kwargs: pytest.fail("No observer is needed"))
+    from kkrunner import Run
+    monkeypatch.setattr(Run, "__init__", lambda *args, **kwargs: pytest.fail("No observer is needed"))
     if unsupported:
         with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
             client.cancel(execution)
