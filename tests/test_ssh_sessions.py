@@ -889,7 +889,7 @@ def test_synchronous_ssh_calls_share_session_and_reply_contract(loopback, pool_s
         target.close()
 
 
-@pytest.mark.parametrize("pool_size", [0, 2])
+@pytest.mark.parametrize("pool_size", [0, 1, 2])
 def test_synchronous_rpc_timeout_retires_blocked_transport(loopback, pool_size):
     from dataclasses import replace
 
