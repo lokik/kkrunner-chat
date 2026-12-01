@@ -237,24 +237,35 @@ def test_digest_cannot_describe_an_unrelated_opened_file(tmp_path, monkeypatch, 
         assert exc.value.errno == errno.EAGAIN
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
-def test_digest_rejects_fifo_substituted_at_open(tmp_path, monkeypatch):
-    path = tmp_path / "input.dat"
-    path.write_bytes(b"old")
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX FIFOs")
+@pytest.mark.parametrize("operation", ["query", "archive", "snapshot"])
+def test_open_regular_file_rejects_fifo_substitution_without_blocking(tmp_path, monkeypatch, operation):
+    from io import BytesIO
+    from kkrunner.files.snapshots import stream_snapshot
+    from kkrunner.files.transfer import send_archive
+
+    path = tmp_path / "source"
+    path.write_bytes(b"regular")
     original_open = os.open
 
     def replace_before_open(name, flags, *args, **kwargs):
-        if os.fspath(name) == str(path):
+        if os.fsdecode(name) == str(path):
+            assert flags & os.O_NONBLOCK
             path.unlink()
             os.mkfifo(path)
-            assert flags & os.O_NONBLOCK
         return original_open(name, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", replace_before_open)
-    reply, = queries.query_files([str(path)], digest=True)
-    assert reply["status"] == "error"
-    assert "digest" not in reply
-    assert reply["error"]["errno"] == errno.EINVAL
+    if operation == "query":
+        reply, = queries.query_files([str(path)], digest=True)
+        assert reply["status"] == "error" and "digest" not in reply
+        assert reply["error"]["errno"] == errno.EINVAL
+    else:
+        with pytest.raises(ValueError, match="not a regular file"):
+            if operation == "archive":
+                send_archive(tmp_path, stream=BytesIO(), files={"source": "source"})
+            else:
+                stream_snapshot(path, stream=BytesIO())
 
 
 def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):

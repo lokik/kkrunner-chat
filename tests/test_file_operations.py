@@ -7,52 +7,62 @@ import pytest
 from kkrunner.files import FileOperations, FileState
 
 
-@pytest.mark.parametrize("refresh", [False, True])
-def test_metadata_refresh_updates_cache(tmp_path, refresh):
+def test_metadata_cache_refresh_invalidation_and_version_reuse(tmp_path):
     from kkrunner.files.fingerprints import FileFingerprint, file_fingerprint
 
     ops = FileOperations()
     path = tmp_path / "file.dat"
     path.write_bytes(b"old")
     info = path.stat()
-    initial = FileFingerprint(
-        info.st_dev, info.st_ino, info.st_mode, info.st_size,
-        info.st_mtime_ns, info.st_ctime_ns,
-    )
-    assert file_fingerprint(path) == initial
-    assert ops.fingerprint(path, refresh=refresh) == initial
+    initial = FileFingerprint(info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    assert ops.fingerprint(path) == file_fingerprint(path) == initial
     assert ops.is_file(path)
     captured = ops.capture_version(path, digest=False)
-
     path.write_bytes(b"longer")
     assert ops.fingerprint(path) == initial
     assert ops.capture_version(path, digest=False) == captured
-    refreshed = ops.fingerprint(path, refresh=True)
-    assert refreshed == file_fingerprint(path) != initial
-    assert refreshed.size == 6
-    assert ops.capture_version(path, digest=False).fingerprint == refreshed
+    refreshed = ops.capture_version(path, digest=False, refresh=True)
+    assert refreshed.fingerprint == ops.fingerprint(path) == file_fingerprint(path)
+    assert refreshed.fingerprint.size == 6 and refreshed != captured
     path.write_bytes(b"new")
-    assert ops.fingerprint(path) == refreshed
-
+    assert ops.fingerprint(path) == refreshed.fingerprint
     ops.invalidate()
-    assert ops.fingerprint(path).size == 3
+    assert ops.fingerprint(path, refresh=True).size == 3
+    latest = ops.capture_version(path, digest=False)
+    ops.invalidate()
+    assert ops.capture_version(path, previous=latest) is latest
+    path.unlink()
+    assert ops.fingerprint(path) == latest.fingerprint
+    assert not ops.exists(path, refresh=True)
 
 
-@pytest.mark.parametrize("refresh", [False, True])
-def test_directory_refresh_updates_cache(tmp_path, refresh):
+def test_directory_cache_refresh_missing_and_recreation_without_content_capture(tmp_path):
     ops = FileOperations()
-    (tmp_path / ".hidden").write_text("secret")
-    (tmp_path / "a.out").write_bytes(b"a")
-    assert ops.listdir(tmp_path, refresh=refresh) == (".hidden", "a.out")
-    before = ops.fingerprint(tmp_path)
-
-    (tmp_path / "b.out").write_bytes(b"b")
-    os.utime(tmp_path, ns=(before.mtime_ns, before.mtime_ns + 1_000_000_000))
-    assert ops.fingerprint(tmp_path) == before
-    assert ops.listdir(tmp_path) == (".hidden", "a.out")
-    assert ops.listdir(tmp_path, refresh=True) == (".hidden", "a.out", "b.out")
-    assert ops.fingerprint(tmp_path) != before
-    assert ops.listdir(tmp_path) == (".hidden", "a.out", "b.out")
+    tree = tmp_path / "results"
+    tree.mkdir()
+    for name in (".hidden", "a.out"):
+        (tree / name).write_text(name)
+    assert ops.exists(tree) and not ops.capture_version(tree).available
+    assert ops.listdir(tree) == (".hidden", "a.out")
+    before = ops.fingerprint(tree)
+    (tree / "b.out").write_text("new")
+    os.utime(tree, ns=(before.mtime_ns, before.mtime_ns + 1_000_000_000))
+    assert ops.fingerprint(tree) == before
+    assert ops.listdir(tree) == (".hidden", "a.out")
+    assert ops.listdir(tree, refresh=True) == (".hidden", "a.out", "b.out")
+    assert ops.fingerprint(tree) != before
+    assert ops.listdir(tree) == (".hidden", "a.out", "b.out")
+    for child in tree.iterdir():
+        child.unlink()
+    tree.rmdir()
+    with pytest.raises(FileNotFoundError):
+        ops.listdir(tree, refresh=True)
+    assert not ops.exists(tree)
+    with pytest.raises(FileNotFoundError):
+        ops.listdir(tree)
+    tree.mkdir()
+    (tree / "new.dat").write_text("new")
+    assert ops.listdir(tree) == ("new.dat",) and ops.exists(tree)
 
 
 @pytest.mark.parametrize("replacement", [b"BBB", b"changed-contents"])
@@ -84,21 +94,14 @@ def test_content_capture_reads_current_bytes_and_publishes_fingerprint(tmp_path,
         assert ops.capture_version(path, digest=False).fingerprint == new.fingerprint
 
 
-def test_directory_observation_does_not_capture_tree_contents(tmp_path):
-    ops = FileOperations()
-    directory = tmp_path / "results"
-    directory.mkdir()
-    (directory / "file.dat").write_bytes(b"old")
-    assert ops.exists(directory)
-    assert not ops.capture_version(directory).available
-    assert ops.listdir(directory) == ("file.dat",)
-
-
 @pytest.mark.parametrize("check", ["refresh", "strict", "best_effort"])
 def test_disappeared_file_invalidates_cache_and_can_be_captured_again(tmp_path, check):
     ops = FileOperations()
     path = tmp_path / "result.dat"
+    assert ops.capture_version(path).fingerprint is None
     path.write_bytes(b"old")
+    with pytest.raises(ValueError, match="require_digest"):
+        ops.capture_version(path, digest=False, require_digest=True)
     prior = ops.capture_version(path, require_digest=True)
     assert prior.state(path) is FileState.CURRENT
     path.unlink()
@@ -117,26 +120,6 @@ def test_disappeared_file_invalidates_cache_and_can_be_captured_again(tmp_path, 
     path.write_bytes(b"old")
     assert ops.capture_version(path).available
     assert prior.state(path) is FileState.CURRENT
-
-
-def test_metadata_capture_uses_same_fingerprint(tmp_path):
-    ops = FileOperations()
-    path = tmp_path / "result.dat"
-    path.write_bytes(b"old")
-    fingerprint = ops.fingerprint(path)
-    path.write_bytes(b"newer contents")
-
-    assert ops.capture_version(path, digest=False).fingerprint == fingerprint
-    assert ops.fingerprint(path) == fingerprint
-    refreshed = ops.capture_version(path, digest=False, refresh=True)
-    assert refreshed.fingerprint.size == len(b"newer contents")
-    assert ops.fingerprint(path) == refreshed.fingerprint
-    ops.invalidate()
-    assert ops.capture_version(path, previous=refreshed) is refreshed
-    # A validated metadata-only version is also a fresh observation.
-    path.unlink()
-    assert ops.fingerprint(path) == refreshed.fingerprint
-    assert not ops.exists(path, refresh=True)
 
 
 def test_missing_and_errors(tmp_path, monkeypatch):
@@ -159,17 +142,6 @@ def test_missing_and_errors(tmp_path, monkeypatch):
         ops.exists(missing, refresh=True)
 
 
-def test_version_capture_missing_is_not_cached(tmp_path):
-    ops = FileOperations()
-    path = tmp_path / "missing"
-    missing = ops.capture_version(path)
-    assert missing.fingerprint is None
-    path.write_bytes(b"hello")
-    assert ops.capture_version(path).available
-    with pytest.raises(ValueError, match="require_digest"):
-        ops.capture_version(path, digest=False, require_digest=True)
-
-
 def test_symlinked_paths_keep_original_name(tmp_path):
     ops = FileOperations()
     root = tmp_path / "real"
@@ -182,25 +154,6 @@ def test_symlinked_paths_keep_original_name(tmp_path):
         pytest.skip("Symlinks not supported")
     assert ops.capture_version(alias / "value").is_current(root / "value")
     assert ops.fingerprint(alias / "value") == ops.fingerprint(root / "value")
-
-
-def test_failed_directory_refresh_discards_positive_observations(tmp_path):
-    ops = FileOperations()
-    directory = tmp_path / "results"
-    directory.mkdir()
-    assert ops.listdir(directory) == ()
-    assert ops.exists(directory)
-    directory.rmdir()
-
-    with pytest.raises(FileNotFoundError):
-        ops.listdir(directory, refresh=True)
-    assert not ops.exists(directory)
-    with pytest.raises(FileNotFoundError):
-        ops.listdir(directory)
-    directory.mkdir()
-    (directory / "new.dat").write_text("new")
-    assert ops.listdir(directory) == ("new.dat",)
-    assert ops.exists(directory)
 
 
 def test_refresh_version_reuses_verified_contents_and_cached_metadata(tmp_path, monkeypatch):

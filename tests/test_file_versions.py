@@ -66,11 +66,14 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
     assert len({version, content_version, FileVersion.capture(path, digest=False)}) == 2
 
 
-def test_capture_rejects_directory_as_regular_file(tmp_path):
+def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatch):
+    from kkrunner.files import queries
     from kkrunner.files.versions import FileVersionCaptureError
 
     directory = tmp_path / "data"
     directory.mkdir()
+    (directory / "child").write_bytes(b"payload")
+    monkeypatch.setattr(queries, "open_regular_file", lambda *a, **k: pytest.fail("Directory content is not a file version"))
     with pytest.raises(FileVersionCaptureError, match="Expected file"):
         FileVersion.capture(directory, require_digest=True)
     for digest in (False, True):
@@ -161,22 +164,6 @@ def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
     assert calls == [str(path), str(path)]
     assert captured.digest == queries.file_digest(path)
     assert captured.is_current(path)
-
-
-def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
-    from kkrunner.files import queries, versions
-
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    (tree / "data").write_bytes(b"data")
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A directory has no file content version")
-
-    monkeypatch.setattr(queries, "open_regular_file", unexpected)
-    with pytest.raises(versions.FileVersionCaptureError):
-        FileVersion.capture(tree, require_digest=True)
-    assert not FileVersion.capture(tree).available
 
 
 @pytest.mark.parametrize("operation", ["state", "strict", "best_effort"])

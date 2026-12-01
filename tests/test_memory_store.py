@@ -306,6 +306,8 @@ def test_history_edits_read_current_bound_record_under_ownership(store, tmp_path
     monkeypatch.setattr(store, "get", get)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("No pending history operation needs a client loop"))
+    monkeypatch.setattr("kkrunner.targets.implementations.ssh.target.SshTarget.call_stream",
+                        lambda *a, **k: pytest.fail("Local history needs no transfer"))
     assert getattr(manager, operation)(stale.id if by_id else stale) == current
     assert reads == [stale.id]
     assert owner.acquire(blocking=False)
