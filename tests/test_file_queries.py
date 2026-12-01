@@ -75,14 +75,16 @@ def test_directory_members_propagates_read_failure(tmp_path, monkeypatch, error_
         return scandir(path)
 
     if at_root:
-        lstat = os.lstat
+        from pathlib import Path
+
+        lstat = Path.lstat
 
         def failing_lstat(path, *args, **kwargs):
-            if os.fspath(path) == str(tmp_path):
+            if path == tmp_path:
                 raise OSError(error_number, "cannot inspect directory", str(tmp_path))
             return lstat(path, *args, **kwargs)
 
-        monkeypatch.setattr(os, "lstat", failing_lstat)
+        monkeypatch.setattr(Path, "lstat", failing_lstat)
     else:
         monkeypatch.setattr(os, "scandir", failing_scandir)
     with pytest.raises(OSError) as error:
@@ -694,7 +696,7 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
 def test_remote_input_versions_capture_only_regular_members(tmp_path):
     from kkrunner import ExecutionSpec
     from kkrunner.client import ExecutionClient
-    from kkrunner.files.manifest import FileEntry
+    from kkrunner.files.manifest import FileEntry, FileMapping
 
     remote = tmp_path / "remote"
     remote.mkdir()
@@ -721,6 +723,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     }
     plan = {remote: FileEntry(local_path=local, remote_path=remote, kind=kind)
             for remote, (local, kind) in paths.items()}
+    calls.clear()
     captured = file_session_module._materialize_inputs(session.target,
         session.files, plan, set(plan), sync=False,
     )
@@ -938,14 +941,23 @@ def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
 
     monkeypatch.setattr(os, "stat", stat_member)
     monkeypatch.setattr(os, "lstat", observe)
-    groups = queries.discover_members([
+    requests = [
         (str(tree), "tree"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
-        (str(directory), "directory"), (str(member), "directory"),
+    ]
+    baseline = queries.discover_members(requests)
+    # os.walk may itself lstat a child directory before descending into it.
+    # Adding literal declarations must cause no extra observations.
+    baseline_calls = calls[:]
+    assert str(member) in baseline_calls and str(directory) in baseline_calls
+    calls.clear()
+    groups = queries.discover_members([
+        *requests, (str(directory), "directory"), (str(member), "directory"),
     ])
+    assert groups[:3] == baseline
     assert groups[1] == groups[2] == [(str(member), "file")]
     assert groups[3] == [(str(directory), "directory")]
     assert groups[4] == []
-    assert sorted(calls) == sorted((str(member), str(directory)))
+    assert calls == baseline_calls
 
 
 @pytest.mark.parametrize("directory_first", [False, True])
