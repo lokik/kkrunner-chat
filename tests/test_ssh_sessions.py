@@ -761,26 +761,6 @@ def test_failed_session_reader_start_reaps_worker(monkeypatch, failed_reader):
                 process.wait()
 
 
-@pytest.mark.parametrize("timeout", [10, 30])
-def test_idle_deadline_uses_target_configuration(loopback, timeout):
-    from dataclasses import replace
-
-    target = replace(loopback, pool_idle_seconds=timeout)
-
-    async def exercise():
-        before = time.monotonic()
-        await target.call_async(Operation.standalone(_remote_pid))
-        after = time.monotonic()
-        with sessions._CHANGED:
-            (deadline, _), = sessions._POOLS[target]._idle
-        assert before + timeout <= deadline <= after + timeout
-
-    try:
-        asyncio.run(exercise())
-    finally:
-        target.close()
-
-
 @pytest.mark.parametrize("reject", [False, True])
 def test_pool_submission_releases_registration_on_failure_or_immediate_completion(monkeypatch, reject):
     from concurrent.futures import Future
@@ -812,10 +792,11 @@ def test_pool_submission_releases_registration_on_failure_or_immediate_completio
         pool._shutdown()
 
 
-def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
+@pytest.mark.parametrize("timeout", [10, 30])
+def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path, timeout):
     from dataclasses import replace
 
-    target = replace(loopback, pool_idle_seconds=30)
+    target = replace(loopback, pool_idle_seconds=timeout)
     started, release = tmp_path / "started", tmp_path / "release"
 
     async def exercise():
@@ -824,14 +805,16 @@ def test_expiry_removes_only_due_idle_sessions(loopback, tmp_path):
         ))
         try:
             await _until(started.exists)
+            before = time.monotonic()
             oldest_pid = await target.call_async(Operation.standalone(_remote_pid))
             release.touch()
             assert await asyncio.wait_for(first, 5) == 42
+            after = time.monotonic()
             with sessions._CHANGED:
                 pool = sessions._POOLS[target]
-                (_, oldest), (deadline, newest) = pool._idle
+                (old_deadline, oldest), (deadline, newest) = pool._idle
                 assert oldest.process.pid == oldest_pid
-                assert deadline > time.monotonic()
+                assert before + timeout <= old_deadline <= deadline <= after + timeout
                 pool._idle[0] = (time.monotonic() - 1, oldest)
                 sessions._CHANGED.notify()
             await _until(lambda: oldest.process.poll() is not None)

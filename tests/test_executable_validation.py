@@ -27,21 +27,34 @@ def mpi_request(directory, executable):
     }
 
 
-def test_missing_mpi_binary_reports_target_and_working_directory(tmp_path):
-    missing = tmp_path / "embscfMPI"
+@pytest.mark.parametrize("missing_part, invocation", [
+    ("payload", "native"), ("launcher", "native"),
+    ("payload", "portable"), ("payload", "local_target"),
+])
+def test_missing_mpi_executable_is_reported_across_invocation_boundaries(tmp_path, missing_part, invocation):
+    missing = tmp_path / ("custom-mpirun" if missing_part == "launcher" else "embscfMPI")
+    request = mpi_request(tmp_path, sys.executable if missing_part == "launcher" else missing)
+    if missing_part == "launcher":
+        request["mpi"]["launcher"] = [str(missing)]
+    operation = Operation.standalone(prepare_mpi)
+
     with pytest.raises(FileNotFoundError, match="Executable not found") as error:
-        prepare_mpi(mpi_request(tmp_path, missing))
-    assert error.value.filename == str(missing)
+        if invocation == "native":
+            prepare_mpi(request)
+        elif invocation == "local_target":
+            asyncio.run(LocalTarget().call_async(operation, request))
+        else:
+            command = operation_command(operation, python=(sys.executable,))
+            result = subprocess.run(
+                [sys.executable, "-I", *command[1:]],
+                input=json.dumps({"args": [request], "kwargs": {}}),
+                capture_output=True, text=True, check=True,
+            )
+            operation_result(result.stdout)
+    assert str(missing) in str(error.value)
+    if invocation != "portable":
+        assert error.value.filename == str(missing)
     assert str(tmp_path) in str(error.value)
-
-
-def test_missing_explicit_mpi_launcher_is_reported_before_submission(tmp_path):
-    request = mpi_request(tmp_path, sys.executable)
-    missing = tmp_path / "custom-mpirun"
-    request["mpi"]["launcher"] = [str(missing)]
-    with pytest.raises(FileNotFoundError, match="Executable not found") as error:
-        prepare_mpi(request)
-    assert error.value.filename == str(missing)
 
 
 @pytest.mark.parametrize("relative", ["./program", "bin/program", "program"])
@@ -71,26 +84,6 @@ def test_existing_nonexecutable_file_is_reported_as_permission_error(tmp_path):
     with pytest.raises(PermissionError, match="not runnable") as error:
         prepare_mpi(mpi_request(tmp_path, target))
     assert error.value.filename == str(target)
-
-
-def test_missing_mpi_program_survives_source_delivery_without_installed_kkrunner(tmp_path):
-    missing = tmp_path / "remote-embscfMPI"
-    command = operation_command(Operation.standalone(prepare_mpi),
-                                python=(sys.executable,))
-    result = subprocess.run(
-        [sys.executable, "-I", *command[1:]],
-        input=json.dumps({"args": [mpi_request(tmp_path, missing)], "kwargs": {}}),
-        capture_output=True, text=True, check=True,
-    )
-    with pytest.raises(FileNotFoundError, match="Executable not found") as error:
-        operation_result(result.stdout)
-    assert str(missing) in str(error.value)
-
-
-def test_local_transport_preserves_missing_program_message(tmp_path):
-    operation = Operation.standalone(prepare_mpi)
-    with pytest.raises(FileNotFoundError, match="Executable not found"):
-        asyncio.run(LocalTarget().call_async(operation, mpi_request(tmp_path, "missing-program")))
 
 
 def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path):

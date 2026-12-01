@@ -13,8 +13,8 @@ from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, Slu
 from kkrunner.execution import RunState
 
 
-@pytest.mark.parametrize("backend", [DirectBackend, PsijBackend, SupervisedBackend])
-def test_local_status_uses_caller_thread(monkeypatch, backend):
+@pytest.mark.parametrize("backend", [DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend])
+def test_local_native_operations_use_caller_thread(monkeypatch, backend):
     client = execution_configuration(backend)
     execution = ExecutionMetadata(client.target, WorkingDirectory("."), backend=client.backend, backend_id="job")
     caller = get_ident()
@@ -24,46 +24,22 @@ def test_local_status_uses_caller_thread(monkeypatch, backend):
         assert identities == ["job"]
         return [{"state": "running"}]
 
-    def unexpected_loop(*args, **kwargs):
-        pytest.fail("A local native status query must not start a client loop")
-
-    monkeypatch.setattr(backend, "status", staticmethod(status))
-    monkeypatch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
-    assert status_executions() == ()
-    first, second = status_executions(execution, execution)
-    assert first is second and first.state is RunState.RUNNING
-
-
-@pytest.mark.parametrize("backend", [DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend])
-def test_local_cancel_uses_caller_thread(monkeypatch, backend):
-    client = execution_configuration(backend)
-    execution = ExecutionMetadata(client.target, WorkingDirectory("."), backend=client.backend, backend_id="job")
-    caller = get_ident()
-
     def cancel(identity):
         assert get_ident() == caller and identity == "job"
         return {"state": "cancelled"}
 
     def unexpected_loop(*args, **kwargs):
-        pytest.fail("A local native cancellation must not start a client loop")
+        pytest.fail("A synchronous native operation must not start a client loop")
 
     monkeypatch.setattr(backend, "cancel", staticmethod(cancel))
     monkeypatch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
+    # Slurm status intentionally uses the shared poll service.
+    if backend is not SlurmBackend:
+        monkeypatch.setattr(backend, "status", staticmethod(status))
+        assert status_executions() == ()
+        first, second = status_executions(execution, execution)
+        assert first is second and first.state is RunState.RUNNING
     assert cancel_execution(execution).state is RunState.CANCELLED
-
-
-def test_empty_call_close_does_not_enter_client_loop(monkeypatch):
-    from tests._helpers import native_call_run
-
-    client = execution_configuration(DirectBackend)
-    binding = native_call_run(client.backend, client.target)
-
-    def unexpected_loop(*args, **kwargs):
-        pytest.fail("No invocation needs to be closed")
-
-    monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", unexpected_loop)
-    assert binding._close_call() == (None, None)
-    assert binding._close_call() == (None, None)
 
 
 def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypatch):
@@ -84,6 +60,13 @@ def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypat
             calls.append("close")
             raise error
 
+    def unexpected_loop(*args, **kwargs):
+        pytest.fail("No invocation needs to be closed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
+        assert binding._close_call() == (None, None)
+
     binding._call = Call()
 
     def wait(*args, **kwargs):
@@ -94,5 +77,7 @@ def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypat
 
     monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", wait)
     assert binding._close_call() == (error, interrupt)
+    monkeypatch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
+    assert binding._close_call() == (None, None)
     assert binding._close_call() == (None, None)
     assert calls == ["close"]

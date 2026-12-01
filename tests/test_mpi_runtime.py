@@ -91,20 +91,22 @@ def test_mpi_spec_json_roundtrip_and_immutable_execution_spec():
     assert explicit.mpi.launcher == ("mpirun", "--bind")
 
 
-def test_auto_disables_mpi_when_only_one_cpu_is_available(monkeypatch):
-    monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: {3})
-    monkeypatch.setattr(shutil, "which", lambda _: pytest.fail("single CPU must not probe MPI"))
-    assert prepared_argv(monkeypatch, MpiSpec.from_value("auto")) == ("serial",)
-
-
-@pytest.mark.parametrize("affinity", [None, {2, 7}])
-def test_auto_probes_host_when_multiple_cpus_are_available(monkeypatch, affinity):
+@pytest.mark.parametrize("affinity", [None, {2, 7}, {3}])
+def test_auto_mpi_launcher_selection_respects_cpu_affinity(monkeypatch, affinity):
     if affinity is None:
         monkeypatch.delattr(os, "sched_getaffinity", raising=False)
     else:
-        monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: affinity)
-    monkeypatch.setattr(shutil, "which", lambda n: "/bin/mpirun" if n == "mpirun" else None)
-    assert prepared_argv(monkeypatch, MpiSpec.from_value("auto")) == ("mpirun", "parallel")
+        monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: affinity, raising=False)
+    monkeypatch.delenv("SLURM_NODELIST", raising=False)
+
+    def which(name):
+        assert affinity != {3}, "single CPU must not probe MPI"
+        return "/bin/mpirun" if name == "mpirun" else None
+
+    monkeypatch.setattr(shutil, "which", which)
+    assert prepared_argv(monkeypatch, MpiSpec.from_value("auto")) == (
+        ("serial",) if affinity == {3} else ("mpirun", "parallel")
+    )
 
 
 def test_explicit_mpi_command_does_not_probe_host(monkeypatch):
@@ -164,30 +166,26 @@ def test_serial_preparation_validates_only_serial_command(monkeypatch, mpi, para
     assert checked == [("serial", "/work")]
 
 
-def test_required_mpi_without_launcher_fails(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode, warn", [(True, True), ("auto", True), ("auto", False)])
+def test_missing_mpi_launcher_respects_required_and_warning_policy(monkeypatch, tmp_path, mode, warn):
     monkeypatch.delenv("SLURM_NODELIST", raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
     monkeypatch.setattr(shutil, "which", lambda _: None)
     spec = ExecutionSpec(
-        ("serial",),
-        mpi_argv=("parallel",),
-        mpi=MpiSpec.from_value(True),
-        file_plan=FilePlan(directory=str(tmp_path)),
+        (sys.executable,), mpi_argv=("parallel",),
+        mpi=MpiSpec.from_value(mode, warning=warn),
+        file_plan=FilePlan(directory=tmp_path),
     )
-    with pytest.raises(FileNotFoundError, match="no MPI launcher"):
-        mpi_runtime.prepare_mpi(local_execution_request(spec))
-
-
-@pytest.mark.parametrize("warn", [True, False])
-def test_auto_mpi_fallback_retains_serial_command_and_warning_policy(monkeypatch, warn):
-    monkeypatch.delenv("SLURM_NODELIST", raising=False)
-    monkeypatch.setattr(shutil, "which", lambda _: None)
-    spec = ExecutionSpec((sys.executable,), mpi_argv=("parallel",),
-                         mpi=MpiSpec.from_value("auto", warning=warn))
-    resolved = mpi_runtime.prepare_mpi(local_execution_request(spec))
-    assert resolved["request"]["argv"] == [sys.executable]
-    assert bool(resolved["warning"]) is warn
-    if warn:
-        assert "without MPI" in resolved["warning"]
+    request = local_execution_request(spec)
+    if mode is True:
+        with pytest.raises(FileNotFoundError, match="no MPI launcher"):
+            mpi_runtime.prepare_mpi(request)
+    else:
+        resolved = mpi_runtime.prepare_mpi(request)
+        assert resolved["request"]["argv"] == [sys.executable]
+        assert bool(resolved["warning"]) is warn
+        if warn:
+            assert "without MPI" in resolved["warning"]
 
 
 def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
