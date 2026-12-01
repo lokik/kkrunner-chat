@@ -6,7 +6,7 @@ from ._helpers import discover_and_collect
 import asyncio
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
+from kkrunner.runs.model import WorkingDirectory
 
 import pytest
 
@@ -33,7 +33,9 @@ def spec_for(tmp_path):
 
 
 def test_file_spec_collect_is_part_of_identity_and_validated():
-    assert FileSpec("a") == "a"
+    assert FileSpec("a") == FileSpec(Path("a"))
+    assert FileSpec("a") != "a"
+    assert str(FileSpec("a")) == "a"
     assert FileSpec("a", collect=False) != FileSpec("a")
     assert FileSpec("a", collect=False) != "a"
     assert len({FileSpec("a", collect=False), FileSpec("a")}) == 2
@@ -57,13 +59,7 @@ def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     assert matching_file(files, unused) is None
     assert matching_file(files, result) is not None
 
-    record = SimpleNamespace(
-        files=files,
-        execution=SimpleNamespace(
-            directory=SimpleNamespace(local=str(tmp_path), remote=None, target=str(tmp_path)),
-        ),
-    )
-    reads, writes = _manifest_accesses(record, remote=False)
+    reads, writes = _manifest_accesses(files, WorkingDirectory(tmp_path), remote=False)
     assert FileReference(unused) in writes
     assert FileReference(result) in writes
     assert not reads

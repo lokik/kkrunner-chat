@@ -26,7 +26,7 @@ def test_result_snapshot_sync_failure_is_artifact_failure(tmp_path, monkeypatch)
     def fail_sync(_path):
         raise OSError("cannot synchronize result snapshot")
 
-    monkeypatch.setattr(files_module, "sync_file", fail_sync)
+    monkeypatch.setattr(files_module, "sync_file_data", fail_sync)
     failed = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert failed.state == RunState.FINISHED
     assert failed.file_state == RunFileState.FAILED
