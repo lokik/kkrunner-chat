@@ -1063,8 +1063,7 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
 
 
 def test_live_collection_keeps_classified_failure_and_original_exception(tmp_path, monkeypatch):
-    import importlib
-    run_module = importlib.import_module("kkrunner.runs.run")
+    from kkrunner.runs import processing as processing_module
 
     manager = RunManager(MemoryRunStore())
     run = ExecutionClient(DirectBackend).create_run(
@@ -1080,7 +1079,7 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
             file_message="classified collection diagnostic",
         ), failure
 
-    monkeypatch.setattr(run_module, "collect_result_files", collect)
+    monkeypatch.setattr(processing_module, "collect_result_files", collect)
     with pytest.raises(OSError) as exc:
         run.run()
     assert exc.value is failure
@@ -1215,7 +1214,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
 
 @pytest.mark.parametrize("detached", [False, True])
 @pytest.mark.parametrize("tracked", [False, True])
-def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monkeypatch, detached, tracked):
+def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monkeypatch, detached, tracked):
 
     manager = RunManager(MemoryRunStore()) if tracked else False
     output = tmp_path / "out"
@@ -1240,9 +1239,7 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
     original = run._set_file_state
 
     def persist(file_state, **fields):
-        if file_state == RunFileState.FAILED:
-            assert run.record.files.stdout.availability_state == "available"
-            assert "files" not in fields
+        assert file_state != RunFileState.FAILED
         return original(file_state, **fields)
 
     monkeypatch.setattr(run, "_set_file_state", persist)
@@ -1250,8 +1247,8 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         (run.wait if detached else run.run)()
     assert run.state is RunState.FINISHED
     assert run.return_code == 0
-    assert run.file_state is RunFileState.FAILED
-    assert run.file_failure_phase is FailurePhase.FILES
+    assert run.file_state is RunFileState.COLLECTING
+    assert run.file_failure_phase is None
     assert run.files.stdout.availability_state == "available"
     assert not hasattr(run, "_file_session")
     if tracked:

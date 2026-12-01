@@ -1879,3 +1879,48 @@ def test_collection_outcome_uses_confirmed_native_facts(tmp_path, monkeypatch):
     assert error is None
     assert outcome.state == confirmed.state == RunState.CANCELLED
     assert outcome.return_code == confirmed.return_code == 1
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, monkeypatch, historical):
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.runs.run import Run
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED))
+    assert record.file_state == RunFileState.DISCOVERING
+    writes = []
+    update_files = RunRecord.update_files
+    collect = file_session_module.collect_results
+
+    def publish(record, **fields):
+        state = fields.get("file_state")
+        writes.append(state)
+        if state == RunFileState.COLLECTING:
+            record = record.update_native(ExecutionStatus(RunState.CANCELLED, return_code=1))
+        return update_files(record, **fields)
+
+    def verify(target, files, status, **kwargs):
+        assert status.state == RunState.CANCELLED
+        assert status.return_code == 1
+        return collect(target, files, status, **kwargs)
+
+    monkeypatch.setattr(RunRecord, "update_files", publish)
+    monkeypatch.setattr(file_session_module, "collect_results", verify)
+    if historical:
+        completed = manager.collect_files(record)
+    else:
+        run = Run(None, client=ExecutionClient(DirectBackend), manager=manager, record=record,
+                  process_result=lambda _: pytest.fail("Confirmed cancellation forbids processing"))
+        run._claim_observation()
+        run._finish()
+        assert run.exception is None
+        assert run.result.state == RunState.CANCELLED
+        completed = run.record
+
+    assert writes == [RunFileState.COLLECTING, RunFileState.DONE]
+    assert completed == manager.store.get(record.id)
+    assert completed.state == RunState.CANCELLED
+    assert completed.file_state == RunFileState.DONE
+    assert completed.files.captured_at is not None
