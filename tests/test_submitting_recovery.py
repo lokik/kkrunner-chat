@@ -318,6 +318,43 @@ def test_unresolved_submission_reads_history_only_in_ownership_scope(tmp_path, m
     owner.release()
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_stale_preprocessing_refresh_reuses_ownership_for_submission_recovery(tmp_path, monkeypatch, busy):
+    client = _RecoveringExecutor("late-job")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_native(monkeypatch, client)
+    stale = manager.reserve(_record(manager, client, tmp_path))
+    owner = manager.store.observation_lock(stale)
+    with owner:
+        submitting = stale.begin_submission()
+    get = manager.store.get
+    reads = []
+
+    def read(run_id):
+        reads.append(run_id)
+        return get(run_id)
+
+    monkeypatch.setattr(manager.store, "get", read)
+    if busy:
+        assert owner.acquire(blocking=False)
+    try:
+        recovered, = manager.refresh((stale,))
+        assert reads == [stale.id]
+        if busy:
+            assert recovered == submitting
+            assert client.recovery_calls == []
+        else:
+            assert recovered.execution.backend_id == "late-job"
+            assert recovered.state == RunState.QUEUED
+            assert len(client.recovery_calls) == 1
+        assert recovered == get(stale.id)
+    finally:
+        if busy:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()
+
+
 @pytest.mark.parametrize("with_status", [False, True])
 @pytest.mark.parametrize("retrieve_ended", [False, True])
 def test_refresh_collects_recovered_remote_completion_according_to_policy(

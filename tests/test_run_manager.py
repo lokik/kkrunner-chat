@@ -1,4 +1,3 @@
-from kkrunner.runs import observation as run_observation
 from kkrunner.files import FileManifest
 from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
@@ -570,15 +569,15 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
     manager = RunManager(store)
     record = manager.reserve(RunRecord.new(store=manager.store, directory=tmp_path))
     caller = get_ident()
-    recover = run_observation.recover_preprocessing
-    calls = []
+    get = store.get
+    reads = []
 
-    def recover_local(snapshot):
+    def read(run_id):
         assert get_ident() == caller
-        calls.append(snapshot.key)
-        return recover(snapshot)
+        reads.append(run_id)
+        return get(run_id)
 
-    monkeypatch.setattr(run_observation, "recover_preprocessing", recover_local)
+    monkeypatch.setattr(store, "get", read)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Local preprocessing needs no client loop"))
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No native operation"))
@@ -587,8 +586,9 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
         assert owner.acquire(blocking=False)
     try:
         first, second = manager.refresh((record, record))
-        assert first == second == store.get(record.id)
-        assert calls == [record.key]
+        assert first is second
+        assert first == get(record.id)
+        assert reads == [record.id]
         if owned:
             assert first == record
         else:
