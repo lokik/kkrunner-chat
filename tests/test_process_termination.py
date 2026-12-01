@@ -102,10 +102,9 @@ def test_piped_process_reports_native_exit_before_descendant_closes_pipe(tmp_pat
     leader = f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {descendant!r}]); sys.exit(7)"
 
     async def exercise():
-        exited = asyncio.get_running_loop().create_future()
-        process = await start_piped_process(
+        process, exited = await start_piped_process(
             [sys.executable, "-c", leader], cwd=tmp_path, stdin=subprocess.DEVNULL,
-            exited=exited, merge_stderr=True,
+            merge_stderr=True,
         )
         try:
             assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
@@ -128,10 +127,10 @@ def test_piped_process_reports_native_exit_before_descendant_closes_pipe(tmp_pat
 def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_error):
     async def exercise():
         loop = asyncio.get_running_loop()
-        exited, stop = loop.create_future(), loop.create_future()
-        process = await start_piped_process(
+        stop = loop.create_future()
+        process, exited = await start_piped_process(
             [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
-            cwd=tmp_path, stdin=subprocess.DEVNULL, exited=exited,
+            cwd=tmp_path, stdin=subprocess.DEVNULL,
         )
         errors, signals, facts = [], [], []
         killpg = os.killpg
@@ -181,11 +180,11 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
 def test_owned_pipes_publish_exit_before_drain(tmp_path):
     async def exercise():
         loop = asyncio.get_running_loop()
-        exited, stop = loop.create_future(), loop.create_future()
+        stop = loop.create_future()
         published, release = asyncio.Event(), asyncio.Event()
-        process = await start_piped_process(
+        process, exited = await start_piped_process(
             [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(7)"],
-            cwd=tmp_path, stdin=subprocess.DEVNULL, exited=exited,
+            cwd=tmp_path, stdin=subprocess.DEVNULL,
         )
         received = {}
 
@@ -218,13 +217,13 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path):
 def test_repeated_interruption_waits_for_owned_process_group(tmp_path):
     async def exercise():
         loop = asyncio.get_running_loop()
-        exited, stop = loop.create_future(), loop.create_future()
+        stop = loop.create_future()
         ready = asyncio.Event()
-        process = await start_piped_process(
+        process, exited = await start_piped_process(
             [sys.executable, "-c",
              "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
              "print('ready',flush=True); time.sleep(30)"],
-            cwd=tmp_path, stdin=subprocess.DEVNULL, exited=exited,
+            cwd=tmp_path, stdin=subprocess.DEVNULL,
         )
 
         async def emit(kind, data):
@@ -251,7 +250,6 @@ def test_repeated_interruption_waits_for_owned_process_group(tmp_path):
 def test_cancelled_piped_spawn_reaps_child_before_return(tmp_path, monkeypatch):
     async def exercise():
         loop = asyncio.get_running_loop()
-        exited = loop.create_future()
         spawned, release = asyncio.Event(), asyncio.Event()
         original_spawn = loop.subprocess_exec
         processes = []
@@ -266,7 +264,7 @@ def test_cancelled_piped_spawn_reaps_child_before_return(tmp_path, monkeypatch):
         monkeypatch.setattr(loop, "subprocess_exec", hold_spawn)
         task = asyncio.create_task(start_piped_process(
             [sys.executable, "-c", "import time; time.sleep(30)"],
-            cwd=tmp_path, stdin=subprocess.DEVNULL, exited=exited,
+            cwd=tmp_path, stdin=subprocess.DEVNULL,
         ))
         try:
             await asyncio.wait_for(spawned.wait(), 5)
@@ -277,7 +275,6 @@ def test_cancelled_piped_spawn_reaps_child_before_return(tmp_path, monkeypatch):
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(task, 5)
             transport, = processes
-            assert exited.done()
             assert transport.get_returncode() is not None
             with pytest.raises(ProcessLookupError):
                 os.kill(transport.get_pid(), 0)

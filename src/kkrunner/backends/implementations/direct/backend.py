@@ -286,10 +286,8 @@ class DirectBackend(Backend):
                             start_new_session=True,
                         )
                     else:
-                        exited = asyncio.get_running_loop().create_future()
-                        child = await start_piped_process(
+                        child, exited = await start_piped_process(
                             request["argv"], cwd=request["directory"], stdin=input_stream,
-                            exited=exited,
                         )
                     identity = session_id
                     # A verified Linux process-group leader can be cancelled

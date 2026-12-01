@@ -47,7 +47,6 @@ async def _run(spec, remote_id):
     owns_pipes = False
     initial_socket = None
     receipt_id = spec["receipt_id"]
-    exited = asyncio.get_running_loop().create_future()
     response = os.fdopen(spec["handshake_fd"], "w", encoding="utf-8")
     try:
         if "initial_follower_fd" in spec:
@@ -76,8 +75,8 @@ async def _run(spec, remote_id):
         if spec.get("stdin"):
             stdin = open(spec["stdin"], "rb")
         try:
-            process = await start_piped_process(
-                spec["argv"], cwd=spec["directory"], stdin=stdin, exited=exited,
+            process, exited = await start_piped_process(
+                spec["argv"], cwd=spec["directory"], stdin=stdin,
                 merge_stderr="err" not in streams.channels, limit=_CHUNK,
             )
         finally:

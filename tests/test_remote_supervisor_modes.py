@@ -277,9 +277,9 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
             raise OSError("pipe read failed")
 
         async def start_with_failed_reader(*args, **kwargs):
-            process = await start_process(*args, **kwargs)
+            process, exited = await start_process(*args, **kwargs)
             monkeypatch.setattr(process.stdout, "read", fail_read)
-            return process
+            return process, exited
 
         monkeypatch.setattr(remote_process_worker, "start_piped_process", start_with_failed_reader)
     else:
