@@ -15,9 +15,8 @@ from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 
 
-def _unavailable_status_replies(identities, exc):
-    reply = status_reply(RunState.UNKNOWN, error=f"Cannot query execution status: {exc}")
-    return [reply] * len(identities)
+def _unavailable_status_reply(exc):
+    return status_reply(RunState.UNKNOWN, error=f"Cannot query execution status: {exc}")
 
 
 def _validate_status_replies(identities, replies):
@@ -49,7 +48,7 @@ def status_executions(*executions):
         try:
             replies = target.call(Operation.for_backend(backend, "status"), unique)
         except (OSError, SubprocessError) as exc:
-            replies = _unavailable_status_replies(unique, exc)
+            return (decode_job_status(_unavailable_status_reply(exc)),) * len(executions)
         statuses = map(decode_job_status, _validate_status_replies(unique, replies))
     observed = dict(zip(unique, statuses))
     return tuple(observed[identity] for identity in identities)

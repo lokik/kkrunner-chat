@@ -15,7 +15,7 @@ from time import monotonic
 from kkrunner.backends.contracts import decode_job_status
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend
 from kkrunner.backends.support.messages import status_reply
-from kkrunner.client.backend_execution import _unavailable_status_replies, _validate_status_replies
+from kkrunner.client.backend_execution import _unavailable_status_reply, _validate_status_replies
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle
 from kkrunner.support.growing_file_tail import controlled_named_files
@@ -77,9 +77,12 @@ class _Waiters:
                     try:
                         replies = await self.target.call_async(Operation.for_backend(SlurmBackend, "status"), ids)
                     except (OSError, SubprocessError) as exc:
-                        replies = _unavailable_status_replies(ids, exc)
-                    replies = dict(zip(ids, _validate_status_replies(ids, replies)))
-                    observed = {key: decode_job_status(reply) for key, reply in replies.items()}
+                        reply = _unavailable_status_reply(exc)
+                        replies = dict.fromkeys(ids, reply)
+                        observed = dict.fromkeys(ids, decode_job_status(reply))
+                    else:
+                        replies = dict(zip(ids, _validate_status_replies(ids, replies)))
+                        observed = {key: decode_job_status(reply) for key, reply in replies.items()}
                 except Exception as exc:
                     # Invalid replies fail the whole observation; transport
                     # errors have already become UNKNOWN in the shared query.
