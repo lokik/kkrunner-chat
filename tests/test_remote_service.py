@@ -441,27 +441,6 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
     assert remote_mailbox.recover_submission("never-started") is None
 
 
-def test_uncertain_submit_uses_only_temporary_identity_ticket(tmp_path, monkeypatch):
-    from uuid import uuid4
-
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    run_id = uuid4().hex
-    handle = encode_handle(
-        {
-            "kind": "kkrunner",
-            "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
-            "receipt_id": "a" * 32,
-            "socket_path": "/tmp/fake-socket",
-        }
-    )
-    remote_mailbox.publish_submission(run_id, handle)
-    recovered = process_operations.SupervisedBackend.recover(run_id, {"executor": "kkrunner", "directory": str(tmp_path)})
-    assert recovered["remote_id"] == handle
-    assert process_operations.SupervisedBackend.acknowledge_submission(run_id) is True
-    assert process_operations.SupervisedBackend.recover(run_id, {"executor": "kkrunner"}) is None
-    assert process_operations.SupervisedBackend.acknowledge_submission(run_id) is False
-
-
 def test_direct_follow_uses_shared_socket_protocol(tmp_path, monkeypatch, worker_socket_path):
     """The target command and the supervisor must agree on frames and offsets."""
     import asyncio

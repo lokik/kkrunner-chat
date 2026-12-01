@@ -1,3 +1,4 @@
+import hashlib
 from uuid import uuid4
 
 import pytest
@@ -122,16 +123,33 @@ def test_rejects_invalid_id_and_unpublishable_state(tmp_path):
 
 
 @pytest.mark.parametrize("override", (True, False), ids=("explicit", "xdg"))
-def test_receipt_state_root_respects_override_and_xdg(tmp_path, monkeypatch, override):
-    key = uuid4().hex
+def test_submission_ticket_and_receipt_share_state_root(tmp_path, monkeypatch, override):
+    key, receipt_id = uuid4().hex, uuid4().hex
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     if override:
-        monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "explicit"))
         root = tmp_path / "explicit"
+        monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(root))
     else:
         monkeypatch.delenv("KKRunner_REMOTE_STATE_DIR", raising=False)
-        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
         root = tmp_path / "xdg" / "kkrunner"
-    assert remote_mailbox._path(key) == root / "remote-outcomes" / f"{key}.json"
+    ticket = root / "remote-submissions" / (hashlib.sha256(key.encode()).hexdigest() + ".json")
+    receipt = root / "remote-outcomes" / f"{receipt_id}.json"
+    handle = _handle(tmp_path, receipt_id)
+    assert not ticket.exists()
+    assert SupervisedBackend.recover(key, {}) is None
+    remote_mailbox.publish_submission(key, handle)
+    assert ticket.is_file()
+    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
+    facts = status_reply(RunState.FINISHED, 0)
+    remote_mailbox.publish_state(receipt_id, facts)
+    assert receipt.is_file()
+    assert SupervisedBackend.acknowledge_submission(key) is True
+    assert not ticket.exists()
+    assert SupervisedBackend.recover(key, {}) is None
+    assert SupervisedBackend.acknowledge_submission(key) is False
+    assert remote_mailbox.read_state(receipt_id) == facts
+    assert SupervisedBackend.acknowledge(handle) is True
+    assert not receipt.exists()
 
 
 def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):

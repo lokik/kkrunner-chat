@@ -294,6 +294,9 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
 
 
 @pytest.mark.parametrize("keys, value, error", [
+    ((), [], "must be a JSON object"),
+    ((), None, "must be a JSON object"),
+    ((), 42, "must be a JSON object"),
     (("schema_version",), 99, "unsupported schema version"),
     (("processing_attempt",), "old-client-token", "processing_attempt"),
     (("files", "cache_versions"), [{"obsolete": "cache metadata"}], "cache_versions"),
@@ -312,10 +315,13 @@ def test_history_rejects_malformed_records_without_rewriting(tmp_path, keys, val
     record = store.save(RunRecord.new(directory=tmp_path))
     path = store._path(record)
     data = json.loads(path.read_text())
-    target = data
-    for key in keys[:-1]:
-        target = target[key]
-    target[keys[-1]] = value
+    if keys:
+        target = data
+        for key in keys[:-1]:
+            target = target[key]
+        target[keys[-1]] = value
+    else:
+        data = value
     path.write_text(json.dumps(data))
     original = path.read_bytes()
     with pytest.raises(CorruptRunRecord, match=error) as caught:
