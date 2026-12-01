@@ -88,7 +88,7 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
 
     target = record.execution.target
     try:
-        files = validate_collection(target, files)
+        validate_collection(target, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
         return collection_fields(
             record, files=files.settle_pending_files(str(exc)), collection_error=exc,

@@ -134,14 +134,6 @@ def map_submission(target, files, directory, mapping):
     return replace(directory, remote=mapped_path(directory.local)), files
 
 
-def _validated_manifest(files):
-    if files.mapping is not None:
-        committed = files.mapping.validated()
-        if committed is not files.mapping:
-            return replace(files, mapping=committed)
-    return files
-
-
 def _resolve_inputs(endpoint, manifest):
     """Freeze input and cache members once, after preprocessing.
 
@@ -447,7 +439,8 @@ def _flush_declared_handles(plan):
 def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
     """Stage input files and return the native request and captured manifest."""
     # The caller has reserved the paths and owns the output handles.
-    manifest = _validated_manifest(manifest)
+    if manifest.mapping is not None:
+        manifest.mapping.validate()
     try:
         if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
             raise ValueError("Submission requires a committed file mapping")
@@ -485,7 +478,8 @@ def validate_collection(target, files):
                 True for _, entries in files.outputs.result_groups() for _ in entries
             )):
         raise ValueError("Remote result collection requires a committed file mapping")
-    return _validated_manifest(files)
+    if files.mapping is not None:
+        files.mapping.validate()
 
 
 def _published_locally(entry):
