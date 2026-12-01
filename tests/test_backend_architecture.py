@@ -1,6 +1,6 @@
 """Behavioral checks for backend/location independence and portable direct I/O."""
 
-from tests._helpers import restored_configuration, execution_configuration, configured_run
+from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
 from kkrunner import FilePlan
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import asdict
+from kkrunner.runs.records import RunRecord
 
 import psutil
 import pytest
@@ -43,8 +43,8 @@ class LoopbackSshTransport(SshTarget):
 def test_backend_and_location_round_trip_independently(backend, location):
     transport = LocalTarget() if location == "local" else SshTarget("example")
     client = execution_configuration(backend, target=transport)
-    config = (client.target.to_dict(), asdict(client.backend))
-    restored = restored_configuration(*json.loads(json.dumps(config)))
+    record = RunRecord.new(directory=".", target=client.target, backend=client.backend)
+    restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict()))).execution
 
     assert client.target.kind == location
     assert client.backend.name == backend.name

@@ -29,16 +29,6 @@ def cancel_execution(execution):
     return cancel_native(execution)
 
 
-def restored_configuration(target, backend):
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.targets import target_from_dict
-    if isinstance(target, dict):
-        target = target_from_dict(target)
-    if isinstance(backend, dict):
-        backend = BackendConfig(**backend)
-    return execution_configuration(backend, target=target)
-
-
 def native_call_run(backend, target, *, spec=None, submission_key=None, backend_id=None, detached=False):
     """Use a real Run for native operation tests without staging any files."""
     from dataclasses import replace

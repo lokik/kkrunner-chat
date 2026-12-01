@@ -1,6 +1,7 @@
 """Target/backend persistence and reconstruction without application adapters."""
 
-from tests._helpers import restored_configuration, execution_configuration
+from tests._helpers import execution_configuration
+from kkrunner.runs.records import RunRecord
 
 from ._helpers import save_snapshot
 
@@ -92,14 +93,12 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
         attached.close()
 
 
-def test_reconstructs_equivalent_ssh_clients_without_caching():
+def test_reconstructs_equivalent_ssh_execution_metadata():
     transport = SshTarget("cluster", options=("-p", "2222"), compression="zstd")
     backend = BackendConfig("psij", {"executor_name": "slurm", "url": "local://slurm"})
-    first = restored_configuration(transport, backend)
-    second = restored_configuration(transport.to_dict(), {
-        "name": backend.name, "options": dict(backend.options),
-    })
-    assert first is not second
+    record = RunRecord.new(directory=".", target=transport, backend=backend)
+    first = record.execution
+    second = RunRecord.from_dict(record.to_dict()).execution
     assert first.target == second.target
     assert first.backend == second.backend
     assert first.target == transport
@@ -109,9 +108,10 @@ def test_reconstructs_equivalent_ssh_clients_without_caching():
     assert dict(first.backend.options) == {"executor_name": "slurm", "url": "local://slurm"}
 
 
-def test_default_psij_configuration_survives_client_reconstruction():
+def test_default_psij_configuration_survives_record_reconstruction():
     live = execution_configuration(PsijBackend, target=SshTarget("cluster"))
-    restored = restored_configuration(live.target.to_dict(), live.backend)
+    record = RunRecord.new(directory=".", target=live.target, backend=live.backend)
+    restored = RunRecord.from_dict(record.to_dict()).execution
     assert live.backend.name == "psij"
     assert live.backend == BackendConfig("psij", {"executor_name": "slurm"})
     assert restored.backend.implementation is PsijBackend

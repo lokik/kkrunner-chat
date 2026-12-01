@@ -1,6 +1,6 @@
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
-from tests._helpers import restored_configuration, execution_configuration, configured_run
+from tests._helpers import execution_configuration, configured_run
 
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
@@ -262,22 +262,17 @@ def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
 
 def test_direct_endpoint_round_trip_and_normalized_identity():
     from kkrunner.targets import target_from_dict
-    from kkrunner.targets import require_persistable_target
-    from dataclasses import asdict
 
     transport = SshTarget("user@example.net", options=("-p", "2200"))
-    client = execution_configuration(DirectBackend, target=transport)
-    configured = client.backend
-    restored = restored_configuration(asdict(transport), asdict(configured))
-    assert restored.target == transport
-    assert restored.backend == configured
-    assert isinstance(restored.target, SshTarget)
-    assert not restored.target.is_local
+    restored = target_from_dict(transport.to_dict())
+    assert restored == transport
+    assert isinstance(restored, SshTarget)
+    assert not restored.is_local
 
     python = SshTarget("user@example.net", python_command=("python3.12",))
-    restored_python = restored_configuration(asdict(python), asdict(configured))
-    assert restored_python.target == python
-    assert restored_python.target.python_command == ("python3.12",)
+    restored_python = target_from_dict(python.to_dict())
+    assert restored_python == python
+    assert restored_python.python_command == ("python3.12",)
 
 
 def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):

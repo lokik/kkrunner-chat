@@ -1,6 +1,6 @@
 """Direct/supervised process strategy is an explicit backend decision."""
 
-from tests._helpers import restored_configuration, execution_configuration, configured_run
+from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts
@@ -30,10 +30,9 @@ def test_supervised_mode_is_explicit_and_persistable(tmp_path):
     assert isinstance(create_native_run_parts(backend, spec, submission_key="run-id")[0], Run)
     assert backend.target == LocalTarget()
     assert backend.backend == BackendConfig("kkrunner")
-    restored = restored_configuration(backend.target.to_dict(), backend.backend)
-    assert restored.backend.implementation is SupervisedBackend
-    assert restored_configuration(LocalTarget().to_dict(), BackendConfig()).backend == execution_configuration().backend
-    assert backend.backend != execution_configuration().backend
+    run = configured_run(backend, spec)
+    assert run.execution.backend.implementation is SupervisedBackend
+    assert run.execution.backend != Run.create(spec).execution.backend
 
 
 def test_native_client_capabilities_match_backend(tmp_path):

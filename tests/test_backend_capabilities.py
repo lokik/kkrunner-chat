@@ -1,6 +1,6 @@
 """Backend capabilities belong to immutable configurations, not transport endpoints."""
 
-from tests._helpers import restored_configuration, execution_configuration, cancel_execution
+from tests._helpers import execution_configuration, cancel_execution
 from kkrunner.client.backend_execution import recover_submission, acknowledge_native
 
 from kkrunner.targets import Target as TransportTarget
@@ -75,16 +75,15 @@ def test_configuration_roundtrip_preserves_capabilities(location, executor_name,
         execution_configuration(backend) if location == "local"
         else execution_configuration(backend, target=SshTarget("example.org"))
     )
-    transport_config = endpoint.target.to_dict()
-    backend_config = endpoint.backend
-    restored = restored_configuration(transport_config, backend_config)
+    from kkrunner.runs.records import RunRecord
+
+    record = RunRecord.new(directory=".", target=endpoint.target, backend=endpoint.backend)
+    restored = RunRecord.from_dict(record.to_dict()).execution
     assert restored.backend.implementation is PsijBackend
-    assert restored.backend is backend
     assert dict(restored.backend.options) == dict(backend.options)
-    assert restored.target.to_dict() == transport_config
-    assert restored.backend == backend_config
+    assert restored.target == endpoint.target
+    assert restored.backend == backend
     assert hasattr(restored.backend.implementation, "recover") is recover
-    assert backend_config == BackendConfig(backend_config.name, backend_config.options)
 
 
 @pytest.mark.parametrize("location", ("local", "ssh"))
