@@ -378,7 +378,11 @@ def test_supervised_cancel_handles_worker_retirement_race(monkeypatch, reply, en
         def sendall(self, data):
             pass
 
-        def recv(self, size):
+        def makefile(self, mode):
+            assert mode == "rb"
+            return self
+
+        def readline(self, size):
             if isinstance(reply, BaseException):
                 raise reply
             return reply

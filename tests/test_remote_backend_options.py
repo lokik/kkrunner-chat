@@ -4,7 +4,7 @@ from kkrunner import FilePlan
 from kkrunner.backends.config import BackendConfig
 """Backend selection and file staging have one target-only wire request."""
 
-import asyncio
+from threading import get_ident
 import json
 from dataclasses import asdict
 
@@ -25,13 +25,17 @@ def submitted_request(backend, request, *, detached):
     captured = []
     facts = {"remote_id": "accepted", "state": "running"}
 
+    caller = get_ident()
+
     class CaptureTarget:
-        async def call_async(self, operation, request):
+        def call(self, operation, request):
+            assert get_ident() == caller
             assert operation.method == "submit"
             captured.append(request)
             return facts
 
         async def open_call(self, operation, request, on_output, **options):
+            assert get_ident() != caller
             assert operation.method == "stream"
             captured.append(request)
             return self
@@ -39,11 +43,20 @@ def submitted_request(backend, request, *, detached):
         async def submission(self):
             return facts
 
+        async def close(self):
+            pass
+
     binding = ExecutionBinding(backend, CaptureTarget())
-    asyncio.run(binding.submit(
-        request, lambda *_: None, detached=detached, submit_only=True,
-        follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
-    ))
+    try:
+        identity, status, interrupted = binding.submit(
+            request, lambda *_: None, detached=detached, submit_only=True,
+            follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
+        )
+        assert identity == "accepted"
+        assert status.state.value == "running"
+        assert interrupted is None
+    finally:
+        assert binding.close() == (None, None)
     result, = captured
     return result
 
