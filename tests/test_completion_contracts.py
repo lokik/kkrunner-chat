@@ -526,8 +526,10 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stat
         files=FileManifest(outputs=OutputFiles((FileEntry(path),), stdout_index=0)),
     ))
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    code = 0 if state == RunState.FINISHED else 7
-    record = stale.update_native(ExecutionStatus(state, return_code=code))
+    code = {RunState.FINISHED: 0, RunState.FAILED: 7, RunState.CANCELLED: -15}[state]
+    from kkrunner.execution import FailurePhase
+    phase = FailurePhase.EXECUTION if state == RunState.FAILED else None
+    record = stale.update_native(ExecutionStatus(state, return_code=code, failure_phase=phase))
 
     def unexpected(*args, **kwargs):
         pytest.fail("Confirmed local files need no native observation")
@@ -577,6 +579,8 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stat
         assert run.record == record
     if stage != "failed":
         assert path.read_text() == "confirmed result"
+        assert run.record.files.outputs.stdout.availability_state == "available"
+        assert run.record.files.outputs.captured_at is not None
 
 
 @pytest.mark.parametrize("route", ["retry", "claim"])
