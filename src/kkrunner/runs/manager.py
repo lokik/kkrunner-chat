@@ -179,14 +179,15 @@ class RunManager:
     def _scoped_reservation(self, reservation, *, conflict_stores=()):
         """Register a process-local filesystem operation until its scope exits."""
         stores = self._reservation_stores(*conflict_stores)
-        with self._reservation_locks(stores):
-            self._check_conflicts(reservation, stores)
-            _TEMPORARY_RESERVATIONS[reservation.key] = reservation
         try:
+            with self._reservation_locks(stores):
+                self._check_conflicts(reservation, stores)
+                _TEMPORARY_RESERVATIONS[reservation.key] = reservation
             yield reservation
         finally:
+            # Lock exit may fail after registration, before the operation starts.
             with _RESERVATION_LOCK:
-                del _TEMPORARY_RESERVATIONS[reservation.key]
+                _TEMPORARY_RESERVATIONS.pop(reservation.key, None)
 
     @contextmanager
     def _reservation_locks(self, stores):
