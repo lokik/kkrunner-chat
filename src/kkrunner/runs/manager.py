@@ -452,8 +452,6 @@ class RunManager:
             except UnsupportedCapability as exc:
                 status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
                 statuses = (status,) * len(group)
-            if len(statuses) != len(group):
-                raise RuntimeError("Target returned wrong number of run statuses")
             for key, status in zip(group, statuses):
                 current[key] = self._apply_file_observation(
                     current[key].update_native(status), collect=True,
