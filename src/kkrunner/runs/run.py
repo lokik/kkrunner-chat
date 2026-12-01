@@ -414,7 +414,6 @@ class Run:
             raise RuntimeError("Run has no submission declaration")
         self._submission_mapping = None
         manager = self.manager
-        files = None
         handles = ()
         try:
             if self.state == RunState.CANCELLED:
@@ -472,7 +471,6 @@ class Run:
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
             )
             self._set_file_state(RunFileState.PREPROCESSING, files=files)
-            files = None
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
@@ -512,7 +510,7 @@ class Run:
                 if self._observation_lock is not None:
                     self._release_observation()
         except BaseException as exc:
-            if self._finish_failed_submission(exc, files=files, handles=handles):
+            if self._finish_failed_submission(exc, handles=handles):
                 raise self._exception from exc
             raise
         if observe:
@@ -529,7 +527,7 @@ class Run:
             if cancelled:
                 self._record_native(ExecutionStatus(RunState.CANCELLED))
 
-    def _finish_failed_submission(self, exc, *, files=None, handles=()):
+    def _finish_failed_submission(self, exc, *, handles=()):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
         record = self._record
         submitted = (record.state != RunState.NEW
@@ -538,8 +536,7 @@ class Run:
         definitely_absent = isinstance(exc, SubmissionNotStarted) or not submitted
         cancelled = definitely_absent and record.state == RunState.CANCELLED
         self._exception = asyncio.CancelledError("Run was cancelled before submission") if cancelled else exc
-        if files is None:
-            files = record.files
+        files = record.files
         try:
             try:
                 _close_distinct(handles)
