@@ -17,7 +17,7 @@ from kkrunner.runs.conflicts import (
 )
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
-    ProcessingPending, captured_outcome, check_processing, complete_processing,
+    ProcessingPending, captured_outcome, complete_processing,
     finish_files,
 )
 from kkrunner.runs.records import RunRecord, _now, validate_record_identity
@@ -375,7 +375,8 @@ class RunManager:
         with self._try_file_ownership(
             run, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
         ) as (record, _):
-            check_processing(record)
+            if record.state == RunState.CANCELLED:
+                raise ValueError("Cancelled calculations cannot be postprocessed")
             if record.is_active:
                 claimed = record.update_files(file_state=RunFileState.POSTPROCESSING)
             else:

@@ -24,7 +24,7 @@ from kkrunner.runs.files import (
     acknowledge_receipts,
 )
 from kkrunner.runs.processing import (
-    ProcessingPending, captured_outcome, check_processing, complete_processing,
+    ProcessingPending, captured_outcome, complete_processing,
     finish_files, skipped_collection_fields,
 )
 from kkrunner.runs.records import RunRecord
@@ -322,7 +322,6 @@ class Run:
             )
             if (error is None and confirmed.file_state == RunFileState.READY
                     and self._process_result is not None):
-                check_processing(confirmed)
                 claimed = self._set_file_state(RunFileState.POSTPROCESSING)
                 confirmed, self.result, error = complete_processing(
                     claimed, self._process_result, publish=self._set_file_state,

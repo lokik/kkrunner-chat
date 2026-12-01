@@ -605,9 +605,8 @@ def test_attach_rejects_durable_terminal_record_before_backend_access(tmp_path, 
         manager.attach(stale)
 
 
-def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
-    from kkrunner import ProcessingPending
-
+@pytest.mark.parametrize("route", ["retry", "claim"])
+def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path, route):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
     record = save_snapshot(record, state=RunState.RUNNING)
@@ -616,9 +615,12 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
 
     called = []
     with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
-        manager.retry_postprocessing(completed.id, lambda outcome: called.append(outcome))
+        if route == "retry":
+            manager.retry_postprocessing(completed.id, lambda outcome: called.append(outcome))
+        else:
+            completed.update_files(file_state=RunFileState.POSTPROCESSING)
     assert called == []
-    assert manager.store.get(completed.id).state == RunState.FINISHED
+    assert manager.store.get(completed.id) == completed
 
 
 def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file=None):

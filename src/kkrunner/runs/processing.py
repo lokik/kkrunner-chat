@@ -60,20 +60,6 @@ class ProcessingPending(RuntimeError):
     """Execution finished, but this observer does not own result processing."""
 
 
-def check_processing(record):
-    """Validate the phase before claiming or using captured results."""
-    if record.state == RunState.CANCELLED:
-        raise ValueError("Cancelled calculations cannot be postprocessed")
-    if not record.processing_required or not record.state.is_terminal:
-        raise ValueError("Processing requires an ended calculation and a declared processor")
-    if not (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-            or (record.file_state == RunFileState.FAILED
-                and record.file_failure_phase == FailurePhase.POSTPROCESSING)):
-        raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
-    if record.files.outputs.captured_at is None:
-        raise ValueError("Postprocessing requires captured artifacts")
-
-
 def verify_processing_files(record):
     """Verify provenance under file ownership, without creating a new baseline."""
     from kkrunner.files.versions import FileState
@@ -126,13 +112,10 @@ def publish_file_fields(record, fields, *, publish=None):
     return record
 
 
-def failed_file_fields(record, exc, *, phase=None):
+def failed_file_fields(record, exc):
     """Classify an actual operation failure, preserving captured evidence."""
-    if phase is None:
-        if record.file_state == RunFileState.POSTPROCESSING:
-            phase = FailurePhase.POSTPROCESSING
-        else:
-            phase = collection_failure_phase(record.execution.target, record.files, record.file_state)
+    phase = (FailurePhase.POSTPROCESSING if record.file_state == RunFileState.POSTPROCESSING
+             else collection_failure_phase(record.execution.target, record.files, record.file_state))
     return dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
                 file_message=str(exc))
 
