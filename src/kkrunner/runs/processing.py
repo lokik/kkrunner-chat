@@ -255,8 +255,8 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
                  process_result=None, make_outcome=False):
     """Complete confirmed output under ownership, synchronously.
 
-    The return value is (confirmed record, application result, error). A missing
-    record means no completion was confirmed and must not trigger receipt ACK.
+    Return (confirmed record, application result, error). A pending phase
+    returns its confirmed record; only an unconfirmed operation returns no record.
     An interrupted collection keeps its committed checkpoint for explicit retry.
     History supplies no processor; a live owner can continue from READY directly.
     """
@@ -270,7 +270,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
             fields = failed_file_fields(record, close_error)
             return publish_completion(record, fields, close_error, publish=publish)
         if record.file_state == RunFileState.WAITING:
-            return None, None, None
+            return record, None, None
         if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
             record, fields, error = collect_result_files(
                 record, close_error=close_error, publish=publish,
@@ -287,9 +287,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
                 record, dict(file_state=RunFileState.DONE),
                 publish=publish, make_outcome=make_outcome,
             )
-        if record.file_state == RunFileState.POSTPROCESSING:
-            return None, None, None
-        if process_result is None:
+        if record.file_state == RunFileState.POSTPROCESSING or process_result is None:
             return record, None, None
         try:
             check_processing(record)

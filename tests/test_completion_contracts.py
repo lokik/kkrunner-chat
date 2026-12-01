@@ -229,6 +229,8 @@ def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch
         pytest.fail("Confirmed cancellation needs no backend observation")
 
     monkeypatch.setattr(run, "_execute_native", unexpected)
+    from kkrunner.runs import run as run_module
+    monkeypatch.setattr(run_module, "acknowledge_receipts", unexpected)
     run._finish()
 
     assert run.exception is None

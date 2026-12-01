@@ -345,9 +345,7 @@ class RunManager:
         """Finish under file ownership, then acknowledge newly settled collection."""
         current, _, error = finish_files(record, retrieve_ended=retrieve_ended)
         if current is None:
-            if error is not None:
-                raise error
-            return record
+            raise error
         ownership.close()
         if record.file_state.is_finalizing:
             run_files.acknowledge_receipts(current, result=True)
