@@ -137,7 +137,9 @@ def complete_processing(record, process_result, *, publish=None):
     try:
         result = read_captured_result(record, process_result)
     except BaseException as exc:
-        fields, result, error = failed_file_fields(record, exc), None, exc
+        fields = dict(file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
+                      file_message=str(exc))
+        result, error = None, exc
     else:
         fields = dict(file_state=RunFileState.POSTPROCESSED)
     return publish_file_fields(record, fields, publish=publish), result, error
@@ -148,14 +150,6 @@ def publish_file_fields(record, fields, *, publish=None):
     if not _has_record_changes(record, fields):
         return record
     return (publish or record.update_files)(**fields)
-
-
-def failed_file_fields(record, exc):
-    """Classify an actual operation failure, preserving captured evidence."""
-    phase = (FailurePhase.POSTPROCESSING if record.file_state == RunFileState.POSTPROCESSING
-             else collection_failure_phase(record.execution.target, record.files, record.file_state))
-    return dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
-                file_message=str(exc))
 
 
 def finish_files(record, *, publish=None, close_error=None, collect=True, retrieve_ended=True):
@@ -173,12 +167,13 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
     if not record.is_active:
         return record, None
     if close_error is not None:
-        if record.file_state.is_finalizing:
-            fields = collection_fields(record, collection_error=close_error)
-            if fields["file_failure_phase"] == FailurePhase.OUTPUT:
-                close_error = OSError(fields["file_message"])
-        else:
-            fields = failed_file_fields(record, close_error)
+        if not record.file_state.is_finalizing:
+            # Observer cleanup cannot settle unconfirmed producer publication
+            # or fail an application processing attempt that it did not run.
+            return record, close_error
+        fields = collection_fields(record, collection_error=close_error)
+        if fields["file_failure_phase"] == FailurePhase.OUTPUT:
+            close_error = OSError(fields["file_message"])
         return publish_file_fields(record, fields, publish=publish), close_error
     if record.file_state == RunFileState.WAITING:
         return record, None

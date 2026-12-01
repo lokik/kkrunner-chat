@@ -1763,9 +1763,8 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     tmp_path, monkeypatch, terminal, observation_fails,
 ):
     from kkrunner.runs.base import ExecutionSpec
-    from kkrunner.execution import FailurePhase
     from types import SimpleNamespace
-    import asyncio
+    from kkrunner.runs.files import receipt_ready_to_acknowledge
 
     run = configured_run(execution_configuration(), ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)))
     original = OSError("observation failed")
@@ -1789,10 +1788,17 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     assert closed == [True]
     assert run.exception is (original if observation_fails else close_error)
     assert run.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
-    assert run.file_state == (RunFileState.FAILED if terminal else RunFileState.NEW)
+    assert run.file_state == (RunFileState.WAITING if terminal else RunFileState.NEW)
+    assert run.record.is_active
+    assert run.record.file_failure_phase is None
+    assert run.record.file_message is None
+    assert not receipt_ready_to_acknowledge(run.record)
     if terminal:
-        assert run.record.file_failure_phase == FailurePhase.FILES
-        assert run.record.file_message == str(close_error)
+        assert run.record.files.outputs.captured_at is None
+        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        assert run.refresh() == RunState.FINISHED
+        assert run.file_state == RunFileState.DONE
+        assert run.record.files.outputs.captured_at is not None
 
 
 @pytest.mark.parametrize("memory", [False, True])
