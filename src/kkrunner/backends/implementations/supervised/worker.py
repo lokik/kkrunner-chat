@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import signal
@@ -9,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack
 from uuid import uuid4
 
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
@@ -17,7 +19,7 @@ from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
 from kkrunner.backends.support.messages import status_reply
-from kkrunner.backends.support.process import collect_piped_process, start_piped_process, stop_process_group
+from kkrunner.backends.support.process import collect_piped_process, start_piped_process
 
 _SPEC_ENV = "KKRunner_REMOTE_PROCESS_SPEC"
 _LAUNCH_FAILURE_RETURN_CODE = 127
@@ -52,42 +54,17 @@ async def _run(spec, remote_id):
         elif not detached:
             raise ValueError("Attached supervisor requires an initial observer")
         await streams.start(spec["socket_path"])
-        running = status_reply(RunState.RUNNING)
-        publish_state(receipt_id, running)
+        # Prove that the receipt can be written before allowing the producer
+        # to start. An accepted supervisor is not yet a running calculation.
+        publish_state(receipt_id, status_reply(RunState.QUEUED))
         if initial_socket is not None:
             await streams.attach_initial(
                 initial_socket, owner=not detached, output=spec.get("initial_output", True),
             )
             initial_socket = None  # The asyncio stream now owns the socket.
-        try:
-            _send_submission(response, running, remote_id)
-        except (BrokenPipeError, ConnectionResetError):
-            # The inherited connection alone owns attached lifetime.
-            # Losing the one-shot reply is not a producer failure.
-            pass
         if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]
-        stdin = subprocess.DEVNULL
-        if spec.get("stdin"):
-            stdin = open(spec["stdin"], "rb")
-        try:
-            process, exited = await start_piped_process(
-                spec["argv"], cwd=spec["directory"], stdin=stdin,
-                merge_stderr="err" not in streams.channels, limit=_CHUNK,
-            )
-        finally:
-            # The child has its own stdin descriptor after spawn. The
-            # supervisor no longer needs its copy, even on launch failure.
-            if stdin != subprocess.DEVNULL:
-                try:
-                    stdin.close()
-                except OSError as exc:
-                    file_error = f"Failed to close process input: {exc}"
-                except Exception:
-                    if process is not None and process.returncode is None:
-                        await stop_process_group(process.pid, exited)
-                    raise
         def native_exit(facts):
             nonlocal outcome
             outcome = facts
@@ -98,10 +75,43 @@ async def _run(spec, remote_id):
                 # intermediate publication must not interrupt pipe drainage.
                 pass
 
-        outcome = await collect_piped_process(
-            process, exited, streams.stop_requested, streams.publish,
-            on_exit=native_exit, chunk_size=_CHUNK,
-        )
+        with ExitStack() as launch_resources:
+            stdin = subprocess.DEVNULL
+            if spec.get("stdin"):
+                stdin = open(spec["stdin"], "rb")
+
+                def close_input():
+                    nonlocal file_error
+                    try:
+                        stdin.close()
+                    except OSError as exc:
+                        file_error = f"Failed to close process input: {exc}"
+
+                launch_resources.callback(close_input)
+
+            def accept():
+                launch_resources.close()
+                running = status_reply(RunState.RUNNING)
+                try:
+                    publish_state(receipt_id, running)
+                except OSError:
+                    # The prelaunch receipt still identifies the accepted job.
+                    # A temporary publication failure is not a producer failure.
+                    logging.getLogger(__name__).warning("Unable to publish running supervisor state", exc_info=True)
+                try:
+                    _send_submission(response, running, remote_id)
+                except OSError:
+                    # The initial socket alone owns attached lifetime.
+                    logging.getLogger(__name__).warning("Unable to deliver supervisor acceptance", exc_info=True)
+
+            process, exited = await start_piped_process(
+                spec["argv"], cwd=spec["directory"], stdin=stdin,
+                merge_stderr="err" not in streams.channels, limit=_CHUNK,
+            )
+            outcome = await collect_piped_process(
+                process, exited, streams.stop_requested, streams.publish,
+                on_started=accept, on_exit=native_exit, chunk_size=_CHUNK,
+            )
         file_error = outcome.get("file_error", file_error)
     except Exception as exc:
         if outcome is None:
@@ -145,8 +155,8 @@ async def _run(spec, remote_id):
                         _send_submission(response, outcome, remote_id)
                     else:
                         response.close()
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+            except OSError:
+                logging.getLogger(__name__).warning("Unable to deliver final supervisor acceptance", exc_info=True)
             finally:
                 await streams.finish(outcome)
     return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE

@@ -82,9 +82,11 @@ class Backend:
     cancellation on the submitting invocation; other cancellations use the
     native identity. This is independent of lifetime on observer loss.
     Only accepts_local_io backends borrow the caller's native file handles.
-    A terminal stream reply sets output_drained when no additional named
-    output replay is required, including live-only pipes whose delivery
-    cannot be resumed through that invocation.
+    A terminal stream reply may set output_drained=True to rule out
+    additional named replay for this invocation. This is not a guarantee
+    that every byte reached a listener: live-only pipes may have skipped
+    bytes while unsubscribed. A delivery error is independent of native
+    execution and is reported as output_error.
     Durable backends implement status and cancel,
     with recover where supported. Slurm's client-side scheduler wait uses a
     standalone output observation instead of a native follow operation.

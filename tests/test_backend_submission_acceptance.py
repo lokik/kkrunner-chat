@@ -228,7 +228,7 @@ def test_interruption_preserves_only_already_received_submission_facts(outcome):
         facts = ({"state": "running", "remote_id": "accepted"} if outcome == "accepted"
                  else {"state": "failed", "failure_phase": "launch"})
 
-        async def invoke(started):
+        async def invoke(started, receive):
             await release.wait()
             if outcome == "accepted":
                 started(facts)

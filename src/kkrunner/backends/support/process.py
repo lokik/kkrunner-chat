@@ -184,10 +184,12 @@ async def start_piped_process(argv, *, cwd, stdin, merge_stderr=False, limit=655
 @portable
 @depends_on(stop_process_group, finish_owned_task, process_exit_reply)
 async def collect_piped_process(process, exited, stop_requested, emit, *,
-                                on_exit=None, chunk_size=65536):
+                                on_started=None, on_exit=None, chunk_size=65536):
     """Own the two pipe readers, native exit and at most one group stop.
 
-    The caller owns the control channel. The stop future's boolean result
+    The caller owns the control channel. Notify acceptance under this ownership
+    before starting the pipe readers, so a failed notification cannot orphan
+    the child or send output before acceptance. The stop future's boolean result
     distinguishes cancellation from other reasons to terminate the group.
     Classify native exit once and notify on_exit with the facts before
     draining descendants' remaining output. Return those facts after drainage.
@@ -196,6 +198,7 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
     Producer output failure takes precedence over cancellation before exit.
     """
     import asyncio
+    import inspect
 
     file_error = None
 
@@ -228,6 +231,10 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
     pumps = []
     stopping = None
     try:
+        if on_started is not None:
+            notification = on_started()
+            if inspect.isawaitable(notification):
+                await notification
         for kind, source in (("out", process.stdout), ("err", process.stderr)):
             if source is not None:
                 pumps.append(asyncio.create_task(pump(source, kind)))
@@ -256,7 +263,7 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
         # Normal completion has already retrieved every pump result.
         # Keep draining during termination, then retire the remaining readers.
         try:
-            if stopping is None and (not exited.done() or any(not task.done() for task in pumps)):
+            if stopping is None and (not exited.done() or not pumps or any(not task.done() for task in pumps)):
                 stopping = asyncio.create_task(stop_process_group(process.pid, exited))
             if stopping is not None:
                 await finish_owned_task(stopping)

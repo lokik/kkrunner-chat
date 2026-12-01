@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 
 class OutputSink:
@@ -13,7 +14,12 @@ class OutputSink:
         self._kind = kind
 
     def write(self, data):
-        self._on_output(data, self._kind)
+        pending = self._on_output(data, self._kind)
+        if inspect.isawaitable(pending):
+            async def accepted():
+                await pending
+                return len(data)
+            return accepted()
         return len(data)
 
     def flush(self):
@@ -23,15 +29,44 @@ class OutputSink:
 class Call:
     """Own acceptance, the invocation task and its transport control channel."""
 
-    def __init__(self, invoke, send_control, *, retire=None, receipt=None,
+    def __init__(self, invoke, send_control, *, on_output=None, retire=None, receipt=None,
                  observe_only=False, output=True, submitting=True):
         self.observe_only = observe_only
         self._output_enabled = output
+        self._on_output = on_output
+        self._output_error = None
         self._accepted = asyncio.get_running_loop().create_future() if submitting else None
         self._write_control = send_control
         self._retire = retire
         self._receipt = receipt
-        self._task = asyncio.ensure_future(invoke(self._started if submitting else None))
+        self._task = None
+        self._task = asyncio.ensure_future(invoke(self._started if submitting else None, self._receive))
+
+    def _receive(self, data, kind):
+        if self._output_error is None and self._on_output is not None:
+            try:
+                self._on_output(data, kind)
+            except Exception as exc:
+                self._output_error = str(exc) or type(exc).__name__
+                return self._set_output(False)
+
+    async def _set_output(self, enabled):
+        # The same control owner handles subscription changes and receiver
+        # failure. Record the command before awaiting transport backpressure.
+        enabled = enabled and self._output_error is None
+        if enabled != self._output_enabled:
+            self._output_enabled = enabled
+            try:
+                await self._send_control(b"follow" if enabled else b"unfollow")
+            except OSError:
+                return False
+        return True
+
+    def _result(self, future):
+        facts = future.result()
+        if self._output_error is not None and future is not self._accepted:
+            facts = dict(facts, output_error=self._output_error)
+        return facts
 
     def _started(self, facts):
         self._accepted.set_result(facts)
@@ -50,9 +85,9 @@ class Call:
                 await asyncio.gather(self._task, return_exceptions=True)
             result = None
             if not self._task.cancelled() and self._task.exception() is None:
-                result = self._task.result()
+                result = self._result(self._task)
         if self._receipt is not None and self._receipt.done():
-            result = self._receipt.result()
+            result = self._result(self._receipt)
         if error is not None:
             from kkrunner.backends.contracts import decode_job_status
             try:
@@ -66,7 +101,7 @@ class Call:
         return result
 
     async def _send_control(self, command):
-        if self._task.done():
+        if self._task is not None and self._task.done():
             raise ConnectionError("Execution call is closed")
         await self._write_control(command)
 
@@ -88,18 +123,13 @@ class Call:
                 return self._task
 
         if (finished := received()) is not None:
-            return finished.result()
+            return self._result(finished)
         import json
 
         async def forward_output():
-            while True:
+            while self._output_error is None:
                 enabled = await subscription.wait_for_change(self._output_enabled)
-                try:
-                    await self._send_control(b"follow" if enabled else b"unfollow")
-                    self._output_enabled = enabled
-                except (ConnectionError, OSError):
-                    # An execution can finish concurrently with a control write.
-                    # Its terminal reply, rather than that write, owns the result.
+                if not await self._set_output(enabled):
                     return
 
         async def notify():
@@ -127,4 +157,4 @@ class Call:
         except asyncio.CancelledError:
             if received() is None:
                 raise
-        return received().result()
+        return self._result(received())

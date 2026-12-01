@@ -37,7 +37,7 @@ def _mock_terminal_publication(monkeypatch, callback):
     original = remote_process_worker.publish_state
 
     def publish(receipt_id, facts):
-        if facts["state"] != "running" and not facts.get("output_pending"):
+        if facts["state"] in ("finished", "failed", "cancelled") and not facts.get("output_pending"):
             return callback(receipt_id, facts)
         return original(receipt_id, facts)
 
@@ -434,26 +434,43 @@ def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged, 
     assert reported[0]["state"] == "finished"
 
 
-def test_interrupted_worker_does_not_publish_unconfirmed_outcome(tmp_path, monkeypatch, _spec):
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_supervisor_does_not_report_running_before_spawn(tmp_path, monkeypatch, _spec, interrupt):
+    from select import select
+    from kkrunner.backends.implementations.supervised.mailbox import read_state
+
     async def check():
-        entered = asyncio.Event()
+        entered, release = asyncio.Event(), asyncio.Event()
         observed = []
+        original = remote_process_worker.start_piped_process
 
         async def wait_before_spawn(*args, **kwargs):
             entered.set()
-            await asyncio.Future()
+            await release.wait()
+            return await original(*args, **kwargs)
 
         monkeypatch.setattr(remote_process_worker, "start_piped_process", wait_before_spawn)
         _mock_terminal_publication(monkeypatch, lambda *args: observed.append(args))
         rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=True)
+        spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "pass"])
         task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             await asyncio.wait_for(entered.wait(), 2)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 2)
-            assert observed == []
+            assert read_state(spec["receipt_id"])["state"] == "queued"
+            assert not select([rd], [], [], 0)[0]
+            if interrupt:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 2)
+                assert observed == []
+            else:
+                release.set()
+                assert await asyncio.wait_for(task, 5) == 0
+                with os.fdopen(rd, "rb", closefd=False) as pipe:
+                    reply = json.load(pipe)
+                assert reply["state"] == "running"
+                assert reply["remote_id"] == "test-identity"
+                assert observed[0][1]["state"] == "finished"
             assert not Path(spec["socket_path"]).exists()
         finally:
             if not task.done():
@@ -520,7 +537,11 @@ def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monk
     assert reported[0]["state"] == "failed"
     assert reported[0]["return_code"] == 7
     assert reported[0]["failure_phase"] == "execution"
-    assert reported[0]["error"] == "cannot publish native state"
+    assert reported[0]["error"] == "Process exited with status 7"
+    if error_type is RuntimeError:
+        assert reported[0]["file_error"] == "cannot publish native state"
+    else:
+        assert "file_error" not in reported[0]
 
 
 @pytest.mark.parametrize("named_stderr", [False, True])
@@ -932,7 +953,7 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
             async def completed():
                 while True:
                     facts = mailbox.read_state(spec["receipt_id"])
-                    if facts and facts["state"] != "running" and not facts.get("output_pending"):
+                    if facts and facts["state"] in ("finished", "failed", "cancelled") and not facts.get("output_pending"):
                         return
                     await asyncio.sleep(.01)
 

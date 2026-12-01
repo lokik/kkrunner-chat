@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import logging
 import warnings
 from threading import Lock
 
@@ -103,8 +104,10 @@ class OutputObservers:
                 callback(text, kind)
             except Exception as exc:
                 self.remove(callback)
-                warnings.warn(
-                    f"Output observer {callback!r} failed: {exc}",
-                    OutputObserverWarning,
-                    stacklevel=4,
-                )
+                message = f"Output observer {callback!r} failed: {exc}"
+                try:
+                    warnings.warn(message, OutputObserverWarning, stacklevel=4)
+                except OutputObserverWarning:
+                    # Warnings configured as errors must not turn a listener
+                    # failure into a producer or transport failure.
+                    logging.getLogger(__name__).warning("%s", message)

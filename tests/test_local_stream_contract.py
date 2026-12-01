@@ -96,7 +96,7 @@ def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
     assert calls[0] > 0
 
 
-def test_failed_output_pump_terminates_child_without_wrapper(tmp_path, monkeypatch, caplog):
+def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, monkeypatch, caplog):
     terminated = []
     original_killpg = os.killpg
 
@@ -106,25 +106,30 @@ def test_failed_output_pump_terminates_child_without_wrapper(tmp_path, monkeypat
         return original_killpg(pid, sig)
 
     monkeypatch.setattr(os, "killpg", record_termination)
+    release = tmp_path / "release"
+    output = tmp_path / "out"
 
     def failing_write(self, data):
-        raise RuntimeError("output pump failed")
+        release.touch()
+        raise RuntimeError("output receiver failed")
 
     monkeypatch.setattr(OutputSink, "write", failing_write)
     run = _run(ExecutionSpec(
-        argv=(sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"),
-        file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=None),
+        argv=(sys.executable, "-c",
+              "from pathlib import Path; import time\n"
+              "print('ready', flush=True)\n"
+              "deadline = time.monotonic() + 5\n"
+              "while not Path('release').exists() and time.monotonic() < deadline: time.sleep(.01)\n"
+              "assert Path('release').exists()\n"
+              "print('completed', flush=True)"),
+        file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=str(output)),
     ))
     run.add_output_listener(lambda *_: None)
-    result = run.run()
-    assert run.state is RunState.FAILED
-    assert run.failure_phase.value == "execution"
-    assert "output pump failed" in caplog.text
-    assert result.return_code == -signal.SIGTERM
-    assert terminated, "Output-pump failure must terminate the child process group"
-    for pid in terminated:
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+    assert run.run().return_code == 0
+    assert run.state is RunState.FINISHED
+    assert "output receiver failed" in caplog.text
+    assert output.read_bytes() == b"ready\ncompleted\n"
+    assert not terminated
 
 
 def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
@@ -361,5 +366,39 @@ def test_direct_stop_reason_distinguishes_cancel_from_control_eof(tmp_path, expl
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
+
+
+def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path, monkeypatch):
+    from io import BytesIO
+    from kkrunner.backends.implementations.direct import backend
+
+    async def check():
+        children = []
+        original = backend.start_piped_process
+
+        async def record_spawn(*args, **kwargs):
+            child, exited = await original(*args, **kwargs)
+            children.append((child, exited))
+            return child, exited
+
+        monkeypatch.setattr(backend, "start_piped_process", record_spawn)
+
+        def reject(facts):
+            raise OSError("acceptance failed")
+
+        facts = await asyncio.wait_for(DirectBackend.stream(
+            {"directory": str(tmp_path), "argv": [sys.executable, "-c", "import time; time.sleep(30)"],
+             "detached": False},
+            stdout=BytesIO(), stderr=BytesIO(), control=asyncio.StreamReader(), started=reject,
+        ), 5)
+        child, exited = children[0]
+        assert facts["state"] == "failed"
+        assert facts["error"] == "acceptance failed"
+        assert exited.done()
+        assert child.returncode is not None
+        with pytest.raises(ProcessLookupError):
+            os.kill(child.pid, 0)
 
     asyncio.run(check())

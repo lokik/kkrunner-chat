@@ -106,14 +106,15 @@ async def wait_for_output_change(poll_interval, *, wakeup=None, stop=None, chang
 
 
 @portable
-def open_output_sources(paths, sources):
+def open_output_sources(paths, sources, *, required=False):
     """Populate the observer's sources for the selected, distinct stream paths."""
     for kind, path in paths.items():
         if kind not in sources:
             try:
                 sources[kind] = open(path, "rb", buffering=0)
             except FileNotFoundError:
-                continue
+                if required:
+                    raise
 
 
 @portable
@@ -229,10 +230,10 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
 
 @portable
-@depends_on(follow_growing_files, close_output_sources, deliver_output, validate_offsets, select_stream_paths)
+@depends_on(follow_growing_files, open_output_sources, close_output_sources, deliver_output, validate_offsets, select_stream_paths)
 async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None, stderr_path=None,
                                  stdout_offset=0, stderr_offset=0, poll_interval=0.2,
-                                 output=True, control=None, cancel=None):
+                                 output=True, control=None, cancel=None, required=False):
     """Wait for native completion independently of an optional file reader.
 
     The reader is created only for an active subscription. It is stopped
@@ -244,7 +245,8 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
     native facts for replay. None selects client-supplied completion through
     the control channel. Only pending completion needs an owned future.
     Return native facts with invocation-local output delivery information.
-    A Direct execution can also provide its native cancellation callback.
+    Required named spools must exist when reading begins; growing scheduler
+    files may instead be absent. A Direct execution can provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
     """
     import asyncio
@@ -279,6 +281,8 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
     async def read(stop=None):
         nonlocal output_error
         try:
+            if required:
+                open_output_sources(paths, sources, required=True)
             return await follow_growing_files(
                 paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
                 stop=stop, sources=sources,
