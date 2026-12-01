@@ -13,7 +13,6 @@ from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
-from kkrunner.support.durability import sync_directories, sync_file_data
 
 
 def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, existing=()):
@@ -60,13 +59,12 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, e
 
 
 def download_result_files(target, transfers, *, source_directory, destination_directory,
-                          overwrite, mark, digest=True, best_effort=False, sync=False,
-                          directories=()):
+                          overwrite, mark, digest=True, best_effort=False):
     """Publish verified receipts for one destination plan."""
-    if not transfers and not directories:
+    if not transfers:
         return
     received, expected_digests, pairs = {}, {}, []
-    error = batch_error = directory_error = None
+    error = batch_error = None
     try:
         for path, (remote, expected, _) in transfers.items():
             if remote is not None:
@@ -96,35 +94,10 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             raise
         batch_error = str(exc)
     finally:
-        failures = {}
-        if sync:
-            # The batch has published its completed receipts. Synchronize their
-            # verified identities, then each affected parent, before reporting
-            # availability. A failed barrier affects only its own receipts.
-            parents = set(directories)
-            for destination, receipt in received.items():
-                if not isinstance(receipt, FileVersion):
-                    continue
-                try:
-                    if receipt.fingerprint is None:
-                        raise FileVersionCaptureError(f"Missing publication fingerprint: {destination}")
-                    sync_file_data(destination, receipt.fingerprint)
-                except (OSError, ValueError) as exc:
-                    received[destination] = str(exc)
-                else:
-                    parents.add(os.path.dirname(destination))
-            failures = sync_directories(parents, root=destination_directory, best_effort=True)
-        for directory in directories:
-            failure = failures.get(directory)
-            mark(directory, "failed" if failure is not None else "available", failure)
-            if directory_error is None:
-                directory_error = failure
         for destination, (_, _, aliases) in transfers.items():
             if destination not in received and batch_error is None:
                 continue
             result = received.get(destination, batch_error)
-            if isinstance(result, FileVersion):
-                result = failures.get(os.path.dirname(destination), result)
             for path in aliases:
                 try:
                     if isinstance(result, FileVersion):
@@ -139,8 +112,6 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                         error = exc
     if error is not None and not best_effort:
         raise error
-    if directory_error is not None:
-        raise OSError(directory_error)
 
 
 def snapshot_file(run, file, *, destination=None):

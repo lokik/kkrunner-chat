@@ -126,8 +126,7 @@ def retrieve_result_files(record, *, reserve):
     include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
                        and record.file_failure_phase != FailurePhase.DISCOVERY)
     missing, versions, result_paths = _historical_files(record.files, include_outputs=include_outputs)
-    # Retry interrupted or failed captured files with recorded content
-    # identity. Ordinary existing files are untouched.
+    # Verify only unconfirmed entries that may already have been restored.
     captured = record.files.outputs.captured_at is not None and include_outputs
     existing = {entry.local_path
                 for entry in record.files.outputs.collected()
@@ -176,32 +175,21 @@ def retrieve_result_files(record, *, reserve):
         namespace=filesystem_namespace(record),
     )
     with reserve(reservation, owner=record.store):
-        if captured and record.durable:
-            # Commit the selected restoration intent before creating anything.
-            # A crash after publication must not make an existing name look
-            # like a completed restoration on the next attempt.
-            pending = {path: {"availability": ("pending", None)}
-                       for path in (*directories, *(alias for _, digest, aliases in transfers.values()
-                                                    if digest is not None for alias in aliases))
-                       if path in result_paths}
-            record = _update_file_availabilities(record, pending)
         try:
             # Restore only recorded literal directories; never walk the target.
-            restored = []
             for path in directories:
                 try:
                     ensure_directories((path,), root=record.files.mapping.local_root)
                 except (OSError, ValueError) as exc:
                     mark(path, "failed", str(exc))
-                    continue
-                restored.append(path)
-            if transfers or restored:
+                else:
+                    mark(path, "available")
+            if transfers:
                 download_result_files(
                     record.execution.target, transfers,
                     source_directory=record.files.mapping.remote_root,
                     destination_directory=Path(record.files.mapping.local_root),
                     overwrite=False, best_effort=True, digest=False, mark=mark,
-                    sync=record.durable, directories=restored,
                 )
         finally:
             # Commit confirmed publications before releasing file ownership,
