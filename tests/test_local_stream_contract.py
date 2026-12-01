@@ -514,6 +514,7 @@ def test_detached_direct_explicit_stop_owns_reaping_after_observer_loss(tmp_path
         ready, stopping, release, retired = (asyncio.Event() for _ in range(4))
         original_stop = backend.stop_process_group
         original_wait = backend.wait_detached_process
+        original_observe = backend.controlled_named_files
         children = []
         control = asyncio.StreamReader()
         pid = None
@@ -525,14 +526,17 @@ def test_detached_direct_explicit_stop_owns_reaping_after_observer_loss(tmp_path
 
         async def wait(child):
             children.append(child)
+            return await original_wait(child)
+
+        async def observe(*args, **kwargs):
             try:
-                return await original_wait(child)
-            except asyncio.CancelledError:
+                return await original_observe(*args, **kwargs)
+            finally:
                 retired.set()
-                raise
 
         monkeypatch.setattr(backend, "stop_process_group", stop)
         monkeypatch.setattr(backend, "wait_detached_process", wait)
+        monkeypatch.setattr(backend, "controlled_named_files", observe)
 
         class Sink(BytesIO):
             def write(self, data):

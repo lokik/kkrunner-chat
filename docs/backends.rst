@@ -170,7 +170,10 @@ dies. Use attached ``SupervisedBackend`` when execution must stop after the
 client disappears; the existing independent supervisor owns that lifetime
 and detects loss of the inherited socket. This also keeps descendant
 termination under one group owner. Detached execution intentionally survives
-observer loss.
+observer loss. A live detached Direct invocation retains the leader's exit
+code and waits for the original process group to finish before publishing
+completion. Unverifiable group liveness leaves the result unknown. Descendants
+that move to another process group or session are outside this contract.
 
 Use ``Run.create(spec, backend=DirectBackend)`` for an untracked run. Use
 ``Run.create(spec, backend='kkrunner', tracked=True)`` for durable local

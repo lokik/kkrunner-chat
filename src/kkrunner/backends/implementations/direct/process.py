@@ -143,6 +143,18 @@ def direct_status(remote_id: str):
 
 
 @portable
+async def wait_direct_group(observe, poll_interval):
+    """Wait for a final observation of the original process group."""
+    import asyncio
+
+    while True:
+        facts = observe()
+        if facts["state"] != "running":
+            return facts
+        await asyncio.sleep(poll_interval)
+
+
+@portable
 async def wait_detached_process(process):
     """Wait for an owned Popen child without an asyncio subprocess transport.
 

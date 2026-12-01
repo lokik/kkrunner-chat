@@ -14,7 +14,7 @@ from kkrunner.support.growing_file_tail import controlled_named_files
 
 from kkrunner.support.procfs import read_boot_id, read_proc_stat
 
-from .process import direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process
+from .process import direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process, wait_direct_group
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
@@ -39,7 +39,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(direct_status, controlled_named_files)
+    @depends_on(direct_status, controlled_named_files, wait_direct_group)
     async def follow(
         remote_id, stdout, stderr, *,
         stdout_offset=0, stderr_offset=0, poll_interval=0.2,
@@ -53,17 +53,9 @@ class DirectBackend(Backend):
         """
         if type(poll_interval) not in (int, float) or not 0.05 <= poll_interval <= 10:
             raise ValueError("Invalid follow interval")
-        import asyncio
-
-        async def completion():
-            while True:
-                facts = direct_status(remote_id)
-                if facts["state"] != "running":
-                    return facts
-                await asyncio.sleep(poll_interval)
-
         return await controlled_named_files(
-            completion(), stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
+            wait_direct_group(lambda: direct_status(remote_id), poll_interval),
+            stdout, stderr, stdout_path=stdout_path, stderr_path=stderr_path,
             stdout_offset=stdout_offset, stderr_offset=stderr_offset,
             poll_interval=poll_interval, output=output, control=control,
         )
@@ -144,7 +136,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
+    @depends_on(controlled_named_files, open_new_output, direct_status, wait_direct_group, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -194,7 +186,7 @@ class DirectBackend(Backend):
             if not prepared["use_stdin"]:
                 stdin = None
             prepare_target_outputs(request)
-            stopping = None
+            native = stopping = None
             tasks = []
             with ExitStack() as resources, ExitStack() as launch_resources:
                 stdin_path = request.get("stdin")
@@ -319,31 +311,39 @@ class DirectBackend(Backend):
                             stderr=outputs.get("err", subprocess.DEVNULL),
                             start_new_session=True,
                         )
-                        async def stop_and_reap():
-                            nonlocal facts
-                            await stop_process_group(child.pid)
-                            if facts is None:
-                                code = await wait_detached_process(child)
-                                if facts is None:
-                                    facts = process_exit_reply(code, cancelled=True)
+                        def group_status():
+                            try:
+                                os.killpg(child.pid, 0)
+                            except ProcessLookupError:
+                                return status_reply("finished")
+                            except PermissionError:
+                                pass
+                            return direct_status(identity)
 
                         def stop():
                             nonlocal stopping
-                            if stopping is None:
-                                stopping = asyncio.create_task(stop_and_reap())
+                            if not native.done() and stopping is None and (
+                                child.returncode is None or group_status()["state"] == "running"
+                            ):
+                                stopping = asyncio.create_task(stop_process_group(child.pid))
 
                         async def wait_native():
                             nonlocal facts
-                            code = await wait_detached_process(child)
-                            if facts is None:
-                                facts = process_exit_reply(code, cancelled=stopping is not None)
-                            if stopping is not None:
-                                await asyncio.shield(stopping)
+                            try:
+                                code = await wait_detached_process(child)
+                                group = await wait_direct_group(group_status, 0.2)
+                                facts = (process_exit_reply(code, cancelled=stopping is not None)
+                                         if group["state"] == "finished" else group)
+                            finally:
+                                if stopping is not None:
+                                    await stopping
                             return facts
 
                         await accept()
+                        # Native settlement belongs to Direct, not its optional reader.
+                        native = asyncio.create_task(wait_native())
                         facts = await controlled_named_files(
-                            wait_native(), stdout, stderr,
+                            asyncio.shield(native), stdout, stderr,
                             stdout_path=paths["out"], stderr_path=paths["err"],
                             control=control, output=output, cancel=stop,
                         )
@@ -359,8 +359,12 @@ class DirectBackend(Backend):
                             if task.done():
                                 task.result()
                 finally:
-                    if stopping is not None:
-                        retirement = stopping
+                    if native is not None and not native.done():
+                        if stopping is None:
+                            native.cancel()
+                            retirement = asyncio.gather(native, return_exceptions=True)
+                        else:
+                            retirement = native
                     elif tasks:
                         for task in tasks:
                             task.cancel()

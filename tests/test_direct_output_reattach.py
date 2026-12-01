@@ -127,27 +127,101 @@ def test_stopping_direct_follow_does_not_cancel_calculation(tmp_path, remote):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")
-def test_direct_follow_waits_for_process_group(tmp_path):
-    output = tmp_path / "stdout.txt"
-    child_code = (
-        "import time; from pathlib import Path; time.sleep(0.3); "
-        f"Path({str(output)!r}).write_bytes(b'late output')"
-    )
-    leader_code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child_code!r}])"
-    leader = subprocess.Popen((sys.executable, "-c", leader_code), start_new_session=True)
-    try:
-        token = linux_identity(leader.pid)
-        received = []
-        result = asyncio.run(asyncio.wait_for(LocalTarget().follow(
-            Operation.for_backend(DirectBackend, "follow"), token,
-            lambda data, kind: received.append(data),
-            stdout_path=str(output), stderr_offset=None, poll_interval=0.05,
-        ), timeout=5))
-        assert result["state"] == "finished"
-        assert b"".join(received) == b"late output"
-    finally:
-        leader.wait(timeout=5)
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("action", ["follow", "finish", "cancel", "detach"])
+def test_direct_waits_for_process_group(tmp_path, remote, action):
+    import os
+    import signal
 
+    output, release = tmp_path / "out", tmp_path / "release"
+    child_code = (
+        "import time; from pathlib import Path\n"
+        "print('ready', flush=True)\n"
+        f"while not Path({str(release)!r}).exists(): time.sleep(.02)\n"
+        "print('late output', flush=True)"
+    )
+    argv = [sys.executable, "-c",
+            f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child_code!r}]); sys.exit(7)"]
+
+    async def check():
+        transport = LoopbackSshTransport() if remote else LocalTarget()
+        received = bytearray()
+        ready = asyncio.Event()
+        leader = identity = call = waiting = None
+
+        def receive(data, kind):
+            received.extend(data)
+            if b"ready\n" in received:
+                ready.set()
+
+        try:
+            if action == "follow":
+                with output.open("wb") as spool:
+                    leader = subprocess.Popen(argv, stdout=spool, start_new_session=True)
+                identity = linux_identity(leader.pid)
+                assert await asyncio.to_thread(leader.wait) == 7
+                call = await transport.open_call(
+                    Operation.for_backend(DirectBackend, "follow"), identity, receive,
+                    submitting=False, observe_only=True, stdout_path=str(output),
+                )
+            else:
+                call = await transport.open_call(
+                    Operation.for_backend(DirectBackend, "stream"),
+                    {"directory": str(tmp_path), "argv": argv, "output_file": str(output), "detached": True},
+                    receive,
+                )
+                identity = (await asyncio.wait_for(call.wait(acceptance=True), 5))["remote_id"]
+            waiting = asyncio.create_task(call.wait())
+            await asyncio.wait_for(ready.wait(), 5)
+            pid = int(identity.split(":")[1])
+
+            async def leader_exited():
+                from kkrunner.support.procfs import read_proc_stat
+                while True:
+                    try:
+                        if read_proc_stat(f"/proc/{pid}/stat")[0] in ("Z", "X", "x"):
+                            return
+                    except FileNotFoundError:
+                        return
+                    await asyncio.sleep(.02)
+
+            await asyncio.wait_for(leader_exited(), 5)
+            assert not (await asyncio.wait((waiting,), timeout=.4))[0]
+            assert DirectBackend.status([identity])[0]["state"] == "running"
+            if action == "detach":
+                await asyncio.wait_for(call.close(), 5)
+                assert DirectBackend.status([identity])[0]["state"] == "running"
+            if action == "cancel":
+                await call.cancel()
+            else:
+                release.touch()
+            if action != "detach":
+                reply = await asyncio.wait_for(waiting, 5)
+                assert reply["state"] == {"follow": "finished", "finish": "failed", "cancel": "cancelled"}[action]
+                assert reply["return_code"] == (None if action == "follow" else 7)
+                assert received == (b"ready\n" if action == "cancel" else b"ready\nlate output\n")
+            async def group_exited():
+                while DirectBackend.status([identity])[0]["state"] == "running":
+                    await asyncio.sleep(.02)
+                assert DirectBackend.status([identity])[0]["state"] == "finished"
+
+            await asyncio.wait_for(group_exited(), 5)
+            assert output.read_bytes() == (b"ready\n" if action == "cancel" else b"ready\nlate output\n")
+        finally:
+            release.touch()
+            if call is not None:
+                await call.close()
+            if waiting is not None:
+                await asyncio.gather(waiting, return_exceptions=True)
+            if identity is not None and DirectBackend.status([identity])[0]["state"] == "running":
+                try:
+                    os.killpg(int(identity.split(":")[1]), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if leader is not None:
+                leader.wait(timeout=5)
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("remote", [False, True])
