@@ -12,7 +12,7 @@ from kkrunner.backends.contracts import (
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
-from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
+from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 
 
 def _unavailable_status_replies(identities, exc):
@@ -112,28 +112,6 @@ async def follow_native(backend, target, backend_id, on_output, *, subscription=
     if subscription is not None:
         options["subscription"] = subscription
     return await target.follow(operation, backend_id, on_output, **options)
-
-
-def prepare_native_submission(execution, request, *, detached, follow_options, submit_only, local_io):
-    """Select and validate the native submission before opening transport resources."""
-    request = {
-        "submission_key": None, **request,
-        "backend_options": dict(execution.backend.options), "detached": detached,
-    }
-    direct = execution.backend.name == "direct"
-    method = ("stream" if direct else "submit_and_follow"
-              if execution.backend.name == "kkrunner" and not submit_only else "submit")
-    if direct:
-        try:
-            if any(follow_options[key] not in (None, 0)
-                   for key in ("stdout_offset", "stderr_offset")):
-                raise ValueError("Session-bound execution requires empty output streams")
-            local_io = local_io(detached) if local_io is not None else None
-        except Exception as exc:
-            status = ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH, message=str(exc))
-            raise SubmissionNotStarted(str(exc), status=status) from exc
-    operation = Operation.for_backend(execution.backend.implementation, method)
-    return operation, request, local_io if direct else None
 
 
 def confirm_submission(facts):
