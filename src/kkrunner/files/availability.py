@@ -27,11 +27,11 @@ def protected_entries(files, *, cleanup=False):
         return chain(files.inputs, files.outputs.caches,
                      files.outputs.baseline_only_members(files.outputs.caches),
                      files.outputs.uncollected)
-    # Named input paths are carried by the execution request separately.
-    primary, stdin = files.input, files.stdin
+    # Stdin is protected directly by target cleanup; every other literal input
+    # (including the main input even if absent at staging) belongs to this set.
+    stdin = files.stdin
     return chain((entry for entry in files.inputs
-                  if entry is not primary and entry is not stdin
-                  and not entry.is_pattern()), files.outputs.caches)
+                  if entry is not stdin and not entry.is_pattern()), files.outputs.caches)
 
 
 def output_exclusion(files, *, remote=False):
@@ -67,7 +67,7 @@ def prepare_target_outputs(request):
     import shutil
     import stat
 
-    if "input_files" in request or "cache_files" in request:
+    if any(name in request for name in ("input_file", "input_files", "cache_files")):
         raise ValueError("Target cleanup requires protected_files and protected_patterns")
     streams = {p for p in (request.get("output_file"), request.get("error_file")) if p}
     if "output_files" in request or "output_directories" in request:
@@ -75,7 +75,7 @@ def prepare_target_outputs(request):
     declarations = request.get("output_declarations", ())
     if not streams and not declarations:
         return
-    protected_candidates = [path for path in (request.get("stdin"), request.get("input_file")) if path]
+    protected_candidates = [request["stdin"]] if request.get("stdin") else []
     protected_candidates.extend(request.get("protected_files", ()))
     patterns = request.get("protected_patterns", ())
     expanded = expand_file_patterns((*patterns, *(path for path, kind in declarations if kind == "pattern")))

@@ -207,7 +207,6 @@ def test_remote_input_file_and_stdin_staged_only_once(tmp_path, transfer_log):
     try:
         request, _ = stage_request(session.target, session.files, staging_directory, spec=spec)
         target = remote_root / "calculation" / "input.txt"
-        assert request["input_file"] == str(target)
         assert request["stdin"] == str(target)
         assert request["protected_files"] == [str(target)]
         assert [destination for _, destination in transfer_log.uploads] == [target]

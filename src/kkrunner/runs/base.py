@@ -178,7 +178,7 @@ class ExecutionSpec:
         def arguments(argv):
             return [mapped.get(file_path(arg, directory.local), arg) for arg in argv] if mapped else list(argv)
 
-        primary, stdin = files.input, files.stdin
+        stdin = files.stdin
         stdout, stderr = files.outputs.stdout, files.outputs.stderr
         return {
             "backend_options": dict(backend_options),
@@ -189,7 +189,6 @@ class ExecutionSpec:
             "mpi_uses_stdin": self.mpi_uses_stdin,
             "mpi": self.mpi.to_dict(),
             "directory": directory.target,
-            "input_file": None if primary is None else path(primary),
             "stdin": None if stdin is None else path(stdin),
             "output_file": None if stdout is None else path(stdout),
             "error_file": None if stderr is None else path(stderr),

@@ -202,9 +202,9 @@ def test_initial_follow_delivers_declared_channels(tmp_path, monkeypatch, merged
             {
                 "directory": str(tmp_path),
                 "argv": [sys.executable, "-c", "import os; os.write(1, b'out'); os.write(2, b'err')"],
-                "output_file": "logs/merged",
-                "error_file": str(target) if merged else "logs/stderr",
-                "output_declarations": [["logs", "tree"]],
+                "output_file": str(target),
+                "error_file": str(target if merged else logs / "stderr"),
+                "output_declarations": [[str(logs), "tree"]],
                 "detached": False,
             },
             stdout=out, stderr=err, started=lambda reply: None,

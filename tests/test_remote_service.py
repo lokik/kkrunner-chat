@@ -527,18 +527,20 @@ def test_scheduler_request_protects_remote_cache_wildcards(tmp_path):
     request = {
         "directory": str(tmp_path),
         "argv": ["program"],
-        "input_file": "case.inp",
-        "protected_files": ["case.inp", "known-restart.pot", "external-cache.pot"],
-        "protected_patterns": ["restart-*.pot"],
-        "output_file": "case.out",
-        "output_declarations": [["*.pot", "pattern"], ["case.out", "file"]],
+        "protected_files": [str(tmp_path / name) for name in ("case.inp", "known-restart.pot", "external-cache.pot")],
+        "protected_patterns": [str(tmp_path / "restart-*.pot")],
+        "output_file": str(tmp_path / "case.out"),
+        "output_declarations": [[str(tmp_path / "*.pot"), "pattern"], [str(tmp_path / "case.out"), "file"]],
     }
-    from kkrunner.backends.support.messages import normalize_request
-    normalized = normalize_request(request)
-    assert str(tmp_path / "restart-*.pot") in normalized["protected_patterns"]
-    assert str(tmp_path / "external-cache.pot") in normalized["protected_files"]
-    assert [str(tmp_path / "*.pot"), "pattern"] in normalized["output_declarations"]
-    assert str(tmp_path / "case.inp") in normalized["protected_files"]
+    from kkrunner.backends.support.messages import validate_request
+    from kkrunner.files.availability import prepare_target_outputs
+
+    for name in ("known-restart.pot", "external-cache.pot", "restart-new.pot", "stale.pot"):
+        (tmp_path / name).touch()
+    validate_request(request)
+    prepare_target_outputs(request)
+    assert not (tmp_path / "stale.pot").exists()
+    assert all((tmp_path / name).exists() for name in ("known-restart.pot", "external-cache.pot", "restart-new.pot"))
 
 
 @pytest.mark.skipif(__import__("os").name != "posix", reason="Supervisor needs POSIX process groups and Unix sockets")
@@ -557,7 +559,6 @@ def test_failed_submission_ticket_cannot_leave_calculation_running(tmp_path, mon
             "-c",
             "from pathlib import Path; Path('must-not-run').write_text('bad')",
         ],
-        "input_file": None,
         "output_file": str(tmp_path / "run.out"),
         "error_file": None,
     }
@@ -591,14 +592,13 @@ def test_remote_cleanup_preserves_cache_matches_while_removing_stale_outputs(tmp
         output_files=("*.out",),
         cache_files=("restart.out",),
     )
-    from kkrunner.backends.support.messages import normalize_request
     from kkrunner.files.availability import prepare_target_outputs
 
-    request = normalize_request({
-        "directory": str(work), "argv": ["true"], "input_file": "main.inp",
-        "output_file": "run.log", "output_declarations": [["*.out", "pattern"]],
-        "protected_files": ["restart.out"],
-    })
+    request = {
+        "directory": str(work), "argv": ["true"],
+        "output_file": str(work / "run.log"), "output_declarations": [[str(work / "*.out"), "pattern"]],
+        "protected_files": [str(work / "main.inp"), str(work / "restart.out")],
+    }
     prepare_target_outputs(request)
     assert cache.read_text() == "restart.out"
     assert input_file.read_text() == "main.inp"
@@ -624,13 +624,12 @@ def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
         output_files=("old.dat", "restart.dat"),
         cache_files=("restart.dat",),
     )
-    from kkrunner.backends.support.messages import normalize_request
     from kkrunner.files.availability import prepare_target_outputs
 
-    request = normalize_request({
+    request = {
         "directory": str(work), "argv": ["true"],
-        "output_declarations": [["old.dat", "file"], ["restart.dat", "file"]], "protected_files": ["restart.dat"],
-    })
+        "output_declarations": [[str(stale), "file"], [str(cache), "file"]], "protected_files": [str(cache)],
+    }
     with pytest.raises(ValueError, match="Explicit output conflicts with input/cache"):
         prepare_target_outputs(request)
     assert stale.read_text() == "old"
@@ -860,7 +859,7 @@ def test_supervisor_stream_directory_failure_precedes_submission(tmp_path, monke
     with pytest.raises(SubmissionNotStarted):
         process_operations.SupervisedBackend.submit({
             "directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"],
-            "output_file": "blocked/stdout", "detached": True,
+            "output_file": str(tmp_path / "blocked/stdout"), "detached": True,
         })
 
 

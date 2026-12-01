@@ -4,7 +4,6 @@ from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission as recover_native_submission, acknowledge_native
 
-import kkrunner.client.file_session as file_session_module
 from tests._helpers import native_run, drive_native, stage_request
 
 import asyncio
@@ -306,19 +305,17 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
 
 def test_submission_cleanup_uses_parsed_manifest_and_protects_caches(tmp_path):
     from kkrunner.files.availability import prepare_target_outputs
-    from kkrunner.backends.support.messages import normalize_request
 
     for name in ("stale.dat", "input.dat", "stdin.dat", "cache.dat", "sync-cache.dat"):
         (tmp_path / name).write_text(name)
     request = {
         "directory": str(tmp_path),
         "argv": [sys.executable, "-c", "pass"],
-        "input_file": "input.dat",
-        "stdin": "stdin.dat",
-        "output_declarations": [["*.dat", "pattern"]],
-        "protected_files": ["cache.dat", "sync-cache.dat"],
+        "stdin": str(tmp_path / "stdin.dat"),
+        "output_declarations": [[str(tmp_path / "*.dat"), "pattern"]],
+        "protected_files": [str(tmp_path / name) for name in ("input.dat", "cache.dat", "sync-cache.dat")],
     }
-    prepare_target_outputs(normalize_request(request))
+    prepare_target_outputs(request)
     assert not (tmp_path / "stale.dat").exists()
     for name in ("input.dat", "stdin.dat", "cache.dat", "sync-cache.dat"):
         assert (tmp_path / name).read_text() == name

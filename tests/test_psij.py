@@ -534,7 +534,6 @@ def test_psij_output_delivery_error_preserves_native_completion(monkeypatch, tmp
 def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdin, expected_parallel, monkeypatch):
     import shlex
     from kkrunner.backends.implementations.slurm.backend import _submission
-    from kkrunner.backends.support.messages import normalize_request
 
     spec = ExecutionSpec.from_declarations(
         ("serial",),
@@ -543,7 +542,7 @@ def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdi
         mpi_uses_stdin=use_stdin,stdin="input", directory=str(tmp_path))
     request = request_at(tmp_path, spec=spec)
     native = submit_native(monkeypatch, request).spec
-    args, script = _submission(normalize_request(request), {"cluster": None}, "kkrunner:test")
+    args, script = _submission(request, {"cluster": None}, "kkrunner:test")
     expected = "parallel" if expected_parallel else "serial"
     assert [native.executable, *native.arguments][-1] == expected
     assert shlex.split(script.splitlines()[1])[-1] == expected

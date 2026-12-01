@@ -20,7 +20,7 @@ def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_p
         "output_declarations": [[str(p), "file"] for p in outputs] + [[str(p), "pattern"] for p in patterns],
         "protected_files": [str(p) for p in protected_paths],
         "protected_patterns": [str(p) for p in protected_patterns],
-        "stdin": None, "input_file": None,
+        "stdin": None,
     })
 from kkrunner.files.manifest import FileEntry, FileManifest
 
