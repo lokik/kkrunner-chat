@@ -467,6 +467,7 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
                     on_output(b"saved\n"[:delivered], "out")
                 return {"state": "finished", "return_code": 0, "output_drained": delivered == 6}
             calls.append("file replay")
+            assert identity == {}
             assert options["stdout_offset"] == delivered
             return await super().follow(
                 operation, identity, on_output, subscription=subscription, **options,
@@ -800,7 +801,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
         execution = native_call_run(configured_backend(backend_name), Transport(), backend_id="accepted", detached=True)
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
         status, error, replay = await execution._observe_native(execution.record, follow_options=options)
-        assert error is replay is None
+        assert error is None and not replay
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
         assert execution.backend_id == "accepted"
@@ -848,7 +849,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
                        stdout_path="out", stderr_path=None)
         status, error, replay = await binding._observe_native(binding.record, follow_options=options)
         assert status.return_code == 0
-        assert error is replay is None
+        assert error is None and not replay
         assert received == [("ved", "out")]
         assert options["stdout_offset"] == 5
 
@@ -913,6 +914,7 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
                 return {"state": "finished", "return_code": 0,
                         "output_pending": failure == "pending", "output_drained": False}
             calls.append("replay")
+            assert identity == {}
             assert run.record.state is RunState.FINISHED
             assert run.record.return_code == 0
             assert run._observer is asyncio.current_task()
@@ -924,7 +926,7 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
                 raise KeyboardInterrupt("replay interrupted")
             if failure == "late_listener":
                 on_output(b"saved", "out")
-                return {"state": "finished", "return_code": 0, "output_drained": True}
+                return {"output_drained": True}
             raise OSError("replay failed")
 
         def call(self, *args, **kwargs):
