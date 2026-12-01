@@ -215,6 +215,7 @@ class RunRecord:
                         latest.execution.target, shared_filesystem=latest.files.shared_filesystem,
                     ),
                 ))
+                changes["finished_at"] = _now()
             elif latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.

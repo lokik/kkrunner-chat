@@ -127,10 +127,14 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path):
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.DONE
     assert not run.record.is_active
+    cancelled = run.record
+    assert cancelled.finished_at is not None
     assert run.files.captured_at is None
     assert all(entry.availability_state == "skipped" for entry in run.files.outputs.entries)
+    assert run.cancel() is None
     with pytest.raises(asyncio.CancelledError):
         run.run()
+    assert run.record is cancelled
     run.close()
     assert path.read_text() == "data"
 

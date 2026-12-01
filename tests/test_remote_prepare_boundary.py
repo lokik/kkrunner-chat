@@ -368,13 +368,16 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
         pytest.fail("Unstarted cancellation must not resolve the remote root")
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
     assert run.files.mapping is None
     run.cancel()
     assert run.state is RunState.CANCELLED
-    assert run.file_state is RunFileState.NEW
+    assert run.file_state is RunFileState.DONE
+    cancelled = run.record
+    assert cancelled.finished_at is not None
     with pytest.raises(asyncio.CancelledError):
         run.run()
-    assert run.file_state is RunFileState.DONE
+    assert run.record is cancelled
     assert run.files.stdout.availability_state == "skipped"
     assert run.files.mapping is None
     assert not hasattr(run, "_file_session")
