@@ -66,10 +66,13 @@ class ExecutionMetadata:
         transport = data.pop("transport")
         if not isinstance(transport, dict):
             raise TypeError("Execution transport must be a JSON object")
+        backend = data.pop("backend")
+        if not isinstance(backend, dict) or backend.keys() != {"name", "options"}:
+            raise ValueError("Recorded backend must contain name and options")
         return cls(
             target=target_from_dict(transport),
             directory=WorkingDirectory(**data.pop("directory")),
-            backend=BackendConfig(**data.pop("backend", {})),
+            backend=BackendConfig(**backend),
             **data,
         )
 
