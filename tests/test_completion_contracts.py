@@ -1313,8 +1313,16 @@ def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(t
     assert saved.execution.backend_id == run.backend_id == "native-1"
 
 
-def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, monkeypatch):
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+@pytest.mark.parametrize("receipt_status", [{"state": "running"}, None, {"state": "invalid"}])
+def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, monkeypatch, receipt_status):
+    from kkrunner import ExecutionSpec
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = ExecutionClient(SupervisedBackend)
+    run = client.create_run(
+        ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path)),
+        tracked=manager,
+    )
 
     def lost_reply(*args, **kwargs):
         raise ConnectionError("reply lost")
@@ -1322,27 +1330,49 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     monkeypatch.setattr(run, "_submit_native", lost_reply)
     with pytest.raises(ConnectionError):
         run.submit()
+    before = manager.store.get(run.id)
+    assert before.state == RunState.SUBMITTING
+    assert before.execution.backend_id is None
+    calls = []
 
-    def refresh(records):
-        record, = records
-        saved = save_snapshot(record, state=RunState.RUNNING,
-                              execution=record.execution.submitted("recovered"))
-        return (saved,)
+    def invoke(self, operation, *args, **kwargs):
+        calls.append(operation.method)
+        if operation.method == "recover":
+            assert args[0] == before.execution.submission_key
+            return {"remote_id": "recovered", "status": receipt_status}
+        saved = manager.store.get(run.id)
+        assert saved.execution == before.execution.submitted("recovered")
+        assert saved.files == before.files
+        if operation.method == "acknowledge_submission":
+            assert args == (before.execution.submission_key,)
+            assert saved.state == (RunState.RUNNING if receipt_status == {"state": "running"}
+                                   else RunState.SUBMITTING)
+            return True
+        if operation.method == "status":
+            assert args == (["recovered"],)
+            assert saved.state == RunState.SUBMITTING
+            return [{"state": "running"}]
+        assert operation.method == "cancel"
+        assert args == ("recovered",)
+        return {"state": "cancelled"}
 
-    monkeypatch.setattr(manager, "refresh", refresh)
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    if receipt_status == {"state": "invalid"}:
+        with pytest.raises(ValueError):
+            run.refresh()
+        assert calls == ["recover", "acknowledge_submission"]
+        assert manager.store.get(run.id).state == RunState.SUBMITTING
+        assert manager.store.get(run.id).execution.backend_id == "recovered"
     assert run.refresh() == RunState.RUNNING
+    assert calls == ["recover", "acknowledge_submission"] + (
+        ["status"] if receipt_status != {"state": "running"} else []
+    )
     assert run.backend_id == "recovered"
     assert run.files is run.record.files
-    observed = []
-
-    @live_cancel
-    async def cancel(identity, *, detached):
-        observed.append(identity)
-        return ExecutionStatus(RunState.CANCELLED)
-
-    monkeypatch.setattr(run, "_cancel_native", cancel)
+    assert run.record == manager.store.get(run.id)
     run.cancel()
-    assert observed == ["recovered"]
+    assert calls[-1] == "cancel"
+    assert run.state == RunState.CANCELLED
 
 
 def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch):

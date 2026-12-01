@@ -635,7 +635,7 @@ class Run:
             if not record.state.is_terminal:
                 # A lost submission reply without an identity remains recoverable.
                 state = (RunState.SUBMITTING
-                         if record.state == RunState.SUBMITTING and record.execution.backend_id is None and backend_id is None
+                         if record.submission_recovery_pending and backend_id is None
                          else RunState.UNKNOWN)
                 self._record_native(
                     replace(record.observed_status(), state=state, failure_phase=None, message=message),
