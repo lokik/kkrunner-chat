@@ -18,7 +18,7 @@ def collection_failure_phase(target, files, file_state=RunFileState.COLLECTING):
 
 def skipped_collection_fields(target, files):
     """No producer ran; skip pending outputs but retain existing file failures."""
-    files = files.with_outputs(files.outputs.settle_pending_files())
+    files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
     failed = files.outputs.first_failed_file
     return dict(
         files=files,
@@ -34,13 +34,13 @@ def collection_fields(record, *, files=None, collection_error=None):
     if files is None:
         files = record.files
         if collection_error is not None and producer_error is None:
-            files = files.with_outputs(files.outputs.settle_pending_files(str(collection_error)))
+            files = files.with_outputs(files.outputs.publish_results(pending=("failed", str(collection_error))))
     target = record.execution.target
     phase = message = None
     state = RunFileState.FAILED
     if producer_error is not None:
         phase, message = FailurePhase.OUTPUT, producer_error
-        files = files.with_outputs(files.outputs.settle_pending_files(message))
+        files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
     elif collection_error is not None:
         phase, message = collection_failure_phase(target, files, record.file_state), str(collection_error)
     elif record.failure_phase in NO_EXECUTION_FAILURES:
