@@ -48,36 +48,51 @@ def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
     assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("valid", [True, False])
-def test_refresh_batches_status_queries(tmp_path, monkeypatch, valid):
+@pytest.mark.parametrize("mode", ["running", "invalid", "terminal"])
+def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path, monkeypatch, mode):
     from kkrunner.targets import LocalTarget
 
     manager = _manager(tmp_path)
     records = []
-    for identity in ("first", "second", "first"):
-        record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
+    identities = ("first", "second") if mode == "terminal" else ("first", "second", "first")
+    for identity in identities:
+        record = manager.store.save(RunRecord.new(store=manager.store,
+            directory=tmp_path, backend=SupervisedBackend,
+        ))
         records.append(save_snapshot(
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
         ))
     calls = []
 
     def invoke(target, operation, identities):
-        assert operation.method == "status"
-        calls.append(tuple(identities))
-        return [{"state": "running"}] * (2 if valid else 1)
+        calls.append(operation.method)
+        if operation.method == "status":
+            assert identities == ["first", "second"]
+            return [{"state": "finished", "return_code": 0} if mode == "terminal" else {"state": "running"}] * (
+                1 if mode == "invalid" else 2
+            )
+        assert mode == "terminal" and operation.method == "acknowledge"
+        record = next(item for item in records if item.execution.backend_id == identities)
+        assert manager.store.get(record.id).file_state == RunFileState.DONE
+        owner = manager.store.observation_lock(record)
+        assert owner.acquire(blocking=False)
+        owner.release()
+        return True
 
     monkeypatch.setattr(LocalTarget, "call", invoke)
     requested = (*records, records[0])
-    if valid:
-        refreshed = manager.refresh(requested)
-        assert [record.state for record in refreshed] == [RunState.RUNNING] * 4
-        assert [record.key for record in refreshed] == [record.key for record in requested]
-        assert refreshed[0] is refreshed[3]
-    else:
+    if mode == "invalid":
         with pytest.raises(ValueError, match="cardinality mismatch"):
             manager.refresh(requested)
         assert tuple(manager.store.get(record.id) for record in records) == tuple(records)
-    assert calls == [("first", "second")]
+    else:
+        refreshed = manager.refresh(requested)
+        assert [record.key for record in refreshed] == [record.key for record in requested]
+        assert refreshed[0] is refreshed[-1]
+        assert all(record.state == (RunState.FINISHED if mode == "terminal" else RunState.RUNNING) for record in refreshed)
+        if mode == "terminal":
+            assert all(record.file_state == RunFileState.DONE for record in refreshed)
+    assert calls == ["status"] + (["acknowledge", "acknowledge"] if mode == "terminal" else [])
 
 
 @pytest.mark.parametrize("error", [OSError("unreachable"), CalledProcessError(255, ["ssh"])])
@@ -233,13 +248,18 @@ def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memor
     completed = ready.update_files(file_state=RunFileState.FAILED,
                                    file_failure_phase=FailurePhase.POSTPROCESSING)
     current = completed.update_files(file_state=RunFileState.POSTPROCESSING)
+    from threading import get_ident
+    caller = get_ident()
     get = store.get
     reads = []
 
     def read(run_id):
+        assert get_ident() == caller
         reads.append(run_id)
         return get(run_id)
 
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
+                        lambda *a, **k: pytest.fail("No pending work needs the client loop"))
     monkeypatch.setattr(store, "get", read)
     if source == "history":
         assert manager.refresh() == (current,)
@@ -341,14 +361,13 @@ def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monke
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_sync_refresh_without_pending_work_never_enters_client_loop(tmp_path, monkeypatch, memory):
+def test_empty_refresh_never_enters_client_loop(tmp_path, monkeypatch, memory):
     from threading import get_ident
     from kkrunner import MemoryRunStore
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    caller = get_ident()
-    scans = []
+    caller, scans = get_ident(), []
     runs = store.runs
 
     def scan(**kwargs):
@@ -358,24 +377,9 @@ def test_sync_refresh_without_pending_work_never_enters_client_loop(tmp_path, mo
 
     monkeypatch.setattr(store, "runs", scan)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("No pending work needs the client loop"))
+                        lambda *a, **k: pytest.fail("Empty refresh needs no client loop"))
     assert manager.refresh() == ()
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-    current = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                            file_state=RunFileState.READY, files=capture_result_files(record.files))
-    assert manager.refresh() == (current,)
-    assert scans == [{"active": True}, {"active": True}]
-    get = store.get
-    reads = []
-
-    def read(run_id):
-        assert get_ident() == caller
-        reads.append(run_id)
-        return get(run_id)
-
-    monkeypatch.setattr(store, "get", read)
-    assert manager.refresh((current, current)) == (current, current)
-    assert reads == [record.id]
+    assert scans == [{"active": True}]
 
 
 @pytest.mark.parametrize("memory", [False, True])

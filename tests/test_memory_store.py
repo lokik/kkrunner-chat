@@ -587,45 +587,25 @@ def test_history_listing_uses_latest_state_when_run_moves_during_scan(tmp_path, 
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_history_listing_filters_before_limit_and_preserves_order(tmp_path, memory):
+def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    active = []
-    finished = []
-    for day, running in ((4, True), (1, True), (3, False), (2, False)):
-        record = RunRecord.new(store=manager.store, directory=tmp_path)
-        record = store.save(replace(
-            record, id=dated_id(created_at=f"2026-01-{day:02d}T00:00:00+00:00"), created_at=f"2026-01-{day:02d}T00:00:00+00:00",
-        ))
-        if running:
-            active.append(record)
-        else:
-            finished.append(save_snapshot(
-                record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
-            ))
-    assert store.runs(active=True) == tuple(reversed(active))
-    assert store.runs(active=False) == tuple(reversed(finished))
-    assert store.runs(active=True, newest=True, limit=1) == (active[0],)
-    assert store.runs(active=False, newest=True, limit=1) == (finished[0],)
-    assert store.runs(newest=True) == (active[0], finished[0], finished[1], active[1])
-
-
-@pytest.mark.parametrize("newest", [False, True])
-@pytest.mark.parametrize("active", [None, True, False])
-@pytest.mark.parametrize("memory", [False, True])
-def test_limited_history_preserves_order_at_timestamp_ties(tmp_path, newest, active, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
+    records = []
     for day, running in ((3, True), (1, False), (2, True), (2, False),
                          (2, True), (2, False), (3, False), (1, True)):
-        record = store.save(replace(RunRecord.new(store=manager.store, directory=tmp_path),
-                                    id=dated_id(created_at=f"2026-01-{day:02d}T00:00:00+00:00"), created_at=f"2026-01-{day:02d}T00:00:00+00:00"))
+        timestamp = f"2026-01-{day:02d}T00:00:00+00:00"
+        record = store.save(replace(RunRecord.new(store=store, directory=tmp_path),
+                                    id=dated_id(created_at=timestamp), created_at=timestamp))
         if not running:
-            save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
-
-    ordered = store.runs(active=active, newest=newest)
-    for limit in (0, 1, 2, 3, 5, 20):
-        assert store.runs(active=active, newest=newest, limit=limit) == ordered[:limit]
+            record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+        records.append(record)
+    for active in (None, True, False):
+        selected = [record for record in records if active is None or record.is_active == active]
+        ordered = tuple(sorted(selected, key=lambda record: (record.created_at, record.id)))
+        for newest in (False, True):
+            expected = tuple(reversed(ordered)) if newest else ordered
+            assert store.runs(active=active, newest=newest) == expected
+            for limit in (0, 1, 2, 3, 5, 20):
+                assert store.runs(active=active, newest=newest, limit=limit) == expected[:limit]
 
 
 @pytest.mark.parametrize("memory", [False, True])

@@ -63,17 +63,6 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
     assert saved.files.outputs.captured_at is None
 
 
-def test_successful_run_captures_available_files(tmp_path):
-    manager, record = _record(tmp_path, local=True)
-    (tmp_path / "run.out").write_text("complete")
-    saved = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert saved.state is RunState.FINISHED
-    assert saved.return_code == 0
-    assert saved.files.outputs.availability_state == FileAvailabilityState.AVAILABLE.value
-    assert saved.files.outputs.captured_at is not None
-    assert len(saved.files.outputs.versions_by_path()) == 1
-
-
 def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
     manager, record = _record(tmp_path)
     bad = save_snapshot(
@@ -192,55 +181,55 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("state, code, phase", [
+    (RunState.FINISHED, 0, None),
     (RunState.FAILED, 17, FailurePhase.EXECUTION),
     (RunState.CANCELLED, None, None),
 ])
-def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, phase):
+@pytest.mark.parametrize("sync_failure", [False, True])
+def test_collection_captures_diagnostics_without_changing_native_outcome(tmp_path, monkeypatch, state, code, phase, sync_failure):
     from kkrunner.backends import SupervisedBackend
+    from kkrunner.files import availability
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend, processing_required=sync_failure,
         files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(path), availability_state="pending"),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.RUNNING,
-        execution=record.execution.submitted("native-job"))
-    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda tokens: [{
-        "state": state.value, "return_code": code,
-        "failure_phase": None if phase is None else phase.value,
-    } for _ in tokens]))
-    monkeypatch.setattr(SupervisedBackend, "acknowledge", staticmethod(lambda token: True))
-    monkeypatch.setattr(SupervisedBackend, "acknowledge_submission", staticmethod(lambda token: True))
-    (saved,) = manager.refresh((record,))
-    assert saved.state is state
-    assert saved.failure_phase is phase
-    assert saved.return_code == code
-    assert saved.files.outputs.captured_at is not None
-    assert len(saved.files.outputs.versions_by_path()) == 1
-
-
-@pytest.mark.parametrize("state, code, phase", [
-    (RunState.FAILED, 17, FailurePhase.EXECUTION),
-    (RunState.CANCELLED, None, None),
-])
-def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch, state, code, phase):
-    from kkrunner.files import availability
-
-    manager, record = _record(tmp_path, local=True)
-    path = tmp_path / "run.out"
-    path.write_text("diagnostic")
-    def fail_sync(path):
-        raise OSError("cannot synchronize diagnostic")
-
-    monkeypatch.setattr(availability, "sync_file_data", fail_sync)
-    saved = manager.collect_files(record.update_native(ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome")))
+                           execution=record.execution.submitted("native-job"))
+    status = ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome")
+    if sync_failure:
+        def fail_sync(path):
+            raise OSError("cannot synchronize diagnostic")
+        monkeypatch.setattr(availability, "sync_file_data", fail_sync)
+        saved = manager.collect_files(record.update_native(status))
+    else:
+        monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda tokens: [{
+            "state": state.value, "return_code": code,
+            "failure_phase": None if phase is None else phase.value, "error": "native outcome",
+        } for _ in tokens]))
+        monkeypatch.setattr(SupervisedBackend, "acknowledge", staticmethod(lambda token: True))
+        monkeypatch.setattr(SupervisedBackend, "acknowledge_submission", staticmethod(lambda token: True))
+        (saved,) = manager.refresh((record,))
     assert saved.state is state
     assert saved.return_code == code
     assert saved.failure_phase is phase
     assert saved.message == "native outcome"
-    assert saved.files.outputs.captured_at is None
     assert saved.files.outputs.stdout.availability_state == "available"
+    assert path.read_text() == "diagnostic"
+    if sync_failure:
+        assert saved.file_state == RunFileState.FAILED
+        assert saved.file_failure_phase == FailurePhase.FILES
+        assert "cannot synchronize diagnostic" in saved.file_message
+        assert saved.files.outputs.captured_at is None
+    else:
+        assert saved.file_state == RunFileState.DONE
+        assert saved.files.outputs.captured_at is not None
+        (name, version), = saved.files.outputs.versions_by_path().items()
+        assert version.is_current(name)
+    assert saved.finished_at is not None
+    assert manager.store.get(record.id) == saved
 
 
 @pytest.mark.parametrize("operation", ("update", "refresh"))

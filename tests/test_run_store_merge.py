@@ -47,8 +47,12 @@ _EXIT_CASES = [
      ExecutionStatus(RunState.FAILED, 1), (RunState.FINISHED, 0)),
     (ExecutionStatus(RunState.FINISHED, 0),
      ExecutionStatus(RunState.FINISHED), (RunState.FINISHED, 0)),
+    (ExecutionStatus(RunState.FINISHED, 0),
+     ExecutionStatus(RunState.UNKNOWN, file_error="receipt missing"), (RunState.FINISHED, 0)),
     (ExecutionStatus(RunState.FAILED, 7, failure_phase="execution"),
      ExecutionStatus(RunState.FINISHED), (RunState.FAILED, 7)),
+    (ExecutionStatus(RunState.FAILED, 7, failure_phase="execution"),
+     ExecutionStatus(RunState.CANCELLED), (RunState.FAILED, 7)),
     (ExecutionStatus(RunState.FINISHED),
      ExecutionStatus(RunState.FINISHED), (RunState.FINISHED, None)),
     (ExecutionStatus(RunState.FINISHED),
@@ -62,7 +66,7 @@ _EXIT_CASES = [
 
 @pytest.mark.parametrize("storage, initial, observed, expected", [
     *(("local", *case) for case in _EXIT_CASES),
-    *((storage, *_EXIT_CASES[index]) for storage in ("memory", "disk") for index in (0, 5)),
+    *((storage, *_EXIT_CASES[index]) for storage in ("memory", "disk") for index in (0, 7)),
 ])
 def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, storage, initial, observed, expected):
     from kkrunner import MemoryRunStore
@@ -169,28 +173,6 @@ def test_record_decodes_native_and_file_failure_phases_at_history_boundary(tmp_p
     assert restored.failure_phase is FailurePhase.EXECUTION
     assert restored.state is RunState.FAILED
     assert restored.file_state is RunFileState.FAILED
-
-
-def test_file_failure_preserves_recorded_execution_facts(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    original = _record(manager, tmp_path)
-    waiting = save_snapshot(
-        original, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        execution=original.execution.submitted("native"),
-    )
-    collecting = save_snapshot(
-        waiting, state=RunState.FINISHED, return_code=0,
-        message="complete", file_state=RunFileState.DISCOVERING,
-    )
-    with manager.store.observation_lock(collecting):
-        failed = collecting.update_files(file_state=RunFileState.FAILED,
-                                         file_message="download failed")
-    assert failed.file_state == RunFileState.FAILED
-    assert failed.state == collecting.state == RunState.FINISHED
-    assert failed.return_code == collecting.return_code == 0
-    assert failed.message == collecting.message == "complete"
-    assert failed.failure_phase == collecting.failure_phase is None
-    assert failed.file_message == "download failed"
 
 
 @pytest.mark.parametrize("repeat_identity", [False, True])
@@ -492,7 +474,8 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory):
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory, concurrent):
     from kkrunner import MemoryRunStore
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -500,12 +483,17 @@ def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, 
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     original = store.update
 
-    def concurrent(reference, updater):
+    status = ExecutionStatus(RunState.FINISHED, return_code=0, message="complete")
+
+    def interleave(reference, updater):
         monkeypatch.setattr(store, "update", original)
-        running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        running.update_native(status)
         return original(reference, updater)
 
-    monkeypatch.setattr(store, "update", concurrent)
+    if concurrent:
+        monkeypatch.setattr(store, "update", interleave)
+    else:
+        running = running.update_native(status)
     with store.observation_lock(running):
         released = running.update_files(file_state=RunFileState.FAILED,
                                         file_message="collection failed")
@@ -513,6 +501,8 @@ def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, 
     assert released.return_code == 0
     assert released.file_state == RunFileState.FAILED
     assert released.file_failure_phase is None
+    assert released.failure_phase is None
+    assert released.message == "complete"
     assert released.file_message == "collection failed"
     assert released.finished_at is not None
     assert store.get(running.id) == released
@@ -642,6 +632,8 @@ def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage
     assert final.file_state == (RunFileState.DONE if error is None else RunFileState.FAILED)
     assert final.file_failure_phase == (None if error is None else FailurePhase.OUTPUT)
     assert final.file_message == error
+    assert final.failure_phase is None
+    assert not final.is_active
     assert final.finished_at is not None
 
 

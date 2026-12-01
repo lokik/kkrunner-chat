@@ -89,59 +89,46 @@ def test_publication_failure_is_persisted_without_changing_native_exit(tmp_path,
     assert saved.files.outputs.stdout.availability_message == "publisher lost"
 
 
-@pytest.mark.parametrize("return_code", [0, 7])
-def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeypatch, return_code):
+@pytest.mark.parametrize("route, return_code", [("refresh", 0), ("refresh", 7), ("reattach", 0)])
+def test_unknown_observation_can_be_recovered_without_rewriting_old_result(tmp_path, monkeypatch, route, return_code):
     from kkrunner.runs import FailurePhase
-    from kkrunner.execution import ExecutionStatus
 
-    run, manager, acknowledgements, finish, _, set_status = _run(tmp_path, monkeypatch)
+    delivered = []
+    first, manager, acknowledgements, finish, _, set_status = _run(tmp_path, monkeypatch, callback=delivered.append)
     finish(RunState.UNKNOWN, "connection lost")
-    result = run.wait()
-    assert run.record.message == "connection lost"
-    assert run.record.return_code is None
+    result = first.wait()
+    saved = manager.store.get(first.id)
+    assert (saved.state, saved.file_state, saved.finished_at) == (RunState.UNKNOWN, RunFileState.WAITING, None)
+    assert saved.message == "connection lost" and saved.return_code is None
+    assert delivered == [result] and not acknowledgements
 
     state = RunState.FINISHED if return_code == 0 else RunState.FAILED
     phase = None if return_code == 0 else FailurePhase.EXECUTION
     message = None if return_code == 0 else "program failed"
-    assert run.file_state == RunFileState.WAITING
-    assert not acknowledgements
-    set_status({"state": state.value, "return_code": return_code,
-                "failure_phase": None if phase is None else phase.value, "error": message})
-    assert run.refresh() == state
-    assert run.record == manager.store.get(run.id)
-    assert run.record.return_code == return_code
-    assert run.record.failure_phase == phase
-    assert run.record.message == message
-    assert run.record.files.outputs.captured_at is not None
-    # Refresh updates recorded facts, not the result of the completed observation.
-    assert run.result is result
-    assert result.state == RunState.UNKNOWN
-    with pytest.raises(RuntimeError, match="observation already completed"):
-        run.wait()
-
-    assert run.cancel() is None
-
-
-def test_new_observer_can_complete_after_unknown_observation(tmp_path, monkeypatch):
-    delivered = []
-    first, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, callback=delivered.append)
-    finish(RunState.UNKNOWN, "connection lost")
-    first.wait()
-    assert len(delivered) == 1
-    saved = manager.store.get(first.id)
-    assert (saved.state, saved.file_state, saved.finished_at) == (RunState.UNKNOWN, RunFileState.WAITING, None)
-    assert not acknowledgements
-
-    second, _, _, finish, _, _ = _run(
-        tmp_path, monkeypatch, manager=manager, acknowledgements=acknowledgements,
-        record=saved, callback=delivered.append,
-    )
-    finish(RunState.FINISHED)
-    second.wait()
-
-    assert len(delivered) == 2
-    assert manager.store.get(first.id).state == RunState.FINISHED
+    if route == "refresh":
+        set_status({"state": state.value, "return_code": return_code,
+                    "failure_phase": None if phase is None else phase.value, "error": message})
+        assert first.refresh() == state
+        current = first.record
+        assert delivered == [result]
+    else:
+        second, _, _, finish, _, _ = _run(
+            tmp_path, monkeypatch, manager=manager, acknowledgements=acknowledgements,
+            record=saved, callback=delivered.append,
+        )
+        finish(RunState.FINISHED)
+        new_result = second.wait()
+        current = second.record
+        assert delivered == [result, new_result]
+    assert current == manager.store.get(first.id)
+    assert current.state == state and current.return_code == return_code
+    assert current.failure_phase == phase and current.message == message
+    assert current.files.outputs.captured_at is not None
     assert acknowledgements == [first.backend_id]
+    assert first.result is result and result.state == RunState.UNKNOWN
+    with pytest.raises(RuntimeError, match="observation already completed"):
+        first.wait()
+    assert first.cancel() is None
 
 
 @pytest.mark.parametrize("terminal", [RunState.FINISHED, RunState.CANCELLED])
@@ -149,7 +136,17 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     completed = []
     run, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, callback=completed.append)
     entered, release = Event(), Event()
+    from kkrunner.targets import LocalTarget
+    call = LocalTarget.call
 
+    def acknowledge(target, operation, identity):
+        assert manager.store.get(run.id).file_state == RunFileState.DONE
+        owner = manager.store.observation_lock(run.record)
+        assert owner.acquire(blocking=False)
+        owner.release()
+        return call(target, operation, identity)
+
+    monkeypatch.setattr(LocalTarget, "call", acknowledge)
     finalize = file_session_module.collect_results
 
     def blocked_finalize(target, files, **kwargs):
@@ -213,34 +210,6 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
     assert manager.store.get(run.id).state == states[-1]
     if stale:
         assert run.record.message == "requeued"
-
-
-def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
-    from kkrunner.targets import LocalTarget
-
-    run, manager, _, finish, _, _ = _run(tmp_path, monkeypatch)
-    entered, release = Event(), Event()
-
-    def acknowledge(target, operation, identity):
-        assert operation.method == "acknowledge" and identity == run.backend_id
-        assert manager.store.get(run.id).file_state == RunFileState.DONE
-        entered.set()
-        assert release.wait(5)
-
-    monkeypatch.setattr(LocalTarget, "call", acknowledge)
-    finish(RunState.FINISHED)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.wait)
-        try:
-            assert entered.wait(5)
-            # Completion is already committed and an unrelated network
-            # acknowledgement must not retain the client's file lock.
-            lock = manager.store.observation_lock(run.record)
-            assert lock.acquire(blocking=False)
-            lock.release()
-        finally:
-            release.set()
-        assert future.result(timeout=5).state == RunState.FINISHED
 
 
 def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):

@@ -183,92 +183,40 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         assert first.result(timeout=5).file_state == RunFileState.DONE
 
 
-def test_recovery_uses_saved_target_directory_without_file_staging(tmp_path, monkeypatch):
-    from kkrunner.targets import SshTarget
+@pytest.mark.parametrize("remote", [False, True])
+def test_recovery_and_submission_ack_use_only_saved_identity(tmp_path, monkeypatch, remote):
+    from dataclasses import replace
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from kkrunner.targets import SshTarget, LocalTarget
 
-    target = SshTarget("cluster")
+    target = SshTarget("cluster") if remote else LocalTarget()
     client = execution_configuration(SupervisedBackend, target=target)
-    record = RunRecord.new(store=None,
-        directory=tmp_path, remote_directory="/remote/home/work",
-        target=target, backend=client.backend, submission_key="submission",
-    )
-
-    def home(self):
-        pytest.fail("Recovery must not resolve the already saved directory")
-
-    def invoke(self, operation, key, options, *, submitted_at):
-        assert self == target
-        assert operation.method == "recover"
-        assert key == "submission"
-        assert options == dict(client.backend.options)
-        return {"remote_id": "native-job"}
-
-    monkeypatch.setattr(SshTarget, "home_directory", home)
-    monkeypatch.setattr(SshTarget, "call", invoke)
-    result = recover_submission(record.execution)
-    assert result == {"remote_id": "native-job"}
-    assert record.execution.directory.remote == "/remote/home/work"
-
-
-def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monkeypatch):
-    client = execution_configuration(SupervisedBackend)
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    execution = RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="saved-key",
+    execution = RunRecord.new(
+        directory=tmp_path, remote_directory="/remote/home/work" if remote else None,
+        target=target, backend=client.backend, submission_key="saved-key",
     ).execution
     calls = []
-
-    from kkrunner.backends.contracts import UnsupportedCapability
-
-    def invoke(target, operation, key, *args, **kwargs):
-        calls.append((operation.method, key))
+    def invoke(self, operation, key, *args, **kwargs):
+        assert self == target and key == "saved-key"
+        calls.append(operation.method)
         if operation.method == "recover":
+            assert args == (dict(client.backend.options),)
+            assert kwargs == {"submitted_at": execution.submitted_at}
             return {"remote_id": "recovered-job"}
+        assert operation.method == "acknowledge_submission"
         return True
 
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    assert recover_submission(execution)["remote_id"] == "recovered-job"
+    monkeypatch.setattr(type(target), "call", invoke)
+    if remote:
+        monkeypatch.setattr(SshTarget, "home_directory", lambda *_: pytest.fail("Recovery must use saved directory"))
+    assert recover_submission(execution) == {"remote_id": "recovered-job"}
     assert acknowledge_native(execution.submitted("recovered-job"), "acknowledge_submission")
-    from dataclasses import replace
     missing = replace(execution, submission_key=None)
     with pytest.raises(UnsupportedCapability, match="No saved submission key"):
         recover_submission(missing)
     assert not acknowledge_native(missing, "acknowledge_submission")
-    assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]
-
-
-def test_recovered_completion_uses_saved_identities_for_both_receipts(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="a" * 32,
-    ))
-    acknowledgements = []
-
-    def invoke(target, operation, identity, *args, **kwargs):
-        if operation.method == "recover":
-            assert identity == record.execution.submission_key
-            return {"remote_id": "recovered-job", "status": {"state": "finished", "return_code": 0}}
-        assert operation.method in ("acknowledge_submission", "acknowledge")
-        acknowledgements.append((operation.method, identity))
-        return True
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    recovered, = manager.refresh((record,))
-    assert recovered.state == RunState.FINISHED
-    assert recovered.file_state == RunFileState.DONE
-    assert acknowledgements == [
-        ("acknowledge_submission", record.execution.submission_key),
-        ("acknowledge", "recovered-job"),
-    ]
-
-    # Repeated collection and stale refresh must not contact the
-    # backend again merely because the already collected result is eligible.
-    assert manager.collect_files(recovered.id) == recovered
-    assert manager.refresh((record,)) == (recovered,)
-    assert len(acknowledgements) == 2
+    assert calls == ["recover", "acknowledge_submission"]
+    assert execution.directory.remote == ("/remote/home/work" if remote else None)
 
 
 @pytest.mark.parametrize("ack_error, tracked, explicit_run", [
