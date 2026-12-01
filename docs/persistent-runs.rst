@@ -163,7 +163,10 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   it defers separate remote downloads and never invokes the application processor.
   Serialize it with ``run()``, ``submit()``, ``wait()`` and ``close()`` on the same handle.
   Use ``manager.collect_files(id)`` or ``run.wait()`` for explicit collection.
-* ``manager.attach(id, process_result=...)`` resumes a nonterminal run.
+* ``manager.attach(id, process_result=...)`` opens a saved execution without
+  claiming its files or contacting its backend. ``wait()`` acquires exclusive
+  file ownership, reloads the record and observes only work still needed.
+  Several handles may be opened; only one may own the files at a time.
 * ``manager.collect_files(id)`` completes confirmed output collection or
   explicitly retries a failed download under one file ownership lock.
   It does not attach to a backend job. If a processor is required, use

@@ -36,6 +36,8 @@ def store_for(run, default):
 def resolve_record(run, default):
     """Read the latest authoritative version of an id or record."""
     store = store_for(run, default)
+    if store is None:
+        raise RuntimeError("No run store is configured")
     current = store.get(run if isinstance(run, str) else run.id)
     validate_record_identity(current, run)
     return retain_target(current, run)

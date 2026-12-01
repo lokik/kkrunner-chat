@@ -57,7 +57,7 @@ class Run:
     def __init__(
         self, *, record, manager=None, spec=None,
         process_result=None, callback=None,
-        preprocess=None, observation_lock=None,
+        preprocess=None,
         output_listener=None, submission_mapping=None,
     ):
         if record.store is not None and manager is None:
@@ -80,7 +80,7 @@ class Run:
         # not wait for the submission or observation commits.
         self._lock = RLock()
         self._control_lock = Condition()
-        self._observation_lock = observation_lock
+        self._observation_lock = None
         self._call = None
         self._observer = None
         self._native_scope = None

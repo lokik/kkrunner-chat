@@ -85,7 +85,8 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
         assert attached.backend_id == "native-job-42"
         assert openings == []
         lock = store.observation_lock(record)
-        assert not lock.acquire(blocking=False)
+        assert lock.acquire(blocking=False)
+        lock.release()
         assert attached.refresh() == RunState.RUNNING
         assert openings == [transport]
         assert attached.execution.target is openings[0]

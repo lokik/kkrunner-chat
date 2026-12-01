@@ -107,7 +107,7 @@ def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, 
         part_job.close()
 
 
-def test_failed_attachment_releases_observation_ownership(tmp_path, monkeypatch, replay_observer):
+def test_failed_attachment_does_not_claim_observation_ownership(tmp_path, monkeypatch, replay_observer):
     client, execution, files = _client_and_metadata(tmp_path, monkeypatch)
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -119,12 +119,14 @@ def test_failed_attachment_releases_observation_ownership(tmp_path, monkeypatch,
         record, state=RunState.RUNNING,
         execution=record.execution.submitted(execution.backend_id),
     ))
-    # The record does not permit application processing. Constructor
-    # validation must not leak the ownership acquired by attach().
+    # The record does not permit application processing. Attachment does
+    # not claim file ownership, even when construction fails.
     with pytest.raises(ValueError, match="processing"):
         manager.attach(record, process_result=lambda outcome: outcome)
 
-    # Failed construction must not block another attachment.
+    lock = manager.store.observation_lock(record)
+    assert lock.acquire(blocking=False)
+    lock.release()
     runner = manager.attach(record)
     assert runner.wait().return_code == 0
     assert (tmp_path / "run.out").read_bytes() == b"replayed output\n"
