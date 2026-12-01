@@ -17,7 +17,7 @@ from kkrunner.runs.conflicts import (
 )
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
-    ProcessingPending, check_processing, collection_fields, complete_processing,
+    ProcessingPending, captured_outcome, check_processing, collection_fields, complete_processing,
     finish_files, publish_file_fields, verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record, validate_record_identity
@@ -435,12 +435,12 @@ class RunManager:
                         file_failure_phase=record.file_failure_phase, file_message=record.file_message,
                     ) if latest.file_state == RunFileState.POSTPROCESSING else latest)
                     raise
-            _, result, error = complete_processing(claimed, process_result)
+            confirmed, result, error = complete_processing(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
             if error is not None:
                 raise error
-            return result
+            return captured_outcome(confirmed) if confirmed.file_state == RunFileState.DONE else result
 
     def reconcile_acknowledgements(self, run):
         """Retry receipt ACKs for one selected run; return whether its outcome was removed."""

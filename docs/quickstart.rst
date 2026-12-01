@@ -116,8 +116,9 @@ can be used when a file belongs elsewhere. A single path is accepted for
 ``input_files``, ``output_files`` and ``cache_files``. MPI may be specified
 as a process count, a launcher or an explicit MpiSpec.
 
-``outcome`` contains execution facts, including the backend return code and
-stream paths. It contains no application-specific parsed result. Required
+``outcome`` is an immutable snapshot of confirmed execution facts and captured
+named paths. Stopping observation before execution ends returns native facts
+without result paths. It contains no application-specific parsed result. Required
 outputs must exist after a successful command; declare optional outputs with
 :class:`~kkrunner.FileSpec` as described in :doc:`files`.
 

@@ -19,10 +19,7 @@ from kkrunner.client.output import OutputObservers
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.files.streams import _close_distinct
-from kkrunner.runs.base import (
-    ExecutionOutcome,
-    SubmissionNotStarted,
-)
+from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.runs.files import (
     acknowledge_receipts,
 )
@@ -313,19 +310,21 @@ class Run:
                 elif record.file_state == RunFileState.POSTPROCESSED:
                     pending = ProcessingPending("Another observer processed this Run")
                 else:
-                    self.result = captured_outcome(record.files, record)
+                    self.result = captured_outcome(record)
                 return
             if not record.state.is_terminal:
                 if self._exception is None:
-                    self.result = ExecutionOutcome.from_files(record.files, record)
+                    self.result = captured_outcome(record)
                     self._exception = close_error
                 return
             confirmed, self.result, error = finish_files(
                 record, publish=self._set_file_state, close_error=close_error,
-                process_result=self._process_result, make_outcome=True,
+                process_result=self._process_result,
             )
             if record.file_state.is_finalizing:
                 receipt = confirmed
+            if confirmed is not None and confirmed.file_state == RunFileState.DONE:
+                self.result = captured_outcome(confirmed)
             if error is not None:
                 # A non-finalizing stream-close failure must not hide an
                 # existing observation error.

@@ -139,60 +139,56 @@ def verify_processing_files(record):
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
 
-def captured_outcome(files, status):
-    """Expose only paths belonging to this calculation's captured artifacts.
-
-    Both a fresh Run and recovered postprocessing use the same provenance
-    rules. A skipped remote output must not resolve to an older local file.
-    """
-    import os
+def captured_outcome(record):
+    """Expose confirmed native facts and only captured named files."""
     from kkrunner.runs.base import ExecutionOutcome
     from kkrunner.files.manifest import InputFiles
 
-    outcome = ExecutionOutcome.from_files(files, status)
-    if outcome.input_file is not None:
-        path = outcome.input_file
-        primary = files.input
-        if primary is not None and primary.kind in ("tree", "directory"):
+    if not record.state.is_terminal:
+        return ExecutionOutcome(state=record.state, return_code=record.return_code)
+
+    files = record.files
+    input_file = None
+    if isinstance(files.inputs, InputFiles) and (primary := files.input) is not None:
+        path = primary.local_path
+        if primary.kind == "directory":
             from pathlib import Path
             from kkrunner.files.versions import FileState, directory_state
 
-            current = (any(entry.local_path == path and entry.kind == "directory" for entry in files.inputs)
-                       and directory_state(path) is FileState.CURRENT) and all(
+            current = directory_state(path) is FileState.CURRENT and all(
                 directory_state(entry.local_path) is FileState.CURRENT
                 if entry.kind == "directory" else
                 entry.version is not None and entry.version.is_current()
                 for entry in files.inputs
-                if entry.local_path is not None and entry.kind != "pattern"
+                if entry.local_path is not None
                 and (entry.local_path != path or entry.kind != "directory")
                 and (entry.availability_state == "available" or entry.version is not None)
                 and Path(entry.local_path).is_relative_to(path)
             )
-        elif isinstance(files.inputs, InputFiles):
+        else:
             version = files.inputs.version(path)
             current = version is not None and version.is_current()
-        else:
-            current = files.outputs.captured_at is None and os.path.isfile(path)
-        if not current:
-            outcome.input_file = None
-    if files.outputs.stdout is None or files.outputs.stdout.version is None:
-        outcome.output_file = None
-    if files.outputs.stderr is None or files.outputs.stderr.version is None:
-        outcome.error_file = None
-    return outcome
+        if current:
+            input_file = path
+    stdout, stderr = files.outputs.stdout, files.outputs.stderr
+    return ExecutionOutcome(
+        input_file=input_file,
+        output_file=stdout.local_path if stdout is not None and stdout.version is not None else None,
+        error_file=stderr.local_path if stderr is not None and stderr.version is not None else None,
+        state=record.state, return_code=record.return_code,
+    )
 
 
 def complete_processing(record, process_result, *, publish=None):
     """Execute and publish one claimed attempt, without reclassifying a write error."""
     from kkrunner.files.versions import FileState
 
-    # The claim can confirm cancellation. Use ordinary raw completion,
-    # never call a processor for an already cancelled calculation.
+    # The claim can confirm cancellation; never invoke its processor.
     if record.state == RunState.CANCELLED:
         return publish_completion(record, dict(file_state=RunFileState.DONE),
-                                  publish=publish, make_outcome=True)
+                                  publish=publish)
     try:
-        result = process_result(captured_outcome(record.files, record))
+        result = process_result(captured_outcome(record))
         if record.files.outputs.state is not FileState.CURRENT:
             raise RuntimeError("Historical artifacts changed during postprocessing")
     except BaseException as exc:
@@ -210,48 +206,36 @@ def publish_file_fields(record, fields, *, publish=None):
     return record
 
 
-def failed_file_fields(record, exc, *, files=None, phase=None):
+def failed_file_fields(record, exc, *, phase=None):
     """Classify an actual operation failure, preserving captured evidence."""
     if phase is None:
         if record.file_state == RunFileState.POSTPROCESSING:
             phase = FailurePhase.POSTPROCESSING
         else:
             phase = collection_failure_phase(record.execution.target, record.files, record.file_state)
-    fields = dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
-                  file_message=str(exc))
-    if files is not None:
-        fields["files"] = files
-    return fields
+    return dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
+                file_message=str(exc))
 
 
-def publish_completion(record, fields, error=None, *, publish=None, result=None, make_outcome=False):
+def publish_completion(record, fields, error=None, *, publish=None, result=None):
     """Publish completed file facts, preserving an unconfirmed write as an operation error."""
     if fields["file_state"] == RunFileState.FAILED:
         if error is None:
             error = OSError(fields["file_message"] or "Run file processing failed")
-    elif fields["file_state"] == RunFileState.DONE and make_outcome:
-        files = fields.get("files", record.files)
-        try:
-            result = captured_outcome(files, record)
-        except BaseException as exc:
-            fields, error = failed_file_fields(record, exc, files=files), exc
     try:
         confirmed = publish_file_fields(record, fields, publish=publish)
     except BaseException as exc:
         # Even when an actual file operation failed, this publication may
         # not have committed its diagnosis. Do not acknowledge the receipt.
         return None, result, exc
-    if make_outcome and result is not None:
-        # Native evidence may have been refined independently of file ownership.
-        result.state, result.return_code = confirmed.state, confirmed.return_code
     return confirmed, result, error
 
 
 def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
-                 process_result=None, make_outcome=False):
+                 process_result=None):
     """Complete confirmed output under ownership, synchronously.
 
-    Return (confirmed record, application result, error). A pending phase
+    Return (confirmed record, processed application result, error). A pending phase
     returns its confirmed record; only an unconfirmed operation returns no record.
     An interrupted collection keeps its committed checkpoint for explicit retry.
     History supplies no processor; a live owner can continue from READY directly.
@@ -277,7 +261,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
                 record, publish=publish, retrieve_ended=retrieve_ended,
             )
             receipt, result, error = publish_completion(
-                record, fields, error, publish=publish, make_outcome=make_outcome,
+                record, fields, error, publish=publish,
             )
             if receipt is None or receipt.file_state != RunFileState.READY:
                 return receipt, result, error
@@ -285,7 +269,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
         if record.state == RunState.CANCELLED:
             return publish_completion(
                 record, dict(file_state=RunFileState.DONE),
-                publish=publish, make_outcome=make_outcome,
+                publish=publish,
             )
         if record.file_state == RunFileState.POSTPROCESSING or process_result is None:
             return record, None, None
