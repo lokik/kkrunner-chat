@@ -102,15 +102,11 @@ class RunManager:
         require_persistable_target(record.execution.target)
         return record
 
-    @staticmethod
-    def _needs_submission_recovery(record):
-        return record.state == RunState.SUBMITTING and record.execution.backend_id is None
-
     def _recover_submitting(self, record, *, retrieve_ended=False):
         """Return the current record and whether submission recovery handled this refresh."""
         with ExitStack() as ownership:
             record, owned = ownership.enter_context(self._try_file_ownership(record))
-            if (not self._needs_submission_recovery(record) or not record.is_active
+            if (not record.submission_recovery_pending or not record.is_active
                     or record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
                 return record, False
             if owned is None or not record.execution.available:
@@ -135,12 +131,7 @@ class RunManager:
             finally:
                 # A valid receipt establishes identity even without a valid
                 # status. Persist it before ACK or any further backend query.
-                if status is None:
-                    recovered = record.update(lambda latest: _changed_record(
-                        latest, execution=latest.execution.submitted(backend_id),
-                    ))
-                else:
-                    recovered = record.update_native(status, backend_id=backend_id)
+                recovered = record.update_native(status, backend_id=backend_id)
                 run_files.acknowledge_receipts(recovered, submission=True)
             if status is None and recovered.native_observation_pending:
                 status, = backend_execution.status_executions(recovered.execution)
@@ -481,7 +472,7 @@ class RunManager:
                 current[key] = record
                 if record.file_state == RunFileState.PREPROCESSING:
                     continue
-            if record.is_active and record.execution.available and self._needs_submission_recovery(record):
+            if record.is_active and record.execution.available and record.submission_recovery_pending:
                 record, handled = self._recover_submitting(record, retrieve_ended=retrieve_ended)
                 current[key] = record
                 if handled:
@@ -548,7 +539,7 @@ class RunManager:
                     or (record.state != RunState.NEW and record.is_active
                         and (not record.execution.available or (
                             record.execution.backend_id is None
-                            and not self._needs_submission_recovery(record))))):
+                            and not record.submission_recovery_pending)))):
                 current[key] = resolve_record(record, record.store)
         return keys, current
 

@@ -199,13 +199,13 @@ class RunRecord:
         return updated
 
     def update_native(self, status, *, before=None, backend_id=None):
-        """Merge native outcome and producer evidence without taking file ownership."""
+        """Merge native facts; None status confirms identity without observing state."""
         observed = self if before is None else before
 
         def update(latest):
             changes = _native_changes(observed, latest, status, backend_id=backend_id)
             if "state" not in changes:
-                # A stale native reply cannot decide producer publication either.
+                # Identity-only or stale replies cannot decide producer publication.
                 return _changed_record(latest, **changes)
             native = changes["state"]
             if (latest.state == RunState.NEW and native == RunState.CANCELLED
@@ -238,6 +238,10 @@ class RunRecord:
             return _changed_record(latest, **changes)
 
         return self.update(update)
+
+    @property
+    def submission_recovery_pending(self):
+        return self.state == RunState.SUBMITTING and self.execution.backend_id is None
 
     @property
     def native_observation_pending(self):
@@ -359,6 +363,8 @@ def _native_changes(record, latest, status, *, backend_id=None):
     if backend_id is not None:
         # Acceptance changes only the identity on the authoritative binding.
         changes["execution"] = latest.execution.submitted(backend_id)
+    if status is None:
+        return changes
     requested = status.state
     if not requested.is_terminal and (
         latest.execution.backend_id != record.execution.backend_id
