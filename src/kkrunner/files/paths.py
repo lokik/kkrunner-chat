@@ -3,6 +3,7 @@
 import glob
 import os
 import posixpath
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path, PurePath, PurePosixPath
@@ -241,3 +242,63 @@ def paths_overlap(first, second, *, first_pattern=None, second_pattern=None,
     a, b = prefix(first), prefix(second)
     return a.startswith(b) or b.startswith(a)
 
+
+@dataclass(frozen=True)
+class FileReference:
+    """An ephemeral filesystem reference, with its declaration semantics."""
+
+    path: str
+    pattern: bool = False
+    directory: bool = False
+    pattern_root: str | None = None
+
+    def matches(self, path):
+        """Whether a concrete discovery candidate belongs to this declaration."""
+        return declaration_matches(path, quote_pattern_root(self.path, self.pattern_root),
+                                   pattern=self.pattern, directory=self.directory)
+
+    def overlaps(self, other):
+        return paths_overlap(
+            quote_pattern_root(self.path, self.pattern_root),
+            quote_pattern_root(other.path, other.pattern_root),
+            first_pattern=self.pattern, second_pattern=other.pattern,
+            first_directory=self.directory, second_directory=other.directory,
+        )
+
+
+def reference_projector(directory, manifest, *, remote, local_root=None):
+    mapping = manifest.mapping if manifest is not None else None
+    unmapped = directory is not None and manifest is not None and mapping is None
+    root = local_root if mapping is None else mapping.remote_root if remote else mapping.local_root
+
+    def project(entry):
+        path = entry.remote_path if remote else entry.local_path
+        if remote and path is None and unmapped and entry.local_path is not None:
+            path = os.path.relpath(entry.local_path, directory.local)
+        if path is None:
+            return None
+        if remote:
+            path = os.path.normpath(os.path.join(directory.remote, path)
+                                   if not os.path.isabs(path) and directory is not None else path)
+        pattern = entry.is_pattern()
+        return FileReference(path, pattern, entry.kind in ("directory", "tree"),
+                             root if pattern else None)
+
+    return project
+
+
+def local_references(references, identities):
+    """Expand lexical local references with resolved names, never glob members."""
+    selected = set()
+    for ref in references:
+        for path in identities(ref.path):
+            if path == ref.path:
+                selected.add(ref)
+                continue
+            root = ref.pattern_root
+            if root is not None:
+                # The alias has a different spelling of the same literal root.
+                # Escape that spelling, not the original mapping root.
+                root = os.path.realpath(root)
+            selected.add(replace(ref, path=path, pattern_root=root))
+    return selected
