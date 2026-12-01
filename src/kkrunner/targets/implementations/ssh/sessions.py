@@ -135,7 +135,6 @@ class SshSessionPool:
                 if self._idle:
                     _, session = self._idle.pop()
                     self._pending[token] = session
-                    _CHANGED.notify()
 
             if session is None:
                 session = _Session(self.target)
@@ -238,15 +237,18 @@ def _submit_pooled(transport, operation, args, kwargs):
     return pool, future, token
 
 
+def _cancel_pooled(pool, future, token):
+    with _CHANGED:
+        pool._cancel(token)
+    future.cancel()
+
+
 def call_pooled(transport, operation, *args, rpc_timeout=None, **kwargs):
     pool, future, token = _submit_pooled(transport, operation, args, kwargs)
     try:
         return future.result(timeout=rpc_timeout)
     except (KeyboardInterrupt, FutureTimeoutError) as exc:
-        if not future.done():
-            with _CHANGED:
-                pool._cancel(token)
-            future.cancel()
+        _cancel_pooled(pool, future, token)
         if isinstance(exc, FutureTimeoutError):
             raise TimeoutError(str(exc) or "SSH operation timed out") from exc
         raise
@@ -257,8 +259,7 @@ async def call_pooled_async(transport, operation, *args, **kwargs):
     try:
         return await asyncio.wrap_future(future)
     except asyncio.CancelledError:
-        with _CHANGED:
-            pool._cancel(token)
+        _cancel_pooled(pool, future, token)
         raise
 
 
