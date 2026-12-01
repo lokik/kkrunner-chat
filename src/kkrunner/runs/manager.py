@@ -107,7 +107,8 @@ class RunManager:
 
     def _recover_submitting(self, record, *, retrieve_ended=False):
         """Return the current record and whether submission recovery handled this refresh."""
-        with self._try_file_ownership(record) as (record, owned):
+        with ExitStack() as ownership:
+            record, owned = ownership.enter_context(self._try_file_ownership(record))
             if (not self._needs_submission_recovery(record) or not record.is_active
                     or record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
                 return record, False
@@ -143,13 +144,9 @@ class RunManager:
             if status is None and recovered.native_observation_pending:
                 status, = backend_execution.status_executions(recovered.execution)
                 recovered = recovered.update_native(status)
-            if not self._completion_pending(recovered):
-                return recovered, True
-            if not recovered.file_state.is_finalizing:
-                return self._collect_observed_files_owned(recovered), True
-            recovered = self._collect_observed_files_owned(recovered, retrieve_ended=retrieve_ended)
-        run_files.acknowledge_receipts(recovered, result=True)
-        return recovered, True
+            if self._completion_pending(recovered):
+                recovered = self._finish_observed_files(recovered, ownership, retrieve_ended=retrieve_ended)
+            return recovered, True
 
     def recover_preprocessing(self, record):
         """Recover abandoned preprocessing without consulting an execution backend."""
@@ -343,47 +340,45 @@ class RunManager:
         """
         if not self._completion_pending(record):
             return record
-        with self._try_file_ownership(record, read_busy=read_busy) as (latest, owned):
+        with ExitStack() as ownership:
+            latest, owned = ownership.enter_context(self._try_file_ownership(record, read_busy=read_busy))
             if owned is None:
                 return record if latest is None else latest
             if not self._completion_pending(latest):
                 return latest
-            if not latest.file_state.is_finalizing:
-                return self._collect_observed_files_owned(latest)
-            if not collect:
-                return publish_file_fields(latest, collection_fields(latest))
-            if (not latest.execution.target.available
-                    and latest.file_failure_phase != FailurePhase.OUTPUT):
-                return latest
-            current = self._collect_observed_files_owned(latest, retrieve_ended=retrieve_ended)
-        run_files.acknowledge_receipts(current, result=True)
-        return current
+            if latest.file_state.is_finalizing:
+                if not collect:
+                    return publish_file_fields(latest, collection_fields(latest))
+                if (not latest.execution.target.available
+                        and latest.file_failure_phase != FailurePhase.OUTPUT):
+                    return latest
+            return self._finish_observed_files(latest, ownership, retrieve_ended=retrieve_ended)
 
     @staticmethod
-    def _collect_observed_files_owned(record, *, retrieve_ended=False):
-        """History consumes the same confirmed file completion as a live owner."""
+    def _finish_observed_files(record, ownership, *, retrieve_ended=False):
+        """Finish under file ownership, then acknowledge newly settled collection."""
         current, _, error = finish_files(record, retrieve_ended=retrieve_ended)
         if current is None:
             if error is not None:
                 raise error
             return record
+        ownership.close()
+        if record.file_state.is_finalizing:
+            run_files.acknowledge_receipts(current, result=True)
         return current
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal facts without querying the backend or processing results."""
         if not status.state.is_terminal:
             raise ValueError("Completion requires a confirmed terminal execution state")
-        with self._try_file_ownership(record, required=True) as (current, _):
+        with ExitStack() as ownership:
+            current, _ = ownership.enter_context(self._try_file_ownership(record, required=True))
             if current.is_active and (current.file_state != record.file_state or current.files != record.files):
                 raise ProcessingPending("File progress changed before completion")
             current = current.update_native(status)
-            if not self._completion_pending(current):
-                return current
-            if not current.file_state.is_finalizing:
-                return self._collect_observed_files_owned(current)
-            current = self._collect_observed_files_owned(current, retrieve_ended=True)
-        run_files.acknowledge_receipts(current, result=True)
-        return current
+            if self._completion_pending(current):
+                return self._finish_observed_files(current, ownership, retrieve_ended=True)
+            return current
 
     def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
@@ -417,9 +412,10 @@ class RunManager:
         Only the filesystem target is required for collection. Native execution
         is never restarted or observed; postprocessing is a separate operation.
         """
-        with self._try_file_ownership(run, required=True) as (current, _):
+        with ExitStack() as ownership:
+            current, _ = ownership.enter_context(self._try_file_ownership(run, required=True))
             if not current.file_state.is_finalizing and self._completion_pending(current):
-                return self._collect_observed_files_owned(current)
+                return self._finish_observed_files(current, ownership)
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
             if (not current.state.is_terminal
@@ -429,9 +425,7 @@ class RunManager:
                 current = self._reopen_download_owned(current)
             if not current.file_state.is_finalizing:
                 raise ValueError("Backend output has not been confirmed ready for collection")
-            current = self._collect_observed_files_owned(current, retrieve_ended=True)
-        run_files.acknowledge_receipts(current, result=True)
-        return current
+            return self._finish_observed_files(current, ownership, retrieve_ended=True)
 
     def retry_postprocessing(self, run, process_result):
         """Retry a failed or interrupted processing attempt without rerunning a job."""
