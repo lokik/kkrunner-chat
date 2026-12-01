@@ -755,7 +755,9 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
 
     path = tmp_path / "part-a.dat"
     path.touch()
-    declarations = (FileSpec("part-*.dat", kind="pattern", optional=True), FileSpec(path, write=True))
+    declarations = (FileSpec("part-*.dat", kind="pattern", optional=True),
+                    FileSpec("part-a*", kind="pattern", optional=True),
+                    FileSpec(path, write=True))
     if explicit_first:
         declarations = declarations[::-1]
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, input_files=declarations))

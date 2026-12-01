@@ -146,9 +146,6 @@ def _resolve_inputs(endpoint, manifest):
     policy = FileSyncPolicy(manifest.input_sync) if separate else FileSyncPolicy.NEVER
     local_root = None if is_local else Path(manifest.mapping.local_root)
 
-    def pathname(entry):
-        return entry.local_path if is_local else entry.remote_path
-
     declarations = [
         (role, entry)
         for role, entries in (
@@ -191,19 +188,22 @@ def _resolve_inputs(endpoint, manifest):
     plan = {}
     input_targets = set()
 
-    def select(member, role, required):
-        path = pathname(member)
+    def select(entry, role, required, local_path, remote_path, kind):
+        path = local_path if is_local else remote_path
         if role == "input":
             input_targets.add(path)
         previous = plan.get(path)
         if previous is not None:
-            if previous.local_path != member.local_path or previous.kind != member.kind:
+            if previous.local_path != local_path or previous.kind != kind:
                 raise ValueError(f"Input target collision: {path}")
-            member = replace(previous, write=previous.write or member.write,
-                             optional=previous.optional and not required)
-        elif member.optional == required:
-            member = replace(member, optional=not required)
-        plan[path] = member
+            write, optional = previous.write or entry.write, previous.optional and not required
+            if (write, optional) != (previous.write, previous.optional):
+                plan[path] = replace(previous, write=write, optional=optional)
+        elif entry.kind != kind:
+            plan[path] = replace(entry, local_path=local_path, remote_path=remote_path,
+                                 kind=kind, remote_baseline=None, optional=not required)
+        else:
+            plan[path] = replace(entry, optional=not required) if entry.optional == required else entry
 
     for role, entry in declarations:
         syntax = entry.kind
@@ -212,7 +212,7 @@ def _resolve_inputs(endpoint, manifest):
                 entry.local_path in (manifest.input_path, manifest.stdin_path))
         )
         if syntax in ("file", "directory"):
-            select(entry, role, required)
+            select(entry, role, required, entry.local_path, entry.remote_path, syntax)
             continue
         local_members = local.get(local_request(entry), ())
         remote_members = remote.get((entry.remote_path, syntax), ())
@@ -234,8 +234,7 @@ def _resolve_inputs(endpoint, manifest):
                     entry, observed_path, remote=on_target,
                     map_other=map_source if on_target else map_other,
                 )
-                select(replace(entry, local_path=local_path, remote_path=remote_path,
-                               kind=kind, remote_baseline=None), role, member_required)
+                select(entry, role, member_required, local_path, remote_path, kind)
     if not separate:
         # Discovery already established local member paths and kinds.
         # Only literal declarations not covered by that observation need
