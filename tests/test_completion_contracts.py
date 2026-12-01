@@ -1899,9 +1899,11 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record)
     run._record = save_snapshot(
-        record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-        files=capture_result_files(record.files),
+        record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING,
+        files=record.files.with_outputs(record.files.outputs.freeze()),
     )
+    run._claim_observation()
+    owner = run._observation_lock
     failure = OSError("ownership release failed")
 
     def fail_release():
@@ -1909,13 +1911,20 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
 
     # A release failure is different from a completed release followed by an
     # ACK failure. A receipt must not be sent while ownership is uncertain.
-    run._observation_lock = object()
     monkeypatch.setattr(run, "_release_observation", fail_release)
     monkeypatch.setattr(run_module, "acknowledge_receipts",
                         lambda *a, **k: pytest.fail("Ownership release was not confirmed"))
-    run._settle(run.record)
-    assert run.exception is failure
-    assert run.record == manager.store.get(run.id)
+    notified = []
+    run.callback = lambda result: notified.append((result, run.result, run.exception))
+    try:
+        run._finish()
+        assert run.exception is failure
+        assert run.result.return_code is None
+        assert run.file_state == RunFileState.DONE
+        assert notified == [(run.result, run.result, failure)]
+        assert run.record == manager.store.get(run.id)
+    finally:
+        owner.release()
 
 
 @pytest.mark.parametrize("historical", [False, True])
