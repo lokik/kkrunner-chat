@@ -2,6 +2,8 @@
 
 import os
 import posixpath
+import stat
+from itertools import chain
 from pathlib import Path
 from subprocess import SubprocessError
 
@@ -54,15 +56,30 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
 
 
 def download_result_files(target, transfers, *, source_directory, destination_directory,
-                          overwrite, mark, digest=True, best_effort=False, sync=False, directories=()):
-    """Publish transport-verified receipts, including interrupted batches."""
-    if not transfers and not (sync and directories):
+                          overwrite, mark, digest=True, best_effort=False, sync=False,
+                          directories=(), existing=None):
+    """Publish verified new transfers and explicitly retried local members."""
+    if not transfers and not directories and not existing:
         return
+    existing = existing or {}
     received = {}
     expected_digests = {path: expected for path, (_, expected, _) in transfers.items()
                         if expected is not None}
     error = batch_error = directory_error = None
     try:
+        for path, previous in existing.items():
+            try:
+                # A failed publication may already have installed its bytes.
+                # Reuse the captured digest, never establish a new baseline.
+                Path(directory_entry_path(path)).relative_to(destination_directory)
+                if previous.digest is None or not stat.S_ISREG(os.lstat(path).st_mode):
+                    raise FileVersionCaptureError(f"Cannot verify historical file: {path}")
+                current = FileVersion.capture(previous, require_digest=True)
+                if current.digest != previous.digest:
+                    raise FileVersionCaptureError(f"Historical result files have been overwritten: {path}")
+                received[path] = current
+            except (OSError, ValueError) as exc:
+                received[path] = str(exc)
         if transfers:
             transport.get_files(
                 target, [(remote, path) for path, (remote, _, _) in transfers.items()],
@@ -107,10 +124,14 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             # A directory is itself captured membership, not a file receipt.
             # Keep the original membership and report an unconfirmed barrier
             # after publishing independently successful regular files.
-            directory_error = next((parents[parent] for directory in directories
-                                    for parent in directory_barrier_paths(directory, destination_directory)
-                                    if parents[parent] is not None), None)
-        for destination, (_, _, aliases) in transfers.items():
+        for directory in directories:
+            failure = next((parents[parent] for parent in directory_barrier_paths(
+                directory, destination_directory) if parents[parent] is not None), None) if sync else None
+            mark(directory, "failed" if failure is not None else "available", failure)
+            if directory_error is None:
+                directory_error = failure
+        for destination, aliases in chain(((path, (path,)) for path in existing),
+                                          ((path, aliases) for path, (_, _, aliases) in transfers.items())):
             if destination not in received and batch_error is None:
                 continue
             result = received.get(destination, batch_error)

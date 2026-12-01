@@ -2733,3 +2733,100 @@ def test_history_restores_only_captured_literal_directories(tmp_path, monkeypatc
     assert not skipped.exists()
     assert occupied.read_text() == "external"
     assert restored.files.outputs == manifest.outputs
+
+
+@pytest.mark.parametrize("failure", ["file", "directory"])
+@pytest.mark.parametrize("changed", [False, True])
+def test_retry_historical_publication_without_replacing_existing_file(tmp_path, monkeypatch, failure, changed):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
+    from kkrunner.client import file_access
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    path = local / "result"
+    path.write_text("original")
+    version = FileVersion.capture(path, require_digest=True)
+    path.unlink()
+    (remote / path.name).write_text("original")
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
+        files=FileManifest(
+            outputs=OutputFiles((FileEntry(path, remote / path.name, version=version,
+                                          availability_state="available"),),
+                                captured_at="2026-12-01T00:00:00+00:00", materialized=True),
+            mapping=FileMapping(local, remote),
+        ),
+    ))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           execution=record.execution.submitted("historical"))
+    original = file_access.sync_file_data if failure == "file" else file_access.fsync_directory
+    name = "sync_file_data" if failure == "file" else "fsync_directory"
+
+    def fail(*args):
+        raise OSError("publication barrier failed")
+
+    monkeypatch.setattr(file_access, name, fail)
+    failed = manager.retrieve_result_files(record)
+    assert path.read_text() == "original"
+    assert failed.files.outputs.entries[0].availability_state == "failed"
+    if changed:
+        path.write_text("different")
+    before = path.stat()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Retry of existing content must not download again")
+
+    monkeypatch.setattr(file_transport, "get_files", unexpected)
+    monkeypatch.setattr(file_access, name, original)
+    retried = manager.retrieve_result_files(manager.store.get(record.id))
+    assert path.read_text() == ("different" if changed else "original")
+    assert path.stat().st_ino == before.st_ino
+    assert retried.files.outputs.entries[0].version == version
+    assert retried.files.outputs.entries[0].availability_state == ("failed" if changed else "available")
+
+
+def test_retry_historical_empty_directory_barrier(tmp_path, monkeypatch):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
+    from kkrunner.client import file_access
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    empty = local / "empty"
+    manifest = FileManifest(
+        outputs=OutputFiles((FileEntry(empty, remote / "empty", kind="directory",
+                                       availability_state="available"),),
+                            captured_at="2026-12-01T00:00:00+00:00", materialized=True),
+        mapping=FileMapping(local, remote),
+    )
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"), files=manifest,
+    ))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           execution=record.execution.submitted("historical"))
+    original = file_access.fsync_directory
+
+    def fail(path):
+        raise OSError("directory publication barrier failed")
+
+    monkeypatch.setattr(file_access, "fsync_directory", fail)
+    with pytest.raises(OSError, match="directory publication barrier failed"):
+        manager.retrieve_result_files(record)
+    failed = manager.store.get(record.id)
+    assert empty.is_dir()
+    assert failed.files.outputs.entries[0].availability_state == "failed"
+    before = empty.stat()
+    monkeypatch.setattr(file_access, "fsync_directory", original)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Directory retry does not need a remote transfer")
+
+    monkeypatch.setattr(file_transport, "get_files", unexpected)
+    retried = manager.retrieve_result_files(failed)
+    assert empty.stat().st_ino == before.st_ino
+    assert retried.files.outputs == manifest.outputs

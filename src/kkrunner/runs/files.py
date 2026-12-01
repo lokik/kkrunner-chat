@@ -126,14 +126,24 @@ def retrieve_result_files(record, *, reserve):
     include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
                        and record.file_failure_phase != FailurePhase.DISCOVERY)
     missing, versions, result_paths = _historical_files(record.files, include_outputs=include_outputs)
+    # Retry only previously failed captured files which already exist and
+    # have a recorded content identity. Ordinary existing files are untouched.
+    captured = record.files.outputs.captured_at is not None and include_outputs
+    existing = {entry.local_path: versions[entry.local_path]
+                for entry in record.files.outputs.collected()
+                if entry.kind == "file" and entry.availability_state == "failed"
+                and entry.local_path in versions and entry.local_path not in missing
+                and versions[entry.local_path].digest is not None} if captured else {}
+    result_paths.update(existing)
     # Captured directory membership is itself the recorded evidence.
     directories = dict.fromkeys(
         entry.local_path for entry in record.files.outputs.collected()
         if entry.kind == "directory" and entry.local_path is not None
-        and entry.availability_state == "available"
-        and directory_state(entry.local_path) is FileState.MISSING
-    ) if include_outputs and record.files.outputs.captured_at is not None else {}
-    if not missing and not directories:
+        and (entry.availability_state == "failed" or
+             entry.availability_state == "available" and directory_state(entry.local_path) is FileState.MISSING)
+    ) if captured else {}
+    result_paths.update(directories)
+    if not missing and not directories and not existing:
         return record
 
     # Each destination has one transfer, one agreed digest and all its
@@ -143,10 +153,12 @@ def retrieve_result_files(record, *, reserve):
         transfers, errors = plan_result_downloads(record.files.mapping, missing, versions.get)
     except (OSError, SubprocessError) as exc:
         transfers, errors = {}, dict.fromkeys(missing, exc)
-    if directories:
+    if directories or existing:
         mapping = record.files.mapping
+        if mapping is None:
+            raise ValueError("Remote file access requires a committed file mapping")
         mapping.validate()
-        for path in directories:
+        for path in (*directories, *existing):
             Path(path).relative_to(mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
@@ -156,7 +168,7 @@ def retrieve_result_files(record, *, reserve):
             updates[path] = {"availability": (state, message)}
 
     reservation = FileReservation(
-        local=(frozenset(), frozenset(map(FileReference, transfers)) |
+        local=(frozenset(map(FileReference, existing)), frozenset(map(FileReference, transfers)) |
                frozenset(FileReference(path, directory=True) for path in directories)),
         target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values()), frozenset()),
         namespace=filesystem_namespace(record),
@@ -168,18 +180,17 @@ def retrieve_result_files(record, *, reserve):
             for path in directories:
                 try:
                     ensure_directories((path,), root=record.files.mapping.local_root)
-                except (OSError, ValueError):
-                    # A blocked name remains part of captured membership;
-                    # its live state reports the missing or overwritten member.
+                except (OSError, ValueError) as exc:
+                    mark(path, "failed", str(exc))
                     continue
                 restored.append(path)
-            if transfers or (record.durable and restored):
+            if transfers or restored or existing:
                 download_result_files(
                     record.execution.target, transfers,
                     source_directory=record.files.mapping.remote_root,
                     destination_directory=Path(record.files.mapping.local_root),
                     overwrite=False, best_effort=True, digest=False, mark=mark,
-                    sync=record.durable, directories=restored,
+                    sync=record.durable, directories=restored, existing=existing,
                 )
         finally:
             # Commit confirmed publications before releasing file ownership,

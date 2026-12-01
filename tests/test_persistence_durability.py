@@ -563,4 +563,5 @@ def test_restored_directories_share_file_publication_barriers(tmp_path, monkeypa
             restore()
     else:
         restore()
-    assert events == [str(empty), str(parent), str(tmp_path), "available"]
+    assert events == [str(empty), str(parent), str(tmp_path),
+                      "failed" if fail else "available", "available"]
