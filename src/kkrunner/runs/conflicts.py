@@ -11,7 +11,7 @@ from uuid import uuid4
 from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
 from kkrunner.files.paths import local_path_identities, paths_overlap
-from kkrunner.files.manifest import FileManifest, FileSyncPolicy, InputFiles
+from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 
 
@@ -140,7 +140,7 @@ def _record_accesses(record, *, remote):
     # Cache paths remain reserved without hashing or expanding declarations.
     selected = chain(
         (entry for entry in files.outputs.caches if not entry.is_pattern()),
-        (entry for entries, captured in ((files.inputs, isinstance(files.inputs, InputFiles)),
+        (entry for entries, captured in ((files.inputs, files.inputs.materialized),
                                          (files.outputs.collected(), True))
          for entry in entries if (captured and entry.version is not None)
          or (entry.kind == "directory" and entry.availability_state == "available")),

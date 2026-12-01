@@ -419,7 +419,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             entry = FileEntry(str(unrelated), str(source))
             files = FileManifest(
                 outputs=OutputFiles((entry,) if concurrent == "remote_writer" else ()),
-                inputs=(entry,) if concurrent == "remote_reader" else (),
+                inputs=InputFiles((entry,) if concurrent == "remote_reader" else ()),
                 mapping=FileMapping(str(unrelated.parent), str(remote)), input_sync="never",
             )
             proposed = other.new_record(directory=unrelated.parent, remote_directory=remote,
@@ -431,7 +431,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             return other.reserve(proposed)
         if concurrent == "directory":
             proposed = other.new_record(directory=work, files=FileManifest(
-                inputs=(FileEntry(str(work), kind="directory"),),
+                inputs=InputFiles((FileEntry(str(work), kind="directory"),)),
             ))
             with pytest.raises(DuplicateSubmissionError):
                 other.reserve(proposed)
@@ -564,7 +564,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
         file_state=RunFileState.DONE,
     )
     reader = manager.new_record(directory=work, files=FileManifest(
-        inputs=(FileEntry(str(work), kind="directory"),),
+        inputs=InputFiles((FileEntry(str(work), kind="directory"),)),
     ))
 
     with manager.store.observation_lock(reader):
@@ -703,8 +703,8 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            inputs=(FileEntry(str(local / "input-tree"), str(remote / "input-tree"),
-                              kind="directory"),),
+            inputs=InputFiles((FileEntry(str(local / "input-tree"), str(remote / "input-tree"),
+                              kind="directory"),)),
             outputs=OutputFiles((
                 FileEntry(str(local / "output-tree"), str(remote / "output-tree"),
                           kind="directory", availability_state="pending"),
@@ -895,8 +895,8 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            inputs=(InputFiles((FileEntry(str(source), str(remote / source.name), version=version),))
-                    if captured else (FileEntry(str(source), str(remote / source.name)),)),
+            inputs=(InputFiles((FileEntry(str(source), str(remote / source.name), version=version),), materialized=True)
+                    if captured else InputFiles((FileEntry(str(source), str(remote / source.name)),))),
             outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", materialized=True) if captured else OutputFiles(),
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -1011,7 +1011,7 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
         execution=ExecutionMetadata(client.target, WorkingDirectory(str(local), str(remote)), "job"),
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
-            inputs=(entry("input.dat"), entry("protected", kind="tree")),
+            inputs=InputFiles((entry("input.dat"), entry("protected", kind="tree"))),
             outputs=OutputFiles((entry("**/*.dat", kind="pattern"),), caches=(entry("cache.dat"),)),
         ),
     )
@@ -1041,7 +1041,7 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            inputs=InputFiles((FileEntry(original, remote / original.name, version=version),)),
+            inputs=InputFiles((FileEntry(original, remote / original.name, version=version),), materialized=True),
             outputs=OutputFiles((FileEntry(str(local / "output.dat"), str(remote / "output.dat")),)),
             mapping=FileMapping(str(local), str(remote)),
         ),
@@ -1804,7 +1804,7 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
                        availability_state="available",
                        version=version if role in ("output", "captured_without_identity") else None)
     manifest = FileManifest(
-        inputs=InputFiles((FileEntry(original, remote / original.name, version=version),)) if role == "input" else (),
+        inputs=InputFiles((FileEntry(original, remote / original.name, version=version),), materialized=True) if role == "input" else InputFiles(),
         outputs=OutputFiles((member,), captured_at="2026-10-13T08:00:00+00:00", materialized=True)
         if role in ("output", "captured_without_identity") else OutputFiles(() if role == "input" else (member,)),
 
@@ -1894,7 +1894,7 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     (remote / path.name).write_text("historical")
     entry = FileEntry(path, remote / path.name)
     manifest = FileManifest(
-        inputs=(entry,) if role == "stdin" else (),
+        inputs=InputFiles((entry,) if role == "stdin" else ()),
         stdin_path=path if role == "stdin" else None,
         outputs=OutputFiles(stdout=entry if role in ("stdout", "merged") else None,
                                    stderr=entry if role in ("stderr", "merged") else None),
@@ -2058,7 +2058,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
         files=FileManifest(
             mapping=FileMapping(local, remote),
-            inputs=InputFiles((FileEntry(path, remote / path.name, version=version),)) if role == "input" else (),
+            inputs=InputFiles((FileEntry(path, remote / path.name, version=version),), materialized=True) if role == "input" else InputFiles(),
             outputs=OutputFiles((FileEntry(path, remote / path.name, version=version),) if role == "output" else ()),
         ),
     )
@@ -2090,7 +2090,7 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
         files=FileManifest(
             outputs=OutputFiles((FileEntry(path, final_source, version=after),),
                                 captured_at="2026-10-13T08:00:00+00:00", materialized=True),
-            inputs=InputFiles((FileEntry(path, remote / path.name, version=before),)),
+            inputs=InputFiles((FileEntry(path, remote / path.name, version=before),), materialized=True),
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -2186,7 +2186,7 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
     if not exists:
         path.unlink()
     files = FileManifest(
-        inputs=InputFiles((FileEntry(path, version=before),)),
+        inputs=InputFiles((FileEntry(path, version=before),), materialized=True),
         outputs=OutputFiles((FileEntry(path, version=after),), captured_at="2026-10-13T08:00:00+00:00", materialized=True),
     )
     original_stat = os.stat
@@ -2216,7 +2216,7 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
     if not exists:
         path.unlink()
     files = FileManifest(
-        inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in versions)),
+        inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in versions), materialized=True),
         outputs=OutputFiles((FileEntry(path, optional=True),), stdout=FileEntry(path, "/remote/stdout"), stderr=FileEntry(path, "/remote/stderr")),
     )
     original = os.stat
@@ -2245,7 +2245,7 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
     source.unlink()
     result.unlink()
     files = FileManifest(
-        inputs=InputFiles((source_entry, FileEntry(unused))),
+        inputs=InputFiles((source_entry, FileEntry(unused)), materialized=True),
         outputs=OutputFiles((result_entry, FileEntry(pending)), captured_at="2026-11-30T12:00:00+00:00", materialized=True)
         if captured else OutputFiles((result_entry, FileEntry(pending))),
     )
@@ -2269,7 +2269,7 @@ def test_history_publication_selection_contains_only_missing_result_paths(tmp_pa
     present.write_text("present")
     files = FileManifest(
         inputs=InputFiles(tuple(FileEntry(path, version=FileVersion.capture(path))
-                                for path in (cache, ignored))),
+                                for path in (cache, ignored)), materialized=True),
         outputs=OutputFiles(
             (FileEntry(present), FileEntry(missing), FileEntry(ignored, collect=False)),
             caches=(FileEntry(cache),),
@@ -2290,7 +2290,7 @@ def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path
 
     monkeypatch.chdir(tmp_path)
     files = FileManifest(
-        inputs=InputFiles((FileEntry("input", version=FileVersion.capture("input")),)),
+        inputs=InputFiles((FileEntry("input", version=FileVersion.capture("input")),), materialized=True),
         outputs=OutputFiles(tuple(FileEntry(name, version=FileVersion.capture(name))
                                   for name in ("z", "a")),
                             captured_at="2026-11-30T12:00:00+00:00", materialized=True),
@@ -2364,7 +2364,7 @@ def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkey
     from kkrunner.runs.files import _historical_files
 
     pattern = FileEntry(str(tmp_path / "*.dat"), kind="pattern")
-    files = (FileManifest(inputs=(pattern,)) if role == "input" else
+    files = (FileManifest(inputs=InputFiles((pattern,))) if role == "input" else
              FileManifest(outputs=OutputFiles((pattern,))))
 
     def unexpected(*args, **kwargs):
@@ -2655,7 +2655,7 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
         files=FileManifest(
-            inputs=InputFiles((literal,)), outputs=OutputFiles((expression,)),
+            inputs=InputFiles((literal,), materialized=True), outputs=OutputFiles((expression,)),
             mapping=FileMapping(local, remote),
         ),
     )
@@ -2904,7 +2904,7 @@ def test_excluded_output_evidence_still_protects_historical_input(tmp_path):
     final = FileVersion.capture(path)
     path.unlink()
     files = FileManifest(
-        inputs=InputFiles((FileEntry(path, "/remote/input", version=before),)),
+        inputs=InputFiles((FileEntry(path, "/remote/input", version=before),), materialized=True),
         outputs=OutputFiles((FileEntry(path, "/remote/output", version=final),),
                             captured_at="2026-11-30T12:00:00+00:00", materialized=True),
     )
@@ -2927,7 +2927,7 @@ def test_captured_history_selects_final_source_without_reordering_inputs(tmp_pat
         inputs=InputFiles((
             FileEntry(first, "/remote/input", version=FileVersion.capture(first)),
             FileEntry(shared, "/remote/original", version=before),
-        )),
+        ), materialized=True),
         outputs=OutputFiles((
             FileEntry(shared, "/remote/final", version=final),
             FileEntry(last, "/remote/other", version=FileVersion.capture(last)),

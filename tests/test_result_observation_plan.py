@@ -5,7 +5,7 @@ import pytest
 from ._helpers import file_fixture
 import kkrunner.client.file_session as file_session_module
 from kkrunner.client.file_session import _file_pair_evidence
-from kkrunner.files import transport
+from kkrunner.files import InputFiles, transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
 from kkrunner.files.transport import query_target_files
@@ -343,7 +343,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
                          optional=not explicit_required, write=True)
     declarations = (explicit, tree) if reverse else (tree, explicit)
     mapping = FileMapping(local, remote)
-    files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
+    files = FileManifest(inputs=InputFiles(declarations), mapping=mapping, input_sync=policy)
     session = file_fixture(_OperationLoopbackTransport(), files)
     plan, inputs = file_session_module._resolve_inputs(session.target, files)
 
@@ -369,7 +369,7 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
         FileEntry(local / "other-*.dat", target_pattern, kind="pattern", optional=True),
         FileEntry(local / "another-*.dat", target_pattern, kind="pattern", write=True),
     )
-    files = FileManifest(inputs=declarations, mapping=FileMapping(local, remote))
+    files = FileManifest(inputs=InputFiles(declarations), mapping=FileMapping(local, remote))
     session = file_fixture(SshTarget("cluster"), files)
     mapped = []
     original = FileMapping.map_remote
@@ -402,7 +402,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     plan = {first: FileEntry(source, first),
             second: FileEntry(source, second),
             cache: FileEntry(local / "cache", cache)}
-    files = FileManifest(inputs=(plan[first], plan[second]), mapping=FileMapping(local, remote),
+    files = FileManifest(inputs=InputFiles((plan[first], plan[second])), mapping=FileMapping(local, remote),
                          input_sync="missing")
     calls = []
 
@@ -436,7 +436,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     plan = {str(remote / name): FileEntry(local / name, remote / name)
             for name in ("present", "missing", "cache")}
     present, missing, cache = plan
-    files = FileManifest(inputs=(plan[present], plan[missing]),
+    files = FileManifest(inputs=InputFiles((plan[present], plan[missing])),
                          outputs=OutputFiles(caches=(plan[cache],) if with_cache else ()),
                          mapping=FileMapping(local, remote), input_sync="never")
     calls = []

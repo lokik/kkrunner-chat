@@ -248,9 +248,10 @@ imports. FilePlan declares files and synchronization policy. ExecutionSpec conta
 only the target ExecutionRequest with MPI options and target paths. File reservations
 use generic path matching and the persisted transport/mapping namespace.
 The manifest and execution identity are separate models. A pre-launch manifest
-holds named and auxiliary input declarations; preprocessing replaces that collection
-with an immutable InputFiles containing only the selected literal members.
-An empty InputFiles is a materialized empty set, not an unresolved declaration.
+holds named and auxiliary input declarations in an immutable InputFiles.
+Preprocessing replaces its entries with selected literal members and sets
+materialized=True. An empty materialized collection is distinct from an empty
+declaration set.
 The persisted manifest is decoded at the history boundary; runtime collections
 contain typed immutable entries and are not re-decoded during publication.
 OutputFiles owns the declared roles and explicitly records whether discovery has

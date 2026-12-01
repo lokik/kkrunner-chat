@@ -15,7 +15,7 @@ from kkrunner.client.file_access import snapshot_file
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-from kkrunner.files import transport as file_transport, OutputFiles
+from kkrunner.files import InputFiles, transport as file_transport, OutputFiles
 from kkrunner.runs import RunManager
 
 from .test_transport import _LoopbackSshTransport
@@ -46,7 +46,7 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
     manager = RunManager(RunStore(tmp_path / "history"))
     files = FileManifest(
         outputs=OutputFiles((FileEntry(str(local / output), str(target / output) if remote else None, kind=output_kind),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
-        inputs=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
+        inputs=InputFiles((FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),)),
         mapping=mapping,
     )
     record = manager.new_record(
@@ -202,8 +202,8 @@ def test_snapshot_destination_cannot_overwrite_declared_directory_contents(tmp_p
     from kkrunner.files.snapshots import check_destination
     source = tmp_path / "output.dat"
     tree = tmp_path / "TAUDIR"
-    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(source))), inputs=(
-        FileEntry(str(tree), kind="directory"),))
+    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(source))), inputs=InputFiles((
+        FileEntry(str(tree), kind="directory"),)))
     for destination in (tree / "file.dat", tree / ".hidden" / "file.dat"):
         with pytest.raises(ValueError, match="overlaps"):
             check_destination(manifest, source, destination)
@@ -436,7 +436,7 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
     from kkrunner.files.snapshots import matching_file
 
     manifest = FileManifest(
-        inputs=(FileEntry(tmp_path / "input.dat"),),
+        inputs=InputFiles((FileEntry(tmp_path / "input.dat"),)),
         outputs=OutputFiles((FileEntry(tmp_path / "unrelated*.txt", kind="pattern"), FileEntry(tmp_path / "*.dat", kind="pattern"),
                  FileEntry(tmp_path / "*.*", kind="pattern")), caches=(FileEntry(tmp_path / "cache*.dat", kind="pattern"),)),
     )

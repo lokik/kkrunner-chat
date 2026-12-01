@@ -9,7 +9,7 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.targets import SshTarget
-from kkrunner.files import FileMapping, OutputFiles
+from kkrunner.files import InputFiles, FileMapping, OutputFiles
 from kkrunner.client.file_session import map_submission
 from kkrunner.files.manifest import FileManifest, FileMapping
 
@@ -199,7 +199,7 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
     directory.mkdir()
     target = SshTarget("cluster")
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
-    files = FileManifest(inputs=(FileEntry(directory, kind="directory"),))
+    files = FileManifest(inputs=InputFiles((FileEntry(directory, kind="directory"),)))
     original = FileMapping.map_local
     calls = []
 
@@ -212,11 +212,11 @@ def test_submission_footprint_maps_working_directory_and_declared_path_once(tmp_
                         lambda *a, **k: pytest.fail("Absolute mapping must not enter the event loop"))
     footprint, mapped = map_submission(target, files, WorkingDirectory(directory), mapping)
     assert footprint.target == "/remote/work"
-    assert mapped.inputs[0].remote_path == footprint.target
+    assert mapped.inputs.entries[0].remote_path == footprint.target
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, mapped, footprint, mapping)
     assert files.mapping is None
-    assert files.inputs[0].remote_path is None
+    assert files.inputs.entries[0].remote_path is None
     assert calls == [str(directory)]
 
 

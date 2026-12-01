@@ -114,7 +114,7 @@ def map_submission(target, files, directory, mapping):
         return directory, files
     if directory.remote is not None or files.mapping is not None:
         raise ValueError("Submission mapping is already committed")
-    if isinstance(files.inputs, InputFiles) or files.outputs.materialized or files.outputs.failed_declarations:
+    if files.inputs.materialized or files.outputs.materialized or files.outputs.failed_declarations:
         raise ValueError("Submission mapping requires unmaterialized declarations")
     mapping = mapping.resolve(target)
     mapped_path = cache(mapping.map_local)
@@ -127,7 +127,7 @@ def map_submission(target, files, directory, mapping):
 
     policy = {} if target.supports_file_transfer else dict(input_sync="never", output_sync="never")
     outputs = files.outputs
-    files = replace(files, mapping=mapping, inputs=tuple(map(mapped, files.inputs)),
+    files = replace(files, mapping=mapping, inputs=replace(files.inputs, entries=tuple(map(mapped, files.inputs))),
                     outputs=replace(outputs, entries=tuple(map(mapped, outputs.entries)),
                                     caches=tuple(map(mapped, outputs.caches)),
                                     stdout=mapped(outputs.stdout), stderr=mapped(outputs.stderr)),
@@ -420,7 +420,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
     members = tuple(replace(entry, availability_state="available",
                             availability_message=None, version=version)
                     for entry, version in selected)
-    return replace(manifest, inputs=InputFiles(members),
+    return replace(manifest, inputs=InputFiles(members, materialized=True),
                    outputs=outputs)
 
 

@@ -341,7 +341,7 @@ def test_remote_never_policy_ignores_missing_declared_file(tmp_path, direction, 
     assert result.return_code == 0
     assert not missing.exists()
     if direction == "input":
-        assert isinstance(run.files.inputs, InputFiles)
+        assert run.files.inputs.materialized
         assert str(missing) not in {entry.local_path for entry in run.files.inputs.entries}
         assert all((src != missing for src, _ in transfer_log.uploads))
     else:
@@ -688,7 +688,7 @@ def test_remote_argv_reuses_staged_path_identity(tmp_path):
     entry = FileEntry(source, "/remote/work/input.dat")
     request = target_request(
         spec, WorkingDirectory(work, "/remote/work"),
-        FileManifest(inputs=(entry,)), selected_entries=(entry,),
+        FileManifest(inputs=InputFiles((entry,))), selected_entries=(entry,),
     )
     assert request["argv"] == [
         "program",
@@ -1494,7 +1494,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
 
     mapping = FileMapping(tmp_path, tmp_path)
     entry = FileEntry(local, remote, kind="tree")
-    files = FileManifest(inputs=(entry,) if role == "input" else (),
+    files = FileManifest(inputs=InputFiles((entry,) if role == "input" else ()),
                          outputs=OutputFiles((entry,) if role == "output" else ()), mapping=mapping,
                          input_sync="always", output_sync="always")
     session = file_fixture(LoopbackFileTransfer(), files)
@@ -2252,7 +2252,7 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
     assert {version.path for version in staged_files.inputs.versions} == {local / "kept.dat"}
-    assert isinstance(staged_files.inputs, InputFiles)
+    assert staged_files.inputs.materialized
     assert {entry.local_path for entry in staged_files.inputs.entries} == {str(local / "kept.dat")}
     assert all(entry.optional for entry in staged_files.inputs.entries)
     assert not (remote / "missing.dat").exists()
@@ -2323,7 +2323,7 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
     )
     staging_directory, session = mapped_file_session(_executor(), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
-    assert isinstance(staged_files.inputs, InputFiles)
+    assert staged_files.inputs.materialized
     main, retained = staged_files.inputs.entries
     assert staged_files.input is main
     assert [entry.local_path for entry in (main, retained)] == [

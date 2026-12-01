@@ -321,7 +321,7 @@ def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, mon
     second = FileVersion.capture(source, require_digest=True)
     alias = tmp_path / "alias.dat"
     alias.symlink_to(source)
-    files = FileManifest(inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in (first, second))))
+    files = FileManifest(inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in (first, second)), materialized=True))
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     for name in (source, source.name, sub / ".." / source.name, "~/input.dat"):
@@ -382,7 +382,7 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     path.write_text("input")
     version = FileVersion.capture(path)
     entry = FileEntry(path, version=version)
-    files = FileManifest(inputs=InputFiles((entry,)), stdin_path=path)
+    files = FileManifest(inputs=InputFiles((entry,), materialized=True), stdin_path=path)
     assert files.inputs.versions == (version,)
     assert files.inputs.version(path) is version
     with pytest.raises(ValueError, match="concrete local file"):
@@ -460,7 +460,7 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     spelling = "alias/../value"
     version = FileVersion.capture(spelling, require_digest=True)
     entry = FileEntry(spelling, version=version)
-    files = FileManifest(inputs=InputFiles((entry,)), input_path=spelling, stdin_path=spelling)
+    files = FileManifest(inputs=InputFiles((entry,), materialized=True), input_path=spelling, stdin_path=spelling)
     assert version.path == path
     assert version.digest == FileVersion.capture(path, require_digest=True).digest
     assert FileOperations().capture_version(spelling).digest == version.digest
@@ -589,7 +589,7 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
 
     store = RunStore(tmp_path / "runs")
     record = RunManager(store).new_record(directory=tmp_path, files=FileManifest(
-        inputs=InputFiles((FileEntry(path, version=version),)),
+        inputs=InputFiles((FileEntry(path, version=version),), materialized=True),
     ))
     stored = store.save(record)
     restored = store.get(stored.id).files.inputs.entries[0].version

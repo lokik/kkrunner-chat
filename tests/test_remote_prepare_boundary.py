@@ -66,7 +66,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
     assert snapshot.state is RunState.SUBMITTING
     assert snapshot.execution.backend_id is None
     assert snapshot.execution.directory.remote == target
-    assert snapshot.files == replace(expected, inputs=InputFiles())
+    assert snapshot.files == replace(expected, inputs=InputFiles(materialized=True))
     # A known rejection is recorded as failure; it is never mistaken for a
     # confirmed submission or retried under the old reservation.
     assert manager.store.get(run.id).state is RunState.FAILED
@@ -284,7 +284,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         mapped_directory, mapped_manifest = calls[0]
         assert record.execution.directory == mapped_directory
         assert record.files.inputs == run.files.inputs
-        assert isinstance(record.files.inputs, InputFiles)
+        assert record.files.inputs.materialized
         entry, = record.files.inputs.entries
         assert entry.remote_path == mapped_manifest.input.remote_path
         assert entry.local_path == mapped_manifest.input.local_path
@@ -328,7 +328,7 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
     alias = tmp_path / "alias"
     alias.symlink_to(first)
     primary = FileEntry(local_path=str(alias))
-    local = FileManifest(input_path=primary.local_path, inputs=(primary,), stdin_path=primary.local_path)
+    local = FileManifest(input_path=primary.local_path, inputs=InputFiles((primary,)), stdin_path=primary.local_path)
     from kkrunner.files.manifest import FileMapping
     mapping = FileMapping(tmp_path.resolve(), "/remote")
     original = FileMapping.map_local
@@ -341,7 +341,7 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
     monkeypatch.setattr(FileMapping, "map_local", observed)
     directory = WorkingDirectory(str(tmp_path))
     _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping)
-    assert mapped.input is mapped.stdin is mapped.inputs[0]
+    assert mapped.input is mapped.stdin is mapped.inputs.entries[0]
     assert mapped.input.remote_path == "/remote/first"
     assert calls == [str(alias), str(tmp_path)]
 
@@ -503,7 +503,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("files", [
-    FileManifest(inputs=InputFiles()),
+    FileManifest(inputs=InputFiles(materialized=True)),
     FileManifest(outputs=OutputFiles(materialized=True)),
 ])
 def test_submission_cannot_remap_materialized_files(tmp_path, files, monkeypatch):

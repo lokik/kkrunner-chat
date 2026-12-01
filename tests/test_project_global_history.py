@@ -1,7 +1,7 @@
 """Global run history and cross-project namespace regression tests."""
 
 from dataclasses import replace
-from kkrunner.files import OutputFiles
+from kkrunner.files import InputFiles, OutputFiles
 
 import pytest
 
@@ -49,7 +49,7 @@ def test_cross_project_active_conflict_and_project_deletion(tmp_path):
     )
     second_record = manager.new_record(
         project_id=second.id, directory=tmp_path / "work",
-        files=FileManifest(inputs=(FileEntry(local_path=str(tmp_path / "shared.out")),)),
+        files=FileManifest(inputs=InputFiles((FileEntry(local_path=str(tmp_path / "shared.out")),))),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )

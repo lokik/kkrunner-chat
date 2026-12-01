@@ -84,7 +84,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
     output = tmp_path / "out"
     output.write_text("result")
     manifest = FileManifest(
-        input_path=source, inputs=InputFiles((FileEntry(source, version=baseline),)),
+        input_path=source, inputs=InputFiles((FileEntry(source, version=baseline),), materialized=True),
         outputs=OutputFiles((FileEntry(output),)),
     )
     record = store.save(manager.new_record(directory=tmp_path, files=manifest))
@@ -406,7 +406,7 @@ def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):
     peer = RunManager(RunStore(store.directory))
     directory = tmp_path / "tree"
     active = manager.reserve(manager.new_record(directory=tmp_path, files=FileManifest(
-        inputs=(FileEntry(directory / "input"),),
+        inputs=InputFiles((FileEntry(directory / "input"),)),
     )))
     with pytest.raises(DuplicateSubmissionError):
         with peer.file_mutation((FileEntry(directory, kind="directory"),)):
@@ -427,7 +427,7 @@ def test_remote_file_mutation_only_conflicts_in_target_namespace(tmp_path):
     path = "/work/tree/input"
     active = manager.reserve(manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(inputs=(FileEntry(remote_path=path),), mapping=mapping),
+        files=FileManifest(inputs=InputFiles((FileEntry(remote_path=path),)), mapping=mapping),
     ))
     historical = manager.new_record(
         directory=tmp_path, remote_directory="/work", target=SshTarget("alias"),

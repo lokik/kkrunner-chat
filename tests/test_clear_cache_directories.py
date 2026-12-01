@@ -3,7 +3,7 @@
 from kkrunner import FilePlan
 import pytest
 
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files import InputFiles, FileEntry, FileManifest, OutputFiles
 from kkrunner.files.availability import prepare_target_outputs, discover_result_files
 from kkrunner.runs.conflicts import submission_conflicts
 from kkrunner.runs.manager import RunManager
@@ -58,7 +58,7 @@ def test_directory_reservation_conflicts_with_child_file(tmp_path):
     )
     reader = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(inputs=(FileEntry(str(directory / "P1E1")),)),
+        files=FileManifest(inputs=InputFiles((FileEntry(str(directory / "P1E1")),))),
     )
     assert submission_conflicts(output, reader)
 

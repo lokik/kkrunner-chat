@@ -15,7 +15,7 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import ExecutionSpec, RunManager, RunStore
-from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
+from kkrunner.files import InputFiles, FileEntry, FileManifest, FileMapping, OutputFiles
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.conflicts import submission_conflicts
@@ -124,7 +124,7 @@ def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_pa
         return manager.new_record(
             directory=root, remote_directory="/shared", target=SshTarget("cluster"),
             files=FileManifest(
-                inputs=(FileEntry(str(root / "Fe.pot"), "/shared/Fe.pot"),),
+                inputs=InputFiles((FileEntry(str(root / "Fe.pot"), "/shared/Fe.pot"),)),
                 outputs=OutputFiles(stdout=FileEntry(str(root / f"{name}.out"), f"/shared/{name}.out")),
                 mapping=FileMapping(str(root), "/shared"), input_sync=policy,
             ),
@@ -271,7 +271,7 @@ def test_scoped_operation_can_start_during_unrelated_store_scan(tmp_path, monkey
     tracked = RunManager(store)
     scoped = RunManager(MemoryRunStore())
     entry = FileEntry(tmp_path / "input")
-    candidate = tracked.new_record(directory=tmp_path, files=FileManifest(inputs=(entry,)))
+    candidate = tracked.new_record(directory=tmp_path, files=FileManifest(inputs=InputFiles((entry,))))
     scanning, resume = Event(), Event()
     runs = store.runs
 

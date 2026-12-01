@@ -6,7 +6,7 @@ from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 import pytest
-from kkrunner.files import OutputFiles
+from kkrunner.files import InputFiles, OutputFiles
 from kkrunner.files.availability import discover_result_files, output_exclusion, prepare_target_outputs
 
 
@@ -502,7 +502,7 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
     files = FileManifest(
         input_path=tmp_path / "input.dat",
         stdin_path=tmp_path / "stdin.dat",
-        inputs=(entry("input.dat"), entry("additional.dat"), entry("stdin.dat")),
+        inputs=InputFiles((entry("input.dat"), entry("additional.dat"), entry("stdin.dat"))),
         outputs=OutputFiles((entry("scratch*.dat", kind="pattern", collect=False), entry("*.dat", kind="pattern")), caches=(entry("cache[1]", kind="tree"),)),
     )
     excluded = output_exclusion(files, remote=remote)
@@ -547,7 +547,7 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
     uncollected = FileEntry(tmp_path / "uncollected", collect=False)
     cache = FileEntry(remote_path="/remote/cache")
     files = FileManifest(
-        inputs=(source, stdin), stdin_path=stdin.local_path,
+        inputs=InputFiles((source, stdin)), stdin_path=stdin.local_path,
         outputs=OutputFiles((output, uncollected), caches=(cache,), stdout=stdout, stderr=stderr),
     )
     assert files.outputs.stream_entries == (stdout, stderr)
@@ -612,7 +612,7 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     first, second = str(tmp_path / "out-*.dat"), str(tmp_path / "out-[0-9].dat")
     cache_first, cache_second = str(tmp_path / "cache-*.pot"), str(tmp_path / "cache-[0-9].pot")
     manifest = FileManifest(
-        inputs=(FileEntry(protected),),
+        inputs=InputFiles((FileEntry(protected),)),
         outputs=OutputFiles((FileEntry(first, kind="pattern"), FileEntry(second, kind="pattern"), FileEntry(exact)), caches=(FileEntry(cache_first, kind="pattern"), FileEntry(cache_second, kind="pattern")), stdout=FileEntry(failed, availability_state="failed")),
     )
     from kkrunner.files import paths
@@ -694,7 +694,7 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
     candidate = tmp_path / "result.dat"
     candidate.write_text("result")
     manifest = FileManifest(
-        inputs=(FileEntry(remote_path="/remote/input"),),
+        inputs=InputFiles((FileEntry(remote_path="/remote/input"),)),
         outputs=OutputFiles((FileEntry(tmp_path / "*.dat", kind="pattern"),), caches=(FileEntry(remote_path="/remote/cache"),)),
     )
 
@@ -718,7 +718,7 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
     if excluded:
         path.write_bytes(b"input")
     manifest = FileManifest(
-        inputs=(FileEntry(str(path)),) if excluded else (),
+        inputs=InputFiles((FileEntry(str(path)),) if excluded else ()),
         outputs=OutputFiles((FileEntry(pattern, kind="pattern", optional=not required, availability_state="pending"),)),
     )
     found = discover_result_files(manifest)
@@ -935,7 +935,7 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     local.mkdir()
     remote.mkdir()
     entry = lambda name, **kwargs: FileEntry(local / name, **kwargs)
-    files = FileManifest(input_path=local / "main", inputs=(entry("main"), entry("input"), entry("stdin")), stdin_path=local / "stdin",
+    files = FileManifest(input_path=local / "main", inputs=InputFiles((entry("main"), entry("input"), entry("stdin"))), stdin_path=local / "stdin",
                          outputs=OutputFiles((entry("output"), entry("scratch", collect=False)), caches=(entry("cache", remote_path=remote / "cache"),
                                  FileEntry(remote_path=remote / "remote-only")), stdout=entry("stdout"), stderr=entry("stderr"),
                                  cache_baselines=((str(remote / "cache"), (10, 20)), (str(remote / "remote-only"), (30, 40)))),)

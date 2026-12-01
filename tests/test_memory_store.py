@@ -187,7 +187,7 @@ def test_session_record_json_roundtrip_with_file_version(tmp_path):
     path.write_text("test")
     store = MemoryRunStore()
     record = RunManager(store).new_record(
-        directory=tmp_path, files=FileManifest(inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),))),
+        directory=tmp_path, files=FileManifest(inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),), materialized=True)),
     )
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
     assert restored == record
@@ -275,7 +275,7 @@ def test_file_operations_follow_record_owner(tmp_path):
     other = save_snapshot(other, state=RunState.FAILED, file_state=RunFileState.DONE)
     record = b.store.save(b.new_record(directory=tmp_path, run_id=dated_id("same"), files=FileManifest(
         input_path=str(path),
-        inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
+        inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),), materialized=True),
     )))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     recovered = a.retrieve_result_files(record)
@@ -283,7 +283,7 @@ def test_file_operations_follow_record_owner(tmp_path):
     assert recovered.files.inputs.version(path).is_current()
     selected = a.retrieve_result_files(dated_id("same"))
     assert selected.store is disk
-    assert selected.files.inputs == ()
+    assert selected.files.inputs == InputFiles()
     # File helpers must not retain an independently configured default store.
     recovered = RunManager().retrieve_result_files(record)
     assert recovered.store is memory
@@ -587,7 +587,7 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
         entry = FileEntry(local / "result.dat", target_path)
         mapping = FileMapping(local, "/work") if remote else None
         files = FileManifest(
-            inputs=() if write else (entry,),
+            inputs=InputFiles(() if write else (entry,)),
             outputs=OutputFiles((entry,) if write else ()),
             mapping=mapping, input_sync="never",
         )

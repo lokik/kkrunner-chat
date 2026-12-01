@@ -1112,7 +1112,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
     use_test_native(monkeypatch, client)
     entry = FileEntry(str(path), str(source))
     manifest = FileManifest(
-        inputs=(entry,) if historical_input else (),
+        inputs=InputFiles((entry,) if historical_input else ()),
         outputs=OutputFiles(stdout=None if historical_input else entry),
         mapping=FileMapping(str(local), str(remote)),
     )
@@ -1126,7 +1126,7 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
         execution=historical.execution.submitted("historical"),
         file_state=RunFileState.DONE,
     )
-    active = manager.new_record(directory=local, files=FileManifest(inputs=(FileEntry(str(path)),)))
+    active = manager.new_record(directory=local, files=FileManifest(inputs=InputFiles((FileEntry(str(path)),))))
     with manager.store.observation_lock(active):
         manager.reserve(active, preprocessing=True)
         with pytest.raises(DuplicateSubmissionError):
@@ -1462,7 +1462,7 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
         source.write_bytes(b"changed input")
     elif evidence == "uncaptured_missing":
         source.unlink()
-    inputs = (FileEntry(source),) if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions))
+    inputs = InputFiles((FileEntry(source),)) if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions), materialized=True)
     files = FileManifest(input_path=source, inputs=inputs,
                          outputs=OutputFiles(captured_at=captured, materialized=True) if captured is not None else OutputFiles())
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
@@ -1491,7 +1491,7 @@ def test_captured_directory_input_uses_common_directory_observation(tmp_path, mo
             FileEntry(child, kind="directory", availability_state="available"),
             FileEntry(source, version=FileVersion.capture(source)),
             FileEntry(unrelated, kind="directory", availability_state="available"),
-        )),
+        ), materialized=True),
     )
     unrelated.rmdir()
     if change == "root_missing":
@@ -1922,7 +1922,7 @@ def test_unfinished_observation_does_not_expose_declared_files(tmp_path, monkeyp
     path = tmp_path / "out"
     path.write_text("unrelated output")
     record = RunRecord.new(directory=tmp_path, files=FileManifest(
-        input_path=path, inputs=(FileEntry(path),),
+        input_path=path, inputs=InputFiles((FileEntry(path),)),
         outputs=OutputFiles(stdout=FileEntry(path)),
     )).update_native(ExecutionStatus(RunState.RUNNING))
     run = Run(record=record)

@@ -378,7 +378,7 @@ def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkey
                  *(entry(f"unrelated-{i}") for i in range(20)))),
     ))
     right = manager.new_record(directory=tmp_path, files=FileManifest(
-        inputs=(entry("shared"), *(entry(f"other-{i}") for i in range(20))),
+        inputs=InputFiles((entry("shared"), *(entry(f"other-{i}") for i in range(20)))),
         outputs=OutputFiles((entry("*.dat", kind="pattern"), entry("tree", kind="directory"))),
     ))
     original = FileReference.overlaps
@@ -436,7 +436,7 @@ def test_history_reuses_projected_entry_aliases_for_captured_versions(tmp_path, 
     alias = tmp_path / "data[1]"
     alias.symlink_to(actual)
     record = RunManager().new_record(directory=tmp_path, files=FileManifest(
-        inputs=InputFiles((FileEntry(alias, version=FileVersion(alias, None)),)),
+        inputs=InputFiles((FileEntry(alias, version=FileVersion(alias, None)),), materialized=True),
     ))
     original = conflicts.local_path_identities
     calls = []
@@ -463,7 +463,7 @@ def test_history_relative_entry_has_one_captured_path(tmp_path, monkeypatch):
     directory = tmp_path / "other"
     record = replace(
         RunManager().new_record(directory=directory, files=FileManifest(
-            inputs=InputFiles((FileEntry("data[1]", version=FileVersion(captured, None)),)),
+            inputs=InputFiles((FileEntry("data[1]", version=FileVersion(captured, None)),), materialized=True),
             outputs=OutputFiles(captured_at="2026-11-29T12:00:00+00:00", materialized=True),
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
@@ -493,7 +493,7 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
         manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
-            inputs=InputFiles((FileEntry(literal, version=FileVersion(literal, None)),)),
+            inputs=InputFiles((FileEntry(literal, version=FileVersion(literal, None)),), materialized=True),
             outputs=OutputFiles((FileEntry(alias, kind="directory", availability_state="available"),),
                                 captured_at="2026-11-29T12:00:00+00:00", materialized=True),
         )),
@@ -563,7 +563,7 @@ def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path)
 
     def reader(root):
         return manager.new_record(directory=tmp_path, files=FileManifest(
-            inputs=(FileEntry(local_path=str(root / "file")),),
+            inputs=InputFiles((FileEntry(local_path=str(root / "file")),)),
         ))
 
     with manager.file_mutation((FileEntry(local_path=str(alias), kind="directory"),)):
@@ -606,13 +606,13 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
     def candidate(*, inputs=(), outputs=(), filesystem_id="cluster-fs"):
         return manager.new_record(
             directory=tmp_path, remote_directory="/work", target=target,
-            files=FileManifest(inputs=inputs, outputs=OutputFiles(outputs),
+            files=FileManifest(inputs=InputFiles(inputs), outputs=OutputFiles(outputs),
                                input_sync="never",
                                mapping=FileMapping(str(tmp_path), "/work", filesystem_id=filesystem_id)),
         )
 
     reader = manager.new_record(directory=tmp_path, files=FileManifest(
-        inputs=(FileEntry(local_path=destination),),
+        inputs=InputFiles((FileEntry(local_path=destination),)),
     ))
     writer = candidate(outputs=(FileEntry(remote_path=source),))
     observed = []
@@ -713,7 +713,7 @@ def test_scoped_mutation_conflicts_with_tracked_access_in_both_directions(tmp_pa
     second = RunManager(RunStore(tmp_path / "runs"))
     entry = FileEntry(tmp_path / "input")
     def reader():
-        return first.new_record(directory=tmp_path, files=FileManifest(inputs=(entry,)))
+        return first.new_record(directory=tmp_path, files=FileManifest(inputs=InputFiles((entry,))))
 
     with second.file_mutation((entry,)):
         with pytest.raises(DuplicateSubmissionError):
@@ -747,7 +747,7 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
     inputs = (versioned("input"), entry("input-dir", kind="directory", availability_state="available"),
               entry("unused"))
     files = FileManifest(
-        inputs=InputFiles(inputs) if materialized else inputs,
+        inputs=InputFiles(inputs, materialized=materialized),
         outputs=OutputFiles(
             (versioned("output"), versioned("scratch", collect=False),
              entry("missing-dir", kind="directory", availability_state="skipped")),
@@ -808,11 +808,11 @@ def test_nonconflicting_readers_need_no_local_identity_queries(tmp_path, monkeyp
     manager = RunManager()
     path = tmp_path / "input"
     kwargs = {}
-    files = FileManifest(inputs=(FileEntry(path),))
+    files = FileManifest(inputs=InputFiles((FileEntry(path),)))
     if remote:
         kwargs = dict(target=SshTarget("cluster"), remote_directory="/work")
         files = FileManifest(
-            inputs=(FileEntry(path, "/work/input"),),
+            inputs=InputFiles((FileEntry(path, "/work/input"),)),
             mapping=FileMapping(tmp_path, "/work"), input_sync="never",
         )
 
@@ -837,7 +837,7 @@ def test_target_only_collision_does_not_resolve_unrelated_local_reads(tmp_path, 
         return manager.new_record(
             directory=tmp_path / name, remote_directory="/work", target=SshTarget("cluster"),
             files=FileManifest(
-                inputs=(FileEntry(tmp_path / name / "input", "/work/input"),),
+                inputs=InputFiles((FileEntry(tmp_path / name / "input", "/work/input"),)),
                 outputs=OutputFiles((FileEntry(remote_path="/work/out"),)),
                 mapping=FileMapping(tmp_path / name, "/work"), input_sync="never",
             ),

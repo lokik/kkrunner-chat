@@ -13,7 +13,7 @@ from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files import InputFiles, FileEntry, FileManifest, OutputFiles
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
 
@@ -212,9 +212,9 @@ def test_declared_read_write_conflicts_respect_access_and_absolute_paths(
     first_directory = tmp_path if same_directory else tmp_path / "one"
     second_directory = tmp_path if same_directory else tmp_path / "two"
     entry = FileEntry(local_path=str(shared))
-    first_files = FileManifest(outputs=OutputFiles((entry,))) if first_access == "output" else FileManifest(inputs=(entry,))
+    first_files = FileManifest(outputs=OutputFiles((entry,))) if first_access == "output" else FileManifest(inputs=InputFiles((entry,)))
     second_files = FileManifest(
-        inputs=(FileEntry(local_path=str(shared)),),
+        inputs=InputFiles((FileEntry(local_path=str(shared)),)),
         outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "other.out")) if same_directory else None),
     )
     first = manager.new_record(
@@ -284,7 +284,7 @@ def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
         directory=tmp_path / "two",
         remote_directory="/jobs/shared",
         target=transport,
-        files=FileManifest(inputs=(FileEntry(local_path=str(tmp_path / "two/result.txt")),)),
+        files=FileManifest(inputs=InputFiles((FileEntry(local_path=str(tmp_path / "two/result.txt")),))),
     )
     manager.reserve(first)
     with pytest.raises(DuplicateSubmissionError):

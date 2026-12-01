@@ -1,7 +1,7 @@
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
-from kkrunner.files import OutputFiles
+from kkrunner.files import InputFiles, OutputFiles
 import os
 import stat
 from pathlib import Path
@@ -147,7 +147,7 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     record = manager.new_record(
         directory=tmp_path,
         target=LocalTarget(),
-        files=FileManifest(inputs=(FileEntry(local_path=str(input_file)),)),
+        files=FileManifest(inputs=InputFiles((FileEntry(local_path=str(input_file)),))),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )

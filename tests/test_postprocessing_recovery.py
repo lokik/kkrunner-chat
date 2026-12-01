@@ -241,7 +241,7 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(
-            inputs=InputFiles((FileEntry(local_path=str(source), version=FileVersion.capture(source)),)),
+            inputs=InputFiles((FileEntry(local_path=str(source), version=FileVersion.capture(source)),), materialized=True),
             outputs=OutputFiles(stdout=FileEntry(local_path=str(output))),
         ),
         metadata={"example": {"task": "DOS".upper()}},
@@ -389,7 +389,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         assert current.file_state == RunFileState.POSTPROCESSING
         assert FileReference("/work/part-one.dat") in referenced_paths(current)
         reader = peer.new_record(directory=original_root, files=FileManifest(
-            inputs=(FileEntry(output),),
+            inputs=InputFiles((FileEntry(output),)),
         ))
         peer.reserve(reader)
         writer = peer.new_record(directory=original_root, files=FileManifest(

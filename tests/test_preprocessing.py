@@ -317,8 +317,8 @@ def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
         ),
         )
         manifest = FileManifest.from_plan(spec.file_plan)
-        assert len(manifest.inputs) == 1
-        assert manifest.inputs[0] is manifest.input
+        assert len(manifest.inputs.entries) == 1
+        assert manifest.inputs.entries[0] is manifest.input
         assert manifest.input is manifest.stdin
         assert manifest.input.write is True
         assert manifest.stdin.write is True

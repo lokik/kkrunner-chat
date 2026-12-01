@@ -6,7 +6,7 @@ import pytest
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FilePlan, OutputFiles
+from kkrunner.files import InputFiles, FilePlan, OutputFiles
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileAvailabilityState,
@@ -46,7 +46,7 @@ def test_local_working_directory_does_not_need_remote_copy():
 
 def test_manifest_roundtrip_includes_streams_and_cache_baseline():
     original = FileManifest(
-        inputs=(FileEntry("/local/input", "/remote/input"),),
+        inputs=InputFiles((FileEntry("/local/input", "/remote/input"),)),
         outputs=OutputFiles((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/out", "/remote/out"), stderr=FileEntry("/local/err", "/remote/err")),
     )
     import json
@@ -65,7 +65,7 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
 def test_manifest_versions_and_availability_roundtrip():
     manifest = FileManifest(
         input_path="/local/in",
-        inputs=(FileEntry("/local/in", "/remote/in"),),
+        inputs=InputFiles((FileEntry("/local/in", "/remote/in"),)),
         outputs=OutputFiles((FileEntry("/local/data", "/remote/data", availability_state="pending"),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
     )
     restored = FileManifest.from_dict(asdict(manifest))
@@ -544,7 +544,7 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
     pattern = FileSpec("result[1].dat", kind="pattern", optional=True)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{role: (literal, pattern)}))
     files = FileManifest.from_plan(spec.file_plan)
-    entries = {"inputs": files.inputs, "outputs": files.outputs.entries,
+    entries = {"inputs": files.inputs.entries, "outputs": files.outputs.entries,
                "caches": files.outputs.caches}[group]
     assert [entry.kind for entry in entries] == ["file", "pattern"]
     assert entries[0].local_path == entries[1].local_path
