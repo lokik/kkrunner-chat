@@ -1128,3 +1128,46 @@ def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independe
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
     assert calls == [[identity]]
     assert target not in waits._groups
+
+
+@pytest.mark.parametrize("inflight", [False, True])
+def test_new_slurm_waiter_gets_initial_status_without_poll_interval(monkeypatch, inflight):
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 60)
+    target = LocalTarget()
+    first, second = handle("1"), handle("2")
+    calls = []
+
+    async def exercise():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def call(self, operation, ids):
+            calls.append(set(ids))
+            if len(calls) == 1:
+                entered.set()
+                if inflight:
+                    await release.wait()
+                return [status_reply(RunState.QUEUED) for _ in ids]
+            return [status_reply(RunState.FINISHED, 0) for _ in ids]
+
+        monkeypatch.setattr(LocalTarget, "call_async", call)
+        original = asyncio.create_task(waits.wait_slurm(target, first))
+        newcomer = None
+        try:
+            await entered.wait()
+            newcomer = asyncio.create_task(waits.wait_slurm(target, second))
+            await asyncio.sleep(0)
+            release.set()
+            replies = await asyncio.gather(original, newcomer)
+            assert all(reply["state"] == "finished" for reply in replies)
+        finally:
+            release.set()
+            tasks = [original] if newcomer is None else [original, newcomer]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
+    assert calls == [{first}, {first, second}]
+    assert target not in waits._groups
+
