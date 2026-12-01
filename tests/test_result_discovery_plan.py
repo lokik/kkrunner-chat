@@ -515,3 +515,43 @@ def test_import_observes_each_declaration_once(tmp_path, monkeypatch):
     assert set(requests[0]) == {(str(source), "file"), (str(tmp_path / "*.dat"), "pattern")}
     assert availability.materialize_local_manifest(selected) is selected
     assert len(requests) == 1
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("kind", ["pattern", "tree"])
+def test_cache_expansion_cannot_reclassify_explicit_output(tmp_path, remote, kind):
+    from kkrunner.files.availability import discover_result_files
+    from kkrunner.files.manifest import FileMapping
+    from .test_remote import _OperationLoopbackTransport
+
+    local, target = tmp_path / "local", tmp_path / "target"
+    root = target if remote else local
+    (root / "cache").mkdir(parents=True)
+    (root / "cache" / "result.dat").write_text("result")
+    declaration = "cache/*.dat" if kind == "pattern" else "cache"
+    mapping = FileMapping(local, target) if remote else None
+    def entry(name, **kwargs):
+        return FileEntry(local / name, target / name if remote else None, **kwargs)
+    files = FileManifest(mapping=mapping, outputs=OutputFiles(
+        declarations=(entry("cache/result.dat"),),
+        caches=(entry(declaration, kind=kind),),
+    ))
+    with pytest.raises(ValueError, match="Conflicting result roles"):
+        discover_result_files(files, remote_target=_OperationLoopbackTransport() if remote else None)
+    assert files.outputs.declarations is not None
+    assert files.outputs.members == ()
+
+
+@pytest.mark.parametrize("required_first", [False, True])
+def test_literal_result_requirement_does_not_depend_on_declaration_order(tmp_path, required_first):
+    from kkrunner.files.availability import discover_result_files
+
+    path = tmp_path / "missing.dat"
+    required, optional = FileEntry(path), FileEntry(path, optional=True)
+    declarations = (required, optional) if required_first else (optional, required)
+    files = FileManifest(outputs=OutputFiles(declarations=declarations))
+    resolved = discover_result_files(files)
+    entry, = resolved.outputs.members
+    assert not entry.optional
+    assert entry.availability_state == "failed"
+    assert resolved.outputs.first_failed_file is entry

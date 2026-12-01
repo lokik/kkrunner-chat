@@ -204,7 +204,7 @@ def select_members(selected, declaration, matches, *, required, remote=False,
                 changes.update(availability_state=availability, availability_message=None)
         selected[key] = (replace(member, **changes) if any(
             getattr(member, name) != value for name, value in changes.items()) else member)
-        yield key, previous is None
+        yield key
 
 
 def materialize_results(files, observations, *, remote_to_local=None, require_outputs=True):
@@ -220,10 +220,16 @@ def materialize_results(files, observations, *, remote_to_local=None, require_ou
     if map_other is not None:
         map_other = cache(map_other)
 
-    # Literal files and tree roots own their original positions. Use the same
-    # index for observations and discovered members, not a second replacement
-    # table keyed by declaration syntax.
-    known, positions = {}, {"output": {}, "cache": {}}
+    # Each role owns an ordered index of concrete members. Both literal and
+    # expanded selections must remain disjoint.
+    members = {"output": {}, "cache": {}}
+
+    def select(role, entry, matches, **policy):
+        for key in select_members(members[role], entry, matches, **policy):
+            if key in members["cache" if role == "output" else "output"]:
+                raise ValueError(f"Conflicting result roles: {key}")
+            yield key
+
     for role, entries in (("output", outputs.entries), ("cache", outputs.caches)):
         for entry in entries:
             if entry.kind in ("pattern", "tree") and entry.local_path is None:
@@ -233,22 +239,21 @@ def materialize_results(files, observations, *, remote_to_local=None, require_ou
             if entry.kind == "tree":
                 entry = replace(entry, kind="directory")
             required = not entry.optional and (role == "cache" or require_outputs)
-            for key, added in select_members(
-                    known, entry, ((entry.local_path, entry.kind),), required=required):
-                if not added and key not in positions[role]:
-                    raise ValueError(f"Conflicting result roles: {key}")
-                positions[role][key] = None
+            for _ in select(role, entry, ((entry.local_path, entry.kind),), required=required):
+                pass
 
     diagnostics = []
     exclude = None
     for role, declaration, matches in observations:
         path = declaration.local_path
+        selected = members[role]
         required = role == "output" and require_outputs and not declaration.optional
         if declaration.kind in ("file", "directory"):
+            entry = selected[path]
             state, message = _result_availability(
-                role, declaration, "available" if matches else "skipped", require_outputs,
+                role, entry, "available" if matches else "skipped", require_outputs,
             )
-            known[path] = replace(known[path], availability_state=state, availability_message=message)
+            selected[path] = replace(entry, availability_state=state, availability_message=message)
             continue
 
         tree = declaration.kind == "tree"
@@ -261,14 +266,11 @@ def materialize_results(files, observations, *, remote_to_local=None, require_ou
                 candidates = ((name, kind) for name, kind in matches if name == root or not exclude(name))
 
         collected = available = False
-        for key, added in select_members(
-                known, declaration, candidates, required=required,
+        for key in select(role, declaration, candidates, required=required,
                 remote=remote, map_other=map_other if declaration.remote_path is not None else None,
                 availability="pending" if remote else "available", write=False):
             collected = True
-            if added:
-                positions[role][key] = None
-            if not remote and (known[key].availability_state == "available" or tree and key == path):
+            if not remote and (selected[key].availability_state == "available" or tree and key == path):
                 available = True
 
         if remote and matches:
@@ -286,19 +288,18 @@ def materialize_results(files, observations, *, remote_to_local=None, require_ou
             diagnostics.append(replace(declaration, availability_state="failed",
                                        availability_message=result[1]))
             if tree:
-                positions[role].pop(path)
-                known.pop(path)
+                selected.pop(path)
         elif tree:
             state, message = result if result is not None else (
                 declaration.availability_state, declaration.availability_message,
             )
-            known[path] = replace(known[path], kind="directory",
-                                  availability_state=state, availability_message=message)
+            selected[path] = replace(selected[path], availability_state=state,
+                                     availability_message=message)
 
     return replace(files, outputs=replace(
         outputs, declarations=None,
-        members=tuple(known[key] for key in positions["output"]),
-        caches=tuple(known[key] for key in positions["cache"]),
+        members=tuple(members["output"].values()),
+        caches=tuple(members["cache"].values()),
         failed_declarations=(*outputs.failed_declarations, *diagnostics),
     ))
 
@@ -383,7 +384,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
     input_targets = set()
 
     def select(entry, role, required, matches, *, on_target=False):
-        for path, _ in select_members(
+        for path in select_members(
                 plan, entry, matches, required=required, remote=on_target,
                 by_target=not is_local, map_other=map_source if on_target else map_other,
                 availability=None if separate else "available"):
