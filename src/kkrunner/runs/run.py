@@ -13,9 +13,9 @@ from concurrent.futures import Future, wait
 from dataclasses import replace
 from threading import Condition, Event, RLock
 
-from kkrunner.backends.contracts import ObservationUnavailable, decode_job_status
+from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_job_status
 from kkrunner.client import backend_execution
-from kkrunner.client.output import OutputObservers
+from kkrunner.client.output import OutputObservers, output_receiver
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.files.streams import _close_distinct
@@ -656,7 +656,7 @@ class Run:
             async def open_submission():
                 output = not submit_only and self._output_observers.enabled
                 self._call = await execution.target.open_call(
-                    operation, request, backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
+                    operation, request, output_receiver(self._output_observers.emit_bytes, follow_options),
                     observe_only=not backend.stream_accepts_cancel, output=output,
                     local_io=local_io,
                 )
@@ -669,17 +669,17 @@ class Run:
                 raise error
         else:
             facts = execution.target.call(operation, request)
-        identity, status = backend_execution.confirm_submission(facts)
+        identity, status = confirm_submission(facts)
         return identity, status, interrupted
 
     async def _observe_native(self, record, *, follow_options):
         """Return confirmed status, delivery error and any remaining named replay."""
         execution = record.execution
         subscription = self._output_observers
-        receive = backend_execution.output_receiver(subscription.emit_bytes, follow_options)
         if self._call is None:
             facts = await backend_execution.follow_native(
-                execution, receive, subscription=subscription, **follow_options,
+                execution, output_receiver(subscription.emit_bytes, follow_options),
+                subscription=subscription, **follow_options,
             )
         else:
             facts = await self._call.wait(subscription)
@@ -727,9 +727,19 @@ class Run:
         call = self._call
         if call is None or call.observe_only:
             return backend_execution.cancel_native(record.execution), None, None
-        return wait_on_client_loop(
-            backend_execution.cancel_live, call, detached=record.detached, cancel_on_interrupt=False,
-        )
+        if not record.detached:
+            return wait_on_client_loop(call.cancel, cancel_on_interrupt=False)
+
+        async def cancel_detached():
+            # The process-owning invocation must confirm its outcome before
+            # the detached caller can close it, even if the control write fails.
+            try:
+                await call.cancel()
+            except OSError:
+                pass
+            return decode_job_status(await call.wait())
+
+        return wait_on_client_loop(cancel_detached, cancel_on_interrupt=False)
 
     def _monitor_native(self, request, on_submitted=None, *, follow_options, submit_only=False):
         before = self.record
@@ -821,7 +831,7 @@ class Run:
                 delivered = run_on_client_loop_sync(
                     observe, before.execution.target.follow,
                     Operation.standalone(controlled_named_files), {},
-                    backend_execution.output_receiver(self._output_observers.emit_bytes, follow_options),
+                    output_receiver(self._output_observers.emit_bytes, follow_options),
                     subscription=self._output_observers, **follow_options,
                 )
                 if delivered is not None and delivered.get("output_error") is not None:

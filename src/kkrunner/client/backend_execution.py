@@ -1,28 +1,16 @@
-"""Stateless native operations and reply interpretation."""
+"""Shared client-side operations on saved native executions."""
 
 from __future__ import annotations
 
-import warnings
 from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import (
-    ObservationUnavailable,
-    SubmissionNotStarted, UnsupportedCapability, decode_job_status,
+    UnsupportedCapability, decode_job_status, decode_status_batch,
 )
-from kkrunner.backends.support.messages import status_reply
+from kkrunner.backends.support.messages import status_query_error
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
-from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
-
-
-def _unavailable_status_reply(exc):
-    return status_reply(RunState.UNKNOWN, error=f"Cannot query execution status: {exc}")
-
-
-def _validate_status_replies(identities, replies):
-    if not isinstance(replies, (list, tuple)) or len(replies) != len(identities):
-        raise ValueError("Backend status batch cardinality mismatch")
-    return replies
+from kkrunner.execution import ExecutionStatus, RunState
 
 
 def status_executions(*executions):
@@ -47,12 +35,12 @@ def status_executions(*executions):
             statuses = run_on_client_loop_sync(status_slurm, target, unique)
         else:
             replies = target.call(Operation.for_backend(backend, "status"), unique)
-            statuses = map(decode_job_status, _validate_status_replies(unique, replies))
+            statuses = decode_status_batch(unique, replies)
     except UnsupportedCapability as exc:
         status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
         return (status,) * len(executions)
     except (OSError, SubprocessError) as exc:
-        return (decode_job_status(_unavailable_status_reply(exc)),) * len(executions)
+        return (ExecutionStatus(RunState.UNKNOWN, message=status_query_error(exc)),) * len(executions)
     observed = dict(zip(unique, statuses))
     return tuple(observed[identity] for identity in identities)
 
@@ -116,58 +104,3 @@ async def follow_native(execution, on_output, *, subscription, **options):
     operation = Operation.for_backend(backend, "follow")
     return await execution.target.follow(operation, execution.backend_id, on_output,
                                          subscription=subscription, **options)
-
-
-def confirm_submission(facts):
-    """Classify a native acceptance independently of the transport lifetime."""
-    # An identity confirms acceptance even if execution has already failed.
-    # Without it, only an explicit pre-execution failure proves rejection.
-    if not isinstance(facts, dict):
-        raise ObservationUnavailable("Invalid backend submission reply")
-    token = facts.get("remote_id")
-    if token is not None and (not isinstance(token, str) or not token):
-        raise ObservationUnavailable("Backend returned an invalid execution identity")
-    try:
-        status = decode_job_status(facts)
-    except (TypeError, ValueError) as exc:
-        if token:
-            raise ObservationUnavailable(str(exc), backend_id=token) from exc
-        raise
-    if token:
-        if facts.get("mpi_warning") is not None:
-            try:
-                warnings.warn(facts["mpi_warning"], MpiNotFoundWarning, stacklevel=2)
-            except Exception as exc:
-                raise ObservationUnavailable(str(exc), backend_id=token) from exc
-        return token, status
-    if status.state == RunState.FAILED and status.failure_phase in (
-        FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
-    ):
-        raise SubmissionNotStarted(status.message or "Backend rejected submission", status=status)
-    raise ObservationUnavailable("Backend returned no execution identity")
-
-
-def output_receiver(on_output, follow_options):
-    def receive(data, kind):
-        key = f"std{kind}_offset"
-        offset = follow_options[key]
-        on_output(data, kind)
-        if offset is not None:
-            follow_options[key] = offset + len(data)
-    return receive
-
-
-async def cancel_live(call, *, detached):
-    if not detached:
-        return await call.cancel()
-    # A detached caller may close this invocation immediately after
-    # cancellation returns. Keep it alive until the process-owning
-    # operation has handled the request and produced its native outcome.
-    # This also works when independent PID-based cancellation is unavailable.
-    try:
-        await call.cancel()
-    except (ConnectionError, OSError):
-        # The process may already have completed. Read its reply rather
-        # than reporting a failed write as a failed cancellation.
-        pass
-    return decode_job_status(await call.wait())

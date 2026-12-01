@@ -189,7 +189,12 @@ def validate_status_ids(remote_ids):
 
 
 @portable
-@depends_on(status_reply, validate_status_ids)
+def status_query_error(exc):
+    return f"Cannot query execution status: {exc}"
+
+
+@portable
+@depends_on(status_reply, validate_status_ids, status_query_error)
 def collect_statuses(observe, remote_ids):
     """Observe independent identities on one target; preserve per-job I/O failures."""
     from subprocess import SubprocessError
@@ -200,6 +205,6 @@ def collect_statuses(observe, remote_ids):
         try:
             facts = observe(identity)
         except (OSError, SubprocessError) as exc:
-            facts = status_reply("unknown", error=f"Cannot query execution status: {exc}")
+            facts = status_reply("unknown", error=status_query_error(exc))
         replies.append(facts)
     return replies

@@ -23,7 +23,7 @@ from tests._helpers import native_call_run
     {"state": "unknown"},
 ])
 def test_submission_confirmation_preserves_identity_and_certainty(facts):
-    from kkrunner.client.backend_execution import confirm_submission
+    from kkrunner.backends.contracts import confirm_submission
 
     if "remote_id" in facts:
         identity, status = confirm_submission(facts)
@@ -219,7 +219,7 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
 @pytest.mark.parametrize("reply", [[], "invalid", {"remote_id": True}, {"remote_id": 42},
                                   {"remote_id": ""}, {"remote_id": []}])
 def test_malformed_native_identity_does_not_confirm_or_reject_submission(reply):
-    from kkrunner.client.backend_execution import confirm_submission
+    from kkrunner.backends.contracts import confirm_submission
 
     if isinstance(reply, dict):
         reply = dict(reply, state="failed", failure_phase="launch")
@@ -229,7 +229,7 @@ def test_malformed_native_identity_does_not_confirm_or_reject_submission(reply):
 
 
 def test_valid_native_identity_survives_invalid_status():
-    from kkrunner.client.backend_execution import confirm_submission
+    from kkrunner.backends.contracts import confirm_submission
 
     with pytest.raises(ObservationUnavailable) as caught:
         confirm_submission({"remote_id": "accepted"})
