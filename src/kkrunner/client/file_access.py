@@ -144,6 +144,24 @@ def snapshot_file(run, file, *, destination=None):
     )
 
 
+def deletion_candidates(files, *, remote=False, selected=None):
+    """Return exact declared deletion names and kinds, without expanding patterns.
+
+    Keep remote confirmation keys as recorded: normalizing them here could
+    hide parent traversal or change the names authorized by the caller.
+    A selected subset is validated independently of unrelated declarations.
+    """
+    declared = {}
+    for entry in files.namespace_entries():
+        path = entry.remote_path if remote else entry.local_path
+        if path is None or entry.is_pattern() or (selected is not None and path not in selected):
+            continue
+        kind = "directory" if entry.kind == "tree" else entry.kind
+        if declared.setdefault(path, kind) != kind:
+            raise ValueError(f"Contradictory declared kinds for {path}")
+    return declared
+
+
 def _remote_cleanup(run, paths, *, expected=None):
     """Operate on declared remote files, including TAUDIR outside the run directory."""
     target = run.execution.target
@@ -153,14 +171,7 @@ def _remote_cleanup(run, paths, *, expected=None):
     if not paths:
         return ()
     selected = set(paths)
-    declared = {}
-    for entry in run.files.namespace_entries():
-        if entry.remote_path is None or entry.remote_path not in selected or entry.is_pattern():
-            continue
-        kind = "directory" if entry.kind == "tree" else entry.kind
-        previous = declared.setdefault(entry.remote_path, kind)
-        if previous != kind:
-            raise ValueError(f"Contradictory declared kinds for {entry.remote_path}")
+    declared = deletion_candidates(run.files, remote=True, selected=selected)
     if selected != declared.keys() or len(paths) != len(selected):
         raise ValueError("Only distinct, declared remote manifest paths may be inspected or deleted")
     # Authorization uses the persisted names. Only the target resolves

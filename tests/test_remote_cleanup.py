@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
+from kkrunner.client.file_access import deletion_candidates, inspect_remote_files, delete_remote_files
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup
@@ -374,6 +374,7 @@ def test_endpoint_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch
             FileEntry(remote_path=absolute, kind="directory"),
         ))),
     )
+    assert deletion_candidates(record.files, remote=True) == {symbolic: "file", absolute: "directory"}
     preview = inspect_remote_files(record, (symbolic, absolute))
     assert [item["path"] for item in preview] == [symbolic, absolute]
     assert [item["status"] for item in preview] == ["ok", "skipped"]
@@ -393,6 +394,7 @@ def test_endpoint_cleanup_does_not_normalize_away_parent_traversal(tmp_path):
         execution=SimpleNamespace(target=transport),
         files=FileManifest(outputs=OutputFiles((FileEntry(remote_path=declared),))),
     )
+    assert deletion_candidates(record.files, remote=True) == {declared: "file"}
     preview = inspect_remote_files(record, (declared,))
     assert preview[0]["status"] == "skipped"
     assert "Parent traversal" in preview[0]["message"]
@@ -571,10 +573,22 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
     for path in (stream, scratch, cache):
         path.write_text("result")
     files = FileManifest(
-        outputs=named_outputs((FileEntry(scratch, scratch, collect=False),), caches=(FileEntry(remote_path=cache),), stdout=FileEntry(stream, stream)),
+        outputs=named_outputs((FileEntry(scratch, scratch, collect=False),
+                             FileEntry(tmp_path / "*.dat", tmp_path / "*.dat", kind="pattern"),
+                             FileEntry(tmp_path / "tree", tmp_path / "tree", kind="tree")),
+                            caches=(FileEntry(remote_path=cache),), stdout=FileEntry(stream, stream)),
+        inputs=(FileEntry(tmp_path / "input"),),
     )
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
     paths = tuple(map(str, (stream, scratch, cache)))
+    assert deletion_candidates(files) == {
+        str(stream): "file", str(scratch): "file", str(tmp_path / "tree"): "directory",
+        str(tmp_path / "input"): "file",
+    }
+    assert deletion_candidates(files, remote=True) == {
+        str(stream): "file", str(scratch): "file", str(cache): "file",
+        str(tmp_path / "tree"): "directory",
+    }
     review = inspect_remote_files(record, paths)
     assert tuple(item["path"] for item in review) == paths
     assert all(item["status"] == "ok" for item in review)
