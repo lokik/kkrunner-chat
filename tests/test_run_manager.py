@@ -741,3 +741,43 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     assert not settled.is_active
     assert manager.store.get(stale.id) == settled
 
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("phase", [RunFileState.WAITING, RunFileState.DISCOVERING, RunFileState.DONE])
+def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase):
+    from kkrunner.backends import DirectBackend
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.runs.run import Run
+
+    client = ExecutionClient(DirectBackend)
+    manager = _manager(tmp_path) if tracked else None
+    record = RunRecord.new(
+        directory=tmp_path, target=client.target, backend=client.backend,
+        store=manager.store if tracked else None,
+    )
+    if tracked:
+        record = manager.store.save(record)
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    record = record.update_files(file_state=RunFileState.WAITING)
+    record = record.update_native(ExecutionStatus(
+        RunState.FINISHED, output_pending=phase == RunFileState.WAITING,
+    ))
+    if phase == RunFileState.DONE:
+        record = record.update_files(files=capture_result_files(record.files), file_state=phase)
+    assert record.file_state == phase
+    assert record.return_code is None
+
+    queries = []
+
+    def query(self, operation, identities):
+        assert operation.method == "status"
+        queries.append(identities)
+        return [{"state": "finished", "return_code": 0}]
+
+    monkeypatch.setattr(type(client.target), "call", query)
+    run = Run(record=record, manager=manager)
+    assert run.refresh() == RunState.FINISHED
+    pending = phase == RunFileState.WAITING
+    assert queries == ([["native"]] if pending else [])
+    assert run.return_code == (0 if pending else None)

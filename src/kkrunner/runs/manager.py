@@ -140,7 +140,7 @@ class RunManager:
                 else:
                     recovered = record.update_native(status, backend_id=backend_id)
                 run_files.acknowledge_receipts(recovered, submission=True)
-            if status is None:
+            if status is None and recovered.native_observation_pending:
                 status, = backend_execution.status_executions(recovered.execution)
                 recovered = recovered.update_native(status)
             if not self._completion_pending(recovered):
@@ -494,11 +494,8 @@ class RunManager:
                     record, collect=True, retrieve_ended=retrieve_ended, read_busy=True,
                 )
                 continue
-            if not record.execution.available:
-                continue
-            if record.execution.backend_id is None:
-                continue
-            if record.state.is_terminal and not record.is_active:
+            if (not record.native_observation_pending or not record.execution.available
+                    or record.execution.backend_id is None):
                 continue
             config = (record.execution.target, record.execution.backend)
             groups.setdefault(config, []).append(key)

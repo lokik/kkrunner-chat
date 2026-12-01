@@ -244,6 +244,11 @@ class RunRecord:
 
         return self.update(update)
 
+    @property
+    def native_observation_pending(self):
+        """Whether native exit or producer publication is still unconfirmed."""
+        return not self.state.is_terminal or self.file_state in (RunFileState.NEW, RunFileState.WAITING)
+
     def observed_status(self):
         """Project the committed native outcome and producer publication evidence."""
         return ExecutionStatus.from_record(
