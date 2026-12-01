@@ -496,7 +496,7 @@ def test_sync_refresh_without_pending_work_never_enters_client_loop(tmp_path, mo
         return runs(**kwargs)
 
     monkeypatch.setattr(store, "runs", scan)
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("No pending work needs the client loop"))
     assert manager.refresh() == ()
     record = store.save(manager.new_record(directory=tmp_path, processing_required=True))
@@ -537,7 +537,7 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
         return recover(snapshot)
 
     monkeypatch.setattr(manager, "recover_preprocessing", recover_local)
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Local preprocessing needs no client loop"))
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No native operation"))
     owner = store.observation_lock(record)
@@ -592,7 +592,7 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
 
     monkeypatch.setattr(type(target), "call", query)
     monkeypatch.setattr(manager.store, "update", publish)
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Running refresh needs no collection loop"))
     first, second = manager.refresh((record, record))
     assert first is second
