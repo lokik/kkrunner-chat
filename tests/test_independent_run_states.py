@@ -225,15 +225,6 @@ def test_confirmed_failed_exit_is_not_overwritten_by_late_cancellation(tmp_path)
     assert record.update_native(ExecutionStatus(RunState.CANCELLED)) == record
 
 
-def test_cannot_finalize_files_of_running_execution(tmp_path):
-    manager = RunManager(MemoryRunStore())
-    record = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path)),
-                                state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    with pytest.raises(ValueError, match="confirmed terminal execution state"):
-        manager.complete(record, ExecutionStatus(RunState.RUNNING))
-    assert manager.store.get(record.id) == record
-
-
 def test_wait_raises_if_another_observer_failed_file_collection(tmp_path):
     manager = RunManager(MemoryRunStore())
     run = configured_run(execution_configuration(DirectBackend), 
@@ -304,8 +295,7 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     run.close()
 
 
-@pytest.mark.parametrize("observe", ["update", "complete"])
-def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
+def test_missing_output_is_not_ready_after_collection(tmp_path):
     from kkrunner.files import FileManifest, FileEntry
     from kkrunner.execution import ExecutionStatus
 
@@ -314,13 +304,10 @@ def test_missing_output_is_not_ready_after_collection(tmp_path, observe):
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "out"))))))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if observe == "update":
-        pending = record.update_native(status)
-        assert pending.file_state == RunFileState.DISCOVERING
-        assert pending.files == record.files
-        saved = manager.collect_files(pending)
-    else:
-        saved = manager.complete(record, status)
+    pending = record.update_native(status)
+    assert pending.file_state == RunFileState.DISCOVERING
+    assert pending.files == record.files
+    saved = manager.collect_files(pending)
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == FailurePhase.DISCOVERY

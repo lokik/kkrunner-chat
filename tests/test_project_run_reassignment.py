@@ -62,8 +62,8 @@ def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path)
 
     # A live monitor may hold a stale pre-move snapshot. Its lifecycle update
     # must merge the latest record without reverting the new project identity.
-    completed = RunManager(store).complete(
-        running, ExecutionStatus(RunState.FINISHED, return_code=0)
+    completed = RunManager(store).collect_files(
+        running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     )
     assert completed.project_id == second.id
     assert completed.state == RunState.FINISHED

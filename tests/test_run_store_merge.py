@@ -118,7 +118,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
         processing_required=True,
     ))
     running = save_snapshot(original, state=RunState.RUNNING)
-    completed = manager.complete(running, ExecutionStatus(RunState.FINISHED, return_code=0))
+    completed = manager.collect_files(running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert completed.files.outputs.captured_at is not None
     assert len(completed.files.outputs.versions_by_path()) == 1
     late = running.update_native(ExecutionStatus(RunState.RUNNING))
@@ -256,20 +256,6 @@ def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
     assert stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
 
 
-def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, monkeypatch):
-    from kkrunner import ProcessingPending
-    import pytest
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
-                                 file_state=RunFileState.WAITING)
-    collecting = save_snapshot(waiting, state=RunState.FINISHED, return_code=0,
-                                    file_state=RunFileState.DISCOVERING)
-    monkeypatch.setattr(manager, "_finish_observed_files", lambda *a, **k: pytest.fail("stale capture"))
-    with pytest.raises(ProcessingPending, match="File progress changed"):
-        manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert manager.store.get(waiting.id) == collecting
-
-
 def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -278,7 +264,7 @@ def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
     )))
     collecting = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.DISCOVERING)
-    saved = manager.complete(collecting, ExecutionStatus(RunState.FAILED, return_code=7))
+    saved = manager.collect_files(collecting.update_native(ExecutionStatus(RunState.FAILED, return_code=7)))
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
     assert saved.file_state == RunFileState.FAILED
@@ -292,7 +278,8 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
                                  file_state=RunFileState.WAITING)
     released = manager.mark_failed(waiting, message="manual release")
     monkeypatch.setattr(manager, "_finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
-    ended = manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
+    ended = waiting.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert manager.refresh((ended,)) == (ended,)
     assert ended.state == RunState.FINISHED
     assert ended.return_code == 0
     assert ended.file_state == released.file_state == RunFileState.FAILED
@@ -390,7 +377,7 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     record = manager.store.save(manager.new_record(directory=tmp_path))
     failed = save_snapshot(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
                                 file_state=RunFileState.DISCOVERING, message="known failure")
-    saved = manager.complete(failed, ExecutionStatus(RunState.FINISHED, return_code=0))
+    saved = manager.collect_files(failed.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert saved.state == RunState.FAILED
     assert saved.return_code is None
     assert saved.message == "known failure"

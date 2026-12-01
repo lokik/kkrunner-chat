@@ -32,7 +32,7 @@ def test_missing_output_respects_optionality(tmp_path, optional):
         directory=tmp_path,
         files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "never-created"), optional=optional),))),
     ))
-    record = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
+    record = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert record.state == RunState.FINISHED
     assert record.file_state == (RunFileState.DONE if optional else RunFileState.FAILED)
 
@@ -41,7 +41,6 @@ def test_missing_output_respects_optionality(tmp_path, optional):
     ("refresh", RunState.FINISHED),
     ("refresh", RunState.FAILED),
     ("refresh", RunState.CANCELLED),
-    ("complete", RunState.FINISHED),
     ("collect", RunState.FINISHED),
     ("recover", RunState.FINISHED),
 ])
@@ -110,8 +109,6 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
     monkeypatch.setattr(type(client.target), "call", invoke)
 
     def complete():
-        if operation == "complete":
-            return manager.complete(record, status)
         if operation == "collect":
             return manager.collect_files(record)
         return manager.refresh((record,))[0]
@@ -440,9 +437,7 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("receipt"))
-    record = manager.complete(
-        record, ExecutionStatus(RunState.FINISHED, return_code=0),
-    )
+    record = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert record.state == RunState.FINISHED
     assert manager.reconcile_acknowledgements(record) is True
     assert calls == ["receipt", "receipt"]
@@ -560,7 +555,7 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
 def test_attach_rejects_durable_terminal_record_before_backend_access(tmp_path, state):
     manager = RunManager(RunStore(tmp_path / "runs"))
     stale = manager.store.save(manager.new_record(directory=tmp_path))
-    manager.complete(stale, ExecutionStatus(state, return_code=0))
+    manager.collect_files(stale.update_native(ExecutionStatus(state, return_code=0)))
     with pytest.raises(RuntimeError, match="already finalized"):
         manager.attach(stale)
 
@@ -1156,9 +1151,7 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
     record = manager.store.save(manager.new_record(directory=tmp_path, backend=BackendConfig(backend)))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
-    record = manager.complete(
-        record, ExecutionStatus(RunState.FINISHED, return_code=0),
-    )
+    record = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert manager.reconcile_acknowledgements(record) is False
     assert manager.store.get(record.id) == record
 
@@ -1214,15 +1207,16 @@ def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("state", [RunState.NEW, RunState.SUBMITTING, RunState.QUEUED, RunState.RUNNING, RunState.UNKNOWN])
-def test_complete_rejects_nonterminal_status_without_mutating_record(tmp_path, state):
+def test_collect_rejects_nonterminal_record_without_mutation(tmp_path, state):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
-    with pytest.raises(ValueError, match="confirmed terminal"):
-        manager.complete(record, ExecutionStatus(state))
+    record = record.update_native(ExecutionStatus(state))
+    with pytest.raises(ValueError, match="confirmed exit"):
+        manager.collect_files(record)
     assert manager.store.get(record.id) == record
 
 
-def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
+def test_collection_requires_confirmed_publication(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("result")
@@ -1235,14 +1229,16 @@ def test_complete_waits_for_confirmed_publication(tmp_path, monkeypatch):
         pytest.fail("No backend status request is needed for supplied terminal facts")
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    pending = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+    pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.WAITING
     assert pending.files.outputs.captured_at is None
-    completed = manager.complete(pending, ExecutionStatus(RunState.FINISHED, return_code=0))
+    with pytest.raises(ValueError, match="not been confirmed ready"):
+        manager.collect_files(pending)
+    completed = manager.collect_files(pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert completed.file_state == RunFileState.DONE
     assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
-    assert manager.complete(completed, ExecutionStatus(RunState.FINISHED, return_code=0)) == completed
+    assert manager.collect_files(completed) == completed
 
 
 @pytest.mark.parametrize("captured", [("stdout",), ("stderr",), ("stdout", "stderr"), ()])
@@ -1723,7 +1719,7 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_complete_without_confirmed_publication_is_synchronous(tmp_path, monkeypatch, memory):
+def test_native_publication_does_not_require_file_ownership(tmp_path, monkeypatch, memory):
     from threading import get_ident
     from kkrunner import MemoryRunStore
     from kkrunner.execution import ExecutionStatus
@@ -1747,12 +1743,12 @@ def test_complete_without_confirmed_publication_is_synchronous(tmp_path, monkeyp
     owner = store.observation_lock(record)
     assert owner.acquire(blocking=False)
     try:
+        result = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
         with pytest.raises(RuntimeError, match="live client"):
-            manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
-        assert writes == []
+            manager.collect_files(result)
+        assert writes == [record.id]
     finally:
         owner.release()
-    result = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
     assert result.state == RunState.FINISHED
     assert result.file_state == RunFileState.WAITING
     assert writes == [record.id]

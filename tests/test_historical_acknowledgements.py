@@ -337,9 +337,8 @@ def test_recovered_completion_uses_saved_identities_for_both_receipts(tmp_path, 
         ("acknowledge", "recovered-job"),
     ]
 
-    # Repeated completion, collection and stale refresh must not contact the
+    # Repeated collection and stale refresh must not contact the
     # backend again merely because the already collected result is eligible.
-    assert manager.complete(recovered, ExecutionStatus(RunState.FINISHED, return_code=0)) == recovered
     assert manager.collect_files(recovered.id) == recovered
     assert manager.refresh((record,)) == (recovered,)
     assert len(acknowledgements) == 2

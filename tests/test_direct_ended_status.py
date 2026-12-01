@@ -137,11 +137,13 @@ def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING)
-    unknown = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=None))
+    unknown = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None)))
     assert unknown.state == RunState.FINISHED
-    confirmed = manager.complete(
-        unknown, ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7"),
+    confirmed = unknown.update_native(
+        ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7"),
     )
+    assert confirmed.files == unknown.files
+    assert confirmed.file_state == unknown.file_state
     assert confirmed.state == RunState.FAILED
     assert confirmed.return_code == 7
 
@@ -155,7 +157,7 @@ def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.DISCOVERING
     assert pending.return_code is None
-    finished = manager.complete(pending, ExecutionStatus(RunState.FINISHED))
+    finished = manager.collect_files(pending.update_native(ExecutionStatus(RunState.FINISHED)))
     assert finished.state == RunState.FINISHED
     assert finished.return_code is None
 
