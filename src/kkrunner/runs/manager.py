@@ -561,9 +561,11 @@ class RunManager:
         for key, record in current.items():
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                     or (record.state.is_terminal and not record.is_active)
-                    or (record.execution.backend_id is None and record.state != RunState.NEW
-                        and record.is_active and not self._collection_pending(record)
-                        and not (record.execution.available and self._needs_submission_recovery(record)))):
+                    or (record.state != RunState.NEW and record.is_active
+                        and not self._collection_pending(record)
+                        and (not record.execution.available or (
+                            record.execution.backend_id is None
+                            and not self._needs_submission_recovery(record))))):
                 current[key] = resolve_record(record, record.store)
         return keys, current
 
