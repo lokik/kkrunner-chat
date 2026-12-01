@@ -24,7 +24,7 @@ def test_target_follow_releases_call(outcome):
         failure = {"failure": RuntimeError("observation failed"),
                    "cancelled": asyncio.CancelledError()}.get(outcome)
         call = SimpleNamespace(wait=AsyncMock(return_value=facts, side_effect=failure),
-                               close=AsyncMock())
+                               close=AsyncMock(return_value=None))
         target = Target()
         target.open_call = AsyncMock(return_value=call)
         subscription = OutputObservers()
@@ -458,5 +458,35 @@ def test_target_follow_preserves_confirmed_result_during_cleanup(cleanup_error):
         target.open_call = AsyncMock(return_value=call)
         assert await target.follow(None, "saved", lambda *_: None) is facts
         call.close.assert_awaited_once()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_interrupted_follow_keeps_only_confirmed_exit(terminal):
+    from kkrunner.targets import LocalTarget
+    from kkrunner.targets.contracts import Operation
+
+    async def exercise():
+        entered = asyncio.Event()
+        facts = {"state": "failed", "return_code": 7} if terminal else {"state": "unknown"}
+
+        async def invoke(identity, **options):
+            entered.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                return facts
+
+        task = asyncio.create_task(LocalTarget().follow(
+            Operation.standalone(invoke), "saved", lambda *_: None,
+        ))
+        await asyncio.wait_for(entered.wait(), 2)
+        task.cancel()
+        if terminal:
+            assert await asyncio.wait_for(task, 2) is facts
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
 
     asyncio.run(exercise())

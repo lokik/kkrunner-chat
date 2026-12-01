@@ -1495,3 +1495,43 @@ def test_shared_reader_does_not_move_producer_cursor(tmp_path):
         writer.write(b"second")
         assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"rstsecond")]
         assert path.read_bytes() == b"firstsecond"
+
+
+@pytest.mark.parametrize("interruption", ["disconnect", "cancel"])
+def test_interrupted_reader_preserves_confirmed_native_exit(tmp_path, interruption):
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    async def exercise():
+        path = tmp_path / "stdout"
+        path.write_bytes(b"output")
+        entered = asyncio.Event()
+        control = asyncio.StreamReader()
+        completion = asyncio.get_running_loop().create_future()
+
+        class Sink:
+            async def write(self, data):
+                entered.set()
+                await asyncio.Future()
+
+        task = asyncio.create_task(controlled_named_files(
+            completion, Sink(), None, stdout_path=str(path), control=control,
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            completion.set_result({"state": "failed", "return_code": 7})
+            if interruption == "disconnect":
+                control.feed_eof()
+            else:
+                task.cancel()
+            facts = await asyncio.wait_for(task, 2)
+            assert facts["state"] == "failed"
+            assert facts["return_code"] == 7
+            assert facts["output_drained"] is False
+            assert facts["output_error"]
+            assert "file_error" not in facts
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())

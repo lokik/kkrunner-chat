@@ -37,17 +37,20 @@ class Call:
         self._accepted.set_result(facts)
 
     async def close(self):
-        """Retire the owned invocation task, without interpreting its outcome."""
+        """Retire the invocation and return its reply if one survived."""
         try:
             if self._retire is not None:
                 await self._retire(self._task)
         finally:
-            if self._task.done():
-                if not self._task.cancelled():
-                    self._task.exception()
-            else:
+            if not self._task.done():
                 self._task.cancel()
                 await asyncio.gather(self._task, return_exceptions=True)
+            result = None
+            if not self._task.cancelled() and self._task.exception() is None:
+                result = self._task.result()
+        if self._receipt is not None and self._receipt.done():
+            return self._receipt.result()
+        return result
 
     async def _send_control(self, command):
         if self._task.done():

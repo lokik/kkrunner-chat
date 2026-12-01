@@ -168,7 +168,7 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure():
         terminal = asyncio.get_running_loop().create_future()
         send = AsyncMock(side_effect=fail_control)
         call = Call(lambda _: terminal, send)
-        call.close = AsyncMock()
+        call.close = AsyncMock(return_value=None)
         binding = native_call_run(configured_backend("direct"), TransportTarget(), backend_id="accepted", detached=True)
         binding._call = call
         cancel = asyncio.create_task(asyncio.to_thread(binding._cancel_native, binding.record))
