@@ -567,3 +567,32 @@ def test_completed_uncontrolled_framed_call_closes_stdin():
         assert closed == [True]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure", ["eof", "diagnostics", "trailing"])
+def test_call_publishes_native_receipt_before_ssh_cleanup(failure, caplog):
+    """The transport task may still be reading EOF after the calculation ended."""
+    from kkrunner.targets.implementations.ssh.follow import open_framed_call
+
+    async def check():
+        terminal = {"state": "finished", "return_code": 0}
+        process = _FinishedCommand(b"")
+        process.stdout = asyncio.StreamReader()
+        process.stderr = asyncio.StreamReader()
+        call = open_framed_call(process, lambda *_: None, submitting=False)
+        process.stdout.feed_data(STREAM_MAGIC + _PROTOCOL.encode("terminal", terminal))
+        assert await asyncio.wait_for(call.wait(), 1) == terminal
+        assert not call._task.done()
+        if failure == "trailing":
+            process.stdout.feed_data(b"unexpected trailing bytes")
+        elif failure == "diagnostics":
+            process.stderr.set_exception(OSError("diagnostic reader failed"))
+        process.stdout.feed_eof()
+        if failure != "diagnostics":
+            process.stderr.feed_eof()
+        await call.close()
+        assert await call.wait() == terminal
+        if failure != "eof":
+            assert "SSH transport failed after native receipt" in caplog.text
+
+    asyncio.run(check())

@@ -23,13 +23,14 @@ class OutputSink:
 class Call:
     """Own acceptance, the invocation task and its transport control channel."""
 
-    def __init__(self, invoke, send_control, *, close_control=None,
+    def __init__(self, invoke, send_control, *, retire=None, receipt=None,
                  observe_only=False, output=True, submitting=True):
         self.observe_only = observe_only
         self._output_enabled = output
         self._accepted = asyncio.get_running_loop().create_future() if submitting else None
         self._write_control = send_control
-        self._close_control = close_control
+        self._retire = retire
+        self._receipt = receipt
         self._task = asyncio.ensure_future(invoke(self._started if submitting else None))
 
     def _started(self, facts):
@@ -38,12 +39,8 @@ class Call:
     async def close(self):
         """Retire the owned invocation task, without interpreting its outcome."""
         try:
-            if self._close_control is not None:
-                self._close_control()
-                if not self._task.done():
-                    # SSH control EOF allows the remote invocation to retire.
-                    # Never infer the native outcome from a cleanup timeout.
-                    await asyncio.wait((self._task,), timeout=3)
+            if self._retire is not None:
+                await self._retire(self._task)
         finally:
             if self._task.done():
                 if not self._task.cancelled():
@@ -64,7 +61,7 @@ class Call:
 
     async def wait(self, subscription=None, *, completion=None, acceptance=False):
         """Await acceptance or outcome, optionally forwarding observation controls."""
-        first = self._accepted if acceptance else self._task
+        first = self._accepted if acceptance else (self._receipt if self._receipt is not None else self._task)
         if first is None:
             raise RuntimeError("An existing execution has no submission to confirm")
 
