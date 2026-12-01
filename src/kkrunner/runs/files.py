@@ -177,6 +177,7 @@ def retrieve_result_files(record, *, reserve):
                     source_directory=record.files.mapping.remote_root,
                     destination_directory=Path(record.files.mapping.local_root),
                     overwrite=False, best_effort=True, digest=False, mark=mark,
+                    sync=record.durable,
                 )
         finally:
             # Commit confirmed publications before releasing file ownership,

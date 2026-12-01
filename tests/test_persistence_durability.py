@@ -468,3 +468,54 @@ def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path,
     assert historical.read_bytes() == original
     assert not (store._active_directory / historical.name).exists()
     assert store.get(finished.id) == finished
+
+
+@pytest.mark.parametrize("failure", [None, "file", "directory"])
+@pytest.mark.parametrize("sync", [False, True])
+def test_restored_file_receipts_cross_barriers_before_availability(tmp_path, monkeypatch, failure, sync):
+    from kkrunner.client import file_access
+    from kkrunner.files import FileVersion
+
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for path in (first, second):
+        path.write_text(path.name)
+    versions = {str(path): FileVersion.capture(path, require_digest=True)
+                for path in (first, second)}
+    transfers = {path: ("/remote/" + Path(path).name, version.digest, [path])
+                 for path, version in versions.items()}
+    events = []
+
+    def download(*args, results, **kwargs):
+        results.update(versions)
+        return results
+
+    def sync_file(path, fingerprint):
+        assert fingerprint == versions[path].fingerprint
+        events.append(("file", path))
+        if failure == "file" and path == str(first):
+            raise OSError("file barrier failed")
+
+    def sync_parent(path):
+        events.append(("directory", path))
+        if failure == "directory":
+            raise OSError("directory barrier failed")
+
+    def mark(path, state, message=None, *, version=None):
+        events.append(("mark", path, state))
+        if state == "available":
+            assert version is versions[path]
+        else:
+            assert "barrier failed" in message
+
+    monkeypatch.setattr(file_access.transport, "get_files", download)
+    monkeypatch.setattr(file_access, "sync_file_data", sync_file)
+    monkeypatch.setattr(file_access, "fsync_directory", sync_parent)
+    file_access.download_result_files(
+        LocalTarget(), transfers, source_directory="/remote", destination_directory=tmp_path,
+        overwrite=False, mark=mark, best_effort=True, digest=False, sync=sync,
+    )
+    expected = [("file", str(first)), ("file", str(second)), ("directory", str(tmp_path))] if sync else []
+    expected += [("mark", str(first), "failed" if sync and failure else "available"),
+                 ("mark", str(second), "failed" if sync and failure == "directory" else "available")]
+    assert events == expected
