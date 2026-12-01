@@ -37,6 +37,14 @@ def require_persistable_target(transport):
     return transport
 
 
+def target_to_dict(target):
+    """Encode only supported target types, including opaque historical settings."""
+    from dataclasses import asdict
+
+    target = require_persistable_target(target)
+    return asdict(target) if target.available else target.to_dict()
+
+
 def target_from_dict(value):
     """Decode settings without importing stored class paths or enabling unknown kinds."""
     kind = value.get("kind")
