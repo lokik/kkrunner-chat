@@ -129,21 +129,23 @@ def query_files(sources, *, root=None, digest=False, additional_sources=None):
         raise ValueError("Additional file sources require a source root")
     if root is None:
         paths = (os.fsdecode(path) for path in sources)
+        results = {}
         real_root = None
     else:
         real_root = Path(os.path.abspath(os.path.expanduser(os.fspath(root)))).resolve()
         sources = tuple(sources)
         extra = () if additional_sources is None else tuple(_sources(additional_sources))
         expanded = expand_file_patterns((*sources, *extra), root=root)
-        paths = dict.fromkeys((path for source in sources
-                               for path in expanded[os.fsdecode(source)]), True)
+        results = dict.fromkeys((path for source in sources
+                                 for path in expanded[os.fsdecode(source)]), True)
         for source in extra:
             for path in expanded[os.fsdecode(source)]:
-                paths.setdefault(path, False)
+                results.setdefault(path, False)
+        # Replace membership flags in place with their observations.
+        paths = results
 
-    results = {}
     for path in paths:
-        if path in results:
+        if real_root is None and path in results:
             continue
         try:
             info = os.stat(path)
@@ -166,7 +168,7 @@ def query_files(sources, *, root=None, digest=False, additional_sources=None):
         except OSError as exc:
             item = {"path": path, "status": "error", "error": {"errno": exc.errno, "message": str(exc)}}
         if additional_sources is not None:
-            item["matched"] = paths[path]
+            item["matched"] = results[path]
         results[path] = item
     return list(results.values())
 
