@@ -1831,9 +1831,11 @@ def test_collect_files_without_pending_collection_never_enters_loop(tmp_path, mo
 
 
 @pytest.mark.parametrize("historical", [False, True])
-def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical):
-    """An interrupted operation leaves the same recoverable checkpoint for either owner."""
+@pytest.mark.parametrize("returned", [False, True])
+def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical, returned):
+    """Without new progress, interruption must not attempt another publication."""
     from kkrunner import ExecutionSpec
+    from kkrunner.runs.records import RunRecord
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(DirectBackend), 
@@ -1845,10 +1847,22 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
         record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
 
     failure = KeyboardInterrupt("collection interrupted")
+    update_files = RunRecord.update_files
+    interrupted = False
 
-    def interrupt(*args, **kwargs):
+    def interrupt(target, files, **kwargs):
+        nonlocal interrupted
+        interrupted = True
+        if returned:
+            return files, failure
         raise failure
 
+    def publish(record, **fields):
+        if interrupted:
+            raise OSError("Unnecessary publication would mask the interruption")
+        return update_files(record, **fields)
+
+    monkeypatch.setattr(RunRecord, "update_files", publish)
     monkeypatch.setattr(file_session_module, "collect_results", interrupt)
     with pytest.raises(KeyboardInterrupt) as caught:
         if historical:
