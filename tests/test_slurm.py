@@ -718,7 +718,7 @@ def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_
     assert queries == [({("123", name())}, "test")]
 
 
-@pytest.mark.parametrize("invalid", ["cardinality", "state"])
+@pytest.mark.parametrize("invalid", ["cardinality", "state", "missing", "not_dict"])
 def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, invalid):
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05)
     monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
@@ -728,7 +728,8 @@ def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, inva
         calls.append(set(ids))
         if invalid == "cardinality":
             return [status_reply(RunState.FINISHED, 0)]
-        return [status_reply(RunState.FINISHED, 0), {"state": "not-a-state"}]
+        bad = {"state": "not-a-state"} if invalid == "state" else {} if invalid == "missing" else None
+        return [status_reply(RunState.FINISHED, 0), bad]
 
     monkeypatch.setattr(LocalTarget, "call_async", call)
 
@@ -742,7 +743,8 @@ def test_slurm_waiter_rejects_invalid_batch_as_one_observation(monkeypatch, inva
 
     errors = run_on_client_loop_sync(asyncio.wait_for, run(), 3)
     assert calls == [{handle("1"), handle("2")}]
-    diagnostic = "cardinality mismatch" if invalid == "cardinality" else "not-a-state"
+    diagnostic = {"cardinality": "cardinality mismatch", "state": "not-a-state",
+                  "missing": "Invalid backend status reply", "not_dict": "Invalid backend status reply"}[invalid]
     assert all(isinstance(exc, ValueError) and diagnostic in str(exc) for exc in errors)
 
 
