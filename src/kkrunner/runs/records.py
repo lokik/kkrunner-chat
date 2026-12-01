@@ -354,13 +354,8 @@ def _native_changes(record, latest, status, *, backend_id=None):
     """Merge a possibly stale observation, independently of file ownership."""
     changes = {}
     if backend_id is not None:
-        # Keep the authoritative binding (including its resolved directory)
-        # when this observation merely repeats the accepted identity.
-        if (latest.execution.backend_id == backend_id
-                and record.execution.backend_id in (None, backend_id)):
-            changes["execution"] = latest.execution
-        else:
-            changes["execution"] = record.execution.submitted(backend_id)
+        # Acceptance changes only the identity on the authoritative binding.
+        changes["execution"] = latest.execution.submitted(backend_id)
     requested = status.state
     if not requested.is_terminal and (
         latest.execution.backend_id != record.execution.backend_id

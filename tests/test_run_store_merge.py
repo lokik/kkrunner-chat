@@ -235,7 +235,7 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     assert running.update_native(status) == running
     with pytest.raises(ValueError, match="assigned backend identity"):
         running.update_native(status, backend_id="different")
-    with pytest.raises(ValueError, match="Backend identity cannot change"):
+    with pytest.raises(ValueError, match="assigned backend identity"):
         submitting.update_native(status, backend_id="different")
     assert manager.store.get(running.id) == running
 
@@ -792,3 +792,30 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
     assert writes == [True]
     assert refreshed.files.stdout.version.fingerprint == updated.fingerprint
     assert store.get(record.id).files.stdout.version.fingerprint == updated.fingerprint
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_first_native_acceptance_preserves_current_working_directory(tmp_path, memory):
+    from dataclasses import replace
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs import WorkingDirectory
+    from kkrunner.targets import SshTarget
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = store.save(manager.new_record(
+        directory=tmp_path, target=SshTarget("cluster"), remote_directory="~/work",
+    ))
+    stale = save_snapshot(record, state=RunState.SUBMITTING)
+    current = save_snapshot(stale, execution=replace(
+        stale.execution, directory=WorkingDirectory(str(tmp_path), "/home/user/work"),
+    ))
+    status = ExecutionStatus(RunState.RUNNING)
+    accepted = stale.update_native(status, backend_id=42)
+    assert accepted.execution == current.execution.submitted("42")
+    assert accepted.state == RunState.RUNNING
+    # Repeated acceptance must compare the normalized native identity, not
+    # replace the current execution configuration with the caller's snapshot.
+    assert stale.update_native(status, backend_id=42) == accepted
+    assert store.get(record.id) == accepted
+
