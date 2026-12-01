@@ -161,16 +161,21 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
     from kkrunner.targets import LocalTarget
 
     client = ExecutionClient(backend)
+    if backend == "slurm":
+        from tests.test_slurm import handle
+        identities = [handle("1"), handle("2")]
+    else:
+        identities = ["first", "second"]
     first, second = (
         ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend_id=identity,
                           backend=client.backend)
-        for identity in ("first", "second")
+        for identity in identities
     )
     calls = []
 
-    def status(identities):
-        calls.append(("status", identities))
-        assert identities == ["first", "second"]
+    def status(requested):
+        calls.append(("status", requested))
+        assert requested == identities
         return [status_reply(RunState.RUNNING), status_reply(RunState.UNKNOWN, error="unavailable")]
 
     monkeypatch.setattr(client.backend.implementation, "status", staticmethod(status))
@@ -179,7 +184,7 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
         RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.UNKNOWN,
     ]
     assert facts[0] is facts[2] and facts[1] is facts[3]
-    assert calls == [("status", ["first", "second"])]
+    assert calls == [("status", identities)]
     assert client.status() == ()
     with pytest.raises(ValueError, match="lacks a backend identity"):
         client.status(first, ExecutionMetadata(client.target, first.directory, backend=client.backend))

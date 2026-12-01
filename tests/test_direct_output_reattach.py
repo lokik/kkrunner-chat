@@ -156,9 +156,9 @@ def test_unverifiable_direct_identity_ends_observation(tmp_path, remote):
         Operation.for_backend(DirectBackend, "follow"), "legacy-opaque-id",
         lambda *_: None, stdout_path=str(tmp_path / "out"), poll_interval=0.05,
     ), timeout=3))
-    status = asyncio.run(transport.call_async(
-        Operation.for_backend(DirectBackend, "status"), "legacy-opaque-id",
-    ))
+    status, = transport.call(
+        Operation.for_backend(DirectBackend, "status"), ["legacy-opaque-id"],
+    )
     assert result == status
     assert result["state"] == "unknown"
     assert result["return_code"] is None
