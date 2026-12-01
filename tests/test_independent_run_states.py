@@ -941,7 +941,7 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
     ("publication_error", False), ("launch_failure", False), ("captured", False),
     ("pending", False),
 ])
-@pytest.mark.parametrize("route", ["direct", "refresh", "collect"])
+@pytest.mark.parametrize("route", ["direct", "refresh", "collect", "observe"])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision, available, route):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
@@ -980,6 +980,9 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
             assert error is None
     elif route == "refresh":
         confirmed, = manager.refresh((record,))
+    elif route == "observe":
+        monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
+        confirmed = manager._apply_file_observation(record)
     elif decision == "pending":
         with pytest.raises(ValueError, match="available target"):
             manager.collect_files(record)

@@ -137,9 +137,10 @@ def failed_file_fields(record, exc, *, phase=None):
                 file_message=str(exc))
 
 
-def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True):
+def finish_files(record, *, publish=None, close_error=None, collect=True, retrieve_ended=True):
     """Settle confirmed file collection, independently of application processing.
 
+    With collect=False, settle only known facts without filesystem collection.
     Return (confirmed record, error). Interrupted or unconfirmed writes raise,
     retaining their recoverable checkpoint.
     """
@@ -165,7 +166,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True)
     if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
         files, target = record.files, record.execution.target
         fields = collection_fields(record)
-        if fields["file_state"].is_finalizing and target.available and (
+        if collect and fields["file_state"].is_finalizing and target.available and (
             retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
             try:
