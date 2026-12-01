@@ -1640,7 +1640,8 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
 
 
 @pytest.mark.parametrize("publish_error", [False, True])
-def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, monkeypatch, publish_error):
+@pytest.mark.parametrize("observe_error", [False, True])
+def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, monkeypatch, publish_error, observe_error):
     from kkrunner.runs import run as run_module
 
     run, manager = _tracked_test_run(
@@ -1650,6 +1651,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     run._process_result = None
     run._record = save_snapshot(
         record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING,
+        execution=record.execution.submitted("native"),
         files=record.files.with_outputs(record.files.outputs.freeze()),
     )
     run._claim_observation()
@@ -1657,6 +1659,14 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     failure = OSError("publication uncertain")
     ack_error = ValueError("acknowledgement failed")
     acknowledged, notified = [], []
+    observation_failure = OSError("output replay failed")
+    if observe_error:
+        run.add_output_listener(lambda *_: None)
+
+        def fail_observation(**kwargs):
+            raise observation_failure
+
+        monkeypatch.setattr(run, "_execute_native", fail_observation)
 
     if publish_error:
         original = RunRecord.update_files
@@ -1687,7 +1697,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     assert run.result is None
     assert run.record == manager.store.get(run.id)
     assert run.file_state == (RunFileState.DONE if publish_error else RunFileState.READY)
-    assert run.exception is (failure if publish_error else ack_error)
+    assert run.exception is (failure if publish_error else observation_failure if observe_error else ack_error)
     assert acknowledged == ([] if publish_error else [run.record])
     assert notified == [run.result]
 

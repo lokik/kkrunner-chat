@@ -270,26 +270,38 @@ class Run:
                 except Exception as exc:
                     close_error = exc
             record = confirmed = self._record
-            if record.is_active and record.state.is_terminal:
-                file_error = close_error
-                if record.file_completion_pending:
-                    confirmed, file_error = finish_files(
-                        record, publish=self._set_file_state, close_error=close_error,
-                    )
-                    if record.file_state.is_finalizing:
-                        receipt = confirmed
-                if (file_error is None and confirmed.file_state == RunFileState.READY
-                        and self._process_result is not None):
-                    claimed = self._set_file_state(RunFileState.POSTPROCESSING)
-                    confirmed, result, file_error = complete_processing(
-                        claimed, self._process_result, publish=self._set_file_state,
-                    )
-                # A non-finalizing stream-close failure must not hide an
-                # existing observation error.
-                if file_error is not None and (
-                        error is None or close_error is None or record.file_state.is_finalizing):
-                    error = file_error
-                if file_error is None:
+            file_error = close_error
+            if record.file_completion_pending:
+                confirmed, file_error = finish_files(
+                    record, publish=self._set_file_state, close_error=close_error,
+                )
+                if record.file_state.is_finalizing:
+                    receipt = confirmed
+            if (confirmed.state.is_terminal and file_error is None
+                    and confirmed.file_state == RunFileState.READY
+                    and self._process_result is not None):
+                claimed = self._set_file_state(RunFileState.POSTPROCESSING)
+                confirmed, result, file_error = complete_processing(
+                    claimed, self._process_result, publish=self._set_file_state,
+                )
+
+            if record.is_active and not record.state.is_terminal and error is None:
+                result = captured_outcome(record)
+            # Collection/processing errors take precedence over observation
+            # errors, but stream closure alone must not hide an existing error.
+            if file_error is not None and (
+                    error is None or close_error is None
+                    or (record.file_completion_pending and record.file_state.is_finalizing)):
+                error = file_error
+
+            if confirmed.file_state == RunFileState.DONE:
+                result = captured_outcome(confirmed)
+            elif error is None:
+                if record.file_state == RunFileState.FAILED:
+                    error = RuntimeError(record.file_message or "Run file processing failed")
+                elif record.file_state == RunFileState.POSTPROCESSED:
+                    pending = ProcessingPending("Another observer processed this Run")
+                elif confirmed.state.is_terminal:
                     if confirmed.file_state in (RunFileState.NEW, RunFileState.WAITING):
                         pending = ProcessingPending("Backend output is still being published")
                     elif confirmed.file_state == RunFileState.PREPROCESSING:
@@ -300,19 +312,6 @@ class Run:
                         pending = ProcessingPending("Interrupted processing requires explicit retry")
                     elif confirmed.file_state == RunFileState.READY:
                         pending = ProcessingPending("Postprocessing requires a client callback")
-            else:
-                if not record.is_active:
-                    if record.file_state == RunFileState.FAILED and close_error is None:
-                        close_error = RuntimeError(record.file_message or "Run file processing failed")
-                    elif record.file_state == RunFileState.POSTPROCESSED:
-                        pending = ProcessingPending("Another observer processed this Run")
-                elif error is None:
-                    result = captured_outcome(record)
-                if error is None:
-                    error = close_error
-
-            if confirmed.file_state == RunFileState.DONE:
-                result = captured_outcome(confirmed)
         except BaseException as exc:
             if not accepted:
                 if self._finish_failed_submission(exc, handles=handles):
@@ -328,17 +327,12 @@ class Run:
     def _settle(self, receipt, *, result, error, pending):
         try:
             self._release_observation()
+            # Receipt cleanup must not hold file ownership.
+            if receipt is not None:
+                acknowledge_receipts(receipt, result=True)
         except BaseException as exc:
-            receipt = None  # Ownership release has not been confirmed.
             if error is None:
                 error = exc
-        # Receipt cleanup must not hold file ownership.
-        if receipt is not None:
-            try:
-                acknowledge_receipts(receipt, result=True)
-            except BaseException as exc:
-                if error is None:
-                    error = exc
         # An operational failure takes precedence over an unavailable result.
         self.result = result
         self._exception = pending if error is None else error
