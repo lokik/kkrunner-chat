@@ -1735,8 +1735,10 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     assert (local / path).read_text() == "literal output"
 
 
-@pytest.mark.parametrize("transport_fails", [False, True])
-def test_collection_rejects_changed_receipt_without_losing_other_publications(tmp_path, monkeypatch, transport_fails):
+@pytest.mark.parametrize("changed, transport", [
+    (False, "real"), (True, "real"), (True, "invalid-receipt"), (True, "failed-after-publication"),
+])
+def test_collection_checks_previous_identity_before_and_after_publication(tmp_path, monkeypatch, changed, transport):
     from dataclasses import replace
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.versions import FileVersionCaptureError
@@ -1748,87 +1750,62 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     first.write_text("original result")
     original = FileVersion.capture(first, require_digest=True)
     first.unlink()
-    (remote / first.name).write_text("different result")
+    (remote / first.name).write_text("different result" if changed else "original result")
     (remote / second.name).write_text("independent result")
-    target = SshTarget("loopback")
+    stdout = FileEntry(first, remote / first.name, version=original, availability_state="available")
+    stderr = FileEntry(second, remote / second.name) if transport != "real" else None
     record = RunRecord.new(
-        directory=local, remote_directory=remote, target=target,
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=named_outputs(stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"), stderr=FileEntry(second, remote / second.name, availability_state="pending"), concrete=True),
+            outputs=named_outputs(stdout=stdout, stderr=stderr, concrete=True),
             mapping=FileMapping(local, remote), output_sync="always"),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
                      file_state=RunFileState.COLLECTING)
     failure = OSError("transport failed after publication")
 
-    def download(target, pairs, source_directory, destination_directory, *, results, digest=True, overwrite=True, expected_digests=None, best_effort=False):
-        assert overwrite and not best_effort
-        assert expected_digests == {str(first): original.digest}
-        # Deliberately violate the publication condition in this double to
-        # test the defensive receipt boundary independently.
-        assert [str(source) for source, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
-        for source, destination in pairs:
-            results[str(destination)] = LoopbackFileTransfer.get_file(
-                target, source, destination, digest=True,
-            )
-        if transport_fails:
-            raise failure
-        return results
+    if transport != "real":
+        def download(target, pairs, source_directory, destination_directory, *, results, digest=True,
+                     overwrite=True, expected_digests=None, best_effort=False):
+            assert overwrite and not best_effort
+            assert expected_digests == {str(first): original.digest}
+            assert [str(source) for source, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
+            # Deliberately violate the transfer guard to exercise receipt validation.
+            for source, destination in pairs:
+                results[str(destination)] = LoopbackFileTransfer.get_file(
+                    target, source, destination, digest=True,
+                )
+            if transport == "failed-after-publication":
+                raise failure
+            return results
 
-    monkeypatch.setattr(file_transport, "get_files", download)
-    confirmed, error = finish_files(record)
-    if transport_fails:
-        assert error is failure
-    else:
-        assert isinstance(error, FileVersionCaptureError)
-    files = confirmed.files
-    assert confirmed.file_state is RunFileState.FAILED
-    assert files.outputs.captured_at is None
-    assert files.outputs.stdout.availability_state == "failed"
-    assert "Published output changed before capture" in files.outputs.stdout.availability_message
-    assert files.outputs.stdout.version is original
-    assert files.outputs.stderr.availability_state == "available"
-    assert files.outputs.stderr.version.is_current(files.outputs.stderr.local_path)
-    assert second.read_text() == "independent result"
-
-
-@pytest.mark.parametrize("changed", [False, True])
-def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_path, changed):
-    from dataclasses import replace
-    from kkrunner.execution import ExecutionStatus
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    path = local / "out"
-    path.write_text("original result")
-    original = FileVersion.capture(path, require_digest=True)
-    path.unlink()
-    (remote / path.name).write_text("different result" if changed else "original result")
-    record = RunRecord.new(
-        directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(
-            outputs=OutputFiles(declarations=None,members=(FileEntry(path, remote / path.name, version=original, availability_state="available"),), stdout_index=0),
-            mapping=FileMapping(local, remote), output_sync="always"),
-    )
-    record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
-                     file_state=RunFileState.COLLECTING)
+        monkeypatch.setattr(file_transport, "get_files", download)
     assert not record.requires_file_digests
     confirmed, error = finish_files(record)
-    files = confirmed.files
-    if changed:
-        assert isinstance(error, OSError)
-        assert "overwritten" in str(error)
-        assert not path.exists()
-        assert files.outputs.stdout.availability_state == "failed"
-        assert files.outputs.stdout.version is original
-        assert files.outputs.captured_at is None
-    else:
+    outputs = confirmed.files.outputs
+    if not changed:
         assert error is None
-        assert path.read_text() == "original result"
-        assert files.outputs.stdout.version.digest == original.digest
-        assert files.outputs.stdout.version.is_current(files.outputs.stdout.local_path)
-        assert files.outputs.captured_at is not None
+        assert first.read_text() == "original result"
+        assert outputs.stdout.version.digest == original.digest
+        assert outputs.stdout.version.is_current(first)
+        assert outputs.captured_at is not None
+        return
+    assert outputs.captured_at is None
+    assert outputs.stdout.availability_state == "failed"
+    assert outputs.stdout.version is original
+    if transport == "real":
+        assert isinstance(error, OSError) and "overwritten" in str(error)
+        assert not first.exists()
+    else:
+        assert confirmed.file_state is RunFileState.FAILED
+        if transport == "failed-after-publication":
+            assert error is failure
+        else:
+            assert isinstance(error, FileVersionCaptureError)
+        assert "Published output changed before capture" in outputs.stdout.availability_message
+        assert outputs.stderr.availability_state == "available"
+        assert outputs.stderr.version.is_current(second)
+        assert second.read_text() == "independent result"
 
 
 def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):

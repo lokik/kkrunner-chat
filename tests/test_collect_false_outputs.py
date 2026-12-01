@@ -44,47 +44,34 @@ def test_file_spec_collect_is_part_of_identity_and_validated():
         FileSpec("a", collect=0)
 
 
-def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
+def test_uncollected_file_is_reserved_and_cleaned_but_not_captured(tmp_path):
     spec = spec_for(tmp_path)
     files = spec.files
-    unused = str(tmp_path / "unused.dos")
-    result = str(tmp_path / "result.dat")
-    assert files.outputs.uncollected[0].local_path == unused
+    unused, result = tmp_path / "unused.dos", tmp_path / "result.dat"
+    assert files.outputs.uncollected[0].local_path == str(unused)
     assert files.outputs.uncollected[0].availability_state == "pending"
-    assert tuple(entry.local_path for entry in files.outputs.entries) == (result,)
+    assert tuple(entry.local_path for entry in files.outputs.entries) == (str(result),)
     assert matching_file(files, unused) is None
     assert matching_file(files, result) is not None
-
     reads, writes = FileReservation.from_record(RunRecord.new(directory=tmp_path, files=files)).local
-    assert FileReference(unused) in writes
-    assert FileReference(result) in writes
+    assert FileReference(str(unused)) in writes
+    assert FileReference(str(result)) in writes
     assert not reads
 
-
-def test_uncollected_file_is_cleared_normally_before_launch(tmp_path):
-    spec = spec_for(tmp_path)
-    unused = tmp_path / "unused.dos"
-    result = tmp_path / "result.dat"
-    unused.write_text("stale")
-    result.write_text("stale")
+    for path in (unused, result):
+        path.write_text("stale")
     prepare_target_outputs(local_execution_request(spec))
-    assert not unused.exists()
-    assert not result.exists()
+    assert not unused.exists() and not result.exists()
 
-
-def test_uncollected_file_is_never_required_or_captured(tmp_path):
-    files = spec_for(tmp_path).files
-    unused = tmp_path / "unused.dos"
     unused.write_text("not a result")
-    # A missing ordinary optional output must not be treated as required.
     files = discover_result_files(files, require_outputs=True)
     assert files.outputs.uncollected[0].availability_state == "pending"
     assert ordinary_outputs(files.outputs)[0].availability_state == "skipped"
     captured = capture_output_fixture(files)
     assert captured.outputs.captured_at is not None
-    assert all(Path(_path) != unused for _path, version in captured.outputs.versions_by_path().items())
     assert not captured.outputs.versions_by_path()
     assert captured.outputs.uncollected[0].availability_state == "pending"
+    assert unused.read_text() == "not a result"
 
 
 def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):

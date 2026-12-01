@@ -471,58 +471,10 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
     check()
 
 
-def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    from kkrunner.files import FileMapping
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    for name in ("one.pot", "two.pot", "three.cache", "exact"):
-        (remote / name).write_bytes(b"cache")
-    calls = []
-
-    class Observed(LocalTarget):
-        is_local = False
-        supports_file_transfer = True
-
-        def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.discover_members:
-                calls.append((tuple(map(tuple, args[0])), kwargs["root"]))
-                assert kwargs["digest"] == {}
-            return super().call(operation, *args, **kwargs)
-
-    client = execution_configuration(target=Observed())
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=local,
-        cache_files=("*.pot", "*.cache", "exact", "missing"),
-        mapping=FileMapping(local_root=local, remote_root=remote),
-        input_sync="never",
-    )
-    staging_directory, files = mapped_file_session(client, spec)
-    # Patterns need local candidates for input staging even under NEVER.
-    for name in ("one.pot", "two.pot", "three.cache"):
-        (local / name).write_bytes(b"cache")
-    _, staged_files = file_session_module.prepare_submission(files.record, spec=spec)
-    caches = dict(staged_files.outputs.cache_baselines)
-    assert calls == [
-        (tuple((str(remote / name), kind) for name, kind in
-               (("*.pot", "pattern"), ("*.cache", "pattern"), ("exact", "file"), ("missing", "file"))),
-         str(remote)),
-    ]
-    assert caches == {
-        str(remote / "exact"): queries.stat_identity((remote / "exact").stat()),
-        **{str(remote / name): queries.stat_identity((remote / name).stat())
-           for name in ("one.pot", "two.pot", "three.cache")},
-    }
-
-
-def test_final_cache_discovery_does_not_hash_contents(tmp_path):
+@pytest.mark.parametrize("policy", ["changed", "never"])
+def test_cache_observation_batches_members_without_hashing_contents(tmp_path, policy):
     from pathlib import Path
     from kkrunner import ExecutionSpec, RunState, FileSpec
-
     from kkrunner.files import FileMapping
     from kkrunner.execution import ExecutionStatus
 
@@ -532,8 +484,13 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     names = ("one.pot", "two.pot", "three.cache", "exact")
     for name in names:
         (remote / name).write_text(name)
+        if policy == "changed" and name != "exact":
+            (local / name).write_text(name)
     (remote / "tree").mkdir()
-    (remote / "tree" / "data").write_text("directory")
+    (remote / "tree/data").write_text("directory")
+    declarations = ("*.pot", "*.cache", "exact", "missing")
+    if policy == "never":
+        declarations += (FileSpec("tree", kind="directory"),)
     calls = []
 
     class Observed(LocalTarget):
@@ -541,35 +498,39 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.query_files:
-                calls.append((tuple(args[0]), kwargs.get("root"), kwargs.get("digest", False)))
-            elif operation.resolve() is queries.discover_members:
-                calls.append((tuple(args[0]), kwargs["root"], False))
+            if operation.resolve() in (queries.query_files, queries.discover_members):
+                calls.append((operation.resolve(), tuple(map(tuple, args[0])) if operation.resolve() is queries.discover_members else tuple(args[0]),
+                              kwargs.get("root"), kwargs.get("digest", False)))
             return super().call(operation, *args, **kwargs)
 
-    client = execution_configuration(target=Observed())
     spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=local,
-        cache_files=("*.pot", "*.cache", "exact", "missing", FileSpec("tree", kind="directory")),
+        ("unused",), directory=local, cache_files=declarations,
         mapping=FileMapping(local_root=local, remote_root=remote),
-        input_sync="never",
-        output_sync="never",
+        input_sync="never", output_sync=policy,
     )
-    staging_directory, session = mapped_file_session(client, spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    session = attached_file_fixture(session.target, staged_files)
+    client = execution_configuration(target=Observed())
+    _, session = mapped_file_session(client, spec)
+    _, staged = file_session_module.prepare_submission(session.record, spec=spec)
+    if policy == "changed":
+        assert [(sources, root, digest) for operation, sources, root, digest in calls
+                if operation is queries.discover_members] == [
+            (tuple((str(remote / name), kind) for name, kind in
+                   (("*.pot", "pattern"), ("*.cache", "pattern"), ("exact", "file"), ("missing", "file"))),
+             str(remote), {}),
+        ]
+        assert dict(staged.outputs.cache_baselines) == {
+            str(remote / name): queries.stat_identity((remote / name).stat()) for name in names
+        }
+        return
+    session = attached_file_fixture(session.target, staged)
     calls.clear()
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert set(names) <= {Path(cache.remote_path).name
-                          for cache in files.outputs.caches if cache.remote_path is not None}
-    # Discovery freezes membership without historical cache hashing.
-    assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
+    assert set(names) <= {Path(cache.remote_path).name for cache in files.outputs.caches if cache.remote_path is not None}
+    assert [(sources, root, digest) for _, sources, root, digest in calls if root is not None] == [
         (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),
           (str(remote / "tree"), "tree")), str(remote), False),
     ]
-    assert not any(digest for _, _, digest in calls)
-
+    assert not any(digest for _, _, _, digest in calls)
 
 
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
