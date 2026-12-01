@@ -29,7 +29,7 @@ from kkrunner.runs.processing import (
     verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord
-from kkrunner.runs.stores import resolve_record
+from kkrunner.runs.stores import claim_file_ownership, resolve_record
 from kkrunner.support.client_loop import require_sync_caller, wait_on_client_loop
 from kkrunner.targets.contracts import Operation
 
@@ -565,7 +565,7 @@ class Run:
 
     def _claim_observation(self):
         if self.manager is not None and self._observation_lock is None:
-            _, self._observation_lock = self.manager._claim_client_files(self._record)
+            _, self._observation_lock = claim_file_ownership(self._record, self.manager.store)
         # A prospective submission has no stored snapshot yet. An existing
         # run must read its authoritative record under the claimed ownership.
         try:

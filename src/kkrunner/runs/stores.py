@@ -39,3 +39,18 @@ def resolve_record(run, default):
     current = store.get(run if isinstance(run, str) else run.id)
     validate_record_identity(current, run)
     return retain_target(current, run)
+
+
+def claim_file_ownership(record, default, *, required=True, busy_error=None):
+    """Claim the store's file ownership without waiting for another client."""
+    store = store_for(record, default)
+    if store is None:
+        raise RuntimeError("No run store is configured")
+    owner = store.observation_lock(record)
+    if owner.acquire(blocking=False):
+        return store, owner
+    if not required:
+        return store, None
+    if busy_error is not None:
+        raise busy_error
+    raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
