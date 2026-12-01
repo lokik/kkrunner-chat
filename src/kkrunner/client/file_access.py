@@ -9,7 +9,7 @@ from kkrunner.files.paths import directory_entry_path, relative_local_path
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
-from kkrunner.files.snapshots import local_snapshot, snapshot_request
+from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
 
 
@@ -114,7 +114,8 @@ def snapshot_file(run, file, *, destination=None):
             files.mapping.validate()
             root = Path(files.mapping.local_root)
             path = root / relative_local_path(path, root)
-        return local_snapshot(path, destination=destination)
+        return transport.snapshot_file(target, path, destination=destination,
+                                       shared_filesystem=files.shared_filesystem)
     if files.mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
     mapping = files.mapping
