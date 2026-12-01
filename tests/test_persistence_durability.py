@@ -1,3 +1,5 @@
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
@@ -132,7 +134,7 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     monkeypatch.setattr(records_module, "durable_write_json", tracked_write)
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.new_record(directory=tmp_path, metadata={"test": {"task": "SCF"}}, processing_required=True)
+    record = RunRecord.new(store=manager.store, directory=tmp_path, metadata={"test": {"task": "SCF"}}, processing_required=True)
     store.save(record)
     assert len(calls) == 1
     assert calls[0][0].name == f"{record.id}.json"
@@ -162,7 +164,7 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     input_file.write_text("input")
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path,
         target=LocalTarget(),
         files=FileManifest(inputs=(FileEntry(local_path=str(input_file)),)),
@@ -171,7 +173,7 @@ def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
     )
     events = []
     monkeypatch.setattr(run_files_module, "sync_file_data", lambda path, fingerprint: events.append(("sync", Path(path).name)))
-    reserved = manager.reserve(record)
+    reserved = reserve_submitting(manager, record)
     # Assert the observable persisted state, not the internal method used
     # to publish it. Reserving a pathname must not flush its contents.
     assert reserved.state == RunState.SUBMITTING
@@ -186,7 +188,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     output_file.write_text("result")
     store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
     manager = RunManager(store)
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output_file)))),
         metadata={"test": {"task": "SCF"}},

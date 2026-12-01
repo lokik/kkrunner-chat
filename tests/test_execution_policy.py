@@ -1,3 +1,4 @@
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -117,7 +118,7 @@ def test_file_availability_failure_does_not_change_finished_state(tmp_path):
     from kkrunner.runs.files import _update_file_availabilities
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "out")))),
         metadata={"test": {"task": "SCF"}},

@@ -44,7 +44,10 @@ reservations. It does not query their backends or implicitly recover them.
 To reconcile stale tracked runs, call ``manager.refresh()`` explicitly (or
 pass the conflicting store-bound run records), then retry the operation.
 Create a fresh Run for a rejected submission. Temporary file reservations
-are released by their owners and cannot be refreshed.
+are released by their owners and cannot be refreshed. A new tracked Run
+reserves preprocessing paths before any application callback or staging;
+the separate ``RunRecord.begin_submission()`` transaction establishes the
+native submission boundary immediately before contacting the backend.
 
 Result processing
 -------------------
@@ -205,17 +208,11 @@ to history; reopening moves it back before publishing a nonterminal state.
 An interrupted move may leave a terminal record in ``active/``; readers
 still classify it by its recorded state, not by its location.
 
-Existing date-only stores are migrated once, under the submission lock, on
-the first active-only query or write. The migration preserves IDs, contents
-and creation dates. It must complete successfully before conflict checks may
-skip dated history. Upgrade all clients sharing the store before using the
-new layout: older versions do not recognize ``active/``.
-
-Schema 2 is intentionally incompatible with schema 1. Before switching versions,
-finish or recover old active runs with their original KKRunner version. Then
-archive the old store or explicitly select a new empty store. Active records
-from an unsupported schema are not silently ignored during reservation checks:
-doing so could allow another calculation to overwrite their files.
+Unmarked date-only stores and unsupported record schemas are rejected; there
+is no implicit migration. Before switching incompatible versions, finish or
+recover old active runs with their original KKRunner version. Then archive
+the old store or explicitly select a new empty store. An active record with
+an unsupported schema is not silently ignored during reservation checks.
 
 Metadata is namespaced JSON data, recursively immutable after record creation.
 It cannot change run identity, choose parsers, or execute code. Put the

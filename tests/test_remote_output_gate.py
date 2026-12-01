@@ -1,5 +1,6 @@
 """Backend outcome and client file delivery have independent lifecycles."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
 from kkrunner import FilePlan
@@ -273,7 +274,7 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     manager = record = None
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())
-        record = manager.store.save(manager.new_record(
+        record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, target=client.target, backend=client.backend, files=files,
         ))
         record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,

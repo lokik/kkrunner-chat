@@ -1,3 +1,4 @@
+from tests._helpers import reserve_submitting
 from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run, cancel_execution
 
@@ -30,7 +31,7 @@ from kkrunner.runs.records import RunRecord
 def test_cancelled_execution_keeps_its_file_reservation(tmp_path, durable):
     store = RunStore(tmp_path / "records") if durable else MemoryRunStore()
     manager = RunManager(store)
-    record = manager.new_record(directory=tmp_path)
+    record = RunRecord.new(store=manager.store, directory=tmp_path)
     cancelled = replace(record, state=RunState.CANCELLED, file_state=RunFileState.DISCOVERING)
     store.save(cancelled)
     assert store.get(record.id).state is RunState.CANCELLED
@@ -131,9 +132,9 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
             assert cancelled.is_active
             assert second.store.get(run.id).state is RunState.CANCELLED
             assert second.store.runs(active=True) == (cancelled,)
-            conflict = second.new_record(directory=tmp_path, files=run.files)
+            conflict = RunRecord.new(store=second.store, directory=tmp_path, files=run.files)
             with pytest.raises(DuplicateSubmissionError):
-                second.reserve(conflict)
+                reserve_submitting(second, conflict)
         finally:
             release.set()
         future.result(timeout=10)
@@ -148,7 +149,7 @@ def test_native_exit_waits_for_backend_output_publication(tmp_path, monkeypatch)
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     with monkeypatch.context() as patch:
         def unexpected_lock(*args):
@@ -169,7 +170,7 @@ def test_output_publication_failure_does_not_change_native_exit(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     record = manager._apply_file_observation(record.update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0, file_error="disk full"),
@@ -206,7 +207,7 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
     assert facts["file_error"]
 
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.FINISHED,
                                 return_code=0, file_state=RunFileState.WAITING)
     record = manager._apply_file_observation(record.update_native(ExecutionStatus(
@@ -220,7 +221,7 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
 
 def test_confirmed_failed_exit_is_not_overwritten_by_late_cancellation(tmp_path):
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.FAILED, return_code=7,
                            file_state=RunFileState.DISCOVERING)
     assert record.update_native(ExecutionStatus(RunState.CANCELLED)) == record
@@ -301,7 +302,7 @@ def test_missing_output_is_not_ready_after_collection(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "out"))))))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -319,7 +320,7 @@ def test_late_publication_error_cannot_undo_confirmed_collection(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(MemoryRunStore())
-    record = save_snapshot(manager.store.save(manager.new_record(directory=tmp_path)),
+    record = save_snapshot(manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path)),
                                 state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     status = ExecutionStatus(RunState.UNKNOWN, file_error="receipt missing")
@@ -347,7 +348,7 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
     output.write_text("unrelated old output")
     error.write_text("unrelated old error")
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
         files=FileManifest(
             outputs=OutputFiles(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")),
         )))
@@ -377,7 +378,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     output = tmp_path / "out"
     output.write_text("finished output")
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
@@ -407,7 +408,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
     output = tmp_path / "out"
     output.write_text("finished output")
     manager = RunManager(MemoryRunStore())
-    stale = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
+    stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))))
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
@@ -499,7 +500,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     output = tmp_path / "out"
     output.write_text("finished")
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output)))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
@@ -612,7 +613,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     manager = RunManager(MemoryRunStore())
     client = execution_configuration(SupervisedBackend, target=target)
     output = tmp_path / "out"
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/work" if remote else None,
         target=target, backend=client.backend, processing_required=True,
         files=FileManifest(
@@ -650,7 +651,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
 
     manager = RunManager(MemoryRunStore())
     output = tmp_path / "out"
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=FileManifest(
             outputs=OutputFiles(stdout=FileEntry(output, availability_state="pending")),
         ),
@@ -742,7 +743,7 @@ def test_explicit_refresh_recovers_local_collection_without_backend(tmp_path, mo
     output.write_text("finished output")
     manager = RunManager(MemoryRunStore())
     manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=processing_required,
         backend=BackendConfig("not-installed"), files=manifest,
     ))
@@ -750,18 +751,18 @@ def test_explicit_refresh_recovers_local_collection_without_backend(tmp_path, mo
                                 file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No execution client needed"))
-    competing = manager.new_record(directory=tmp_path, files=manifest)
+    competing = RunRecord.new(store=manager.store, directory=tmp_path, files=manifest)
 
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(competing)
+        reserve_submitting(manager, competing)
     assert manager.store.get(record.id) == record
 
     manager.refresh((record,))
     if processing_required:
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(competing)
+            reserve_submitting(manager, competing)
     else:
-        reserved = manager.reserve(competing)
+        reserved = reserve_submitting(manager, competing)
         assert reserved.state == RunState.SUBMITTING
 
     saved = manager.store.get(record.id)
@@ -806,7 +807,7 @@ def test_group_refresh_batches_status_before_acknowledging_completed_receipts(tm
     client = execution_configuration(SupervisedBackend)
     records = []
     for identity in ("first", "second"):
-        record = manager.reserve(manager.new_record(
+        record = reserve_submitting(manager, RunRecord.new(store=manager.store,
             directory=tmp_path, target=client.target, backend=client.backend,
         ))
         records.append(save_snapshot(
@@ -870,7 +871,7 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
     saved_spec = replace(spec, file_plan=replace(spec.file_plan, directory=str(saved_dir)))
     if not missing:
         (saved_dir / "result").write_text("result")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=saved_dir, files=FileManifest.from_plan(saved_spec.file_plan),
         processing_required=processing_required,
     ))
@@ -896,7 +897,7 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
 ])
 def test_file_publication_decision_controls_ownership(tmp_path, monkeypatch, state, pending, error, observed):
     manager = RunManager(MemoryRunStore())
-    record = manager.store.save(manager.new_record(directory=tmp_path))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     status = ExecutionStatus(state, output_pending=pending, file_error=error)
     assert status.publication_observed is observed
     record = record.update_native(status)
@@ -921,7 +922,7 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
 
     manager = RunManager(MemoryRunStore())
     client = execution_configuration(DirectBackend)
-    record = manager.reserve(manager.new_record(
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
 
@@ -1028,7 +1029,7 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
     client = execution_configuration(DirectBackend)
     manager = RunManager(MemoryRunStore())
     records = tuple(
-        manager.reserve(manager.new_record(
+        reserve_submitting(manager, RunRecord.new(store=manager.store,
             directory=tmp_path, target=client.target, backend=client.backend,
         )).update_native(ExecutionStatus(RunState.RUNNING), backend_id=identity)
         for identity in ("first", "second")
@@ -1061,7 +1062,7 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
 
     store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
     manager = RunManager(store)
-    record = manager.reserve(manager.new_record(
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work",
     ))
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))

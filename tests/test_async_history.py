@@ -1,6 +1,8 @@
 """History I/O must not monopolize an asyncio loop or abandon file ownership."""
 
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 import pytest
 
 from kkrunner import MemoryRunStore, RunManager, RunStore, RunState, RunFileState
@@ -12,7 +14,7 @@ from tests._helpers import save_snapshot
 def test_history_lookup_respects_ownership_and_releases_it_on_interrupt(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     owner = store.observation_lock(record)
     original = store.get
     reads = []
@@ -67,7 +69,7 @@ def test_explicit_history_edits_require_ownership_and_forget_does_not_preread(
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
     manager = RunManager(store)
-    record = manager.reserve(manager.new_record(directory=tmp_path))
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
     owner = store.observation_lock(record)
     original = history.resolve_record
     reads = []
@@ -103,7 +105,7 @@ def test_history_cancel_publishes_file_failure_only_without_live_owner(tmp_path,
 
     store = MemoryRunStore()
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                            execution=record.execution.submitted("native-job"))
 
@@ -135,7 +137,7 @@ def test_sync_cancel_terminal_history_never_enters_client_loop(tmp_path, monkeyp
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     current = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     caller = get_ident()
     get = store.get
@@ -159,7 +161,7 @@ def test_sync_cancel_resolves_once_and_publishes_on_caller_thread(tmp_path, monk
 
     store = MemoryRunStore()
     manager = RunManager(store)
-    record = store.save(manager.new_record(directory=tmp_path))
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                            execution=record.execution.submitted("native-job"))
     caller = get_ident()

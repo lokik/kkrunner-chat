@@ -1,5 +1,6 @@
 """Execution status projection and observable client postprocessing."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -55,7 +56,7 @@ class _Executor:
 def _record(tmp_path, monkeypatch, executor, state=RunState.RUNNING):
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, executor)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=str(tmp_path),
         target=executor.target,
         backend=executor.backend,

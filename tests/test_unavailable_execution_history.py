@@ -1,5 +1,7 @@
 """Unsupported execution implementations do not make file history corrupt."""
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 import json
 from kkrunner.files import OutputFiles
 from dataclasses import replace
@@ -20,7 +22,7 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     output = tmp_path / "old.out"
     output.write_text("old result")
     files = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output))))
-    record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
     from kkrunner import RunFileState
     record = save_snapshot(record, state=state, execution=record.execution.submitted("old-id"),
                                 file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING)
@@ -47,11 +49,11 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
         from kkrunner.client.backend_execution import status_executions
         status_executions(loaded.execution)
 
-    unrelated = manager.new_record(directory=tmp_path / "unrelated")
-    assert manager.reserve(unrelated).state == RunState.SUBMITTING
-    competing = manager.new_record(directory=tmp_path, files=files)
+    unrelated = RunRecord.new(store=manager.store, directory=tmp_path / "unrelated")
+    assert reserve_submitting(manager, unrelated).state == RunState.SUBMITTING
+    competing = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
     if not state.is_terminal:
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(competing)
+            reserve_submitting(manager, competing)
     else:
-        assert manager.reserve(competing).state == RunState.SUBMITTING
+        assert reserve_submitting(manager, competing).state == RunState.SUBMITTING

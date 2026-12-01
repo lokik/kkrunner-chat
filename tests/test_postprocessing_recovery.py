@@ -1,5 +1,7 @@
 """Durable completion and retry ownership without application result readers."""
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
@@ -28,7 +30,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("result")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
     ))
@@ -63,7 +65,7 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "run.out"
     output.write_text("saved data")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
         processing_required=True,
@@ -126,7 +128,7 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, input_change
         inputs=(FileEntry(source, version=FileVersion.capture(source)),),
         outputs=OutputFiles(stdout=FileEntry(output)),
     )
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=files, processing_required=True,
     ))
     record = save_snapshot(
@@ -190,7 +192,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     output = tmp_path / "result.out"
     output.write_text("saved result")
     manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output))))
-    record = manager.store.save(manager.new_record(directory=tmp_path, files=manifest, processing_required=True))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest, processing_required=True))
     failed = save_snapshot(
         record,
         state=RunState.FINISHED,
@@ -213,13 +215,13 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     monkeypatch.setattr(FileVersion, "state", state)
 
     def reserve_other():
-        unrelated = other.new_record(directory=tmp_path, files=FileManifest(
+        unrelated = RunRecord.new(store=other.store, directory=tmp_path, files=FileManifest(
             outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "unrelated.out"))),
         ))
-        assert other.reserve(unrelated).state == RunState.SUBMITTING
-        competing = other.new_record(directory=tmp_path, files=manifest)
+        assert reserve_submitting(other, unrelated).state == RunState.SUBMITTING
+        competing = RunRecord.new(store=other.store, directory=tmp_path, files=manifest)
         with pytest.raises(DuplicateSubmissionError):
-            other.reserve(competing)
+            reserve_submitting(other, competing)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         future = pool.submit(manager.retry_postprocessing, failed, lambda outcome: "parsed")
@@ -255,7 +257,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         mapping=FileMapping(original_root, "/work", shared_filesystem=shared),
 
     )
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=original_root, remote_directory="/work", target=target,
         processing_required=True, files=manifest,
     ))
@@ -272,7 +274,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     # A new producer using the original remote workspace but a different
     # local workspace can coexist unless that workspace is shared storage.
     other_root = tmp_path / "new"
-    remote_writer = peer.new_record(
+    remote_writer = RunRecord.new(store=peer.store,
         directory=other_root, remote_directory="/work", target=target,
         files=FileManifest(
             outputs=OutputFiles((FileEntry(other_root / output.name, "/work/part-one.dat"),)),
@@ -280,27 +282,27 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         ),
     )
     if not shared:
-        peer.reserve(remote_writer)
+        reserve_submitting(peer, remote_writer)
 
     def process(outcome):
         current = manager.store.get(failed.id)
         assert current.file_state == RunFileState.POSTPROCESSING
         assert FileReference("/work/part-one.dat") in referenced_paths(current)
-        reader = peer.new_record(directory=original_root, files=FileManifest(
+        reader = RunRecord.new(store=peer.store, directory=original_root, files=FileManifest(
             inputs=(FileEntry(output),),
         ))
-        peer.reserve(reader)
-        writer = peer.new_record(directory=original_root, files=FileManifest(
+        reserve_submitting(peer, reader)
+        writer = RunRecord.new(store=peer.store, directory=original_root, files=FileManifest(
             outputs=OutputFiles((FileEntry(output),)),
         ))
         with pytest.raises(DuplicateSubmissionError):
-            peer.reserve(writer)
+            reserve_submitting(peer, writer)
         if shared:
             with pytest.raises(DuplicateSubmissionError):
-                peer.reserve(remote_writer)
+                reserve_submitting(peer, remote_writer)
         # A local wildcard declaration no longer reserves files that were
         # never collected for this run.
-        peer.reserve(peer.new_record(directory=original_root, files=FileManifest(
+        reserve_submitting(peer, RunRecord.new(store=peer.store, directory=original_root, files=FileManifest(
             outputs=OutputFiles((FileEntry(original_root / "part-later.dat"),)),
         )))
         return output.read_text()
@@ -315,7 +317,7 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
     manager = RunManager(store)
     output = tmp_path / "out"
     output.write_text("result")
-    record = store.save(manager.new_record(
+    record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
     ))
@@ -397,7 +399,7 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("result")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
     ))
@@ -423,7 +425,7 @@ def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, mo
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("result")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
     ))

@@ -1,5 +1,6 @@
 """Behavioral contracts introduced by the extraction, without application imports."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -31,7 +32,7 @@ from kkrunner.runs.processing import ProcessingPending
 def pending(manager, directory):
     output = directory / "stdout.txt"
     output.write_text("answer")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=directory,
         processing_required=True,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
@@ -89,9 +90,9 @@ def test_opaque_metadata_is_json_and_recursively_immutable(tmp_path):
             ),
         )
     with pytest.raises(TypeError):
-        manager.new_record(directory=tmp_path, metadata={"example": object()})
+        RunRecord.new(store=manager.store, directory=tmp_path, metadata={"example": object()})
     with pytest.raises(ValueError):
-        manager.new_record(directory=tmp_path, metadata={"example": float("nan")})
+        RunRecord.new(store=manager.store, directory=tmp_path, metadata={"example": float("nan")})
 
 
 @pytest.mark.parametrize("by_id", [False, True])
@@ -307,7 +308,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     use_test_native(monkeypatch, client)
     output = tmp_path / "stdout.txt"
     output.write_text("42")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=client.backend,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
     ))
@@ -399,7 +400,7 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
         outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
                            availability_message="interrupted"),), stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"), materialized=True),
     )
-    record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
     ended = record.update_native(ExecutionStatus(RunState.FINISHED))
     failed = ended.update_files(file_state=RunFileState.FAILED,
                                 file_failure_phase=FailurePhase.DOWNLOAD,
@@ -441,7 +442,7 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
     )))
     if processing:
         manifest = capture_result_files(manifest)
-    record = store.save(manager.new_record(
+    record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=manifest, processing_required=processing,
     ))
     ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -449,8 +450,8 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
                                 file_failure_phase=(FailurePhase.POSTPROCESSING if processing
                                                     else FailurePhase.DOWNLOAD),
                                 file_message="interrupted")
-    writer = manager.new_record(directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))))
-    competing = manager.reserve(writer, preprocessing=True)
+    writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))))
+    competing = manager.reserve(writer)
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
     with pytest.raises(DuplicateSubmissionError) as error:
         if processing:

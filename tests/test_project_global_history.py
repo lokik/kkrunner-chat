@@ -1,5 +1,7 @@
 """Global run history and cross-project namespace regression tests."""
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from dataclasses import replace
 from kkrunner.files import OutputFiles
 
@@ -22,10 +24,10 @@ def test_different_projects_share_one_store_and_keep_project_identity(tmp_path):
     first = projects.create("First", parent_id=root.id)
     second = projects.create("Second", parent_id=root.id)
     manager = RunManager(project_repository=projects)
-    first_run = manager.new_record(
+    first_run = RunRecord.new(store=manager.store,
         project_id=first.id, directory=tmp_path / "work", metadata={"test": {"task": "DOS", "dataset": "same"}}, processing_required=True
     )
-    second_run = manager.new_record(
+    second_run = RunRecord.new(store=manager.store,
         project_id=second.id, directory=tmp_path / "work", metadata={"test": {"task": "DOS", "dataset": "same"}}, processing_required=True
     )
     assert first_run.project_id == first.id
@@ -41,21 +43,21 @@ def test_cross_project_active_conflict_and_project_deletion(tmp_path):
     first = projects.create("First", parent_id=root.id)
     second = projects.create("Second", parent_id=root.id)
     manager = RunManager(project_repository=projects)
-    first_record = manager.new_record(
+    first_record = RunRecord.new(store=manager.store,
         project_id=first.id, directory=tmp_path / "work",
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "shared.out")))),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
-    second_record = manager.new_record(
+    second_record = RunRecord.new(store=manager.store,
         project_id=second.id, directory=tmp_path / "work",
         files=FileManifest(inputs=(FileEntry(local_path=str(tmp_path / "shared.out")),)),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )
-    first_record = manager.reserve(first_record)
+    first_record = reserve_submitting(manager, first_record)
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(second_record)
+        reserve_submitting(manager, second_record)
     with pytest.raises(ProjectDeleteError, match="active"):
         projects.delete(first.id, expected_generation=first.generation)
     save_snapshot(first_record, state=RunState.FAILED, file_state=RunFileState.DONE)
@@ -71,7 +73,7 @@ def test_project_repository_preserves_explicit_run_store(tmp_path):
     project = projects.create("Project")
     manager = RunManager(project_repository=projects)
     assert manager.store is custom_store
-    record = manager.reserve(manager.new_record(directory=tmp_path / "work", project_id=project.id))
+    record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=project.id))
     assert custom_store.get(record.id) == record
     assert record.project_id == project.id
     assert not (tmp_path / "projects_runs").exists()
@@ -84,7 +86,7 @@ def test_unknown_run_prevents_project_deletion_until_terminal(tmp_path):
     project = projects.create("Child", parent_id=root.id)
     manager = RunManager(project_repository=projects)
     record = replace(
-        manager.new_record(directory=tmp_path / "work", project_id=project.id, metadata={"test": {"task": "DOS"}}, processing_required=True),
+        RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=project.id, metadata={"test": {"task": "DOS"}}, processing_required=True),
         state=RunState.UNKNOWN,
     )
     manager.store.save(record)
@@ -102,7 +104,7 @@ def test_failed_history_deletion_keeps_project(tmp_path, monkeypatch):
     root = projects.create("Root")
     project = projects.create("Child", parent_id=root.id)
     manager = RunManager(project_repository=projects)
-    record = manager.store.save(manager.new_record(directory=tmp_path / "work", project_id=project.id))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=project.id))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     # A filesystem error during history removal must not remove its owner.
     path = manager.store._path(record)
@@ -126,7 +128,7 @@ def test_project_deletion_respects_live_client_ownership(tmp_path):
     project = projects.create("Child", parent_id=root.id)
     manager = RunManager(project_repository=projects)
     record = save_snapshot(
-        manager.store.save(manager.new_record(directory=tmp_path / "work", project_id=project.id)),
+        manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=project.id)),
         state=RunState.FAILED,
         file_state=RunFileState.DONE,
     )
@@ -146,7 +148,7 @@ def test_custom_project_store_is_used_for_move_and_delete(tmp_path):
     source = projects.create("Source", parent_id=root.id)
     target = projects.create("Target", parent_id=root.id)
     manager = RunManager(project_repository=projects)
-    active = manager.reserve(manager.new_record(directory=tmp_path / "work", project_id=source.id))
+    active = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path / "work", project_id=source.id))
     with pytest.raises(ProjectDeleteError, match="active"):
         projects.delete(source.id, expected_generation=source.generation)
     save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)

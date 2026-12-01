@@ -1,5 +1,6 @@
 """Durable persistent job management after client GUI restart."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, cancel_execution
 
 from dataclasses import replace
@@ -18,7 +19,7 @@ from kkrunner.execution import ExecutionStatus
 
 
 def stored(manager, directory, *, state=RunState.UNKNOWN, backend="kkrunner"):
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=directory, backend=BackendConfig(backend),
         target=LocalTarget(), metadata={"test": {"task": "SCF"}},
     ))
@@ -128,7 +129,7 @@ def test_stale_monitor_cannot_restore_forgotten_record(tmp_path):
 def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
     client = execution_configuration(backend="kkrunner", target=LocalTarget())
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig("kkrunner"),
         target=LocalTarget(),
     )

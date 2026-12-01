@@ -1,5 +1,7 @@
 """Client preprocessing owns its reservation before generating input files."""
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
@@ -137,9 +139,9 @@ def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeyp
 
 def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.new_record(directory=tmp_path)
+    record = RunRecord.new(store=manager.store, directory=tmp_path)
     with manager.store.observation_lock(record):
-        reserved = manager.reserve(record, preprocessing=True)
+        reserved = manager.reserve(record)
         assert manager.refresh((reserved,))[0].file_state == RunFileState.PREPROCESSING
     recovered = manager.refresh((reserved,))[0]
     assert recovered.state == RunState.NEW
@@ -188,13 +190,13 @@ def test_save_only_reservation_is_memory_only(tmp_path, memory_manager):
         argv=(),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     )
-    reader = other.new_record(directory=tmp_path, files=FileManifest.from_plan(
+    reader = RunRecord.new(store=other.store, directory=tmp_path, files=FileManifest.from_plan(
         ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, input_file="input")).file_plan))
     with save.preprocessing_reservation(spec.file_plan):
         assert not memory.runs()
         assert not disk.runs()
         with pytest.raises(DuplicateSubmissionError):
-            other.reserve(reader)
+            reserve_submitting(other, reader)
         with pytest.raises(DuplicateSubmissionError):
             with other.preprocessing_reservation(spec.file_plan):
                 pytest.fail("Conflicting save-only operation entered")
@@ -206,7 +208,7 @@ def test_save_only_reservation_is_memory_only(tmp_path, memory_manager):
         with save.preprocessing_reservation(spec.file_plan):
             raise ValueError("bad input")
     assert not other.conflicts(reader)
-    other.reserve(reader)
+    reserve_submitting(other, reader)
 
 
 def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_path, monkeypatch):
@@ -237,13 +239,13 @@ def test_save_only_is_not_an_observable_run(tmp_path):
         argv=(),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     )
-    proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
     with manager.preprocessing_reservation(spec.file_plan):
         active, = manager.conflicts(proposed)
         assert isinstance(active, FileReservation)
         assert manager.refresh() == ()
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(proposed)
+            reserve_submitting(manager, proposed)
     assert not manager.conflicts(proposed)
 
 
@@ -256,17 +258,17 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
         argv=(),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     )
-    record = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    proposed = manager.new_record(directory=tmp_path, files=record.files)
+    record = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=record.files)
     with store.observation_lock(record):
-        reserved = manager.reserve(record, preprocessing=True)
+        reserved = manager.reserve(record)
         with pytest.raises(RuntimeError, match="live client"):
             manager.mark_failed(reserved)
         with pytest.raises(RuntimeError, match="live client"):
             manager.forget(reserved, force=True)
         assert manager.conflicts(proposed) == (reserved,)
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(proposed)
+            reserve_submitting(manager, proposed)
         with pytest.raises(RuntimeError, match="live client"):
             manager.collect_files(reserved)
         assert manager.conflicts(proposed) == (reserved,)
@@ -275,7 +277,7 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
     assert recovered.file_state == RunFileState.FAILED
     assert recovered.file_failure_phase == FailurePhase.PREPROCESSING
     assert not manager.conflicts(proposed)
-    manager.reserve(proposed)
+    reserve_submitting(manager, proposed)
 
 
 def test_scoped_save_does_not_accumulate_history_or_locks(tmp_path):
@@ -286,7 +288,7 @@ def test_scoped_save_does_not_accumulate_history_or_locks(tmp_path):
         argv=(),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     )
-    proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
     for _ in range(10):
         with manager.preprocessing_reservation(spec.file_plan):
             assert not store.runs()
@@ -316,7 +318,7 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=client.target,
                                 backend=client.backend))
     active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                                 execution=record.execution.submitted("job"))
@@ -356,12 +358,12 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
     path = tmp_path / "shared"
     path.write_text("original")
     manager = RunManager(RunStore(tmp_path / "runs"))
-    reserved = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(
+    reserved = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(
         ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, input_file="shared")).file_plan))
     with path.open("r+") as stream:
         stream.write("buffered")
         with manager.store.observation_lock(reserved):
-            reserved = manager.reserve(reserved, preprocessing=True)
+            reserved = manager.reserve(reserved)
             run = configured_run(execution_configuration(), ExecutionSpec(
                 argv=(sys.executable, "-c", "pass"),
                 file_plan=FilePlan(directory=tmp_path, **{role: stream}),
@@ -399,10 +401,10 @@ def test_save_only_without_default_store_respects_conflict_store(tmp_path):
         argv=(),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     )
-    proposed = save.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    active = tracked.reserve(tracked.new_record(directory=tmp_path, files=proposed.files))
+    proposed = RunRecord.new(store=save.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    active = reserve_submitting(tracked, RunRecord.new(store=tracked.store, directory=tmp_path, files=proposed.files))
     assert save.conflicts(proposed) == (active,)
-    bound = tracked.new_record(directory=tmp_path, files=proposed.files)
+    bound = RunRecord.new(store=tracked.store, directory=tmp_path, files=proposed.files)
     assert RunManager().conflicts(bound) == (active,)
     with pytest.raises(DuplicateSubmissionError):
         with save.preprocessing_reservation(spec.file_plan):
@@ -426,9 +428,9 @@ def test_save_only_does_not_recover_conflicting_abandoned_preprocessing(tmp_path
         argv=(),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     )
-    abandoned = persistent.reserve(persistent.new_record(
+    abandoned = persistent.reserve(RunRecord.new(store=persistent.store,
         directory=tmp_path, files=FileManifest.from_plan(spec.file_plan),
-    ), preprocessing=True)
+    ))
 
     with pytest.raises(DuplicateSubmissionError):
         with save.preprocessing_reservation(spec.file_plan):
@@ -485,7 +487,7 @@ def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_s
     disk = RunStore(tmp_path / "runs")
     peer = RunStore(disk.directory)
     manager = RunManager(disk, conflict_stores=(peer,))
-    saved = manager.new_record(directory=tmp_path)
+    saved = RunRecord.new(store=manager.store, directory=tmp_path)
     disk.save(saved)
     spec = ExecutionSpec(
         argv=(),
@@ -533,7 +535,7 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatc
         (sys.executable, "-c", "pass"),
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
-    existing = manager.reserve(manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan)))
+    existing = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan)))
     run = configured_run(execution_configuration(), spec, tracked=manager)
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
     with pytest.raises(DuplicateSubmissionError):
@@ -595,8 +597,8 @@ def test_scoped_reservation_conflicts_and_releases_on_exception(tmp_path, memory
         argv=(),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     )
-    proposed = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
-    active = manager.reserve(proposed)
+    proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    active = reserve_submitting(manager, proposed)
     with pytest.raises(DuplicateSubmissionError):
         with scoped.preprocessing_reservation(spec.file_plan):
             pytest.fail("Conflicting preprocessing reservation entered")
@@ -604,10 +606,10 @@ def test_scoped_reservation_conflicts_and_releases_on_exception(tmp_path, memory
     with pytest.raises(RuntimeError, match="preprocessing failed"):
         with scoped.preprocessing_reservation(spec.file_plan):
             with pytest.raises(DuplicateSubmissionError):
-                manager.reserve(proposed)
+                reserve_submitting(manager, proposed)
             raise RuntimeError("preprocessing failed")
     assert not store.runs()
-    assert manager.reserve(proposed).store is store
+    assert reserve_submitting(manager, proposed).store is store
 
 
 @pytest.mark.parametrize("tracked", ["none", "memory", "disk"])
@@ -639,7 +641,7 @@ def test_completion_publishes_files_before_releasing_reservation(tmp_path, outco
         (sys.executable, "-c", "print('result')"),
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
-    proposed = other.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
+    proposed = RunRecord.new(store=other.store, directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
     seen = []
 
     def preprocess():
@@ -688,7 +690,7 @@ def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, m
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     plan = FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),))
-    candidate = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(plan))
+    candidate = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest.from_plan(plan))
     original = store.submission_lock
 
     @contextmanager
@@ -705,7 +707,7 @@ def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, m
 
     assert not manager.conflicts(candidate)
     assert not store.runs()
-    assert manager.reserve(candidate).store is store
+    assert reserve_submitting(manager, candidate).store is store
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -716,7 +718,7 @@ def test_attach_transfers_file_ownership_only_on_success(tmp_path, monkeypatch, 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     client = execution_configuration(SupervisedBackend)
-    record = store.save(manager.new_record(directory=tmp_path, target=client.target,
+    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=client.target,
                                            backend=client.backend))
     active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                            execution=record.execution.submitted("job"))

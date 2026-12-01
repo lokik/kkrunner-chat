@@ -516,7 +516,7 @@ class Run:
         """Reserve and adopt the resulting record in the same blocking operation."""
         reserved = None
         try:
-            reserved = self.manager.reserve(proposed, preprocessing=True)
+            reserved = self.manager.reserve(proposed)
         except (OSError, KeyboardInterrupt, asyncio.CancelledError):
             # A write may have succeeded before its acknowledgement failed.
             # Reconcile under the existing file ownership; never retry reserve.

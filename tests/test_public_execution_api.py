@@ -1,5 +1,7 @@
 """User-facing construction paths share the same execution contracts."""
 
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run, configured_command
 
 from kkrunner import FilePlan
@@ -508,7 +510,7 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
     (tmp_path / "out").write_text("previous result\n")
-    old = manager.reserve(manager.new_record(
+    old = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         files=FileManifest.from_plan(spec.file_plan), submission_key="old-submission",
     ))

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from kkrunner.runs.records import RunRecord
 from kkrunner.files import OutputFiles
 import os
 
@@ -548,7 +549,7 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
                                    digest=version.digest))
 
     store = RunStore(tmp_path / "runs")
-    record = RunManager(store).new_record(directory=tmp_path, files=FileManifest(
+    record = RunRecord.new(store=store, directory=tmp_path, files=FileManifest(
         inputs_materialized=True, inputs=(FileEntry(path, version=version),),
     ))
     stored = store.save(record)
@@ -574,7 +575,7 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
         FileEntry(remote_path="/work/tree", kind="directory"),
     )
     store = RunStore(tmp_path / "runs")
-    record = store.save(RunManager(store).new_record(
+    record = store.save(RunRecord.new(store=store,
         directory=tmp_path, files=FileManifest(outputs=OutputFiles(caches=caches,
             cache_baselines=(("/work/cache", signature), ("/work/tree", ("directory",))))),
     ))

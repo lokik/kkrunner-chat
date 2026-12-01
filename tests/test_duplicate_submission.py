@@ -1,3 +1,5 @@
+from kkrunner.runs.records import RunRecord
+from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -173,13 +175,13 @@ def test_declared_exact_outputs_conflict_only_if_they_share_a_target(tmp_path, o
     manager = RunManager(RunStore(tmp_path / "runs"))
     first_path = str(tmp_path / "one.out")
     second_path = first_path if overlap else str(tmp_path / "two.out")
-    first = manager.new_record(
+    first = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=first_path))),
         metadata={"test": {"task": "DOS", "dataset": "one"}},
         processing_required=True,
     )
-    second = manager.new_record(
+    second = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles((FileEntry(local_path=second_path),)))
         if overlap
@@ -187,12 +189,12 @@ def test_declared_exact_outputs_conflict_only_if_they_share_a_target(tmp_path, o
         metadata={"test": {"task": str("BSF" if overlap else "DOS").upper(), "dataset": "two" if overlap else "one"}},
         processing_required=True,
     )
-    manager.reserve(first)
+    reserve_submitting(manager, first)
     if overlap:
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(second)
+            reserve_submitting(manager, second)
     else:
-        assert manager.reserve(second).state == RunState.SUBMITTING
+        assert reserve_submitting(manager, second).state == RunState.SUBMITTING
 
 @pytest.mark.parametrize(
     "first_access, same_directory, conflict",
@@ -217,24 +219,24 @@ def test_declared_read_write_conflicts_respect_access_and_absolute_paths(
         inputs=(FileEntry(local_path=str(shared)),),
         outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "other.out")) if same_directory else None),
     )
-    first = manager.new_record(
+    first = RunRecord.new(store=manager.store,
         directory=first_directory,
         files=first_files,
         metadata={"test": {"task": "DOS", "dataset": "one"}},
         processing_required=True,
     )
-    second = manager.new_record(
+    second = RunRecord.new(store=manager.store,
         directory=second_directory,
         files=second_files,
         metadata={"test": {"task": "BSF", "dataset": "two"}},
         processing_required=True,
     )
-    manager.reserve(first)
+    reserve_submitting(manager, first)
     if conflict:
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(second)
+            reserve_submitting(manager, second)
     else:
-        assert manager.reserve(second).state == RunState.SUBMITTING
+        assert reserve_submitting(manager, second).state == RunState.SUBMITTING
 
 @pytest.mark.parametrize(
     "first_pattern, second_pattern, second_is_stdout, conflict",
@@ -248,7 +250,7 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
     tmp_path, first_pattern, second_pattern, second_is_stdout, conflict
 ):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    first = manager.new_record(
+    first = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / first_pattern), kind="pattern"),))),
         metadata={"test": {"task": "DOS"}},
@@ -256,39 +258,39 @@ def test_wildcard_output_collisions_follow_pattern_overlap(
     )
     second_entry = FileEntry(local_path=str(tmp_path / second_pattern),
                              kind="file" if second_is_stdout else "pattern")
-    second = manager.new_record(
+    second = RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=second_entry)) if second_is_stdout else FileManifest(outputs=OutputFiles((second_entry,))),
         metadata={"test": {"task": "BSF"}},
         processing_required=True,
     )
-    manager.reserve(first)
+    reserve_submitting(manager, first)
     if conflict:
         with pytest.raises(DuplicateSubmissionError):
-            manager.reserve(second)
+            reserve_submitting(manager, second)
     else:
-        assert manager.reserve(second).state == RunState.SUBMITTING
+        assert reserve_submitting(manager, second).state == RunState.SUBMITTING
 
 def test_remote_conflicts_use_declared_target_paths_before_staging(tmp_path):
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     transport = SshTarget("cluster")
-    first = manager.new_record(
+    first = RunRecord.new(store=manager.store,
         directory=tmp_path / "one",
         remote_directory="/jobs/shared",
         target=transport,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "one/result.txt")))),
     )
-    second = manager.new_record(
+    second = RunRecord.new(store=manager.store,
         directory=tmp_path / "two",
         remote_directory="/jobs/shared",
         target=transport,
         files=FileManifest(inputs=(FileEntry(local_path=str(tmp_path / "two/result.txt")),)),
     )
-    manager.reserve(first)
+    reserve_submitting(manager, first)
     with pytest.raises(DuplicateSubmissionError):
-        manager.reserve(second)
+        reserve_submitting(manager, second)
 
 
 @pytest.mark.parametrize("overlap", [True, False], ids=["same-output", "disjoint-outputs"])

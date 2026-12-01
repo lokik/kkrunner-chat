@@ -1,5 +1,6 @@
 """A damaged historical record must not poison unrelated run history."""
 
+from kkrunner.runs.records import RunRecord
 import json
 
 import pytest
@@ -11,7 +12,7 @@ from kkrunner.runs import CorruptRunRecord
 
 
 def _record(manager, tmp_path, run_id):
-    record = manager.new_record(
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path / run_id,
         run_id=dated_id(run_id),
         metadata={"ase2sprkkr": {"task": "DOS"}},

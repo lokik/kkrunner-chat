@@ -1,3 +1,4 @@
+from kkrunner.runs.records import RunRecord
 from ._helpers import save_snapshot
 from kkrunner.files import OutputFiles
 
@@ -15,7 +16,7 @@ def test_result_snapshot_sync_failure_is_artifact_failure(tmp_path, monkeypatch)
     output.write_text("result")
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output), availability_state="pending"))),
         metadata={"test": {"task": "SCF"}},

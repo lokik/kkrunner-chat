@@ -1,5 +1,6 @@
 """Execution outcome and file availability are independent persisted facts."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
 from ._helpers import use_test_native
@@ -23,7 +24,7 @@ from kkrunner.targets import LocalTarget, SshTarget
 
 def _record(tmp_path, *, local=False):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         remote_directory=None if local else "/remote",
         target=LocalTarget() if local else SshTarget("cluster"),
         directory=tmp_path,
@@ -88,12 +89,12 @@ def test_collect_files_rejects_run_with_unrelated_file_failure(tmp_path):
 
     # An invalid download retry must not attempt to recover or compete with
     # another calculation's legitimate reservation.
-    competing = manager.new_record(
+    competing = RunRecord.new(store=manager.store,
         directory=tmp_path, target=bad.execution.target,
         remote_directory=bad.execution.directory.remote, files=bad.files,
     )
     with manager.store.observation_lock(competing):
-        reserved = manager.reserve(competing, preprocessing=True)
+        reserved = manager.reserve(competing)
         with pytest.raises(ValueError, match="Only failed downloads"):
             manager.collect_files(bad.id)
         assert manager.store.get(reserved.id) == reserved
@@ -150,7 +151,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "stdout"
     other = tmp_path / "other"
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
         files=FileManifest(
             outputs=OutputFiles((
@@ -202,7 +203,7 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
     use_test_native(monkeypatch, client)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
-    record = manager.store.save(manager.new_record(directory=tmp_path, backend=client.backend,
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(path), availability_state="pending")))))
     record = save_snapshot(record, state=RunState.RUNNING,
         execution=record.execution.submitted("native-job"))
@@ -254,7 +255,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     use_test_native(monkeypatch, client)
     output = tmp_path / "stale.out"
     output.write_text("old output")
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory="/remote",
         target=client.target, backend=client.backend,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output), "/remote/stale.out", availability_state="pending"))),
@@ -301,7 +302,7 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
                          availability_message="output unavailable")),
         mapping=mapping,
     )
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, remote_directory=None if mode == "local" else "/work",
         target=target, files=files,
     ))

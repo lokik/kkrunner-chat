@@ -1,5 +1,6 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
+from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
@@ -47,7 +48,7 @@ def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callb
 
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=output_file))
     if record is None:
-        record = manager.store.save(manager.new_record(
+        record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, target=client.target, backend=client.backend,
             files=FileManifest.from_plan(spec.file_plan),
         ))
