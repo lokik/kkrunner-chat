@@ -45,6 +45,11 @@ def test_directory_members_covers_dotfiles_and_empty_directories(tmp_path):
         (str(root / "nested" / ".hidden"), "file"),
         (str(root / "plain"), "file"),
     }
+    from kkrunner.targets.contracts import Operation
+    observed = asyncio.run(_LoopbackSshTransport().call_async(
+        Operation.standalone(queries.directory_members), [str(root)],
+    ))
+    assert {path: list(map(tuple, members)) for path, members in observed.items()} == queries.directory_members([str(root)])
     (root / "nested" / "alias").symlink_to(root / "plain")
     with pytest.raises(ValueError, match="Invalid directory member"):
         queries.directory_members([str(root)])
@@ -157,20 +162,6 @@ def test_overlapping_directory_members_reject_wrong_kind(tmp_path):
         queries.directory_members([str(member), str(outer)])
     with pytest.raises(NotADirectoryError):
         queries.directory_members([str(member / "nested"), str(outer)])
-
-
-def test_directory_members_portable_over_ssh(tmp_path):
-    from kkrunner.targets.contracts import Operation
-
-    directory = tmp_path / "tree"
-    directory.mkdir()
-    (directory / ".hidden").write_bytes(b"data")
-    paths = [str(directory)]
-    observed = asyncio.run(
-        _LoopbackSshTransport().call_async(Operation.standalone(queries.directory_members), paths)
-    )
-    native = queries.directory_members(paths)
-    assert {path: list(map(tuple, members)) for path, members in observed.items()} == native
 
 
 @pytest.mark.parametrize("change", ("resize", "replace", "disappear"))

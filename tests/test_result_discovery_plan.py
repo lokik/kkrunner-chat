@@ -397,8 +397,7 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path):
 
 
 
-def test_import_rejects_conflicting_captured_identity(tmp_path):
-    from dataclasses import replace
+def test_import_preserves_committed_content_identity_and_rejects_conflict(tmp_path):
     from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
     from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 
@@ -407,25 +406,13 @@ def test_import_rejects_conflicting_captured_identity(tmp_path):
     files = materialize_local_manifest(FileManifest.from_declarations(output_file=path))
     previous = FileVersion.capture(path, require_digest=True)
     files = files.with_outputs(files.outputs.publish_results({str(path): {"version": previous}}))
+    captured = capture_local_manifest(files)
+    assert captured.outputs.stdout.version is previous
     path.write_text("second identity")
     supplied = FileVersion.capture(path, require_digest=True)
     with pytest.raises(FileVersionCaptureError, match="Conflicting captured identity"):
         capture_local_manifest(files, versions={str(path): supplied})
-    assert files.outputs.stdout.version is previous
-
-
-def test_import_keeps_current_captured_identity(tmp_path):
-    from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
-    from kkrunner.files.versions import FileVersion
-
-    path = tmp_path / "run.out"
-    path.write_text("same contents")
-    files = materialize_local_manifest(FileManifest.from_declarations(output_file=path))
-    previous = FileVersion.capture(path, require_digest=True)
-    files = files.with_outputs(files.outputs.publish_results({str(path): {"version": previous}}))
-    captured = capture_local_manifest(files)
     assert captured.outputs.stdout.version is previous
-
 
 
 def test_import_observation_is_not_a_published_receipt(tmp_path):

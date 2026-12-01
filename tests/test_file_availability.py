@@ -124,30 +124,15 @@ def test_local_supervisor_discovery_does_not_override_stream_publication(tmp_pat
     assert ordinary_outputs(found.outputs)[0].availability_state == "skipped"
 
 
-def test_clear_outputs_preserves_inputs_and_cache(tmp_path):
-
-    input_file = tmp_path / "input.dat"
-    cache_file = tmp_path / "cache.dat"
-    output_file = tmp_path / "output.dat"
-    other = tmp_path / "result-2.dat"
-    for path in (input_file, cache_file, output_file, other):
-        path.write_text("old")
-    _prepare_outputs(patterns=(tmp_path / "*.dat",), protected_paths=(input_file, cache_file))
-    assert input_file.read_text() == "old"
-    assert cache_file.read_text() == "old"
-    assert not output_file.exists()
-    assert not other.exists()
-
-
-def test_clear_outputs_preserves_wildcard_cache_matches(tmp_path):
-
-    cache = tmp_path / "restart-1.pot"
-    output = tmp_path / "result-1.pot"
-    cache.write_bytes(b"restart state")
-    output.write_bytes(b"stale result")
-    _prepare_outputs(patterns=(tmp_path / "*.pot",), protected_patterns=(tmp_path / "restart-*.pot",))
-    assert cache.read_bytes() == b"restart state"
-    assert not output.exists()
+def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
+    protected = ("input.dat", "cache.dat", "restart-1.pot")
+    stale = ("output.dat", "result-2.dat", "result-1.pot")
+    for name in (*protected, *stale):
+        (tmp_path / name).write_text(name)
+    _prepare_outputs(patterns=(tmp_path / "*.dat", tmp_path / "*.pot"),
+                     protected_paths=tuple(tmp_path / name for name in protected[:2]),
+                     protected_patterns=(tmp_path / "restart-*.pot",))
+    assert {path.name: path.read_text() for path in tmp_path.iterdir()} == {name: name for name in protected}
 
 
 def test_local_wildcard_discovery_uses_same_glob_semantics_as_transport(tmp_path):
@@ -378,34 +363,18 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (literal,)
 
 
-def test_primary_input_and_stdin_are_literal_during_output_cleanup(tmp_path):
-    for field in ("input_file", "stdin"):
-        source = tmp_path / "input[1].dat"
-        stale = tmp_path / "input1.dat"
-        source.write_text("input")
-        stale.write_text("stale")
-        prepare_target_outputs({
-            "directory": str(tmp_path),
-            field: str(source),
-            "output_declarations": [[str(tmp_path / "*.dat"), "pattern"]],
-        })
-        assert source.read_text() == "input"
-        assert not stale.exists()
-
-
-
-def test_missing_literal_primary_or_stdin_still_protects_its_name(tmp_path):
-    import pytest
-
-    for field in ("input_file", "stdin"):
-        source = tmp_path / "input[1].dat"
-        with pytest.raises(ValueError, match="Output stream conflicts"):
-            prepare_target_outputs({
-                "directory": str(tmp_path),
-                field: str(source),
-                "output_file": str(source),
-            })
-        assert not source.exists()
+@pytest.mark.parametrize("field", ["input_file", "stdin"])
+def test_primary_input_and_stdin_protect_literal_path_even_when_missing(tmp_path, field):
+    source, stale = tmp_path / "input[1].dat", tmp_path / "input1.dat"
+    request = {"directory": str(tmp_path), field: str(source)}
+    with pytest.raises(ValueError, match="Output stream conflicts"):
+        prepare_target_outputs(dict(request, output_file=str(source)))
+    assert not source.exists()
+    source.write_text("input")
+    stale.write_text("stale")
+    prepare_target_outputs(dict(request, output_declarations=[[str(tmp_path / "*.dat"), "pattern"]]))
+    assert source.read_text() == "input"
+    assert not stale.exists()
 
 
 def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatch):
@@ -515,21 +484,20 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
     assert not tuple(FileManifest().namespace_entries())
 
 
-def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
-    from kkrunner.files.availability import discover_result_files
-
-    path = tmp_path / "combined.log"
-    entry = FileEntry(local_path=str(path), availability_state="pending")
+@pytest.mark.parametrize("require_outputs", [False, True])
+@pytest.mark.parametrize("exists", [False, True])
+def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, require_outputs, exists):
+    path, unrelated = tmp_path / "stdout[1].log", tmp_path / "stdout1.log"
+    unrelated.write_text("unrelated")
+    if exists:
+        path.write_text("combined output")
+    entry = FileEntry(path, availability_state="pending")
     manifest = FileManifest(outputs=named_outputs(stdout=entry, stderr=entry))
-    for code, expected in ((None, "skipped"), (0, "failed")):
-        result = discover_result_files(manifest, require_outputs=code == 0)
-        assert result.outputs.stdout == result.outputs.stderr
-        assert result.outputs.stdout.availability_state == expected
-    path.write_text("partial output")
-    for code in (None, 0):
-        result = discover_result_files(manifest, require_outputs=code == 0)
-        assert result.outputs.stdout == result.outputs.stderr
-        assert result.outputs.stdout.availability_state == "available"
+    result = discover_result_files(manifest, require_outputs=require_outputs)
+    assert result.outputs.stdout == result.outputs.stderr
+    assert result.outputs.stdout.availability_state == ("available" if exists else "failed" if require_outputs else "skipped")
+    assert result.outputs.declarations is None and not ordinary_outputs(result.outputs)
+    assert unrelated.read_text() == "unrelated"
 
 
 def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baseline(tmp_path):
@@ -617,22 +585,6 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert {entry.local_path for entry in ordinary_outputs(found.outputs)[1:]} == set(outputs)
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == set(caches)
     assert discover_result_files(found) == found
-
-
-@pytest.mark.parametrize("exists", [False, True])
-def test_local_discovery_keeps_merged_stream_literal(tmp_path, exists):
-    stream = tmp_path / "stdout[1].log"
-    unrelated = tmp_path / "stdout1.log"
-    unrelated.write_text("unrelated")
-    if exists:
-        stream.write_text("combined output")
-    entry = FileEntry(stream, availability_state="pending")
-    manifest = FileManifest(outputs=named_outputs(stdout=entry, stderr=entry))
-    found = discover_result_files(manifest)
-    assert found.outputs.stdout == found.outputs.stderr
-    assert found.outputs.stdout.availability_state == ("available" if exists else "failed")
-    assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
-    assert unrelated.read_text() == "unrelated"
 
 
 def test_output_cleanup_without_protected_names_needs_no_alias_resolution(tmp_path, monkeypatch):
