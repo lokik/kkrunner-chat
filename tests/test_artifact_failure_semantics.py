@@ -282,8 +282,8 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     assert not saved.files.output_versions
     assert output.read_text() == "old output"
     output.unlink()
-    from kkrunner.client.file_access import FileAccess
-    monkeypatch.setattr(FileAccess, "resolve_result_files",
+    from kkrunner.runs import files as run_files
+    monkeypatch.setattr(run_files, "plan_result_downloads",
                         lambda *args: pytest.fail("No failed-launch output to restore"))
     assert manager.retrieve_result_files(saved) == saved
 

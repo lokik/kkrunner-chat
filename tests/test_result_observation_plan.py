@@ -463,3 +463,104 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     )
     assert result.outputs[1].version is None
     assert files.outputs[0].availability_state == "pending"
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("wrong_digest", [False, True])
+def test_materialized_download_shares_aliases_and_partial_receipts(
+        tmp_path, monkeypatch, overwrite, wrong_digest):
+    from kkrunner.client.file_access import (
+        download_result_files, plan_result_downloads,
+    )
+    from kkrunner.files.versions import FileVersion
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (local / "actual").mkdir(parents=True)
+    (local / "alias").symlink_to(local / "actual", target_is_directory=True)
+    remote.mkdir()
+    first = str(local / "actual" / "result[1]")
+    alias = str(local / "alias" / "result[1]")
+    second = str(local / "second")
+    source = str(remote / "result[1]")
+    requests = {first: source, alias: source, second: str(remote / "second")}
+    mapping = FileMapping(local, remote)
+    version = FileVersion(first, None, "a" * 64)
+    transfers, errors = plan_result_downloads(
+        mapping, requests, {alias: FileVersion(alias, None, version.digest)}, overwrite=overwrite,
+    )
+    assert not errors
+    failure = OSError("interrupted batch")
+
+    def get_files(target, pairs, *, results, conditions, digest, **kwargs):
+        assert pairs == [(source, first), (str(remote / "second"), second)]
+        assert conditions[first] == (overwrite, version.digest)
+        assert kwargs.get("best_effort", False) is not overwrite
+        results[first] = FileVersion(first, None, "b" * 64) if wrong_digest else version
+        raise failure
+
+    monkeypatch.setattr(transport, "get_files", get_files)
+    results = {}
+
+    def mark(path, state, message=None, *, version=None):
+        results[path] = state, message, version
+
+    from contextlib import nullcontext
+
+    with (pytest.raises(OSError) if overwrite else nullcontext()) as exc:
+        download_result_files(
+            object(), transfers, source_directory=remote, destination_directory=local,
+            overwrite=overwrite, best_effort=not overwrite, mark=mark,
+        )
+    if overwrite:
+        assert exc.value is failure
+        assert second not in results
+    else:
+        assert results.pop(second) == ("failed", str(failure), None)
+    if wrong_digest:
+        assert results == {path: ("failed", f"Published output changed before capture: {path}", None)
+                           for path in (first, alias)}
+    else:
+        assert results == {first: ("available", None, version), alias: ("available", None, version)}
+
+
+@pytest.mark.parametrize("aliases", [False, True])
+def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, aliases):
+    from pathlib import Path
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files.manifest import OutputFiles
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    (local / "actual").mkdir(parents=True)
+    remote.mkdir()
+    second_dir = local / "alias"
+    if aliases:
+        second_dir.symlink_to(local / "actual", target_is_directory=True)
+    else:
+        second_dir.mkdir()
+    source = remote / "file[1]"
+    source.write_text("result")
+    first = local / "actual" / source.name
+    second = second_dir / source.name
+    files = FileManifest(
+        outputs=OutputFiles(tuple(FileEntry(path, source) for path in (first, second))),
+        mapping=FileMapping(local, remote), output_sync="always",
+    )
+    original = transport.query_target_files
+    calls = []
+
+    def observe(target, paths, **kwargs):
+        calls.append(tuple(paths))
+        return original(target, paths, **kwargs)
+
+    monkeypatch.setattr(transport, "query_target_files", observe)
+    collected, error = file_session_module.collect_results(
+        _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
+        sync=False,
+    )
+    assert error is None
+    assert calls == [(str(source),)]
+    for entry in collected.outputs:
+        assert entry.availability_state == "available"
+        assert entry.version.is_current()
+        assert Path(entry.local_path).read_text() == "result"
