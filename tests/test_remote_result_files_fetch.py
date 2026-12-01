@@ -1366,9 +1366,8 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
 @pytest.mark.parametrize("kind", ["output", "cache"])
 @pytest.mark.parametrize("remove_source", [False, True])
 @pytest.mark.parametrize("rewrite", [False, True])
-@pytest.mark.parametrize("same_batch", [False, True])
 def test_ended_collection_retry_keeps_published_pattern_members(
-    tmp_path, monkeypatch, kind, remove_source, rewrite, same_batch,
+    tmp_path, monkeypatch, kind, remove_source, rewrite,
 ):
     from dataclasses import replace
     from kkrunner.runs import RunManager
@@ -1381,7 +1380,9 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         (remote / name).write_text(name)
     target = SshTarget("loopback")
     client = execution_configuration(target=target)
-    patterns = ("*-1.dat",) if same_batch else ("first-*.dat", "second-*.dat")
+    # Collection batches by role, not by declaration. Overlap exercises both
+    # multiple declarations and multiple members of the same declaration.
+    patterns = ("*-1.dat", "second-*.dat")
     declarations = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern", availability_state="pending")
                          for pattern in patterns)
     files = FileManifest(
@@ -1981,75 +1982,74 @@ def test_historical_paths_observed_once_across_input_and_output_entries(tmp_path
     assert tuple(missing) == (() if exists else (str(path),))
     assert calls == [str(path)]
     if captured:
-        assert versions[str(path)] is after
+        assert versions[str(path)] == after
 
 
-@pytest.mark.parametrize("captured", [False, True])
-@pytest.mark.parametrize("include_outputs", [False, True])
-def test_history_checks_entry_paths_without_version_projections(tmp_path, monkeypatch, captured, include_outputs):
-    from kkrunner.runs.files import _historical_files
+@pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery"])
+def test_history_restores_only_recorded_members(tmp_path, history):
+    from kkrunner import RunStore
+    from kkrunner.runs import FailurePhase, RunManager
 
-    source, unused, result, pending = (tmp_path / name for name in
-                                       ("source", "unused", "result", "pending"))
-    for path in (source, result):
-        path.write_text(path.name)
-    source_entry = FileEntry(source, version=FileVersion.capture(source))
-    result_entry = FileEntry(result, version=FileVersion.capture(result))
-    source.unlink()
-    result.unlink()
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    captured = history == "captured"
+    include_outputs = history != "failed_discovery"
+
+    def recorded(name, source=None):
+        path = local / name
+        path.write_text(name)
+        version = FileVersion.capture(path, require_digest=True)
+        path.unlink()
+        (remote / (source or name)).write_text(name)
+        return FileEntry(path, remote / (source or name), version=version)
+
+    source = recorded("file[1].dat", "renamed.dat")
+    cache, ignored, result = (recorded(name) for name in ("cache", "ignored", "result"))
+    unused = FileEntry(local / "unused", remote / "unused")
+    pending = FileEntry(local / "pending", remote / "pending")
+    present = FileEntry(local / "present", remote / "present")
+    for name in ("unused", "pending", "present", "later.dat"):
+        (remote / name).write_text(name)
+    (local / "present").write_text("keep local")
+
+    entries = (result, pending, present, FileEntry(ignored.local_path, ignored.remote_path, collect=False))
+    if not captured:
+        entries += (FileEntry(source.local_path, remote / "*.dat", kind="pattern"),)
     files = FileManifest(
-        inputs_materialized=True, inputs=(source_entry, FileEntry(unused)),
-        outputs=OutputFiles((result_entry, FileEntry(pending)), captured_at="2026-11-30T12:00:00+00:00", materialized=True)
-        if captured else OutputFiles((result_entry, FileEntry(pending))),
+        inputs_materialized=True, inputs=(source, cache, ignored, unused),
+        outputs=OutputFiles(entries, caches=(FileEntry(cache.local_path, cache.remote_path),), materialized=captured,
+                            captured_at="2026-12-01T00:00:00+00:00" if captured else None),
+        mapping=FileMapping(local, remote),
     )
-
-    expected = [str(source)]
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(RunRecord.new(store=manager.store,
+        directory=local, remote_directory=remote, target=SshTarget("loopback"), files=files,
+    ))
+    record = save_snapshot(
+        record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.DONE if include_outputs else RunFileState.FAILED,
+        file_failure_phase=None if include_outputs else FailurePhase.DISCOVERY,
+        file_message=None if include_outputs else "discovery failed",
+        execution=record.execution.submitted("historical"),
+    )
+    restored = manager.retrieve_result_files(record)
+    expected = {"file[1].dat", "cache", "ignored", "present"}
     if include_outputs:
-        expected.append(str(result))
+        expected.add("result")
         if not captured:
-            expected.append(str(pending))
-    missing, versions, result_paths = _historical_files(files, include_outputs=include_outputs)
-    assert tuple(missing) == tuple(expected)
-    assert versions == {str(source): source_entry.version, str(result): result_entry.version}
-    assert result_paths == set(expected) - {str(source)}
-
-
-def test_history_publication_selection_contains_only_missing_result_paths(tmp_path):
-    from kkrunner.runs.files import _historical_files
-
-    present, missing, cache, ignored = (tmp_path / name for name in
-                                        ("present", "missing", "cache", "ignored"))
-    present.write_text("present")
-    files = FileManifest(
-        inputs_materialized=True, inputs=tuple(FileEntry(path, version=FileVersion.capture(path))
-                                for path in (cache, ignored)),
-        outputs=OutputFiles(
-            (FileEntry(present), FileEntry(missing), FileEntry(ignored, collect=False)),
-            caches=(FileEntry(cache),),
-        ),
-    )
-    paths, _, results = _historical_files(files)
-    assert set(paths) == {str(missing), str(cache), str(ignored)}
-    assert results == {str(missing), str(cache)}
-    for path in (missing, cache, ignored):
-        path.touch()
-    paths, _, results = _historical_files(files)
-    assert paths == {}
-    assert results == set()
-
-
-def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path, monkeypatch):
-    from kkrunner.runs.files import _historical_files
-
-    monkeypatch.chdir(tmp_path)
-    files = FileManifest(
-        inputs_materialized=True, inputs=(FileEntry("input", version=FileVersion.capture("input")),),
-        outputs=OutputFiles(tuple(FileEntry(name, version=FileVersion.capture(name))
-                                  for name in ("z", "a")),
-                            captured_at="2026-11-30T12:00:00+00:00", materialized=True),
-    )
-    assert tuple(_historical_files(files)[0]) == tuple(str(tmp_path / name)
-                                                 for name in ("input", "a", "z"))
+            expected.add("pending")
+    assert {path.name for path in local.iterdir()} == expected
+    for name in expected:
+        assert (local / name).read_text() == ("keep local" if name == "present" else name)
+    assert restored.files.inputs == files.inputs
+    outputs = {entry.local_path: entry for entry in restored.files.outputs.entries}
+    assert outputs[ignored.local_path].availability_state is None
+    assert outputs[present.local_path] == present
+    assert outputs[result.local_path].availability_state == ("available" if include_outputs else None)
+    assert outputs[pending.local_path].availability_state == ("available" if include_outputs and not captured else None)
+    assert restored.files.outputs.caches[0].availability_state == "available"
+    assert manager.store.get(record.id) == restored
 
 
 def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
@@ -2112,20 +2112,34 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     assert {entry.availability_state for _, entries in confirmed.files.outputs.result_groups() for entry in entries} == {"available"}
 
 
-@pytest.mark.parametrize("role", ["input", "output"])
-def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkeypatch, role):
-    from kkrunner.runs.files import _historical_files
+def test_history_does_not_expand_unfrozen_input_or_output_patterns(tmp_path, monkeypatch):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
 
-    pattern = FileEntry(str(tmp_path / "*.dat"), kind="pattern")
-    files = (FileManifest(inputs=(pattern,)) if role == "input" else
-             FileManifest(outputs=OutputFiles((pattern,))))
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    (remote / "input-one.dat").write_text("input")
+    (remote / "result-one.dat").write_text("result")
+    files = FileManifest(
+        inputs=(FileEntry(local / "input-*.dat", remote / "input-*.dat", kind="pattern"),),
+        outputs=OutputFiles((FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern"),)),
+        mapping=FileMapping(local, remote),
+    )
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(RunRecord.new(store=manager.store,directory=local, remote_directory=remote,
+                                                    target=SshTarget("loopback"), files=files))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           execution=record.execution.submitted("historical"))
 
     def unexpected(*args, **kwargs):
-        pytest.fail("Historical retrieval must not inspect an unresolved pattern")
+        pytest.fail("Historical restore must not inspect unresolved patterns")
 
-    monkeypatch.setattr("glob.glob", unexpected)
-    monkeypatch.setattr("os.path.isfile", unexpected)
-    assert _historical_files(files)[0] == {}
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
+    assert manager.retrieve_result_files(record) == record
+    assert not list(local.iterdir())
 
 
 def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path, monkeypatch):
@@ -2391,33 +2405,6 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     assert files.outputs.stderr.availability_state == "available"
     assert files.outputs.stderr.version.is_current()
     assert second.read_text() == "independent result"
-
-
-def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp_path):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    path = local / "file[1].dat"
-    literal = FileEntry(path, remote / "literal.dat")
-    expression = FileEntry(path, remote / "*.dat", kind="pattern")
-    target = SshTarget("loopback")
-    record = RunRecord(
-        id="20261013-literal-mapping", state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
-        files=FileManifest(
-            inputs_materialized=True, inputs=(literal,), outputs=OutputFiles((expression,)),
-            mapping=FileMapping(local, remote),
-        ),
-    )
-    from kkrunner.runs.files import _historical_files
-
-    selected, _, _ = _historical_files(record.files)
-    assert selected == {str(path): literal.remote_path}
-    transfers, errors = plan_result_downloads(record.files.mapping, selected)
-    assert not errors
-    assert transfers[str(path)][0] == literal.remote_path
 
 
 @pytest.mark.parametrize("changed", [False, True])
