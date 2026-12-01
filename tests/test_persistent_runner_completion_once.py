@@ -1,7 +1,6 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
 from kkrunner.runs.records import RunRecord
-from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
@@ -10,18 +9,13 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from unittest.mock import AsyncMock, Mock
-
-from tests._helpers import live_cancel
-
 import pytest
 
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
-from kkrunner import ExecutionSpec, Run, RunState, RunStore
+from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.execution import ExecutionStatus
 
 from kkrunner.runs.manager import RunManager
 from kkrunner.files import FileManifest
