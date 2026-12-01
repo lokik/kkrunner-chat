@@ -226,3 +226,29 @@ def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_pa
         assert received == ([("out", b"stdout")] if merged else
                             [("out", b"stdout"), ("err", b"stderr")])
 
+
+@pytest.mark.parametrize("backend", ["psij", "slurm"])
+def test_transport_failure_reports_unknown_for_every_requested_identity(monkeypatch, backend):
+    from tests.test_slurm import handle
+
+    executor = ExecutionClient(backend, target=SshTarget("cluster"))
+    ids = [handle("1"), handle("2")] if backend == "slurm" else ["one", "two"]
+    calls = []
+
+    def fail(self, operation, identities):
+        assert operation.method == "status"
+        calls.append(identities)
+        raise OSError("transport unavailable")
+
+    async def fail_async(self, operation, identities):
+        return fail(self, operation, identities)
+
+    monkeypatch.setattr(SshTarget, "call", fail)
+    monkeypatch.setattr(SshTarget, "call_async", fail_async)
+    first, second = (_run(identity, backend=backend).execution for identity in ids)
+    replies = executor.status(first, second, first)
+    assert len(replies) == 3
+    assert all(reply.state == RunState.UNKNOWN and reply.return_code is None for reply in replies)
+    assert all(reply.message == "Cannot query execution status: transport unavailable" for reply in replies)
+    assert calls == [ids]
+
