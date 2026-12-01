@@ -261,7 +261,7 @@ def test_stale_completion_does_not_capture_after_file_phase_changed(tmp_path, mo
                                  file_state=RunFileState.WAITING)
     collecting = save_snapshot(waiting, state=RunState.FINISHED, return_code=0,
                                     file_state=RunFileState.DISCOVERING)
-    monkeypatch.setattr(manager, "_record_observation_owned", lambda *a, **k: pytest.fail("stale capture"))
+    monkeypatch.setattr(manager, "_collect_observed_files_owned", lambda *a, **k: pytest.fail("stale capture"))
     with pytest.raises(ProcessingPending, match="File progress changed"):
         manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert manager.store.get(waiting.id) == collecting
@@ -288,8 +288,7 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
     waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
                                  file_state=RunFileState.WAITING)
     released = manager.mark_failed(waiting, message="manual release")
-    from kkrunner.client.file_access import FileAccess
-    monkeypatch.setattr(FileAccess, "collect_ended_files_async", lambda *a, **k: pytest.fail("capture after release"))
+    monkeypatch.setattr(manager, "_collect_observed_files_owned", lambda *a, **k: pytest.fail("capture after release"))
     ended = manager.complete(waiting, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert ended.state == RunState.FINISHED
     assert ended.return_code == 0
@@ -644,17 +643,17 @@ def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage
     record = first.reserve(first.new_record(directory=tmp_path))
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     with store.observation_lock(running):
-        pending = second.update(running, ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+        pending = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
         assert pending.file_state == RunFileState.WAITING
-        decided = second.update(pending, ExecutionStatus(RunState.FINISHED, return_code=0, file_error=error))
+        decided = pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error=error))
         assert decided.file_state == RunFileState.DISCOVERING
         assert decided.is_active and decided.finished_at is None
         assert decided.files == running.files
         assert decided.observed_status().file_error == error
         assert not decided.observed_status().output_pending
-        assert second.update(pending, ExecutionStatus(RunState.FINISHED, output_pending=True)) == decided
+        assert pending.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True)) == decided
         # A late contrary publication decision must not replace the first final decision.
-        assert second.update(pending, ExecutionStatus(RunState.FINISHED, file_error=None if error else "late error")) == decided
+        assert pending.update_native(ExecutionStatus(RunState.FINISHED, file_error=None if error else "late error")) == decided
 
     def no_native_query(*args, **kwargs):
         pytest.fail("Recorded producer decision needs no backend query")
