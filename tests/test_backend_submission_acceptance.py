@@ -123,49 +123,41 @@ def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage)
 
 
 @pytest.mark.parametrize("valid", [False, True])
-def test_direct_validates_borrowed_streams_before_opening_invocation(valid):
-    calls = []
-    resources = ({}, None)
-    failure = ValueError("invalid local stream")
+def test_direct_validates_borrowed_streams_before_opening_invocation(valid, tmp_path):
+    from io import BytesIO
+    from kkrunner import ExecutionSpec, FilePlan
+    from kkrunner.targets import LocalTarget
 
-    def local_io(detached):
-        assert detached is True
-        calls.append("validate")
-        if not valid:
-            raise failure
-        return resources
+    calls = []
 
     class Call:
         async def submission(self):
             return {"remote_id": "accepted", "state": "running"}
 
-    class Target(TransportTarget):
+    class Target(LocalTarget):
         async def open_call(self, operation, request, on_output, **options):
-            assert options["local_io"] is resources
+            assert options["local_io"] == ({"out": stream}, None)
             calls.append("open")
             return Call()
 
-    def exercise():
-        binding = native_call_run(configured_backend("direct"), Target())
-        options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
+    with ((tmp_path / "output").open("wb") if valid else BytesIO()) as stream:
+        spec = ExecutionSpec(("true",), file_plan=FilePlan(output_file=stream))
+        run = native_call_run(configured_backend("direct"), Target(), spec=spec)
+        options = dict(stdout_offset=0, stderr_offset=None, stdout_path=None, stderr_path=None)
         if valid:
-            identity, _, interrupted = binding._submit_native(
-                {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
+            identity, _, interrupted = run._submit_native(
+                {}, lambda *_: None, detached=True, follow_options=options,
             )
             assert identity == "accepted"
             assert interrupted is None
-            assert calls == ["validate", "open"]
+            assert calls == ["open"]
         else:
             with pytest.raises(SubmissionNotStarted) as error:
-                binding._submit_native(
-                    {}, lambda *_: None, detached=True, follow_options=options, local_io=local_io,
-                )
-            assert error.value.__cause__ is failure
+                run._submit_native({}, lambda *_: None, detached=True, follow_options=options)
+            assert isinstance(error.value.__cause__, ValueError)
             assert error.value.status.failure_phase.value == "launch"
-            assert calls == ["validate"]
-            assert binding._call is None
-
-    exercise()
+            assert calls == []
+        assert not stream.closed
 
 
 @pytest.mark.parametrize("backend", ["direct", "kkrunner"])
