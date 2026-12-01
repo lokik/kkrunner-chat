@@ -1,7 +1,5 @@
 """Backend capabilities belong to immutable configurations, not transport endpoints."""
 
-import asyncio
-
 import pytest
 
 from kkrunner.backends import (
@@ -106,7 +104,7 @@ def test_package_layout_and_ssh_operation_are_class_based():
         assert any(isinstance(value, staticmethod) for value in vars(backend_type).values())
         method = {"direct": "stream", "slurm": "status"}.get(kind, "follow")
         operation = Operation.for_backend(backend_type, method)
-        command = operation_command(operation, framed={"direct": "execute", "slurm": None}.get(kind, "follow"))
+        command = operation_command(operation, submitting=None if kind == "slurm" else kind == "direct")
         assert "-c" in command
         compile(command[-1], "<SSH backend operation>", "exec")
 
@@ -120,7 +118,7 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
     from kkrunner.client.backend_execution import ExecutionBinding
 
     class Target:
-        async def call_async(self, operation, request):
+        def call(self, operation, request):
             assert operation.method == "submit"
             assert operation.backend is PsijBackend
             assert request["backend_options"] == {"executor_name": "pbs", "url": None}
@@ -128,11 +126,13 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
             return {"remote_id": "accepted", "state": "running"}
 
     binding = ExecutionBinding(ssh.backend, Target())
-    identity, _ = asyncio.run(binding.submit(
+    identity, status, interrupted = binding.submit(
         {"submission_key": "id"}, lambda *_: None, detached=True,
         follow_options={}, submit_only=True,
-    ))
+    )
     assert identity == "accepted"
+    assert status.state.value == "running"
+    assert interrupted is None
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))

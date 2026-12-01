@@ -174,9 +174,10 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
     original_wait = backend_execution.wait_on_client_loop
 
     def wait(*args, **kwargs):
-        completed, deferred = original_wait(*args, **kwargs)
+        facts, error, deferred = original_wait(*args, **kwargs)
+        assert error is None
         assert deferred is None
-        return completed, interrupt
+        return facts, error, interrupt
 
     class Call:
         async def submission(self):
