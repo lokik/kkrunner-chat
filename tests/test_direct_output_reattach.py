@@ -159,7 +159,7 @@ def test_unverifiable_direct_identity_ends_observation(tmp_path, remote):
     status, = transport.call(
         Operation.for_backend(DirectBackend, "status"), ["legacy-opaque-id"],
     )
-    assert result == status
+    assert result == dict(status, output_drained=True)
     assert result["state"] == "unknown"
     assert result["return_code"] is None
     assert "identity" in result["error"]

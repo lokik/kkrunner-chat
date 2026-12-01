@@ -102,6 +102,7 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     def unexpected_rpc(*args, **kwargs):
         pytest.fail("Direct MPI preparation must not issue another RPC")
 
+    monkeypatch.setattr(LocalTarget, "call", unexpected_rpc)
     monkeypatch.setattr(LocalTarget, "call_async", unexpected_rpc)
     execution = ExecutionBinding(BackendConfig("direct"), LocalTarget())
     missing = tmp_path / "embscfMPI"
@@ -109,21 +110,16 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     stale = tmp_path / "old.out"
     stale.write_text("previous result")
     request["output_declarations"] = [[str(stale), "file"]]
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    def exercise():
-        try:
-            with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
-                execution.submit(
-                    request, lambda *_args: None, detached=False,
-                    follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
-                )
-            assert str(missing) in str(error.value)
-            assert stale.read_text() == "previous result"
-        finally:
-            run_on_client_loop_sync(execution.close)
-
-    exercise()
+    try:
+        with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
+            execution.submit(
+                request, lambda *_args: None, detached=False,
+                follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
+            )
+        assert str(missing) in str(error.value)
+        assert stale.read_text() == "previous result"
+    finally:
+        execution.close()
 
 
 @pytest.mark.parametrize("use_mpi", [False, True])

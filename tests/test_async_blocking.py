@@ -7,7 +7,7 @@ from threading import Event
 
 import pytest
 
-from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager
+from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
 
@@ -499,11 +499,15 @@ def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
             assert not task.done()
         finally:
             release.set()
-        assert (await asyncio.wait_for(task, 5)).return_code == 0
+        result = await asyncio.wait_for(task, 5)
+        assert result.state == RunState.FINISHED
+        assert result.return_code is None  # Detached Direct cannot recover the exit code.
         assert owner.acquire(blocking=False)
         owner.release()
 
     with monkeypatch.context() as patch:
         patch.setattr(manager.store, "get", slow_get)
         asyncio.run(scenario())
-    assert run.result.return_code == 0
+    assert run.result.return_code is None
+    assert run.state == RunState.FINISHED
+    assert (tmp_path / "out").read_text() == "done\n"

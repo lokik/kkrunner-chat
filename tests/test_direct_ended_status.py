@@ -286,7 +286,9 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
         pytest.fail("Updating status must not use a client or inspect result files")
 
     monkeypatch.setattr(manager, "client_for", unexpected)
-    monkeypatch.setattr("kkrunner.client.file_session.FileSession.discover", unexpected)
+    monkeypatch.setattr("kkrunner.client.file_session.discover_results", unexpected)
+    monkeypatch.setattr("kkrunner.client.file_session.collect_results", unexpected)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
     updated = record.update_native(ExecutionStatus(RunState.FINISHED))
     assert updated.state == RunState.FINISHED
     assert updated.file_state == RunFileState.DISCOVERING
