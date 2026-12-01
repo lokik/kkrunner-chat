@@ -35,15 +35,15 @@ def dated_id(name=None, created_at=None):
 
 def file_fixture(target, files):
     from types import SimpleNamespace
-    from kkrunner.client.file_session import _validated_manifest
 
-    return SimpleNamespace(target=target, files=_validated_manifest(files))
+    return SimpleNamespace(target=target, files=files)
 
 
 def attached_file_fixture(target, files):
     from kkrunner.client.file_session import validate_collection
 
-    return file_fixture(target, validate_collection(target, files))
+    validate_collection(target, files)
+    return file_fixture(target, files)
 
 
 def mapped_file_session(client, plan):
