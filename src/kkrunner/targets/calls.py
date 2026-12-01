@@ -79,8 +79,8 @@ class Call:
 
     async def wait(self, subscription=None, *, completion=None):
         """Await native facts, optionally forwarding subscription and completion."""
-        if self._task.done() or (subscription is None and completion is None):
-            return await asyncio.shield(self._task)
+        if self._task.done():
+            return self._task.result()
         import json
 
         async def forward_output():
@@ -98,23 +98,25 @@ class Call:
             facts = await completion()
             await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
 
-        waiting = self._task
-        tasks = []
+        controls = []
         if subscription is not None:
-            tasks.append(asyncio.create_task(forward_output()))
+            controls.append(asyncio.create_task(forward_output()))
         if completion is not None:
-            tasks.append(asyncio.create_task(notify()))
+            controls.append(asyncio.create_task(notify()))
         try:
-            pending = {waiting, *tasks}
-            while not waiting.done():
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                if waiting in done:
-                    break
-                for task in done:
-                    task.result()
-            return waiting.result()
-        finally:
-            for task in tasks:
-                if not task.done():
+            try:
+                pending = {self._task, *controls}
+                while not self._task.done():
+                    done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                    if not self._task.done():
+                        for task in done:
+                            task.result()
+            finally:
+                for task in controls:
                     task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+                if controls:
+                    await asyncio.gather(*controls, return_exceptions=True)
+        except asyncio.CancelledError:
+            if not self._task.done():
+                raise
+        return self._task.result()
