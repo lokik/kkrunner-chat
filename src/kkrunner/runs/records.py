@@ -550,9 +550,7 @@ class RunStore:
         # Publish terminal state before removing the active entry. On retry,
         # move the old terminal record before publishing active state.
         path = previous_path if previous_path is not None and not record.is_active else destination
-        if previous_path is None:
-            durable_mkdir(path.parent)
-        elif previous_path != path:
+        if previous_path is not None and previous_path != path:
             self._move_record(previous_path, path)
         if record.store is not self:
             record = replace(record, store=self)

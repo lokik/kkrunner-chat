@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 from platformdirs import user_state_dir
 
-from kkrunner.support.durability import durable_mkdir, durable_unlink, durable_write_json
+from kkrunner.support.durability import durable_unlink, durable_write_json
 from kkrunner.support.file_locks import FileLock
 
 _PROJECT_SCHEMA_VERSION = 2
@@ -374,7 +374,6 @@ class ProjectRepository:
 
     def _write(self, project: Project) -> None:
         try:
-            durable_mkdir(self.directory)
             durable_write_json(
                 self._json_path(project.id),
                 {"schema_version": _PROJECT_SCHEMA_VERSION,

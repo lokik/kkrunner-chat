@@ -73,11 +73,14 @@ def durable_replace(source, destination):
 def durable_write_text(path, text):
     """Atomically publish text after synchronizing contents and its new name.
 
-    State files are private UTF-8 text.
+    State files are private UTF-8 text. Prepare the parent directory before
+    first publication; an existing state file already crossed that barrier.
     File-content and directory fsync errors always propagate. A failed
     directory barrier may raise *after* publication.
     """
     path = Path(path)
+    if not path.is_file():
+        durable_mkdir(path.parent)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     descriptor = os.open(temporary, flags, 0o600)
