@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
-from threading import RLock
+from itertools import chain
+from threading import Lock
 
 from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
 from kkrunner.files.transport import requires_file_transfer
@@ -24,7 +25,7 @@ from kkrunner.runs.stores import resolve_record, store_for
 
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
-_RESERVATION_LOCK = RLock()
+_RESERVATION_LOCK = Lock()
 
 
 class DuplicateSubmissionError(RuntimeError):
@@ -169,13 +170,14 @@ class RunManager:
     @contextmanager
     def _scoped_reservation(self, reservation, *, conflict_stores=()):
         """Register a process-local filesystem operation until its scope exits."""
+        if reservation.empty:
+            yield reservation
+            return
         stores = self._reservation_stores(*conflict_stores)
         try:
             with self._reservation_locks(stores) as locks:
                 self._check_conflicts(reservation, stores, locks)
-                # Empty footprints skip the candidate scan entirely.
-                with _RESERVATION_LOCK:
-                    _TEMPORARY_RESERVATIONS[reservation.key] = reservation
+                _TEMPORARY_RESERVATIONS[reservation.key] = reservation
             yield reservation
         finally:
             # Lock exit may fail after registration, before the operation starts.
@@ -194,11 +196,7 @@ class RunManager:
         key = record.key
         if isinstance(record, RunRecord) and record.store is None and self.store is not None:
             key = (self.store.lock_key, record.id)
-        for store in stores:
-            for other in store.runs(active=True):
-                if other.key != key:
-                    yield other
-        for other in temporary:
+        for other in chain(chain.from_iterable(store.runs(active=True) for store in stores), temporary):
             if other.key != key:
                 yield other
 

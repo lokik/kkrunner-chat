@@ -744,3 +744,18 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
                                     files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / name))))
         assert submission_conflicts(record, writer) is expected
         assert submission_conflicts(writer, record) is expected
+
+
+@pytest.mark.parametrize("preprocessing", [False, True])
+def test_empty_scoped_operations_need_no_store_transaction(tmp_path, monkeypatch, preprocessing):
+    store = RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A file operation without accesses must not acquire store locks")
+
+    monkeypatch.setattr(store, "submission_lock", unexpected)
+    scope = (manager.preprocessing_reservation(FilePlan(directory=tmp_path))
+             if preprocessing else manager.file_mutation(()))
+    with scope:
+        assert manager.file_reference_records() == ()
