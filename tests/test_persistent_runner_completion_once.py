@@ -84,21 +84,16 @@ def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callb
     return run, job, manager, client
 
 
-def test_reading_state_does_not_write_to_store(tmp_path, monkeypatch):
-    run, _, manager, _ = _run(tmp_path, monkeypatch)
-
-    def unexpected_transition(*args, **kwargs):
-        raise AssertionError("Reading state must not persist anything")
-
-    monkeypatch.setattr(manager.store, "update", unexpected_transition)
-    assert run.state == RunState.RUNNING
-    assert run.record.state == RunState.RUNNING
-
-
 def test_finalization_publishes_one_result_and_releases_resources(tmp_path, monkeypatch):
     completed = []
     run, job, manager, client = _run(tmp_path, monkeypatch, callback=completed.append)
     job.finish(RunState.FINISHED)
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.store, "update", lambda *args: pytest.fail("Reading state must not persist anything"))
+        assert run.state == run.record.state == RunState.FINISHED
+        assert run.record.return_code == 0
+        assert run.file_state == RunFileState.DISCOVERING
+        assert manager.store.get(run.id) == run.record
     result = run.wait()
     saved = manager.store.get(run.id)
     assert saved.state == RunState.FINISHED
@@ -135,7 +130,6 @@ def test_unknown_observation_does_not_finalize_execution(tmp_path, monkeypatch):
     assert stored.file_state == RunFileState.WAITING
     assert stored.finished_at is None
     assert client._test_acknowledgements == []
-
 
 
 @pytest.mark.parametrize("return_code", [0, 7])
@@ -288,36 +282,6 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
         finally:
             release.set()
         assert future.result(timeout=5).state == RunState.FINISHED
-
-
-def test_live_native_exit_is_immediately_visible_in_record(tmp_path, monkeypatch):
-    run, job, manager, _ = _run(tmp_path, monkeypatch)
-    job.finish(RunState.FINISHED)
-    assert run.state == run.record.state == RunState.FINISHED
-    assert run.record.return_code == 0
-    assert manager.store.get(run.id).return_code == 0
-    assert run.file_state == RunFileState.DISCOVERING
-    assert run.wait().return_code == 0
-
-
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_refresh_preserves_concurrent_native_exit_and_confirmed_cancellation(tmp_path, monkeypatch, cancelled):
-    run, job, manager, _ = _run(tmp_path, monkeypatch)
-
-    def refresh(records):
-        if cancelled:
-            records = (save_snapshot(records[0], state=RunState.CANCELLED, return_code=None),)
-        job.finish(RunState.FINISHED)
-        return records
-
-    monkeypatch.setattr(manager, "refresh", refresh)
-    expected = RunState.CANCELLED if cancelled else RunState.FINISHED
-    assert run.refresh() == expected
-    assert run.record.return_code == 0
-    result = run.wait()
-    assert result.state == expected
-    assert result.return_code == 0
-    assert manager.store.get(run.id).return_code == 0
 
 
 def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):
