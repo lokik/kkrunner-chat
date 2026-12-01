@@ -157,18 +157,23 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
 
 @pytest.mark.parametrize("method", ("submit", "run"))
-def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkeypatch, method):
-    """The original preflight failure survives without a completion observer."""
+@pytest.mark.parametrize("remote", (False, True))
+def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkeypatch, method, remote):
+    """The namespace and original preflight failure survive without an observer."""
     failure = SubmissionNotStarted("preflight refused")
-    client = execution_configuration("kkrunner")
-    run = configured_run(client, 
-        ExecutionSpec(("ignored",), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
+    client = execution_configuration("kkrunner", target=SshTarget("cluster") if remote else None)
+    plan = FilePlan(directory=tmp_path, output_file="out",
+                    mapping=FileMapping(local_root=tmp_path, remote_root="/remote"))
+    run = configured_run(
+        client, ExecutionSpec(("ignored",), file_plan=plan), tracked=False,
         process_result=lambda outcome: pytest.fail("No execution to process"),
     )
-
+    expected_directory = WorkingDirectory(tmp_path, "/remote" if remote else None)
 
     def rejected(endpoint, manifest, directory, **kwargs):
-        assert manifest == run.files
+        snapshot = run.record
+        assert snapshot.execution.directory == directory == expected_directory
+        assert snapshot.files is manifest
         raise failure
 
     def unexpected_submit(*args, **kwargs):
@@ -186,7 +191,41 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run._native_scope is None
+    assert run.execution.directory == expected_directory
+    assert run.files.outputs.stdout.remote_path == ("/remote/out" if remote else None)
+    assert (run.files.mapping is not None) is remote
+
+
+@pytest.mark.parametrize("method", ("submit", "run"))
+def test_cancel_during_untracked_remote_mapping_skips_staging(tmp_path, monkeypatch, method):
+    from kkrunner import RunFileState
+
+    run = Run.create(
+        ExecutionSpec(("ignored",), file_plan=FilePlan(
+            directory=tmp_path, output_file="out",
+            mapping=FileMapping(local_root=tmp_path, remote_root="~"),
+        )),
+        target=SshTarget("cluster"), backend="kkrunner",
+    )
+
+    def resolve(self, path):
+        run.cancel()
+        return "/remote"
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Cancelled submission must not stage files or launch a producer")
+
+    monkeypatch.setattr(SshTarget, "resolve_path", resolve)
+    monkeypatch.setattr(file_session_module, "prepare_submission", unexpected)
+    monkeypatch.setattr(run, "_submit_native", unexpected)
+    with pytest.raises(asyncio.CancelledError):
+        getattr(run, method)()
+    assert run.state is RunState.CANCELLED
+    assert run.file_state is RunFileState.DONE
+    assert run.backend_id is None
+    assert run.execution.directory.remote == "/remote"
+    assert run.files.outputs.stdout.remote_path == "/remote/out"
+    assert run.files.outputs.stdout.availability_state == "skipped"
 
 
 @pytest.mark.parametrize("conflict", ["mixed_input_optionality", "duplicate_output", "duplicate_cache"])
