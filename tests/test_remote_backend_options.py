@@ -55,7 +55,7 @@ def submitted_request(backend, request, *, detached, submission_key=None):
                                        submission_key=submission_key, detached=detached))
     try:
         identity, status, interrupted = binding._submit_native(
-            request, submit_only=True,
+            binding.record, request, submit_only=True,
             follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
         )
         assert identity == "accepted"

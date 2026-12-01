@@ -108,7 +108,7 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     try:
         with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
             execution._submit_native(
-                request,
+                execution.record, request,
                 follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
             )
         assert str(missing) in str(error.value)

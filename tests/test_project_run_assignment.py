@@ -28,7 +28,7 @@ class _Runner:
         self.submit_calls = 0
         self.on_submit = None
 
-    def submit(self, request, **options):
+    def submit(self, record, request, **options):
         self.submit_calls += 1
         if self.on_submit:
             self.on_submit()

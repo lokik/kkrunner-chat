@@ -48,7 +48,7 @@ class _BackendExecution:
         self.status_calls = 0
         self.native_status = ExecutionStatus(RunState.NEW)
 
-    def submit(self, request, *, submit_only=False, follow_options=None):
+    def submit(self, record, request, *, submit_only=False, follow_options=None):
         self.submit_calls += 1
         if self.submit_error is not None:
             # A lost reply is not a proof of non-submission.
@@ -200,7 +200,7 @@ class _FinishedExecution:
         self.failure_message = None
         self.submitted = False
 
-    def submit(self, request, **options):
+    def submit(self, record, request, **options):
         self.events.append("submit")
         self.state = RunState.FINISHED
         self.submitted = True

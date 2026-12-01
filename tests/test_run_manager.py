@@ -37,7 +37,7 @@ class _RawRunner:
         return ExecutionStatus(self.state, return_code=self.return_code,
                          failure_phase=self.failure_phase, message=self.failure_message)
 
-    def submit(self, request, **options):
+    def submit(self, record, request, **options):
         if self.on_submit:
             self.on_submit()
         self.state = RunState.QUEUED

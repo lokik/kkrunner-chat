@@ -128,7 +128,7 @@ def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
 
     binding = native_call_run(ssh.backend, Target(), submission_key="id", detached=True)
     identity, status, interrupted = binding._submit_native(
-        {"submission_key": "stale"},
+        binding.record, {"submission_key": "stale"},
         follow_options={}, submit_only=True,
     )
     assert identity == "accepted"
