@@ -473,8 +473,10 @@ class FileManifest:
             fields = dict(value)
             if fields.get("version") is not None:
                 fields["version"] = FileVersion.from_dict(fields["version"])
-            if fields.get("remote_baseline") is not None:
-                fields["remote_baseline"] = tuple(fields["remote_baseline"])
+            if (baseline := fields.get("remote_baseline")) is not None:
+                if not isinstance(baseline, (list, tuple)):
+                    raise TypeError("Recorded remote baseline must be an array or None")
+                fields["remote_baseline"] = tuple(baseline)
             return FileEntry(**fields)
 
         def entries(values):
