@@ -289,9 +289,7 @@ class SupervisorStreams:
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, asyncio.IncompleteReadError):
             pass
         finally:
-            # Every lost observation ends here, including an aborted
-            # transport from publish(). Only the initial attached observer
-            # owns execution; ordinary followers never stop the process.
+            # Socket failures in publish() also retire this handler.
             if follower.owner and self._terminal is None:
                 self.request_stop()
             if disconnect_watch is not None:
