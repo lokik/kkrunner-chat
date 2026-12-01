@@ -137,35 +137,36 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
 
 
 def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
-    from kkrunner import RunManager, RunStore
+    from dataclasses import replace
+    from kkrunner import RunManager, RunStore, RunState
     from kkrunner.files import FileEntry
     from kkrunner.files.manifest import FileMapping
+    from kkrunner.runs.files import retrieve_result_files
 
     source = tmp_path / "source"
     source.write_text("result")
     destination = tmp_path / "copy"
     manager = RunManager(RunStore(tmp_path / "history"))
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         raise AssertionError("No transfer or remote discovery expected")
 
     from kkrunner.files import transport as file_transport
     monkeypatch.setattr(SshTarget, "call_async", unexpected)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
-    monkeypatch.setattr(file_transport, "get_files",
-                        lambda *a, **k: pytest.fail("No transfer expected"))
+    monkeypatch.setattr(file_transport, "get_files", unexpected)
     for target, mapping in (
         (LocalTarget(), None),
         (SshTarget("cluster"), FileMapping(str(tmp_path), "/work", shared_filesystem=True)),
     ):
-        access = FileAccess(target)
         record = manager.new_record(
             directory=tmp_path, remote_directory=None if mapping is None else "/work",
             target=target,
-            files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(source))), mapping=mapping),
+            files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(destination))), mapping=mapping),
         )
-        root, resolved = access.resolve_result_files(record, {source: None})
-        assert root is None and tuple(resolved) == ()
+        record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                         execution=record.execution.submitted("native"))
+        assert retrieve_result_files(record, reserve=unexpected) is record
     assert not destination.exists()
     assert source.read_text() == "result"
 

@@ -13,6 +13,9 @@ from functools import cache, partial
 from pathlib import Path, PurePosixPath
 
 from kkrunner.client.execution_request import require_named_files, target_request
+from kkrunner.client.file_access import (
+    download_result_files, plan_result_downloads,
+)
 from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import (
     FileEntry,
@@ -20,7 +23,7 @@ from kkrunner.files.manifest import (
     InputFiles,
     OutputFiles,
 )
-from kkrunner.files.paths import directory_entry_path, rooted_literal_pattern
+from kkrunner.files.paths import rooted_literal_pattern
 from kkrunner.files.queries import (
     checked_files, discover_members, ensure_directories, query_files,
 )
@@ -50,29 +53,36 @@ def _observe_file_pairs(target, candidates, *, local_observe=None, digest_paths=
     """
     if not candidates:
         return {}, {}
+    sources = dict.fromkeys(entry.remote_path for entry in candidates.values())
+
     def observe_local():
-        return {remote: local_observe(entry.local_path) for remote, entry in candidates.items()}
+        return {key: local_observe(entry.local_path) for key, entry in candidates.items()}
 
     local_info = observe_local() if local_observe is not None else {}
-    digest = {remote: info.st_size if stat.S_ISREG(info.st_mode) else None
-              for remote, info in local_info.items() if info is not None}
+    digest = {}
+    for key, info in local_info.items():
+        if info is not None:
+            remote = candidates[key].remote_path
+            size = info.st_size if stat.S_ISREG(info.st_mode) else None
+            digest[remote] = size if digest.get(remote, size) == size else None
     for remote in digest_paths:
-        if remote in candidates:
+        if remote in sources:
             digest.setdefault(remote, None)
-    selection = (True if local_observe is None and len(digest) == len(candidates)
+    selection = (True if local_observe is None and len(digest) == len(sources)
                  else digest or False)
     observed = {item["path"]: item for item in
-                file_transport.query_target_files(target, list(candidates), digest=selection)}
+                file_transport.query_target_files(target, list(sources), digest=selection)}
     if local_observe is not None:
         while True:
             comparable = observe_local()
             local_info = comparable
-            needed = [
-                remote for remote, info in comparable.items()
+            needed = list(dict.fromkeys(
+                remote for key, info in comparable.items()
+                for remote in (candidates[key].remote_path,)
                 if observed[remote]["status"] == "ok" and observed[remote]["type"] == "file"
                 and info is not None and "digest" not in observed[remote]
                 and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["size"])
-            ]
+            ))
             if not needed:
                 break
             observed.update((item["path"], item) for item in
@@ -476,11 +486,14 @@ def _observe_results(target, entries, *, policy, kind, mark):
     for entry in entries:
         if entry.availability_state == "skipped" or _published_locally(entry):
             continue
-        path = entry.remote_path
-        if path in regular or path in directories:
+        path = entry.local_path
+        previous = regular.get(path) or directories.get(path)
+        if previous is not None:
+            if previous.remote_path != entry.remote_path or previous.kind != entry.kind:
+                raise ValueError(f"Conflicting result member: {path}")
             continue
         (regular if entry.kind == "file" else directories)[path] = entry
-        mark(entry.local_path, "pending")
+        mark(path, "pending")
 
     if policy == FileSyncPolicy.NEVER or kind == "cache" and policy == FileSyncPolicy.MISSING:
         for path, entry in tuple(regular.items()):
@@ -503,7 +516,7 @@ def _collect_regular_files(target, mapping, candidates, observed, local_info, *,
     """Synchronize observed regular files without interpreting declarations."""
     compare = kind == "output" or policy == FileSyncPolicy.NEVER
 
-    downloads = []
+    downloads = {}
     for entry in candidates:
         local, remote = entry.local_path, entry.remote_path
         item = observed.get(remote)
@@ -511,7 +524,7 @@ def _collect_regular_files(target, mapping, candidates, observed, local_info, *,
             continue
         version = None
         if compare:
-            local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
+            local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(local))
             transfer = policy.should_transfer(remote_value, local_value)
             # Retaining a different local copy does not publish this result.
             if transfer or local_value != remote_value:
@@ -522,50 +535,23 @@ def _collect_regular_files(target, mapping, candidates, observed, local_info, *,
                          if item["status"] == "ok" and item["type"] == "file" else None)
             available = transfer = signature is not None and signature != entry.remote_baseline
         if transfer:
-            # Preserve the explicit destination's parent alias semantics.
-            downloads.append((remote, local, directory_entry_path(local)))
+            downloads[local] = remote
         else:
             mark(local, "available" if available else "skipped",
                  version=version if kind == "output" else None)
 
     if not downloads:
         return
-    root = mapping.remote_root
-    conditions = {}
-    if kind == "output":
-        for _, local, destination in downloads:
-            previous = versions.get(local)
-            if previous is not None and previous.digest is not None:
-                conditions[destination] = (True, previous.digest)
-    received = {}
-    receipt_error = None
-    options = dict(results=received, digest=kind == "output" and digest_regular_files)
-    if conditions:
-        options["conditions"] = conditions
-        if not options["digest"]:
-            options["digest"] = tuple(conditions)
-    try:
-        file_transport.get_files(
-            target, [(remote, destination) for remote, _, destination in downloads],
-            source_directory=root, destination_directory=Path(mapping.local_root),
-            **options,
-        )
-    finally:
-        # Even a failed batch may have published verified files.
-        # Reject inconsistent evidence independently of later receipts.
-        for _, local, destination in downloads:
-            version = received.get(destination)
-            if version is not None:
-                try:
-                    mark(local, "available", version=version if kind == "output" else None)
-                except FileVersionCaptureError as exc:
-                    mark(local, "failed", str(exc))
-                    if receipt_error is None:
-                        receipt_error = exc
-    if receipt_error is not None:
-        raise receipt_error
-    if received.keys() != {destination for _, _, destination in downloads}:
-        raise OSError("Incomplete result publication receipt")
+    transfers, errors = plan_result_downloads(
+        mapping, downloads, versions if kind == "output" else {}, overwrite=True,
+    )
+    if errors:
+        raise next(iter(errors.values()))
+    download_result_files(
+        target, transfers, source_directory=mapping.remote_root,
+        destination_directory=Path(mapping.local_root), overwrite=True,
+        mark=mark, digest=kind == "output" and digest_regular_files,
+    )
 
 
 def _collect_remote_results(target, manifest, required, *, policy, digest_regular_files=True):
@@ -574,8 +560,8 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
     versions = manifest.outputs.versions_by_path()
     availability = {}
 
-    def mark(local, state, message=None, *, version=None):
-        if version is not None:
+    def mark(local, state, message=None, *, version=None, capture=True):
+        if version is not None and capture:
             path = local
             previous = versions.get(path)
             if previous is not None:
@@ -615,7 +601,8 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
                 existing = ensure_directories(paths, root=Path(manifest.mapping.local_root), create=create)
             _collect_regular_files(
                 target, manifest.mapping, regular, observed, local_info, policy=policy, kind=kind,
-                mark=mark, versions=versions, digest_regular_files=digest_regular_files,
+                mark=partial(mark, capture=kind == "output"),
+                versions=versions, digest_regular_files=digest_regular_files,
             )
             # Only absent directories may have been created implicitly by
             # a selected child or by publishing a regular file.
