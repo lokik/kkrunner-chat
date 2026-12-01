@@ -17,8 +17,8 @@ from kkrunner.runs.conflicts import (
 )
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
-    ProcessingPending, captured_outcome, check_processing, collection_fields, complete_processing,
-    finish_files, publish_file_fields,
+    ProcessingPending, captured_outcome, check_processing, complete_processing,
+    finish_files,
 )
 from kkrunner.runs.records import RunRecord, _now, validate_record_identity
 from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
@@ -305,17 +305,16 @@ class RunManager:
                 return record if latest is None else latest
             if not self._completion_pending(latest):
                 return latest
-            if latest.file_state.is_finalizing:
-                if not collect:
-                    return publish_file_fields(latest, collection_fields(latest))
-            return self._finish_observed_files(latest, ownership, retrieve_ended=retrieve_ended)
+            return self._finish_observed_files(
+                latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
+            )
 
     @staticmethod
-    def _finish_observed_files(record, ownership, *, retrieve_ended=False):
+    def _finish_observed_files(record, ownership, *, collect=True, retrieve_ended=False):
         """Finish under file ownership, then acknowledge newly settled collection."""
-        current, _ = finish_files(record, retrieve_ended=retrieve_ended)
+        current, _ = finish_files(record, collect=collect, retrieve_ended=retrieve_ended)
         ownership.close()
-        if record.file_state.is_finalizing:
+        if collect and record.file_state.is_finalizing:
             run_files.acknowledge_receipts(current, result=True)
         return current
 
