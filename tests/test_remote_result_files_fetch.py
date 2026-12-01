@@ -15,7 +15,7 @@ from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
 from kkrunner.files.manifest import FileMapping
 from kkrunner.client import ExecutionClient, FileAccess, SshTarget, LocalTarget
 from kkrunner.runs.processing import collect_result_files
-from kkrunner.client.file_access import plan_result_downloads
+from kkrunner.client.file_access import download_result_files, plan_result_downloads
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 
 from .transfer_helpers import LoopbackFileTransfer, local_query_files
@@ -109,16 +109,20 @@ def _freeze_historical_outputs(record):
 
 
 def _download_discovered(access, run, paths):
-    def download():
-        transfers, errors = plan_result_downloads(run.files.mapping, paths, {})
-        assert not errors
-        for destination, (source, _, _) in transfers.items():
-            try:
-                _download_resolved(access, destination, source, source_directory=run.files.mapping.remote_root)
-            except FileExistsError:
-                pass
+    mapping = run.files.mapping
+    transfers, errors = plan_result_downloads(mapping, paths, {})
+    assert not errors
+    publications = {}
 
-    download()
+    def mark(path, state, message=None, *, version=None):
+        publications[path] = state
+
+    download_result_files(
+        access.target, transfers, source_directory=mapping.remote_root,
+        destination_directory=mapping.local_root, overwrite=False, best_effort=True, mark=mark,
+    )
+    assert publications.keys() == paths.keys()
+    return publications
 
 
 def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
@@ -163,7 +167,10 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     local_second = local_directory / "result-2.dat"
     local_later = local_directory / "result-later.dat"
     assert executor.target.supports_file_transfer
-    _download_discovered(executor, run, dict.fromkeys((local_input, local_potential, local_output, local_second)))
+    paths = dict.fromkeys((local_input, local_first, local_potential, local_output, local_second))
+    assert _download_discovered(executor, run, paths) == {
+        path: "failed" if path == local_first else "available" for path in paths
+    }
     assert local_input.read_text() == "input"
     assert local_potential.read_text() == "potential"
     assert local_output.read_text() == "output"
@@ -216,7 +223,8 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
         processing_required=True,
     )
     with patch.object(file_transport, "query_target_files", unexpected_query), patch.object(file_transport, "get_files", _batch_download(observed_get)):
-        _download_discovered(executor, run, dict.fromkeys((local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat")))
+        paths = dict.fromkeys((local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
+        assert _download_discovered(executor, run, paths) == dict.fromkeys(paths, "available")
     assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert (local_root / "calc" / "exact.dat").read_text() == "exact"
     assert existing.read_text() == "keep"
@@ -2146,7 +2154,8 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
         pytest.fail("Historical aliases must not query the source")
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    _download_discovered(FileAccess(target), record, dict.fromkeys(aliases, str(member)))
+    paths = dict.fromkeys(aliases, str(member))
+    assert _download_discovered(FileAccess(target), record, paths) == dict.fromkeys(paths, "available")
     for path in aliases:
         from pathlib import Path
         assert Path(path).read_text() == "result"
