@@ -546,7 +546,7 @@ class RunManager:
         self, run, *, process_result=None,
         callback=None, output_listener=None,
     ):
-        """Open a tracked Run without starting execution or output observation."""
+        """Claim saved execution for observation; only wait or refresh contacts the backend."""
         from kkrunner.runs.run import Run
         with self._try_file_ownership(run, required=True, transfer=True) as (record, owner):
             if not record.is_active:
@@ -559,11 +559,12 @@ class RunManager:
                 raise ValueError("This Run did not request postprocessing")
             if record.execution.backend_id is None:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
-            status, = backend_execution.status_executions(record.execution)
+            if not record.execution.available:
+                raise ValueError("Unsupported backend or transport; only local history is available")
             # Successful construction transfers ownership to Run until wait() or close().
             return Run(
                 manager=self, record=record,
                 process_result=process_result, callback=callback,
-                observation_lock=owner, initial_status=status, output_listener=output_listener,
+                observation_lock=owner, output_listener=output_listener,
             )
 

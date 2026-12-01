@@ -222,7 +222,13 @@ def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypat
     run.wait()
     assert manager.store.get(run.id).state == RunState.UNKNOWN
     other = RunManager(RunStore(manager.store.directory))
+
+    def unexpected_status(*args, **kwargs):
+        pytest.fail("Reattachment and successful follow do not require a separate status query")
+
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected_status)
     attached = other.attach(run.id)
+    assert attached.state == RunState.UNKNOWN
     assert attached.wait().return_code == 0
     assert attached.backend_id == identity
     assert other.store.get(run.id).state == RunState.FINISHED
