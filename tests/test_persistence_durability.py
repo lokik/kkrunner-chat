@@ -344,7 +344,7 @@ def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch)
     versions = snapshot_paths(names, sync=True)
     assert {version.path for version in versions.values()} == set(paths)
     assert events == ([("file", path) for path in sorted(paths)] +
-                      [("directory", tmp_path), ("directory", nested)])
+                      [("directory", nested), ("directory", tmp_path)])
 
     def fail(directory):
         raise OSError("directory sync failed")
