@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from kkrunner.client import file_session as file_session_module
+
 from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus

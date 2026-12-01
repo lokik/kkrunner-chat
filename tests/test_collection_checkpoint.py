@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+from kkrunner.client import file_session as file_session_module
+
 from kkrunner import ExecutionSpec, FilePlan, RunFileState, RunState, RunStore
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
