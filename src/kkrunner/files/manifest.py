@@ -526,41 +526,6 @@ class FileManifest:
     def shared_filesystem(self):
         return self.mapping is not None and self.mapping.shared_filesystem
 
-    def output_excluded(self, path, *, remote=False):
-        """Exclude input/cache namespaces and uncollected outputs from output globs."""
-        return self._output_exclusion(remote=remote)(path)
-
-    def _output_exclusion(self, *, remote=False):
-        """Resolve the protected namespace once for one discovery pass."""
-        import os
-        from kkrunner.files.paths import declaration_matches, local_path_identities
-
-        exact = set()
-        other = []
-        for entry in chain(self.inputs, self.outputs.caches,
-                           (entry for entry in self.outputs if not entry.collect)):
-            declared = entry.remote_path if remote else entry.local_path
-            if declared is None:
-                continue
-            identities = (declared,) if remote else local_path_identities(declared)
-            pattern = entry.is_pattern()
-            directory = entry.kind in ("tree", "directory")
-            if pattern or directory:
-                other.extend((identity, pattern, directory) for identity in identities)
-            else:
-                exact.update(os.path.normpath(identity) for identity in identities)
-
-        def excluded(path):
-            if not exact and not other:
-                return False
-            candidates = (path,) if remote else local_path_identities(path)
-            if any(os.path.normpath(candidate) in exact for candidate in candidates):
-                return True
-            return any(declaration_matches(candidate, identity, pattern=pattern, directory=directory)
-                       for identity, pattern, directory in other for candidate in candidates)
-
-        return excluded
-
     def freeze_outputs(self):
         """Commit concrete output and cache membership before collection."""
         if isinstance(self.outputs, OutputFiles):
