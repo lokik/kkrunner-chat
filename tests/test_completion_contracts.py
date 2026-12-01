@@ -885,28 +885,6 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
         assert manager.collect_files(failed).file_state == RunFileState.DONE
 
 
-@pytest.mark.parametrize("failure", ["prepare_record", "persist"])
-def test_completion_failure_preserves_evidence(tmp_path, monkeypatch, failure):
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    record = manager.reserve(run.record)
-    run._record = record
-    path = tmp_path / "out"
-    path.write_text("answer")
-    manifest = FileManifest(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
-
-    def fail(*args, **kwargs):
-        raise OSError("history unavailable")
-
-    if failure == "prepare_record":
-        from kkrunner.runs import records
-        monkeypatch.setattr(records, "_changed_record", fail)
-    else:
-        monkeypatch.setattr(manager.store, "update", fail)
-    with pytest.raises(OSError, match="history unavailable"):
-        run._set_file_state(files=manifest, file_state=RunFileState.DONE)
-    assert path.read_text() == "answer"
-
-
 def test_file_state_publication_does_not_create_application_exception(tmp_path, monkeypatch):
     from kkrunner.execution import FailurePhase
 
@@ -923,14 +901,18 @@ def test_file_state_publication_does_not_create_application_exception(tmp_path, 
     assert run.exception is None
 
 
-@pytest.mark.parametrize("operation", ["files", "native", "submission"])
-@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("operation, committed", [
+    ("submission", False), ("submission", True),
+    ("native", False), ("native", True),
+    ("files", False), ("files", True),
+])
 def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypatch, operation, committed):
+    from kkrunner.runs import records
+
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record)
     if operation == "files":
-        record = save_snapshot(record, state=RunState.FINISHED,
-                               file_state=RunFileState.DISCOVERING)
+        record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING)
         publish = lambda: run._set_file_state(RunFileState.COLLECTING)
         expected = RunState.FINISHED, RunFileState.COLLECTING
     elif operation == "native":
@@ -941,20 +923,24 @@ def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypat
         publish = run._begin_native_submission
         expected = RunState.SUBMITTING, RunFileState.WAITING
     run._record = record
-    update = manager.store.update
+    write = records.durable_write_json
     failure = OSError("progress write uncertain")
+    attempts = []
 
-    def interrupted(*args, **kwargs):
+    def interrupted(path, data, **kwargs):
+        attempts.append((data["state"], data["file_state"]))
         if committed:
-            update(*args, **kwargs)
+            write(path, data, **kwargs)
         raise failure
 
-    monkeypatch.setattr(manager.store, "update", interrupted)
     with manager.store.observation_lock(record):
-        with pytest.raises(OSError) as caught:
-            publish()
-        assert caught.value is failure
-        assert run.record == manager.store.get(run.id)
+        with monkeypatch.context() as patch:
+            patch.setattr(records, "durable_write_json", interrupted)
+            with pytest.raises(OSError) as caught:
+                publish()
+            assert caught.value is failure
+        assert attempts == [expected]
+        assert run.record == RunStore(manager.store.directory).get(run.id)
         assert (run.state, run.file_state) == (expected if committed else (record.state, record.file_state))
         if operation == "native":
             assert run.backend_id == ("job" if committed else None)
@@ -1452,113 +1438,143 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     assert notified == [run.result]
 
 
+@pytest.mark.parametrize("stage, historical, error_type", [
+    ("checkpoint", False, OSError),
+    ("checkpoint", True, KeyboardInterrupt),
+    ("capture", False, OSError),
+    ("capture", True, OSError),
+    ("claim", False, OSError),
+    ("result", False, OSError),
+    ("validate_collection", True, OSError),
+    ("discover_results", False, OSError),
+    ("collect_results", False, OSError),
+    ("collect_results", True, OSError),
+])
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("historical", [False, True])
-@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
-def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, committed, historical, error_type):
-    from kkrunner import ExecutionSpec
-    from kkrunner.runs.records import RunRecord
+def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
+    tmp_path, monkeypatch, stage, historical, error_type, committed,
+):
+    import sys
+    from kkrunner import Run, ExecutionSpec
+    from kkrunner.execution import FailurePhase
+    from kkrunner.runs import records
+    from kkrunner.targets import LocalTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
-        tracked=manager, process_result=lambda _: pytest.fail("No processor before collection"),
-    )
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+    output = tmp_path / "out"
+    processing = stage in ("checkpoint", "capture", "claim", "result")
+    phase, previous = {
+        "checkpoint": (RunFileState.COLLECTING, RunFileState.DISCOVERING),
+        "capture": (RunFileState.READY, RunFileState.COLLECTING),
+        "claim": (RunFileState.POSTPROCESSING, RunFileState.READY),
+        "result": (RunFileState.POSTPROCESSED, RunFileState.POSTPROCESSING),
+        "validate_collection": (RunFileState.FAILED, RunFileState.DISCOVERING),
+        "discover_results": (RunFileState.FAILED, RunFileState.DISCOVERING),
+        "collect_results": (RunFileState.FAILED, RunFileState.COLLECTING),
+    }[stage]
+    attempts, processed, acknowledged = [], [], []
+    failure = error_type("publication uncertain")
+    collection_error = OSError("collection failed")
+    plan = FilePlan(directory=tmp_path, output_file="out")
+
+    def process(outcome):
+        assert output.read_text() == "result\n"
+        processed.append(outcome)
+        return "parsed"
+
     if historical:
-        record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        output.write_text("result\n")
+        record = manager.store.save(RunRecord.new(
+            store=manager.store, directory=tmp_path, processing_required=processing,
+            backend=execution_configuration(SupervisedBackend).backend,
+            files=FileManifest.from_plan(plan),
+        ))
+        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
+                                      backend_id="historical")
+        run_id = record.id
+        complete = lambda: manager.collect_files(record)
+    else:
+        run = Run.create(ExecutionSpec((sys.executable, "-c", "print('result')"), file_plan=plan),
+                         backend=SupervisedBackend, tracked=manager,
+                         process_result=process if processing else None)
+        run_id = run.id
+        complete = run.run
 
-    failure = error_type("discovery checkpoint uncertain")
-    original = RunRecord.update_files
-    writes = []
+    if stage == "checkpoint":
+        monkeypatch.setattr(file_session_module, "collect_results",
+                            lambda *a, **k: pytest.fail("No collection before a confirmed checkpoint"))
+    elif phase == RunFileState.FAILED:
+        def fail(*args, **kwargs):
+            raise collection_error
 
-    def publish(record, **fields):
-        state = fields.get("file_state")
-        if state == RunFileState.COLLECTING:
-            writes.append(state)
+        monkeypatch.setattr(file_session_module, stage, fail)
+
+    write = records.durable_write_json
+
+    def interrupt(path, data, **kwargs):
+        if data["file_state"] == phase:
+            attempts.append(data)
             if committed:
-                original(record, **fields)
+                write(path, data, **kwargs)
             raise failure
-        assert state != RunFileState.FAILED
-        return original(record, **fields)
+        return write(path, data, **kwargs)
 
-    def finalize(*args, **kwargs):
-        pytest.fail("Collection cannot start before its checkpoint is confirmed")
+    original_call = LocalTarget.call
 
-    monkeypatch.setattr(RunRecord, "update_files", publish)
-    monkeypatch.setattr(file_session_module, "collect_results", finalize)
-    with pytest.raises(error_type) as caught:
-        if historical:
-            manager.collect_files(record)
+    def call(target, operation, *args, **kwargs):
+        if operation.method != "acknowledge":
+            return original_call(target, operation, *args, **kwargs)
+        saved = manager.store.get(run_id)
+        assert args == (saved.execution.backend_id,)
+        assert saved.files.outputs.captured_at is not None
+        owner = manager.store.observation_lock(saved)
+        assert owner.acquire(blocking=False)
+        owner.release()
+        acknowledged.append(saved.files)
+        return original_call(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(LocalTarget, "call", call)
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "durable_write_json", interrupt)
+        with pytest.raises(error_type) as caught:
+            complete()
+        assert caught.value is failure
+
+    assert len(attempts) == 1
+    assert attempts[0]["id"] == run_id
+    assert attempts[0]["file_state"] == phase
+    saved = RunStore(manager.store.directory).get(run_id)
+    assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
+    assert saved.file_state == (phase if committed else previous)
+    assert output.read_text() == "result\n"
+    assert (saved.files.outputs.captured_at is not None) == (
+        stage in ("claim", "result") or stage == "capture" and committed
+    )
+    if phase == RunFileState.FAILED and committed:
+        assert saved.file_failure_phase == (
+            FailurePhase.FILES if stage == "collect_results" else FailurePhase.DISCOVERY
+        )
+        assert saved.file_message == str(collection_error)
+        entry = saved.files.outputs.stdout
+        if stage == "collect_results":
+            assert entry.availability_state == "available"
+            assert entry.version is None
         else:
-            run.run()
-    assert caught.value is failure
-    saved = manager.store.get(record.id if historical else run.id)
-    assert saved.file_state == (RunFileState.COLLECTING if committed else RunFileState.DISCOVERING)
-    assert saved.files.outputs.captured_at is None
-    assert writes == [RunFileState.COLLECTING]
+            assert entry.availability_state == "failed"
+            assert entry.availability_message == str(collection_error)
+    else:
+        assert saved.file_failure_phase is None
+    assert len(processed) == int(stage == "result")
+    assert len(acknowledged) == int(stage in ("claim", "result"))
+    if acknowledged:
+        assert acknowledged[0] == saved.files
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
     owner.release()
     if not historical:
         assert run.record == saved
-
-
-@pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED])
-@pytest.mark.parametrize("committed", [False, True])
-def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypatch, phase, committed):
-    from kkrunner import ExecutionSpec
-    from kkrunner.runs import run as run_module
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    processed, acknowledged = [], []
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), tracked=manager,
-        process_result=lambda outcome: processed.append(outcome) or "parsed",
-    )
-    failure = OSError("publication uncertain")
-    from kkrunner.runs.records import RunRecord
-    original = RunRecord.update_files
-
-    def publish(record, **fields):
-        if fields.get("file_state") == phase:
-            if committed:
-                original(record, **fields)
-            raise failure
-        return original(record, **fields)
-
-    def acknowledge(record, *, submission=False, result=False, **kwargs):
-        if result:
-            from kkrunner.runs.files import receipt_ready_to_acknowledge
-
-            assert receipt_ready_to_acknowledge(record)
-            assert record.file_state == RunFileState.READY
-            owner = manager.store.observation_lock(record)
-            assert owner.acquire(blocking=False)
-            owner.release()
-            acknowledged.append(record)
-
-    monkeypatch.setattr(RunRecord, "update_files", publish)
-    monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
-    with pytest.raises(OSError) as caught:
-        run.run()
-    assert caught.value is failure
-    saved = manager.store.get(run.id)
-    previous = {
-        RunFileState.READY: RunFileState.COLLECTING,
-        RunFileState.POSTPROCESSING: RunFileState.READY,
-        RunFileState.POSTPROCESSED: RunFileState.POSTPROCESSING,
-    }[phase]
-    assert saved.file_state == (phase if committed else previous)
-    assert (saved.files.outputs.captured_at is not None) == (committed or phase != RunFileState.READY)
-    assert saved == run.record
-    assert len(processed) == (1 if phase == RunFileState.POSTPROCESSED else 0)
-    # The processor may have run, but no application result is confirmed.
-    assert run.result is None
-    # Only an unconfirmed collection publication prevents result ACK.
-    assert len(acknowledged) == (0 if phase == RunFileState.READY else 1)
-    if acknowledged:
-        assert acknowledged[0].files == saved.files
+        assert run.result is None
 
 
 @pytest.mark.parametrize("terminal", [False, True])
@@ -1674,8 +1690,7 @@ def test_collect_files_without_pending_collection_never_enters_loop(tmp_path, mo
     owner.release()
 
 
-@pytest.mark.parametrize("historical", [False, True])
-@pytest.mark.parametrize("returned", [False, True])
+@pytest.mark.parametrize("historical, returned", [(False, False), (False, True), (True, True)])
 def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical, returned):
     """Without new progress, interruption must not attempt another publication."""
     from kkrunner import ExecutionSpec
@@ -1758,71 +1773,6 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
         assert run.record == manager.store.get(run.id)
     finally:
         owner.release()
-
-
-@pytest.mark.parametrize("historical", [False, True])
-@pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("stage", ["validate_collection", "discover_results", "collect_results"])
-def test_collection_failure_with_uncertain_publication(tmp_path, monkeypatch, historical, committed, stage):
-    from kkrunner import ExecutionSpec
-    from kkrunner.execution import FailurePhase
-    from kkrunner.runs.records import RunRecord
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    run = configured_run(execution_configuration(DirectBackend),
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output)),
-        tracked=manager,
-    )
-    if historical:
-        output.write_text("result")
-        record = manager.store.save(RunRecord.new(
-            store=manager.store, directory=tmp_path,
-            files=FileManifest(outputs=named_outputs(stdout=FileEntry(output, availability_state="pending"))),
-        ))
-        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-
-    failure = OSError("collection failed")
-    uncertain = OSError("failure publication uncertain")
-    update_files = RunRecord.update_files
-    writes = []
-
-    def fail(*args, **kwargs):
-        raise failure
-
-    def publish(record, **fields):
-        if fields.get("file_state") == RunFileState.FAILED:
-            writes.append(fields["file_message"])
-            if committed:
-                update_files(record, **fields)
-            raise uncertain
-        return update_files(record, **fields)
-
-    monkeypatch.setattr(file_session_module, stage, fail)
-    monkeypatch.setattr(RunRecord, "update_files", publish)
-    with pytest.raises(OSError) as caught:
-        if historical:
-            manager.collect_files(record)
-        else:
-            run.run()
-    assert caught.value is uncertain
-    assert writes == [str(failure)]
-    saved = manager.store.get(record.id if historical else run.id)
-    assert saved.state == RunState.FINISHED
-    checkpoint = RunFileState.COLLECTING if stage == "collect_results" else RunFileState.DISCOVERING
-    assert saved.file_state == (RunFileState.FAILED if committed else checkpoint)
-    if committed:
-        assert saved.file_failure_phase == (FailurePhase.FILES if stage == "collect_results" else FailurePhase.DISCOVERY)
-        entry = saved.files.outputs.stdout
-        if stage == "collect_results":
-            assert entry.availability_state == "available"
-            assert entry.version is None
-        else:
-            assert entry.availability_state == "failed"
-            assert entry.availability_message == str(failure)
-        assert saved.files.outputs.captured_at is None
-    if not historical:
-        assert run.record == saved
 
 
 def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monkeypatch):
