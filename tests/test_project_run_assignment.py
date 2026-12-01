@@ -28,7 +28,7 @@ class _Runner:
         self.submit_calls = 0
         self.on_submit = None
 
-    def submit(self, request, on_output, **options):
+    def submit(self, request, **options):
         self.submit_calls += 1
         if self.on_submit:
             self.on_submit()
@@ -48,8 +48,8 @@ class _Runner:
         self.state = RunState.CANCELLED
         return self.status(backend_id)
 
-    async def _observe(self, backend_id, on_output, **options):
-        return self.status(backend_id), None
+    async def _observe(self, record, **options):
+        return self.status(record.execution.backend_id), None
 
     def close(self):
         return None, None

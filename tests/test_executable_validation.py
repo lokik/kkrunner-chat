@@ -97,7 +97,9 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
 
     monkeypatch.setattr(LocalTarget, "call", unexpected_rpc)
     monkeypatch.setattr(LocalTarget, "call_async", unexpected_rpc)
-    execution = native_call_run(BackendConfig("direct"), LocalTarget())
+    from kkrunner import ExecutionSpec, FilePlan
+    execution = native_call_run(BackendConfig("direct"), LocalTarget(),
+                                spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)))
     missing = tmp_path / "embscfMPI"
     request = mpi_request(tmp_path, missing)
     stale = tmp_path / "old.out"
@@ -106,7 +108,7 @@ def test_client_reports_missing_mpi_program_before_launch(monkeypatch, tmp_path)
     try:
         with pytest.raises(SubmissionNotStarted, match="Executable not found") as error:
             execution._submit_native(
-                request, lambda *_args: None, detached=False,
+                request,
                 follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
             )
         assert str(missing) in str(error.value)

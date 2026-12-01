@@ -52,10 +52,10 @@ def submitted_request(backend, request, *, detached, submission_key=None):
             pass
 
     binding = Run(record=RunRecord.new(directory=".", target=CaptureTarget(), backend=backend,
-                                       submission_key=submission_key))
+                                       submission_key=submission_key, detached=detached))
     try:
         identity, status, interrupted = binding._submit_native(
-            request, lambda *_: None, detached=detached, submit_only=True,
+            request, submit_only=True,
             follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
         )
         assert identity == "accepted"

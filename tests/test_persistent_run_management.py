@@ -83,7 +83,7 @@ def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
         else:
             from kkrunner import Run
 
-            Run(record=record).cancel()
+            Run(record=record, manager=manager).cancel()
     assert manager.store.get(record.id) == record
 
 

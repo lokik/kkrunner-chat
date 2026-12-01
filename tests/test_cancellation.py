@@ -64,7 +64,7 @@ class _ControlledExecution:
         self.cancel_calls = 0
         self.observation_calls = 0
 
-    def submit(self, request, on_output, *, output_requested=None, submit_only=False, follow_options=None, detached=None):
+    def submit(self, request, *, submit_only=False, follow_options=None):
         self.entered.set()
         if not self.release.wait(5):
             raise TimeoutError("test did not release submit")
@@ -74,7 +74,7 @@ class _ControlledExecution:
             raise SubmissionNotStarted("submission rejected")
         return "job-1", ExecutionStatus(RunState.QUEUED), None
 
-    async def _observe(self, backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
+    async def _observe(self, record, *, follow_options=None):
         self.observation_calls += 1
         if not await asyncio.to_thread(self.cancelled.wait, 5):
             raise TimeoutError("test did not cancel job")
@@ -534,7 +534,7 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
         pytest.fail("No subscription waiter exists")
 
     def submit(*args, **kwargs):
-        assert kwargs["output_requested"] is None
+        assert kwargs["submit_only"]
         with monkeypatch.context() as patch:
             patch.setattr(client_loop, "_client_loop", unexpected)
             run.remove_output_listener(listener)
@@ -544,7 +544,6 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
         return original(*args, **kwargs)
 
     async def observe(*args, **kwargs):
-        assert kwargs["output_requested"] is subscription
         assert subscription.enabled
         seen.append(subscription)
         return ExecutionStatus(RunState.FINISHED, return_code=0), None

@@ -371,4 +371,4 @@ def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypat
     assert run.backend_id == "job"
     assert run.state is RunState.QUEUED
     assert run._observer is None
-    assert run._output_subscription._waiting is None
+    assert run._output_observers._waiting is None

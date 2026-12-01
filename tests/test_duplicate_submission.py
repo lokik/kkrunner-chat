@@ -38,13 +38,13 @@ class _Runner:
     def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code)
 
-    def submit(self, request, on_output, **options):
+    def submit(self, request, **options):
         self.state = RunState.QUEUED
         return "job", self.status("job"), None
 
-    async def _observe(self, backend_id, on_output, **options):
+    async def _observe(self, record, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return self.status(backend_id), None
+        return self.status(record.execution.backend_id), None
 
     @live_cancel
     async def cancel(self, record):
@@ -134,24 +134,35 @@ def test_final_run_releases_submission_namespace(tmp_path):
     second.submit()
     assert second.record.state == RunState.QUEUED
 
-def test_submitting_record_contains_submission_key_before_backend_submit(tmp_path):
+def test_submitting_record_contains_submission_key_before_backend_submit(tmp_path, monkeypatch):
+    from kkrunner import Run
+    from kkrunner.targets import LocalTarget
+
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    executor = _Executor()
-    run = _run(manager, executor, tmp_path)
-    backend = executor.runners[0]
+    run = Run.create(
+        ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path, output_file="case.out")),
+        backend=SupervisedBackend, tracked=manager, process_result=lambda outcome: outcome,
+        metadata={"test": {"task": "DOS", "dataset": "case"}},
+    )
     seen = []
-    original_submit = backend.submit
+    original = LocalTarget.call
 
-    def submit(request, *args, **kwargs):
-        record = store.get(run.id)
-        assert request["submission_key"] == record.execution.submission_key
-        assert request["submission_key"]
-        seen.append(record)
-        return original_submit(request, *args, **kwargs)
+    def call(target, operation, *args, **kwargs):
+        if operation.method == "submit":
+            request, = args
+            record = store.get(run.id)
+            assert request["submission_key"] == record.execution.submission_key
+            assert request["submission_key"]
+            seen.append(record)
+            return {"remote_id": "job", "state": "queued"}
+        if operation.method == "acknowledge_submission":
+            return True
+        return original(target, operation, *args, **kwargs)
 
-    backend.submit = submit
+    monkeypatch.setattr(LocalTarget, "call", call)
     run.submit()
+    assert len(seen) == 1
     assert seen[0].state == RunState.SUBMITTING
     assert seen[0].metadata["test"]["task"] == "DOS"
     assert seen[0].metadata["test"]["dataset"] == "case"
