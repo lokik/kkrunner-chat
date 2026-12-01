@@ -7,7 +7,6 @@ from subprocess import SubprocessError
 
 from kkrunner.files.paths import directory_entry_path, relative_local_path
 from kkrunner.targets.contracts import Operation
-from kkrunner.files.manifest import FileEntry
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import local_snapshot, snapshot_request
@@ -35,22 +34,21 @@ def plan_result_downloads(mapping, files, versions, *, overwrite=False):
             if (remote == remote_root
                     or posixpath.commonpath((remote_root, remote)) != remote_root):
                 raise ValueError(f"File {remote} is outside source root {remote_root}")
-            entry = FileEntry(local_path=destination, remote_path=remote)
         except (OSError, SubprocessError) as exc:
             errors[path] = exc
             continue
-        previous, digest, aliases = transfers.get(entry.local_path, (entry, None, []))
-        if previous.remote_path != entry.remote_path:
-            raise ValueError(f"Different result sources map to {entry.local_path}")
-        for key in (path, entry.local_path):
+        previous, digest, aliases = transfers.get(destination, (remote, None, []))
+        if previous != remote:
+            raise ValueError(f"Different result sources map to {destination}")
+        for key in (path, destination):
             version = versions.get(key)
             if version is None or version.digest is None:
                 continue
             if digest is not None and digest != version.digest:
-                raise ValueError(f"Conflicting result versions map to {entry.local_path}")
+                raise ValueError(f"Conflicting result versions map to {destination}")
             digest = version.digest
         aliases.append(path)
-        transfers[entry.local_path] = previous, digest, aliases
+        transfers[destination] = remote, digest, aliases
     return transfers, errors
 
 
@@ -73,7 +71,7 @@ def download_result_files(target, transfers, *, source_directory, destination_di
     error = None
     try:
         transport.get_files(
-            target, [(entry.remote_path, path) for path, (entry, _, _) in transfers.items()],
+            target, [(remote, path) for path, (remote, _, _) in transfers.items()],
             source_directory=source_directory, destination_directory=destination_directory,
             **options,
         )

@@ -161,7 +161,8 @@ def retrieve_result_files(record, *, reserve):
             updates[path] = state, message
 
     from contextlib import nullcontext
-    scope = reserve(record, tuple(entry for entry, _, _ in transfers.values())) if transfers else nullcontext()
+    scope = (reserve(record, transfers.keys(), (remote for remote, _, _ in transfers.values()))
+             if transfers else nullcontext())
     with scope:
         try:
             if transfers:

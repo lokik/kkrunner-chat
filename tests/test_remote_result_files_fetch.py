@@ -91,12 +91,12 @@ def _batch_download(download):
     return get_files
 
 
-def _download_resolved(access, entry, *, source_directory, expected_digest=None):
+def _download_resolved(access, destination, source, *, source_directory, expected_digest=None):
     """Exercise exact historical mapping with the shared transfer."""
     from pathlib import Path
-    path = Path(entry.local_path)
+    path = Path(destination)
     return file_transport.get_files(
-        access.target, [(entry.remote_path, path.name)], source_directory, path.parent,
+        access.target, [(source, path.name)], source_directory, path.parent,
         conditions={path.name: (False, expected_digest)},
     )
 
@@ -112,9 +112,9 @@ def _download_discovered(access, run, paths):
     def download():
         transfers, errors = plan_result_downloads(run.files.mapping, paths, {})
         assert not errors
-        for entry, _, _ in transfers.values():
+        for destination, (source, _, _) in transfers.items():
             try:
-                _download_resolved(access, entry, source_directory=run.files.mapping.remote_root)
+                _download_resolved(access, destination, source, source_directory=run.files.mapping.remote_root)
             except FileExistsError:
                 pass
 
@@ -657,10 +657,10 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
     access = FileAccess(client.target)
     transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)}, {})
     assert not errors
-    entry, _, _ = transfers[str(destination)]
+    source, _, _ = transfers[str(destination)]
     source_directory = record.files.mapping.remote_root
     with pytest.raises(FileExistsError):
-        _download_resolved(access, entry, source_directory=source_directory)
+        _download_resolved(access, destination, source, source_directory=source_directory)
     if existing == "dangling_link":
         assert destination.is_symlink()
         assert not (local / "missing").exists()
@@ -809,13 +809,13 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
 
     transfers, errors = plan_result_downloads(run.files.mapping, {destination: None}, {})
     assert not errors
-    entry, _, _ = transfers[str(destination)]
+    source, _, _ = transfers[str(destination)]
     source_directory = run.files.mapping.remote_root
     with pytest.raises(OSError, match="overwritten"):
-        _download_resolved(access, entry, source_directory=source_directory, expected_digest="wrong-digest")
+        _download_resolved(access, destination, source, source_directory=source_directory, expected_digest="wrong-digest")
     assert not destination.exists()
     _download_resolved(access,
-        entry, source_directory=source_directory, expected_digest=file_digest(remote / destination.name),
+        destination, source, source_directory=source_directory, expected_digest=file_digest(remote / destination.name),
     )
     assert destination.read_text() == "result"
 
@@ -1053,16 +1053,17 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
 def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypatch, remote_content):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
+    from kkrunner.runs.conflicts import FileReference
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (local / "actual").mkdir(parents=True)
     (remote / "actual").mkdir(parents=True)
     (local / "alias").symlink_to(local / "actual", target_is_directory=True)
-    alias = local / "alias" / "result.dat"
+    alias = local / "alias" / "result[1].dat"
     alias.write_text("original")
     version = FileVersion.capture(alias, require_digest=True)
     alias.unlink()
-    (remote / "actual" / "result.dat").write_text(remote_content)
+    (remote / "actual" / "result[1].dat").write_text(remote_content)
     (remote / "actual" / "second.dat").write_text("second result")
     attempts = []
 
@@ -1076,8 +1077,8 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             outputs=OutputDeclarations((
-                FileEntry(str(local / "actual" / "result.dat"), str(remote / "actual" / "result.dat")),
-                FileEntry(str(alias), str(remote / "actual" / "result.dat"), version=version),
+                FileEntry(str(local / "actual" / "result[1].dat"), str(remote / "actual" / "result[1].dat")),
+                FileEntry(str(alias), str(remote / "actual" / "result[1].dat"), version=version),
                 FileEntry(str(local / "actual" / "second.dat"), str(remote / "actual" / "second.dat")),
             )),
             mapping=FileMapping(str(local), str(remote)),
@@ -1085,9 +1086,23 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
                                 execution=record.execution.submitted("historical"))
+    original_reservation = manager._scoped_reservation
+
+    def reserve(scope, **kwargs):
+        assert scope.local_writes == frozenset(
+            FileReference(str(local / "actual" / name))
+            for name in ("result[1].dat", "second.dat")
+        )
+        assert scope.remote_reads == frozenset(
+            FileReference(str(remote / "actual" / name))
+            for name in ("result[1].dat", "second.dat")
+        )
+        return original_reservation(scope, **kwargs)
+
+    monkeypatch.setattr(manager, "_scoped_reservation", reserve)
     restored = manager.retrieve_result_files(record)
     assert (local / "actual" / "second.dat").read_text() == "second result"
-    assert attempts.count(str(local / "actual" / "result.dat")) == 1
+    assert attempts.count(str(local / "actual" / "result[1].dat")) == 1
     assert len(attempts) == 2
     first, second, unrelated = restored.files.outputs
     assert unrelated.availability_state == "available"
@@ -1998,9 +2013,9 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     assert not errors
     # Even absent remote files are resolved; transfer owns existence checks.
     assert tuple(transfers) == tuple(map(str, paths))
-    for path, (entry, _, aliases) in transfers.items():
-        assert entry.local_path == path
-        assert entry.remote_path == str(remote / aliases[0].name)
+    for path, (source, _, aliases) in transfers.items():
+        assert path == str(aliases[0])
+        assert source == str(remote / aliases[0].name)
         assert aliases == [local / aliases[0].name]
 
 
@@ -2029,9 +2044,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
     )
     transfers, errors = plan_result_downloads(record.files.mapping, {path: str(remote / path.name)}, {})
     assert not errors
-    entry, _, _ = transfers[str(path)]
-    assert entry.local_path == str(path)
-    assert entry.remote_path == str(remote / path.name)
+    assert transfers == {str(path): (str(remote / path.name), None, [path])}
 
 
 @pytest.mark.parametrize("remote_content", ("input", "output"))
@@ -2341,12 +2354,12 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     access = FileAccess(target)
     transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)}, {})
     assert not errors
-    entry, _, _ = transfers[str(destination)]
+    remote_path, _, _ = transfers[str(destination)]
     root = record.files.mapping.remote_root
     source.unlink()
     source.symlink_to(outside)
     with pytest.raises(ValueError):
-        _download_resolved(access, entry, source_directory=root)
+        _download_resolved(access, destination, remote_path, source_directory=root)
     assert not destination.exists()
     assert outside.read_text() == "unrelated"
 
@@ -2623,7 +2636,7 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
     assert selected == {str(path): literal.remote_path}
     transfers, errors = plan_result_downloads(record.files.mapping, selected, {})
     assert not errors
-    assert transfers[str(path)][0].remote_path == literal.remote_path
+    assert transfers[str(path)][0] == literal.remote_path
 
 
 @pytest.mark.parametrize("changed", [False, True])
