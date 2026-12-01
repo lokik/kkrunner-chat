@@ -1243,7 +1243,11 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
         ),
     )
     # File collection needs neither a backend reference nor an installed backend.
-    fields, error = collect_result_files(record.update_native(ExecutionStatus(RunState.CANCELLED)))
+    from dataclasses import replace
+    record = replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    ended = record.update_native(ExecutionStatus(RunState.CANCELLED))
+    assert ended.file_state == RunFileState.DISCOVERING
+    fields, error = collect_result_files(ended)
     files = fields["files"]
     assert error is None
     assert (local / "stdout").read_text() == "result"
@@ -1266,14 +1270,17 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
         ),
     )
 
-    async def unexpected(*args, **kwargs):
+    from dataclasses import replace
+    record = replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+
+    def unexpected(*args, **kwargs):
         pytest.fail("An incomplete committed mapping must not contact the target")
 
-    monkeypatch.setattr(SshTarget, "call_async", unexpected)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("Incomplete mapping must not contact target"))
-    fields, error = collect_result_files(
-        record.update_native(ExecutionStatus(RunState.CANCELLED)),
-    )
+    ended = record.update_native(ExecutionStatus(RunState.CANCELLED))
+    assert ended.file_state == RunFileState.DISCOVERING
+    fields, error = collect_result_files(ended)
     files = fields["files"]
     assert isinstance(error, ValueError)
     assert "file mapping" in str(error)
@@ -2481,8 +2488,10 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     missing = FileEntry(local / "err", remote / "err", availability_state="pending")
     files = FileManifest( outputs=OutputFiles((out,), caches=(out,), stdout=out, stderr=missing), mapping=FileMapping(local, remote), output_sync="always")
     record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
-    record = record.update_native(ExecutionStatus(RunState.CANCELLED))
     from dataclasses import replace
+    record = replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
+    record = record.update_native(ExecutionStatus(RunState.CANCELLED))
+    assert record.file_state == RunFileState.DISCOVERING
     record = replace(record, file_state=RunFileState.COLLECTING)
 
     def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True):
