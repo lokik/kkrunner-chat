@@ -142,11 +142,12 @@ async def finish_owned_task(task):
 
 @portable
 @depends_on(stop_process_group, finish_owned_task)
-async def start_piped_process(argv, *, cwd, stdin, exited, merge_stderr=False, limit=65536):
-    """Start an owned child and signal native exit independently of pipe EOF."""
+async def start_piped_process(argv, *, cwd, stdin, merge_stderr=False, limit=65536):
+    """Return an owned child and its native exit future, independent of pipe EOF."""
     import asyncio
 
     loop = asyncio.get_running_loop()
+    exited = loop.create_future()
 
     class ExitProtocol(asyncio.subprocess.SubprocessStreamProtocol):
         def process_exited(self):
@@ -176,7 +177,7 @@ async def start_piped_process(argv, *, cwd, stdin, exited, merge_stderr=False, l
         finally:
             transport.close()
         raise
-    return asyncio.subprocess.Process(transport, protocol, loop)
+    return asyncio.subprocess.Process(transport, protocol, loop), exited
 
 
 @portable
