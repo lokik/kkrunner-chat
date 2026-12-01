@@ -233,8 +233,7 @@ class Run:
     def _finish(self, *, request=None, handles=(), on_submitted=None):
         """Observe execution once, then independently finalize its files."""
         self._exception = None  # A failed pre-observation claim is retryable.
-        receipt = None
-        pending = None
+        result = error = pending = receipt = None
         accepted = request is None
         record = self._record
         # Explicit output replay is independent of native completion.
@@ -252,8 +251,6 @@ class Run:
                 on_submitted()
 
         try:
-            # A previously confirmed terminal record needs no backend query.
-            # Fresh execution still owns its live call and must drain it.
             if observe:
                 try:
                     self._execute_native(
@@ -262,97 +259,87 @@ class Run:
                 except BaseException as exc:
                     if not accepted:
                         raise
-                    self._exception = exc
-            # The native call no longer needs application streams, regardless
-            # of whether its output is ready for collection.
+                    error = exc
+            # Close application streams before any file collection.
             close_error = None
             if handles:
                 try:
                     _close_distinct(handles)
                 except Exception as exc:
                     close_error = exc
-            # Native observation commits facts before returning. Use one snapshot for
-            # both the collection decision and its input, never a projected status.
-            record = self._record
-            if not record.is_active:
-                if self._exception is None:
-                    self._exception = close_error
-                if record.file_state == RunFileState.FAILED:
-                    if self._exception is None:
-                        self._exception = RuntimeError(record.file_message or "Run file processing failed")
-                elif record.file_state == RunFileState.POSTPROCESSED:
-                    pending = ProcessingPending("Another observer processed this Run")
-                else:
-                    self.result = captured_outcome(record)
-                return
-            if not record.state.is_terminal:
-                if self._exception is None:
-                    self.result = captured_outcome(record)
-                    self._exception = close_error
-                return
-            confirmed, error = finish_files(
-                record, publish=self._set_file_state, close_error=close_error,
-            )
-            if (error is None and confirmed.file_state == RunFileState.READY
-                    and self._process_result is not None):
-                claimed = self._set_file_state(RunFileState.POSTPROCESSING)
-                confirmed, self.result, error = complete_processing(
-                    claimed, self._process_result, publish=self._set_file_state,
+            record = confirmed = self._record
+            if record.is_active and record.state.is_terminal:
+                confirmed, file_error = finish_files(
+                    record, publish=self._set_file_state, close_error=close_error,
                 )
-            if record.file_state.is_finalizing:
-                receipt = confirmed
-            if confirmed.file_state == RunFileState.DONE:
-                self.result = captured_outcome(confirmed)
-            if error is not None:
+                if (file_error is None and confirmed.file_state == RunFileState.READY
+                        and self._process_result is not None):
+                    claimed = self._set_file_state(RunFileState.POSTPROCESSING)
+                    confirmed, result, file_error = complete_processing(
+                        claimed, self._process_result, publish=self._set_file_state,
+                    )
+                if record.file_state.is_finalizing:
+                    receipt = confirmed
                 # A non-finalizing stream-close failure must not hide an
                 # existing observation error.
-                if self._exception is None or close_error is None or record.file_state.is_finalizing:
-                    self._exception = error
-            elif self.file_state == RunFileState.WAITING:
-                pending = ProcessingPending("Backend output is still being published")
-            elif self.file_state == RunFileState.POSTPROCESSING:
-                pending = ProcessingPending("Interrupted processing requires explicit retry")
-            elif self.file_state == RunFileState.READY:
-                pending = ProcessingPending("Postprocessing requires a client callback")
+                if file_error is not None and (
+                        error is None or close_error is None or record.file_state.is_finalizing):
+                    error = file_error
+                if file_error is None:
+                    if confirmed.file_state == RunFileState.WAITING:
+                        pending = ProcessingPending("Backend output is still being published")
+                    elif confirmed.file_state == RunFileState.POSTPROCESSING:
+                        pending = ProcessingPending("Interrupted processing requires explicit retry")
+                    elif confirmed.file_state == RunFileState.READY:
+                        pending = ProcessingPending("Postprocessing requires a client callback")
+            else:
+                if not record.is_active:
+                    if record.file_state == RunFileState.FAILED and close_error is None:
+                        close_error = RuntimeError(record.file_message or "Run file processing failed")
+                    elif record.file_state == RunFileState.POSTPROCESSED:
+                        pending = ProcessingPending("Another observer processed this Run")
+                elif error is None:
+                    result = captured_outcome(record)
+                if error is None:
+                    error = close_error
+
+            if confirmed.file_state == RunFileState.DONE:
+                result = captured_outcome(confirmed)
         except BaseException as exc:
             if not accepted:
                 if self._finish_failed_submission(exc, handles=handles):
                     raise self._exception from exc
                 raise
-            # No file operation has confirmed a failure here. In particular
-            # interrupted stream closure must leave the collection recoverable.
-            self._exception = exc
+            # Unconfirmed publications and interrupted stream closure must
+            # leave the committed file checkpoint recoverable.
+            error = exc
         finally:
             if accepted:
-                self._settle(receipt, pending=pending)
+                self._settle(receipt, result=result, error=error, pending=pending)
 
-    def _settle(self, receipt, *, pending=None):
-        if self._observation_lock is not None:
-            try:
-                self._release_observation()
-            except BaseException as exc:
-                receipt = None  # Ownership release has not been confirmed.
-                if self._exception is None:
-                    self._exception = exc
-        # Receipt cleanup is independent of file ownership. A slow or
-        # unavailable backend must not prevent another client claiming
-        # already captured files for processing.
+    def _settle(self, receipt, *, result, error, pending):
+        try:
+            self._release_observation()
+        except BaseException as exc:
+            receipt = None  # Ownership release has not been confirmed.
+            if error is None:
+                error = exc
+        # Receipt cleanup must not hold file ownership.
         if receipt is not None:
             try:
                 acknowledge_receipts(receipt, result=True)
             except BaseException as exc:
-                if self._exception is None:
-                    self._exception = exc
+                if error is None:
+                    error = exc
         # An operational failure takes precedence over an unavailable result.
-        if self._exception is None:
-            self._exception = pending
+        self.result = result
+        self._exception = pending if error is None else error
         self._settled = True
         try:
             if self.callback is not None:
-                self.callback(self.result)
+                self.callback(result)
         except Exception:
-            import logging
-            logging.getLogger(__name__).exception("Completion observer failed")
+            _logger.exception("Completion observer failed")
 
     def submit(self, *, validate_inputs=None, on_submitted=None):
         """Launch independently; do not start an observer."""
