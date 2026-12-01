@@ -1,4 +1,4 @@
-from tests._helpers import native_run, native_observation
+from tests._helpers import native_run
 from kkrunner.backends.config import BackendConfig
 from kkrunner import RunState
 from kkrunner.execution import ExecutionStatus
@@ -17,7 +17,7 @@ def test_psij_observer_failure_is_uncertain_not_a_proven_backend_failure(monkeyp
 
     job._observe_native = fail
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
-    job._execute_native(follow_options=native_observation(job))
+    job._execute_native()
     assert job.state == RunState.UNKNOWN
     assert job.record.observed_status().failure_phase is None
     assert job.record.observed_status().message == "result parsing failed"

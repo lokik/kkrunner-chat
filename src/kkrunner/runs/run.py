@@ -261,30 +261,19 @@ class Run:
             "stderr_offset": 0 if starting or stderr is not None else None,
         }
 
-    def _finish(self, *, request=None, handles=(), on_submitted=None, follow_options=None):
+    def _finish(self, *, request=None, handles=(), on_submitted=None):
         """Observe execution once, then independently finalize its files."""
         receipt = None
         pending = None
         accepted = request is None
         record = self._record
-        observe = not accepted
-        if accepted:
-            # Observation setup is not a completion attempt.
-            try:
-                # Explicit output replay is independent of native completion.
-                observe = record.is_active and (
-                    record.native_observation_pending or (
-                        record.file_state.is_finalizing and self._output_observers.enabled
-                        and record.execution.available and record.execution.backend_id is not None
-                    )
-                )
-                if observe:
-                    follow_options = self._configure_observation()
-            except BaseException as exc:
-                self._exception = exc
-                if self._observation_lock is not None:
-                    self._release_observation()
-                raise
+        # Explicit output replay is independent of native completion.
+        observe = not accepted or record.is_active and (
+            record.native_observation_pending or (
+                record.file_state.is_finalizing and self._output_observers.enabled
+                and record.execution.available and record.execution.backend_id is not None
+            )
+        )
 
         def mark_accepted():
             nonlocal accepted
@@ -299,7 +288,6 @@ class Run:
                 try:
                     self._execute_native(
                         request=request, on_submitted=mark_accepted if request is not None else None,
-                        follow_options=follow_options,
                     )
                 except BaseException as exc:
                     if not accepted:
@@ -476,7 +464,6 @@ class Run:
                     closing, handles = handles, ()
                     if closing:
                         _close_distinct(closing)
-                follow_options = self._configure_observation(starting=True)
             except SubmissionNotStarted:
                 raise
             except Exception as exc:
@@ -500,7 +487,6 @@ class Run:
             if not observe:
                 self._execute_native(
                     request=request, on_submitted=accepted, submit_only=True,
-                    follow_options=follow_options,
                 )
                 closing, handles = handles, ()
                 if closing:
@@ -514,8 +500,7 @@ class Run:
         if observe:
             # From here the observation owns cleanup, including a rejected
             # native submission. Do not catch its errors as staging failures.
-            self._finish(request=request, handles=handles, on_submitted=accepted,
-                         follow_options=follow_options)
+            self._finish(request=request, handles=handles, on_submitted=accepted)
 
     def _reserve_submission(self, proposed):
         """Reserve and adopt the resulting record in the same blocking operation."""
@@ -885,7 +870,7 @@ class Run:
                 _logger.warning("Backend observation cleanup failed: %s", error)
         return interrupted or close_interrupt
 
-    def _execute_native(self, *, follow_options, request=None, on_submitted=None, submit_only=False):
+    def _execute_native(self, *, request=None, on_submitted=None, submit_only=False):
         """Own the native lifecycle on the synchronous calling thread."""
         if submit_only and not self.detached:
             from kkrunner.backends.contracts import UnsupportedCapability
@@ -900,6 +885,7 @@ class Run:
                 if (self.state != RunState.NEW or request is None
                         or self.backend_id is not None):
                     raise RuntimeError("Run is not prepared for submission")
+            follow_options = self._configure_observation(starting=starting)
             # Register the native scope before its durable submission boundary.
             prelaunch = self._cancel_future if starting else None
             self._native_scope = "open"

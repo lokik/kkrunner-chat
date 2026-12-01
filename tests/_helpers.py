@@ -199,14 +199,9 @@ def save_snapshot(record, **fields):
     return record.store.update(record, lambda current: replace(current, updated_at=now, **fields))
 
 
-def native_observation(job, *, starting=False):
-    return job._configure_observation(starting=starting)
-
-
 def drive_native(job, *, request=None, submit_only=False):
     """Synchronous test driver for one native operation, not a second Run API."""
-    job._execute_native(request=request, submit_only=submit_only,
-                        follow_options=native_observation(job, starting=request is not None))
+    job._execute_native(request=request, submit_only=submit_only)
     return job.record
 
 
