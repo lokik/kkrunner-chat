@@ -169,7 +169,10 @@ def test_direct_attached_changes_subscription_without_stopping_process(tmp_path)
             assert received.getvalue() == b"second\n"
             await subscribe(b"unfollow\n")
             (tmp_path / "third").touch()
-            assert (await asyncio.wait_for(task, 5))["return_code"] == 0
+            facts = await asyncio.wait_for(task, 5)
+            assert facts["return_code"] == 0
+            # Live-only delivery is finished even with no current subscriber.
+            assert facts["output_drained"] is True
             assert path.read_bytes() == b"first\nsecond\nthird\n"
             assert received.getvalue() == b"second\n"
         finally:

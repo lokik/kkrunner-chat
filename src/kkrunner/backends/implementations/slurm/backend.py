@@ -53,7 +53,6 @@ class SlurmBackend(Backend):
 
     name = "slurm"
     default_detached = True
-    independent_outcome = True
 
     @classmethod
     def validate_options(cls, *, cluster=None, **options):

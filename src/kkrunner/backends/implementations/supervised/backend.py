@@ -43,7 +43,6 @@ class SupervisedBackend(Backend):
 
     name = "kkrunner"
     default_detached = True
-    independent_outcome = True
     flexible_detachment = True
 
     @staticmethod

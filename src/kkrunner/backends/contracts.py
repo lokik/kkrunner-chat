@@ -78,11 +78,13 @@ class Backend:
     Backends with a live submission operation implement asynchronous
     ``stream(request, **options)``. Backends supporting standalone submission
     implement synchronous ``submit(request)``; a live caller prefers stream
-    when present. Independent-outcome backends own execution and cancellation
-    separately from their stream observer; session-bound backends own both
-    through the live invocation. Independent outcome does not imply detached
-    lifetime: an attached supervisor can stop on loss of its initial socket.
+    when present. Only stream_accepts_cancel backends handle explicit
+    cancellation on the submitting invocation; other cancellations use the
+    native identity. This is independent of lifetime on observer loss.
     Only accepts_local_io backends borrow the caller's native file handles.
+    A terminal stream reply sets output_drained when no additional named
+    output replay is required, including live-only pipes whose delivery
+    cannot be resumed through that invocation.
     Durable backends implement status and cancel,
     with recover where supported. Slurm's client-side scheduler wait uses a
     standalone output observation instead of a native follow operation.
@@ -99,7 +101,7 @@ class Backend:
     """
 
     name: ClassVar[str] = ""
-    independent_outcome = False
+    stream_accepts_cancel = False
     accepts_local_io = False
     flexible_detachment = False
     default_detached = False
