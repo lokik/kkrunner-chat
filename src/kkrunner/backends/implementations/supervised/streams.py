@@ -75,7 +75,7 @@ class SupervisorStreams:
 
     def request_stop(self):
         if not self.stop_requested.done():
-            self.stop_requested.set_result(None)
+            self.stop_requested.set_result(True)
 
     async def start(self, socket_path):
         """Open resources; the caller must finish even after partial startup."""

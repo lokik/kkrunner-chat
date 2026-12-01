@@ -96,8 +96,8 @@ async def _run(spec, remote_id):
                 output_error = exc
                 streams.request_stop()
 
-        def native_exit(code, stopped):
-            facts = process_exit_reply(code, cancelled=stopped and output_error is None)
+        def native_exit(code, cancelled):
+            facts = process_exit_reply(code, cancelled=cancelled and output_error is None)
             publish_state(receipt_id, dict(facts, output_pending=True))
             return facts
 

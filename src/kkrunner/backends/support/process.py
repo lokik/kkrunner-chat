@@ -186,7 +186,8 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
                                 on_exit=None, on_output_error=None, chunk_size=65536):
     """Own the two pipe readers, native exit and at most one group stop.
 
-    The caller owns the control channel and supplies its stop request.
+    The caller owns the control channel. The stop future's boolean result
+    distinguishes cancellation from other reasons to terminate the group.
     Report native exit before draining descendants' remaining output.
     Return the exit callback's result (or the return code without a callback)
     only after the pipes have been drained.
@@ -214,7 +215,6 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
 
     pumps = []
     stopping = None
-    stopped_before_exit = False
     try:
         for kind, source in (("out", process.stdout), ("err", process.stderr)):
             if source is not None:
@@ -224,14 +224,14 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
             if exited in done:
                 exited.result()
+                cancelled = stopping is not None and stop_requested.result()
                 result = (process.returncode if on_exit is None
-                          else on_exit(process.returncode, stopped_before_exit))
+                          else on_exit(process.returncode, cancelled))
             for task in pumps:
                 if task in done:
                     task.result()
             if stop_requested in done and pending:
                 stop_requested.result()
-                stopped_before_exit = not exited.done()
                 stopping = asyncio.create_task(stop_process_group(process.pid, exited))
                 pending.add(stopping)
             if stopping in done:
