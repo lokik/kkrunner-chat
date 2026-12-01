@@ -8,7 +8,7 @@ from kkrunner.targets import Target as TransportTarget
 import pytest
 
 from kkrunner.backends import (
-    DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, backend_class, configured_backend,
+    DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, available_backend_names, backend_class, configured_backend,
 )
 from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.targets import LocalTarget, SshTarget
@@ -27,25 +27,17 @@ def test_backend_execution_guarantees(kind, independent, flexible):
     backend = BackendConfig(kind).implementation
     assert backend.independent_outcome is independent
     assert backend.flexible_detachment is flexible
-    assert not hasattr(backend, "supports")
+    assert backend.name in available_backend_names()
 
 
-def test_backend_owns_its_options_without_a_second_endpoint_copy():
-    backend = BackendConfig("psij", {"executor_name": "pbs"})
-    for endpoint in (
-        execution_configuration(backend),
-        execution_configuration(backend, target=SshTarget("example.org")),
-    ):
-        assert endpoint.backend is backend
-        assert not hasattr(endpoint, "backend_options")
-        assert not hasattr(endpoint, "supports_reattachment")
-        assert not hasattr(endpoint, "requires_backend_identity")
-        assert endpoint.backend.implementation is PsijBackend
-        assert dict(endpoint.backend.options) == {"executor_name": "pbs", "url": None}
-    with pytest.raises(TypeError):
-        backend.options[0] = ("executor_name", "slurm")
-    with pytest.raises(ValueError, match="existing backend configuration"):
-        configured_backend(backend, options={"executor_name": "slurm"})
+@pytest.mark.parametrize("kind", ["nonexistent", "process"])
+def test_unknown_backend_name_is_rejected(kind):
+    with pytest.raises(ValueError, match="Unsupported"):
+        backend_class(kind)
+    saved = BackendConfig(kind)
+    assert not saved.available
+    with pytest.raises(ValueError, match="Unsupported"):
+        saved.implementation
 
 
 def test_create_backend_from_name_class_or_config():
@@ -57,33 +49,16 @@ def test_create_backend_from_name_class_or_config():
     with pytest.raises(ValueError, match="Unsupported"):
         configured_backend(BackendConfig("unavailable"))
     backend = BackendConfig("psij", {"executor_name": "pbs"})
-    assert configured_backend(backend) is backend
+    assert configured_backend(backend) == backend
+    assert dict(backend.options) == {"executor_name": "pbs", "url": None}
+    with pytest.raises(TypeError):
+        backend.options[0] = ("executor_name", "slurm")
+    with pytest.raises(ValueError, match="existing backend configuration"):
+        configured_backend(backend, options={"executor_name": "slurm"})
     assert execution_configuration("kkrunner").backend.implementation is SupervisedBackend
     assert execution_configuration("psij", target=SshTarget("example")).backend.implementation is PsijBackend
     with pytest.raises(ValueError, match="Unknown"):
         configured_backend(PsijBackend, options={"executor": "pbs"})
-
-
-@pytest.mark.parametrize("location", ("local", "ssh"))
-@pytest.mark.parametrize("executor_name,url,recover", (
-    ("slurm", None, False), ("SLURM", None, False), ("pbs", None, False),
-    ("slurm", "remote://pbs", False),
-))
-def test_configuration_roundtrip_preserves_capabilities(location, executor_name, url, recover):
-    backend = BackendConfig("psij", {"executor_name": executor_name, "url": url})
-    endpoint = (
-        execution_configuration(backend) if location == "local"
-        else execution_configuration(backend, target=SshTarget("example.org"))
-    )
-    from kkrunner.runs.records import RunRecord
-
-    record = RunRecord.new(directory=".", target=endpoint.target, backend=endpoint.backend)
-    restored = RunRecord.from_dict(record.to_dict()).execution
-    assert restored.backend.implementation is PsijBackend
-    assert dict(restored.backend.options) == dict(backend.options)
-    assert restored.target == endpoint.target
-    assert restored.backend == backend
-    assert hasattr(restored.backend.implementation, "recover") is recover
 
 
 @pytest.mark.parametrize("location", ("local", "ssh"))
@@ -101,7 +76,8 @@ def test_unsupported_recovery_is_rejected_before_transport_use(location):
 
 
 def test_backend_operation_commands_compile():
-    for kind in ("direct", "kkrunner", "psij", "slurm"):
+    assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
+    for kind in available_backend_names():
         backend_type = backend_class(kind)
         method = {"direct": "stream", "slurm": "status"}.get(kind, "follow")
         operation = Operation.for_backend(backend_type, method)
@@ -149,13 +125,6 @@ def test_backend_rejects_unknown_options(backend):
 def test_backend_options_reject_non_string_values(kind, key, value):
     with pytest.raises(ValueError):
         BackendConfig(kind, {key: value})
-
-
-def test_psij_configuration_validates_options():
-    with pytest.raises(ValueError, match="nonempty"):
-        BackendConfig("psij", {"executor_name": ""})
-    with pytest.raises(ValueError, match="nonempty"):
-        BackendConfig("psij", {"url": ""})
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))

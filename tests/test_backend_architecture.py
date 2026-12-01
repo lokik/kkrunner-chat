@@ -38,21 +38,21 @@ class LoopbackSshTransport(SshTarget):
         return argv
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
+@pytest.mark.parametrize("backend, options", [
+    (DirectBackend, {}), (SupervisedBackend, {}), (SlurmBackend, {}),
+    (PsijBackend, {}), (PsijBackend, {"executor_name": "SLURM"}),
+    (PsijBackend, {"executor_name": "pbs"}),
+    (PsijBackend, {"executor_name": "slurm", "url": "remote://pbs"}),
+])
 @pytest.mark.parametrize("location", ("local", "ssh"))
-def test_backend_and_location_round_trip_independently(backend, location):
-    transport = LocalTarget() if location == "local" else SshTarget("example")
-    client = execution_configuration(backend, target=transport)
-    record = RunRecord.new(directory=".", target=client.target, backend=client.backend)
+def test_backend_and_location_round_trip_independently(backend, options, location):
+    target = LocalTarget() if location == "local" else SshTarget("example")
+    config = BackendConfig(backend.name, options)
+    record = RunRecord.new(directory=".", target=target, backend=config)
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict()))).execution
-
-    assert client.target.kind == location
-    assert client.backend.name == backend.name
-    assert restored.backend.name == backend.name
-    assert restored.backend.options == client.backend.options
-    assert restored.backend.implementation.default_detached == backend.default_detached
+    assert restored.backend == config
     assert restored.backend.implementation is backend
-    assert restored.target == client.target
+    assert restored.target == target
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
