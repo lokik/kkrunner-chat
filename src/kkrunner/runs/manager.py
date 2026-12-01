@@ -325,19 +325,8 @@ class RunManager:
     ):
         """Open a saved execution; wait() acquires file ownership when it starts."""
         from kkrunner.runs.run import Run
-        record = resolve_record(run, self.store)
-        if not record.is_active:
-            raise RuntimeError("Run files are already finalized; use explicit retry")
-        if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
-            raise ProcessingPending("Use retry_postprocessing() for already collected files")
-        if record.file_state.is_finalizing:
-            raise ProcessingPending("Use collect_files() for already published outputs")
-        if record.execution.backend_id is None:
-            raise RuntimeError(f"Run {record.id} has no backend reference")
-        if not record.execution.available:
-            raise ValueError("Unsupported backend or transport; only local history is available")
         return Run(
-            record=record,
+            record=resolve_record(run, self.store),
             process_result=process_result, callback=callback,
             output_listener=output_listener,
         )

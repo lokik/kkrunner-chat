@@ -186,6 +186,11 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   file ownership, reloads the record and observes only work still needed.
   Several handles may be opened; only one may own the files at a time.
   The attached handle uses the record's owning store, not a RunManager.
+  Constructing a handle does not validate native observation eligibility.
+  Wait uses the current record and requires a backend reference and supported
+  native configuration only for work that still needs a native observation.
+  Confirmed collection and a ready processing attempt may be completed without
+  observing the backend.
 * ``manager.collect_files(id)`` completes confirmed output collection or
   explicitly retries a failed download under one file ownership lock.
   It does not attach to a backend job. If a processor is required, use
@@ -201,8 +206,9 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   client or submitting the command again. Receipt cleanup can be reconciled
   separately.
 
-Do not attach a terminal record. Load its historical application result, or use
-the explicit retry operation for a supported failure phase. A recoverable failed
+Waiting on a completed record returns its confirmed execution and file facts.
+An application result already processed by another observer must be loaded
+from history; failed or interrupted attempts require explicit retry. A recoverable failed
 download retains its backend outcome receipt until retry settles. Other terminal
 outcomes are acknowledged once their durable file snapshot or terminal file
 state is committed. A purely local processing retry need not contact the
