@@ -581,7 +581,8 @@ def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path)
 
 @pytest.mark.parametrize("historical_directory", ["/work", None])
 def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_path, monkeypatch, historical_directory):
-    from kkrunner import MemoryRunStore
+    from dataclasses import replace
+    from kkrunner import MemoryRunStore, RunState, RunFileState
     from kkrunner.files import FileMapping
     from kkrunner.runs import files as run_files
     from kkrunner.targets import SshTarget
@@ -590,9 +591,16 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
     target = SshTarget("cluster")
     source = "/work/source"
     destination = str(tmp_path / "result")
-    record = manager.store.save(manager.new_record(
+    record = manager.new_record(
         directory=tmp_path, remote_directory=historical_directory, target=target,
-        files=FileManifest(mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs")),
+        files=FileManifest(
+            outputs=OutputFiles((FileEntry(destination, source),)),
+            mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs"),
+        ),
+    )
+    record = manager.store.save(replace(
+        record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
+        execution=record.execution.submitted("historical"),
     ))
 
     def candidate(*, inputs=(), outputs=(), filesystem_id="cluster-fs"):
@@ -603,23 +611,29 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
                                mapping=FileMapping(str(tmp_path), "/work", filesystem_id=filesystem_id)),
         )
 
-    def restore(current, *, reserve):
-        with reserve(current, (destination,), (source,)):
-            # Concurrent reads of the source are safe, writes are not.
-            assert not manager.conflicts(candidate(inputs=(FileEntry(remote_path=source),)))
-            scope, = manager.conflicts(candidate(outputs=(FileEntry(remote_path=source),)))
-            assert not manager.conflicts(candidate(outputs=(FileEntry(remote_path=source),),
-                                                   filesystem_id="other-fs"))
-            reader = manager.new_record(directory=tmp_path, files=FileManifest(
-                inputs=(FileEntry(local_path=destination),),
-            ))
-            assert manager.conflicts(reader) == (scope,)
-            assert manager.file_reference_records() == (current,)
-        assert not manager.conflicts(reader)
-        return current
+    reader = manager.new_record(directory=tmp_path, files=FileManifest(
+        inputs=(FileEntry(local_path=destination),),
+    ))
+    writer = candidate(outputs=(FileEntry(remote_path=source),))
+    observed = []
 
-    monkeypatch.setattr(run_files, "retrieve_result_files", restore)
+    def download(target, transfers, **kwargs):
+        observed.append(transfers)
+        assert tuple(transfers) == (destination,)
+        assert transfers[destination][0] == source
+        # Concurrent reads of the source are safe, writes are not.
+        assert not manager.conflicts(candidate(inputs=(FileEntry(remote_path=source),)))
+        scope, = manager.conflicts(writer)
+        assert not manager.conflicts(candidate(outputs=(FileEntry(remote_path=source),),
+                                               filesystem_id="other-fs"))
+        assert manager.conflicts(reader) == (scope,)
+        assert manager.file_reference_records() == (record,)
+
+    monkeypatch.setattr(run_files, "download_result_files", download)
     assert manager.retrieve_result_files(record) == record
+    assert len(observed) == 1
+    assert not manager.conflicts(reader)
+    assert not manager.conflicts(writer)
 
 
 def test_scoped_read_write_resolves_each_local_path_once(tmp_path, monkeypatch):
