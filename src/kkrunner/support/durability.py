@@ -55,6 +55,24 @@ def directory_barrier_paths(directory, root=None):
                 yield os.fspath(parent)
 
 
+def sync_directories(directories, *, root=None, best_effort=False):
+    """Flush selected directories once, reporting failures by requested name."""
+    parents = {parent for path in directories for parent in directory_barrier_paths(path, root)}
+    failures = {}
+    for parent in sorted(parents, key=lambda path: (-len(Path(path).parts), path)):
+        try:
+            fsync_directory(parent)
+        except OSError as exc:
+            if not best_effort:
+                raise
+            failures[parent] = str(exc)
+    if not failures:
+        return {}
+    return {path: message for path in directories
+            if (message := next((failures[parent] for parent in directory_barrier_paths(path, root)
+                                 if parent in failures), None)) is not None}
+
+
 def durable_mkdir(path):
     """Ensure a private state directory exists and durably publish its path.
 

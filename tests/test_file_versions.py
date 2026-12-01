@@ -611,7 +611,8 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
     synced = []
     monkeypatch.setattr(availability, "sync_file_data",
                         lambda path, fingerprint: synced.append(("file", path)))
-    monkeypatch.setattr(availability, "fsync_directory",
+    from kkrunner.support import durability
+    monkeypatch.setattr(durability, "fsync_directory",
                         lambda path: synced.append(("directory", path)))
 
     captured = snapshot_result_files(files, sync=sync)

@@ -15,7 +15,7 @@ from itertools import chain
 from functools import cache, partial
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
-from kkrunner.support.durability import directory_barrier_paths, fsync_directory, sync_file_data
+from kkrunner.support.durability import sync_directories, sync_file_data
 from kkrunner.files.paths import directory_entry_path, discovered_paths, mapped_member_path
 from kkrunner.files.queries import discover_members
 from kkrunner.support.decorators import depends_on, portable
@@ -387,9 +387,8 @@ def snapshot_paths(versions, *, sync, digest_regular_files=True, directories=(),
             sync_file_data(path, version.fingerprint)
             directories.add(os.path.dirname(path))
         versions[path] = version
-    directories = {parent for directory in directories for parent in directory_barrier_paths(directory, root)}
-    for directory in sorted(directories, key=lambda path: (-len(Path(path).parts), path)):
-        fsync_directory(directory)
+    if sync:
+        sync_directories(directories, root=root)
     return versions
 
 
