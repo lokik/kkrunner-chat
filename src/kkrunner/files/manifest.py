@@ -603,6 +603,17 @@ class FileManifest:
     def stdin(self):
         return self._named_input(self.stdin_path)
 
+    def versioned_entries(self, *, original_input=False):
+        """Yield recorded versions in selection order, without observing files.
+
+        The last output receipt supersedes earlier receipts and original inputs.
+        Original-input reads deliberately exclude all output receipts.
+        """
+        entries = self.input_members if original_input else chain(
+            reversed(self.outputs.entries), self.input_members,
+        )
+        return (entry for entry in entries if entry.version is not None)
+
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
         return chain(self.inputs, self.outputs.entries, self.outputs.caches,

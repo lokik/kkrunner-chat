@@ -627,3 +627,21 @@ def test_pathless_content_identity_is_shared_without_sharing_file_location(tmp_p
     second.write_bytes(b"other content")
     assert version.is_current(first)
     assert not version.is_current(second)
+
+
+def test_manifest_version_selection_preserves_original_and_last_receipt(tmp_path):
+    from kkrunner.files import FileEntry, FileManifest
+
+    path = tmp_path / "in-place"
+    path.write_text("original")
+    original = FileVersion.capture(path)
+    path.write_text("first output")
+    first = FileVersion.capture(path)
+    path.write_text("last output")
+    final = FileVersion.capture(path)
+    path.unlink()
+    files = FileManifest(input_declarations=None, input_members=(FileEntry(path, version=original),),
+        outputs=OutputFiles(declarations=None, members=(FileEntry(path, version=first),
+            FileEntry(path, version=final), FileEntry(path))))
+    assert [entry.version for entry in files.versioned_entries()] == [final, first, original]
+    assert [entry.version for entry in files.versioned_entries(original_input=True)] == [original]

@@ -130,11 +130,11 @@ def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
 
 
 def test_successful_pattern_is_replaced_before_collection():
-    from kkrunner.files.availability import record_result_patterns
+    from kkrunner.files.availability import materialize_results
 
     declaration = FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern")
     manifest = FileManifest(outputs=OutputFiles(declarations=(declaration,)))
-    manifest = record_result_patterns(
+    manifest = materialize_results(
         manifest, (("output", declaration, (("/remote/one.dat", "file"), ("/remote/two.dat", "file"))),),
         remote_to_local=lambda path: path.replace("/remote/", "/local/", 1),
     )
