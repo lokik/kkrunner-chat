@@ -70,8 +70,8 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         name = relative_transfer_name(path, destination_root, destination_path)
         if name not in expected or name in publication:
             raise ValueError(f"Invalid publication condition: {path}")
-        if condition[1] is not None and name not in hashed:
-            raise ValueError("Expected digest requires content hashing")
+        if condition[1] is not None:
+            hashed.add(name)
         publication[name] = condition
     if not pairs:
         return {} if results is None else results
@@ -143,8 +143,9 @@ def get_files(target, files, source_directory, destination_directory, *, results
     committed publications even when a later publication raises. Best-effort
     transfers record independent member errors as strings in the same map.
     Invalid archives and transport failures still raise for the entire batch.
-    With digest=False, versions contain only metadata identity. Conditions
-    map exact destination paths to (overwrite, expected digest).
+    Conditions map exact destination paths to (overwrite, expected digest).
+    Expected digests always require hashing; digest selects additional files
+    whose content identity the caller wants to retain.
     """
     return _transfer_files(target, files, source_directory, destination_directory,
                                  upload=False, results=results, digest=digest,
