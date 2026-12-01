@@ -108,9 +108,10 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
     record = manager.new_record(
         directory=source, remote_directory="/work", target=target,
         files=FileManifest(
-            inputs=(FileEntry(source / "inp", "/work/inp"),),
-            outputs=OutputDeclarations((FileEntry(source / "out", "/work/out"),
-                     FileEntry(source / "scratch", "/work/scratch", collect=False))),
+            inputs=(FileEntry(source / "inp", "/work/inp", write=True),),
+            outputs=OutputDeclarations((FileEntry(source / "out", "/work/out", write=True),
+                     FileEntry(source / "scratch", "/work/scratch", collect=False, write=True)),
+                     caches=(FileEntry(source / "cache", "/work/cache", write=True),)),
             mapping=FileMapping(source, "/work"), output_sync=policy,
         ),
     )
@@ -132,10 +133,11 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
         assert not submission_conflicts(collecting, remote(path, write=True))
         assert not conflicting_files(collecting, remote(path, write=True))
 
-    assert not submission_conflicts(collecting, remote("out", write=False))
-    assert submission_conflicts(collecting, remote("out", write=True))
-    assert any(item.first_access == "read" and item.namespace == "target"
-               for item in conflicting_files(collecting, remote("out", write=True)))
+    for name in ("out", "cache"):
+        assert not submission_conflicts(collecting, remote(name, write=False))
+        assert submission_conflicts(collecting, remote(name, write=True))
+        assert any(item.first_access == "read" and item.namespace == "target"
+                   for item in conflicting_files(collecting, remote(name, write=True)))
 
     def local(path, *, write):
         entry = FileEntry(source / path)
@@ -144,8 +146,10 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
             files=FileManifest(outputs=OutputDeclarations((entry,))) if write else FileManifest(inputs=(entry,)),
         )
 
-    assert submission_conflicts(collecting, local("out", write=False)) == (policy != "never")
-    assert submission_conflicts(collecting, local("out", write=True))
+    for name in ("out", "cache"):
+        assert submission_conflicts(collecting, local(name, write=False)) == (policy != "never")
+        assert submission_conflicts(collecting, local(name, write=True))
+    assert not submission_conflicts(collecting, local("inp", write=False))
     assert submission_conflicts(collecting, local("inp", write=True))
     assert not submission_conflicts(collecting, local("scratch", write=True))
 
