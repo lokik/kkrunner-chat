@@ -123,7 +123,8 @@ def test_first_active_query_does_not_read_or_modify_history(tmp_path, monkeypatc
     assert set(store.directory.rglob("*")) == original
 
 
-def test_interrupted_archiving_keeps_terminal_record_readable(tmp_path, monkeypatch):
+@pytest.mark.parametrize("operation", ["update", "reassign"])
+def test_interrupted_archiving_is_readable_and_repaired_without_rewriting(tmp_path, monkeypatch, operation):
     store = RunStore(tmp_path / "runs")
     running = store.save(_record(store, tmp_path, "running", RunState.RUNNING,
                                  "2025-01-01T10:00:00+00:00"))
@@ -132,15 +133,33 @@ def test_interrupted_archiving_keeps_terminal_record_readable(tmp_path, monkeypa
             raise OSError("interrupted archive")
         patch.setattr(store, "_move_record", interrupt)
         with pytest.raises(OSError, match="interrupted archive"):
-            store.update(running, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
+            store.update(running, lambda current: replace(
+                current, state=RunState.FINISHED, file_state=RunFileState.DONE,
+            ))
     peer = RunStore(store.directory)
     finished = peer.get(running.id)
     assert finished.state == RunState.FINISHED
     assert peer.runs(active=True) == ()
     assert peer.runs(active=False) == (finished,)
-    assert len(_records(peer)) == 1
-    assert peer.update(finished, lambda current: current) == finished
-    assert _records(peer) == {peer._path(finished)}
+    destination = peer._path(finished)
+    active = peer.directory / "active" / destination.name
+    assert _records(peer) == {active}
+    original = active.read_bytes()
+    before = active.stat()
+
+    def mutate():
+        if operation == "update":
+            return peer.update(finished, lambda current: current)
+        return peer.reassign_project(finished.id, finished.project_id,
+                                     expected_project_id=finished.project_id)
+
+    for _ in range(2):
+        assert mutate() == finished
+        assert _records(peer) == {destination}
+        assert destination.read_bytes() == original
+        assert peer.get(finished.id) == finished
+        assert destination.stat().st_ino == before.st_ino
+        assert destination.stat().st_mtime_ns == before.st_mtime_ns
     peer.forget(finished)
     assert store.runs() == ()
 
@@ -202,24 +221,6 @@ def test_history_orders_combined_active_and_archived_records_within_day(tmp_path
     assert store.runs(active=True) == (early, late)
     assert store.runs(active=True, newest=True, limit=1) == (late,)
     assert store.runs(active=False, newest=True) == (middle, first)
-
-
-def test_unchanged_project_assignment_finishes_interrupted_archiving(tmp_path, monkeypatch):
-    store = RunStore(tmp_path / "runs")
-    running = store.save(_record(store, tmp_path, "running", RunState.RUNNING,
-                                 "2025-01-01T10:00:00+00:00"))
-    with monkeypatch.context() as patch:
-        def interrupt(*args):
-            raise OSError("interrupted archive")
-        patch.setattr(store, "_move_record", interrupt)
-        with pytest.raises(OSError, match="interrupted archive"):
-            store.update(running, lambda current: replace(
-                current, state=RunState.FINISHED, file_state=RunFileState.DONE,
-            ))
-    peer = RunStore(store.directory)
-    finished = peer.get(running.id)
-    assert peer.reassign_project(finished.id, None, expected_project_id=None) == finished
-    assert _records(peer) == {peer._path(finished)}
 
 
 @pytest.mark.parametrize("by_id", [False, True])
