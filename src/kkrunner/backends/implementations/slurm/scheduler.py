@@ -210,10 +210,7 @@ def statuses(identities, cluster=None):
 def recover(run_id, *, submitted_at=None, cluster=None):
     """Recover the full native identity and any unambiguous active controller state."""
     marker = submission_marker(run_id)
-    matches = {
-        identity: facts if facts["state"] in (RunState.QUEUED, RunState.RUNNING) else None
-        for identity, facts in _queue_statuses(cluster, lambda identity: identity[1] == marker).items()
-    }
+    matches = _queue_statuses(cluster, lambda identity: identity[1] == marker)
     if not matches and submitted_at is not None:
         matches = dict.fromkeys(
             identity for identity, _ in
@@ -223,4 +220,7 @@ def recover(run_id, *, submitted_at=None, cluster=None):
     if len(matches) > 1:
         raise RuntimeError(f"Multiple Slurm jobs carry KKRunner run id {run_id!r}")
     # Missing rows are not proof that no submission occurred.
-    return next(iter(matches.items()), None)
+    if matches:
+        identity, facts = next(iter(matches.items()))
+        return identity, facts if facts is not None and facts["state"] in (RunState.QUEUED, RunState.RUNNING) else None
+    return None
