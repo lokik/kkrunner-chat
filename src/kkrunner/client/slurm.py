@@ -13,11 +13,10 @@ from subprocess import SubprocessError
 from time import monotonic
 
 from kkrunner.backends.contracts import decode_job_status
-from kkrunner.backends.implementations.slurm.backend import SlurmBackend
+from kkrunner.backends.implementations.slurm.backend import SlurmBackend, decode_slurm_handle
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.client.backend_execution import _unavailable_status_reply, _validate_status_replies
 from kkrunner.execution import RunState
-from kkrunner.remote.handles import decode_handle
 from kkrunner.support.growing_file_tail import controlled_named_files
 from kkrunner.targets.contracts import Operation
 
@@ -140,7 +139,7 @@ def _observe_slurm(target, identities, unknown, recent_output=None):
         return
     # Reject corrupt identities before joining a batch of unrelated jobs.
     for identity in identities:
-        decode_handle(identity, expected_kind="slurm")
+        decode_slurm_handle(identity)
     loop = asyncio.get_running_loop()
     futures = [loop.create_future() for _ in identities]
     group = _groups.get(target)

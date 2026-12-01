@@ -1,7 +1,6 @@
 from datetime import datetime
 import pytest
 
-from kkrunner.remote.handles import decode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.slurm import backend as scheduler_operations
 
@@ -32,9 +31,7 @@ def test_slurm_accounting_delay_keeps_recovery_retryable(monkeypatch):
         "client-run", request, submitted_at=since,
     )
     assert set(result) == {"remote_id"}
-    assert decode_handle(result["remote_id"]) == {
-        "kind": "slurm", "cluster": None, "native_id": "42", "name": marker,
-    }
+    assert scheduler_operations.decode_slurm_handle(result["remote_id"]) == (None, ("42", marker))
 
 
 def test_ticket_validation_is_independent_from_receipt_layout():

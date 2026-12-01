@@ -40,16 +40,20 @@ def _emit_output(data, kind):
 
 def _direct(args):
     from kkrunner.backends import backend_for_handle
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.support.client_loop import run_on_client_loop_sync
     from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.targets.contracts import Operation
 
     backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
+    execution = ExecutionMetadata(target, WorkingDirectory("."), args.remote_id,
+                                  backend=BackendConfig(backend.name))
     if args.action == "status":
         from kkrunner.backends.support.messages import status_reply
-        from kkrunner.client.backend_execution import query_native_status
-        status, = query_native_status(backend, target, [args.remote_id])
+        from kkrunner.client.backend_execution import status_executions
+        status, = status_executions(execution)
         return status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
                             error=status.message, output_pending=status.output_pending,
                             file_error=status.file_error)
@@ -58,7 +62,7 @@ def _direct(args):
     offset = 0 if args.from_start else None
     from kkrunner.client.backend_execution import follow_native
     return run_on_client_loop_sync(
-        follow_native, backend, target, args.remote_id, _emit_output,
+        follow_native, execution, _emit_output, subscription=None,
         stdout_offset=offset, stderr_offset=offset,
         stdout_path=args.stdout_path, stderr_path=args.stderr_path,
     )

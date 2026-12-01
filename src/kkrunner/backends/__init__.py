@@ -27,17 +27,13 @@ def backend_class(kind):
 
 
 def backend_for_handle(handle):
-    """Select a backend for an explicit native handle, without a run record.
-
-    Direct owns its process identity validation on the execution host. Here
-    the prefix only selects the implementation, never authorizes cancellation.
-    """
-    if isinstance(handle, str) and handle.startswith(("direct:", "ps:")):
-        return backend_class("direct")
-
-    from kkrunner.remote.handles import decode_handle
-
-    return backend_class(decode_handle(handle)["kind"])
+    """Select by the envelope alone; the backend validates its own payload."""
+    if not isinstance(handle, str):
+        raise ValueError("Invalid remote execution id")
+    kind, separator, payload = handle.partition(":")
+    if not separator or not payload:
+        raise ValueError("Invalid remote execution id")
+    return backend_class(kind)
 
 
 def configured_backend(backend=None, *, options=None):

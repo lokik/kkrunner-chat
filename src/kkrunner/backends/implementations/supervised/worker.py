@@ -177,8 +177,7 @@ def main():
             socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
             spec["socket_path"] = os.path.join(socket_dir, "socket")
             spec["receipt_id"] = uuid4().hex
-            remote_id = encode_handle({
-                "kind": "kkrunner",
+            remote_id = encode_handle("kkrunner", {
                 "identity": identity.to_dict(),
                 "receipt_id": spec["receipt_id"],
                 "socket_path": spec["socket_path"],

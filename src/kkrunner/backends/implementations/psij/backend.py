@@ -55,8 +55,19 @@ def _create_executor(options):
     return psij, executor
 
 
+def decode_psij_handle(value):
+    data = decode_handle(value, "psij")
+    if not isinstance(data.get("native_id"), str) or not data["native_id"]:
+        raise ValueError("Invalid remote execution id")
+    try:
+        PsijBackend.validate_options(executor_name=data.get("executor_name"), url=data.get("url"))
+    except ValueError as exc:
+        raise ValueError("Invalid remote execution id") from exc
+    return data
+
+
 def _attach_job(remote_id):
-    handle = decode_handle(remote_id, expected_kind="psij")
+    handle = decode_psij_handle(remote_id)
     psij, executor = _create_executor(handle)
     job = psij.Job()
     executor.attach(job, handle["native_id"])
@@ -64,8 +75,7 @@ def _attach_job(remote_id):
 
 
 def _job_handle(options, native_id):
-    return encode_handle({
-        "kind": "psij",
+    return encode_handle("psij", {
         "executor_name": options["executor_name"],
         "url": options["url"],
         "native_id": str(native_id),

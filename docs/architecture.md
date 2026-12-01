@@ -389,6 +389,10 @@ than pretending that a lost client will terminate the job.
 ## Backend identity, client attachments and Run clients
 
 A backend accepts a serializable execution request or an opaque job handle.
+The outer `backend:payload` envelope selects the backend without interpreting
+its payload. Each backend owns its native identity codec and validation;
+shared JSON/Base64 helpers know no native identity fields. Direct handles
+retain a portable, backend-local process or session representation.
 The same handle is used locally and over SSH, including PSI/J; the client does
 not unpack it into a scheduler ID and reconstruct it from transport options.
 A `Run` exposes its committed `backend_id` from RunRecord without interpreting

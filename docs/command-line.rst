@@ -27,6 +27,10 @@ These commands use the same backend operations as the Python API, locally if
    kkrunner --host user@cluster follow --remote-id HANDLE --from-start
    kkrunner --host user@cluster cancel --remote-id HANDLE
 
+Handles have a backend-name prefix (``direct:``, ``kkrunner:``, ``slurm:`` or
+``psij:``). The remainder is opaque to the CLI; do not construct or edit it.
+Older handle formats are not supported.
+
 A handle alone cannot identify a ``RunStore``, application result, or
 a stream file location. For direct process or scheduler handles, following
 saved streams may require ``--stdout-path`` and ``--stderr-path``. Run-ID operations use recorded

@@ -38,7 +38,7 @@ def _identity(pid):
         boot = source.read().strip()
     assert int(fields[2]) == pid
     assert int(fields[3]) == pid
-    return f"direct:{pid}:{int(fields[19])}:{boot}"
+    return f"direct:linux:{pid}:{int(fields[19])}:{boot}"
 
 
 def test_direct_backend_cancels_verified_process_group():
@@ -114,10 +114,10 @@ def test_direct_cancel_does_not_signal_reused_pid(tmp_path, monkeypatch, mismatc
         identity = _identity(child.pid)
         components = identity.split(":")
         if mismatch == "start_time":
-            components[2] = str(int(components[2]) + 1)
+            components[3] = str(int(components[3]) + 1)
         else:
             from uuid import uuid4
-            components[3] = str(uuid4())
+            components[4] = str(uuid4())
         wrong_identity = ":".join(components)
         assert DirectBackend.status([wrong_identity])[0]["state"] == "finished"
         seen = []

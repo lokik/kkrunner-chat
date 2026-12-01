@@ -211,7 +211,7 @@ def test_native_psij_status_contains_only_execution_facts(monkeypatch):
     native_status = SimpleNamespace(state=SimpleNamespace(name="COMPLETED"), exit_code=7, message="native")
     from kkrunner.backends.implementations.psij import backend as psij_backend
     monkeypatch.setattr(psij_backend, "_attach_job", lambda identity: SimpleNamespace(status=native_status))
-    remote_id = encode_handle({"kind": "psij", "executor_name": "pbs", "url": None, "native_id": "42"})
+    remote_id = encode_handle("psij", {"executor_name": "pbs", "url": None, "native_id": "42"})
     facts = PsijBackend.status([remote_id])[0]
     assert facts["state"] == "failed"
     assert facts["return_code"] == 7

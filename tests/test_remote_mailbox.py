@@ -18,8 +18,7 @@ def isolated_mailbox(tmp_path, monkeypatch):
 
 
 def _handle(tmp_path, key):
-    return encode_handle({
-        "kind": "kkrunner",
+    return encode_handle("kkrunner", {
         "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
         "receipt_id": key,
         "socket_path": str(tmp_path / "socket"),

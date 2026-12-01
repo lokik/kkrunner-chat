@@ -12,16 +12,16 @@ def parse_cancel_identity(remote_id):
     from uuid import UUID
 
     parts = remote_id.split(":") if isinstance(remote_id, str) else ()
-    if len(parts) != 4 or parts[0] != "direct":
+    if len(parts) != 5 or parts[:2] != ["direct", "linux"]:
         raise NotImplementedError(
             "This direct run has no persistent PID/start-time identity; "
-            "cancellation after restart is not safe for older runs."
+            "independent cancellation requires a verified Linux process identity."
         )
     try:
-        pid = int(parts[1])
-        started = int(parts[2])
-        boot = str(UUID(parts[3]))
-        if pid <= 0 or started < 0 or boot != parts[3]:
+        pid = int(parts[2])
+        started = int(parts[3])
+        boot = str(UUID(parts[4]))
+        if pid <= 0 or started < 0 or boot != parts[4]:
             raise ValueError("Invalid direct process reference")
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("Invalid direct process reference") from exc
@@ -79,7 +79,7 @@ def observe_process(remote_id):
     Unknown observations never authorize signalling. No KKRunner installation
     or third-party module is required on the target.
     """
-    if isinstance(remote_id, str) and remote_id.startswith("direct:"):
+    if isinstance(remote_id, str) and remote_id.startswith("direct:linux:"):
         try:
             pid, start, boot = parse_cancel_identity(remote_id)
         except NotImplementedError:
@@ -89,18 +89,18 @@ def observe_process(remote_id):
         return observe_linux_process(pid, start, boot)
 
     parts = remote_id.split(":") if isinstance(remote_id, str) else ()
-    if len(parts) != 4 or parts[0] != "ps":
+    if len(parts) != 5 or parts[:2] != ["direct", "ps"]:
         return "unknown", "A verifiable direct process identity is unavailable"
     import sys
     try:
-        pid = int(parts[1])
+        pid = int(parts[2])
         if pid <= 0:
             raise ValueError("Invalid PID")
     except ValueError:
         return "unknown", "Invalid direct process identity"
     if sys.platform.startswith("linux"):
         return "unknown", "Non-Linux process identity cannot be verified on this host"
-    if parts[3] != str(pid):
+    if parts[4] != str(pid):
         return "unknown", "Invalid process group identity"
     import os
     import subprocess
@@ -115,7 +115,7 @@ def observe_process(remote_id):
         if probe.returncode not in (0, 1):
             return "unknown", probe.stderr.strip() or "Process query failed"
         fields = probe.stdout.split()
-        if fields and "_".join(fields[:-1]).replace(":", "-") != parts[2]:
+        if fields and "_".join(fields[:-1]).replace(":", "-") != parts[3]:
             return "finished", "Original process identity ended; exit code unavailable"
         if fields and fields[-1][0] not in ("Z", "X"):
             return "running", None

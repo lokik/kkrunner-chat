@@ -25,7 +25,7 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.files.availability import local_manifest
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
-from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
@@ -87,7 +87,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
-    assert decode_handle(handle)["kind"] == "kkrunner"
+    assert handle.startswith("kkrunner:")
     assert recover_submission(RUN_ID) == {"remote_id": handle}
     assert drive_native(runner).return_code == 0
     assert runner.state == RunState.FINISHED
@@ -149,8 +149,7 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path, monkeypatch):
         12345, 0, "linux-ticks", "00000000-0000-0000-0000-000000000001",
     ) if sys.platform.startswith("linux") else ProcessIdentity(12345, 0, "epoch")
     monkeypatch.setattr(ProcessIdentity, "read", classmethod(lambda cls, pid: None))
-    handle = encode_handle({
-        "kind": "kkrunner",
+    handle = encode_handle("kkrunner", {
         "identity": identity.to_dict(),
         "receipt_id": "a" * 32,
         "socket_path": str(tmp_path / "socket"),
@@ -468,7 +467,7 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
 
     monkeypatch.setattr(PsijBackend, "follow", staticmethod(follow))
     client = execution_configuration(PsijBackend, backend_options={"executor_name": "pbs", "url": "local"})
-    identity = encode_handle({"kind": "psij", "executor_name": "pbs", "url": "local", "native_id": "native-id"})
+    identity = encode_handle("psij", {"executor_name": "pbs", "url": "local", "native_id": "native-id"})
     result = asyncio.run(client.target.follow(
         Operation.for_backend(PsijBackend, "follow"), identity, lambda *_: None,
         stdout_offset=4, stderr_offset=None, stdout_path=str(tmp_path / "run.out"),

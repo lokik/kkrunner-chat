@@ -345,7 +345,7 @@ def test_supervised_cancel_does_not_contact_ended_process_awaiting_publication(m
     from kkrunner.backends.implementations.supervised import backend
 
     facts = {"state": "finished", "return_code": 0, "output_pending": True}
-    monkeypatch.setattr(backend, "decode_handle", lambda _, *, expected_kind: {"kind": "kkrunner"})
+    monkeypatch.setattr(backend, "decode_supervised_handle", lambda _: {"kind": "kkrunner"})
     monkeypatch.setattr(backend, "_status", lambda _: facts)
     monkeypatch.setattr(backend.socket, "socket", lambda *args: pytest.fail("No cancellation socket needed"))
     assert SupervisedBackend.cancel("saved") == facts
@@ -359,7 +359,7 @@ def test_supervised_cancel_handles_worker_retirement_race(monkeypatch, reply, en
     running = {"state": "running", "return_code": None}
     latest = {"state": "finished", "return_code": 0} if ended else running
     observations = iter((running, latest))
-    monkeypatch.setattr(backend, "decode_handle", lambda _, *, expected_kind: {
+    monkeypatch.setattr(backend, "decode_supervised_handle", lambda _: {
         "kind": "kkrunner", "socket_path": "/unused",
     })
     monkeypatch.setattr(backend, "_status", lambda _: next(observations))

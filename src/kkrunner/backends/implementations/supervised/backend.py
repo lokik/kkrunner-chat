@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -36,6 +37,20 @@ from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import select_stream_paths, validate_offsets
 from kkrunner.remote.handles import decode_handle
+from kkrunner.support.process_identity import ProcessIdentity
+
+
+def decode_supervised_handle(value):
+    data = decode_handle(value, "kkrunner")
+    try:
+        data["identity"] = ProcessIdentity.from_dict(data.get("identity"))
+    except ValueError as exc:
+        raise ValueError("Invalid remote execution id") from exc
+    if not (isinstance(data.get("receipt_id"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", data["receipt_id"])
+            and isinstance(data.get("socket_path"), str) and data["socket_path"]):
+        raise ValueError("Invalid remote execution id")
+    return data
 
 
 class SupervisedBackend(Backend):
@@ -88,7 +103,7 @@ class SupervisedBackend(Backend):
 
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:
-        handle = decode_handle(remote_id, expected_kind="kkrunner")
+        handle = decode_supervised_handle(remote_id)
         status = _status(handle)
         if RunState(status["state"]).is_terminal:
             # Native termination precedes output publication. There is
@@ -116,7 +131,7 @@ class SupervisedBackend(Backend):
 
     @staticmethod
     def acknowledge(remote_id: str) -> bool:
-        handle = decode_handle(remote_id, expected_kind="kkrunner")
+        handle = decode_supervised_handle(remote_id)
         facts = _status(handle)
         if RunState(facts["state"]).is_terminal and not facts.get("output_pending"):
             return mailbox.remove_state(handle["receipt_id"])
@@ -126,7 +141,10 @@ class SupervisedBackend(Backend):
     def recover(
         run_id: str, backend_options: dict, *, submitted_at: str | None = None,
     ) -> RecoveryReply:
-        return mailbox.recover_submission(run_id)
+        receipt = mailbox.recover_submission(run_id)
+        if receipt is not None:
+            decode_supervised_handle(receipt.get("remote_id") if isinstance(receipt, dict) else None)
+        return receipt
 
     @staticmethod
     async def follow(
@@ -143,7 +161,7 @@ class SupervisedBackend(Backend):
         control=None,
     ):
         """Wait for a supervisor; request output only when explicitly selected."""
-        handle = decode_handle(remote_id, expected_kind="kkrunner")
+        handle = decode_supervised_handle(remote_id)
         paths = select_stream_paths(
             {"out": stdout_path, "err": stderr_path}, include_unnamed=True,
         )
@@ -187,7 +205,7 @@ class SupervisedBackend(Backend):
 
 
 def _status_for_identity(remote_id):
-    return _status(decode_handle(remote_id, expected_kind="kkrunner"))
+    return _status(decode_supervised_handle(remote_id))
 
 
 def _status(handle) -> StatusReply:
