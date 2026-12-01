@@ -186,28 +186,37 @@ def test_cancelled_history_rejects_processing_retry(tmp_path, file_state):
     assert manager.store.get(record.id) == record
 
 
-def test_refresh_batches_status_queries(tmp_path, monkeypatch):
+@pytest.mark.parametrize("valid", [True, False])
+def test_refresh_batches_status_queries(tmp_path, monkeypatch, valid):
+    from kkrunner.targets import LocalTarget
+
     manager = _manager(tmp_path)
-    executor = _Executor()
-    use_test_native(monkeypatch, executor)
     records = []
-    for index in range(2):
-        record = manager.store.save(manager.new_record(
-            directory=tmp_path / str(index),
-            target=executor.target, backend=executor.backend,
-            metadata={"test": {"task": "DOS"}},
-            processing_required=True,
+    for identity in ("first", "second", "first"):
+        record = manager.store.save(manager.new_record(directory=tmp_path))
+        records.append(save_snapshot(
+            record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
         ))
-        record = save_snapshot(record, state=RunState.QUEUED, execution=record.execution.submitted(str(index)))
-        records.append(record)
-    # Duplicate input occurrences retain their positions in the result, but
-    # must not trigger repeated queries or completion of the same execution.
-    refreshed = manager.refresh((*records, records[0]))
-    assert [record.state for record in refreshed] == [RunState.RUNNING] * 3
-    assert [record.key for record in refreshed] == [records[0].key, records[1].key, records[0].key]
-    assert refreshed[0] is refreshed[2]
-    assert refreshed[0] == refreshed[2]
-    assert executor.status_calls == [tuple(record.execution for record in records)]
+    calls = []
+
+    def invoke(target, operation, identities):
+        assert operation.method == "status"
+        calls.append(tuple(identities))
+        return [{"state": "running"}] * (2 if valid else 1)
+
+    monkeypatch.setattr(LocalTarget, "call", invoke)
+    requested = (*records, records[0])
+    if valid:
+        refreshed = manager.refresh(requested)
+        assert [record.state for record in refreshed] == [RunState.RUNNING] * 4
+        assert [record.key for record in refreshed] == [record.key for record in requested]
+        assert refreshed[0] is refreshed[3]
+    else:
+        with pytest.raises(ValueError, match="cardinality mismatch"):
+            manager.refresh(requested)
+        assert tuple(manager.store.get(record.id) for record in records) == tuple(records)
+    assert calls == [("first", "second")]
+
 
 def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
     manager = _manager(tmp_path)
