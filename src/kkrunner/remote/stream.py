@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import aclosing
 
 from kkrunner.execution import RunState
 from kkrunner.support.decorators import portable
@@ -98,16 +97,18 @@ async def read_frames(source):
 
 async def read_stream_frames(source):
     """Read invocation frames; SSH carries no source offsets and ends at EOF."""
+    frames = read_frames(source)
     try:
-        async with aclosing(read_frames(source)) as frames:
-            async for kind, offset, data in frames:
-                if offset:
-                    raise StreamProtocolError("Unexpected remote stream offset")
-                yield kind, data
-                if kind == "terminal":
-                    # The SSH invocation owns the pipe through EOF.
-                    if await source.read(1):
-                        raise StreamProtocolError("Remote stream contains data after terminal frame")
-                    return
+        async for kind, offset, data in frames:
+            if offset:
+                raise StreamProtocolError("Unexpected remote stream offset")
+            yield kind, data
+            if kind == "terminal":
+                # The SSH invocation owns the pipe through EOF.
+                if await source.read(1):
+                    raise StreamProtocolError("Remote stream contains data after terminal frame")
+                return
     except asyncio.IncompleteReadError as exc:
         raise StreamProtocolError("Remote stream ended in the middle of a frame") from exc
+    finally:
+        await frames.aclose()

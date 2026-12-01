@@ -1,9 +1,10 @@
 """Framed FOLLOW streams and transient sockets."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os
-from contextlib import aclosing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
@@ -27,19 +28,21 @@ class SupervisorConnectionError(ConnectionError):
 
 async def receive(reader):
     """Receive supervisor frames, distinguishing a lost socket from invalid data."""
+    frames = read_frames(reader)
     try:
-        async with aclosing(read_frames(reader)) as frames:
-            async for kind, offset, payload in frames:
-                if kind == "started":
-                    raise StreamProtocolError("Unexpected supervisor start frame")
-                yield kind, offset, payload
-                if kind == "terminal":
-                    return
+        async for kind, offset, payload in frames:
+            if kind == "started":
+                raise StreamProtocolError("Unexpected supervisor start frame")
+            yield kind, offset, payload
+            if kind == "terminal":
+                return
         raise SupervisorConnectionError("Supervisor stream ended without terminal frame")
     except StreamProtocolError as exc:
         raise ValueError(str(exc)) from exc
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
+    finally:
+        await frames.aclose()
 
 
 @dataclass
@@ -348,7 +351,8 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                 finally:
                     writer.close()
             relay = asyncio.create_task(forward_control())
-        async with aclosing(receive(reader)) as frames:
+        frames = receive(reader)
+        try:
             while True:
                 try:
                     kind, offset, data = await frames.__anext__()
@@ -373,6 +377,8 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                     raise ValueError("Supervisor FOLLOW offset mismatch")
                 await deliver_output(sinks[kind], data)
                 offsets[kind] = offset + len(data)
+        finally:
+            await frames.aclose()
     finally:
         if relay is not None:
             if not relay.done():
