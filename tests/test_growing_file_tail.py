@@ -82,6 +82,27 @@ def test_missing_then_created(tmp_path, sources):
     asyncio.run(check())
 
 
+def test_file_notification_is_reused_until_a_change_is_consumed(tmp_path):
+    async def check():
+        path = tmp_path / "out"
+        with output_notifications({"out": path}) as changed:
+            if changed is None:
+                pytest.skip("File notifications unavailable")
+            initial = changed()
+            await wait_for_output_change(.01, changed=changed)
+            assert changed() is initial
+            assert not initial.done()
+            for data in (b"first", b"second"):
+                pending = changed()
+                with path.open("ab") as stream:
+                    stream.write(data)
+                await asyncio.wait_for(wait_for_output_change(30, changed=changed), 2)
+                assert pending.done() and not pending.cancelled()
+                assert changed() is not pending
+
+    asyncio.run(check())
+
+
 def test_rename_keeps_offset(tmp_path, sources):
     temporary = tmp_path / "launching"
     final = tmp_path / "out"
@@ -909,9 +930,10 @@ def test_wait_for_change_never_cancels_borrowed_futures(notifications, reason):
         pytest.skip("No file notification source")
 
     async def check():
-        changed = asyncio.Event() if notifications else None
         interval = .01 if reason == "timeout" else 30
         loop = asyncio.get_running_loop()
+        notification = loop.create_future() if notifications else None
+        changed = (lambda **_: notification) if notifications else None
         wakeup, stop = loop.create_future(), loop.create_future()
         task = asyncio.create_task(wait_for_output_change(interval, wakeup=wakeup, stop=stop, changed=changed))
         await asyncio.sleep(0)
@@ -925,14 +947,14 @@ def test_wait_for_change_never_cancels_borrowed_futures(notifications, reason):
             elif reason == "stop":
                 stop.set_result(None)
             elif reason == "file":
-                changed.set()
+                notification.set_result(None)
             await asyncio.wait_for(task, 1)
         assert not wakeup.cancelled() and not stop.cancelled()
         assert wakeup.done() == (reason == "wakeup")
         assert stop.done() == (reason == "stop")
-        if changed is not None:
-            assert not changed._waiters
-            assert not changed.is_set()
+        if notification is not None:
+            assert not notification.cancelled()
+            assert notification.done() == (reason == "file")
 
     asyncio.run(check())
 
