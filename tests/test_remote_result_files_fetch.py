@@ -1830,14 +1830,25 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    paths = [local / name for name in ("restored.dat", "overwritten.dat")]
+    paths = [local / name for name in ("restored.dat", "overwritten.dat", "metadata-only.dat")]
     versions = []
     for path in paths:
         path.write_text("original")
-        versions.append(FileVersion.capture(path, require_digest=True))
+        digest = path != paths[2]
+        versions.append(FileVersion.capture(path, digest=digest, require_digest=digest))
         path.unlink()
     (remote / paths[0].name).write_text("original")
     (remote / paths[1].name).write_text("different")
+    (remote / paths[2].name).write_text("original")
+    receipts = {}
+    original_get = file_transport.get_files
+
+    def observe_download(*args, **kwargs):
+        result = original_get(*args, **kwargs)
+        receipts.update(result)
+        return result
+
+    monkeypatch.setattr(file_transport, "get_files", observe_download)
     manifest = FileManifest(
         outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
                             captured_at="2026-10-13T08:00:00+00:00"),
@@ -1853,13 +1864,18 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert restored.files.outputs.versions_by_path() == manifest.outputs.versions_by_path()
-    assert len(restored.files.outputs.entries) == 2
+    assert len(restored.files.outputs.entries) == 3
     outputs = {entry.local_path: entry for entry in restored.files.outputs.entries}
     assert outputs[str(paths[0])].availability_state == "available"
     assert outputs[str(paths[1])].availability_state == "failed"
     assert outputs[str(paths[1])].availability_message
     assert paths[0].read_text() == "original"
     assert not paths[1].exists()
+    assert outputs[str(paths[2])].availability_state == "available"
+    assert paths[2].read_text() == "original"
+    assert receipts[str(paths[0])].digest == versions[0].digest
+    assert isinstance(receipts[str(paths[1])], str)
+    assert receipts[str(paths[2])].digest is None
 
 
 

@@ -152,7 +152,7 @@ def retrieve_result_files(record, *, reserve):
                     record.execution.target, transfers,
                     source_directory=record.files.mapping.remote_root,
                     destination_directory=Path(record.files.mapping.local_root),
-                    overwrite=False, best_effort=True, mark=mark,
+                    overwrite=False, best_effort=True, digest=False, mark=mark,
                 )
         finally:
             # Commit confirmed publications before releasing file ownership,
