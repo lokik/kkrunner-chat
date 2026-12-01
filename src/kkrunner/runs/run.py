@@ -340,7 +340,7 @@ class Run:
                     )
             if record.file_state.is_finalizing:
                 receipt = confirmed
-            if confirmed is not None and confirmed.file_state == RunFileState.DONE:
+            if confirmed.file_state == RunFileState.DONE:
                 self.result = captured_outcome(confirmed)
             if error is not None:
                 # A non-finalizing stream-close failure must not hide an

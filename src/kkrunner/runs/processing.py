@@ -228,54 +228,46 @@ def failed_file_fields(record, exc, *, phase=None):
 
 
 def publish_completion(record, fields, error=None, *, publish=None):
-    """Publish completed file facts, preserving an unconfirmed write as an operation error."""
-    if fields["file_state"] == RunFileState.FAILED:
-        if error is None:
-            error = OSError(fields["file_message"] or "Run file processing failed")
-    try:
-        confirmed = publish_file_fields(record, fields, publish=publish)
-    except BaseException as exc:
-        # Even when an actual file operation failed, this publication may
-        # not have committed its diagnosis. Do not acknowledge the receipt.
-        return None, exc
-    return confirmed, error
+    """Return confirmed file facts and any classified operation error.
+
+    A failed publication raises directly, even if its write may have committed.
+    """
+    if fields["file_state"] == RunFileState.FAILED and error is None:
+        error = OSError(fields["file_message"] or "Run file processing failed")
+    return publish_file_fields(record, fields, publish=publish), error
 
 
 def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True):
     """Settle confirmed file collection, independently of application processing.
 
     Return (confirmed record, error). READY is a confirmed collection boundary.
-    Interrupted or unconfirmed writes return no record and retain their checkpoint.
+    Interrupted or unconfirmed writes raise, retaining their recoverable checkpoint.
     """
     if not record.state.is_terminal:
         raise ValueError("Completion requires a confirmed terminal execution state")
 
-    try:
-        if not record.is_active:
-            return record, None
-        if close_error is not None:
-            if record.file_state.is_finalizing:
-                fields = collection_fields(record, collection_error=close_error)
-                if fields["file_failure_phase"] == FailurePhase.OUTPUT:
-                    close_error = OSError(fields["file_message"])  # The confirmed producer error wins.
-            else:
-                fields = failed_file_fields(record, close_error)
-            return publish_completion(record, fields, close_error, publish=publish)
-        if record.file_state == RunFileState.WAITING:
-            return record, None
-        if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
-            record, fields, error = collect_result_files(
-                record, publish=publish, retrieve_ended=retrieve_ended,
-            )
-            record, error = publish_completion(record, fields, error, publish=publish)
-            if record is None or record.file_state != RunFileState.READY:
-                return record, error
-        if record.state == RunState.CANCELLED:
-            return publish_completion(
-                record, dict(file_state=RunFileState.DONE),
-                publish=publish,
-            )
+    if not record.is_active:
         return record, None
-    except BaseException as exc:
-        # A checkpoint publication can fail after commit. Never invent a file failure.
-        return None, exc
+    if close_error is not None:
+        if record.file_state.is_finalizing:
+            fields = collection_fields(record, collection_error=close_error)
+            if fields["file_failure_phase"] == FailurePhase.OUTPUT:
+                close_error = OSError(fields["file_message"])  # The confirmed producer error wins.
+        else:
+            fields = failed_file_fields(record, close_error)
+        return publish_completion(record, fields, close_error, publish=publish)
+    if record.file_state == RunFileState.WAITING:
+        return record, None
+    if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
+        record, fields, error = collect_result_files(
+            record, publish=publish, retrieve_ended=retrieve_ended,
+        )
+        record, error = publish_completion(record, fields, error, publish=publish)
+        if error is not None or record.file_state != RunFileState.READY:
+            return record, error
+    if record.state == RunState.CANCELLED:
+        return publish_completion(
+            record, dict(file_state=RunFileState.DONE),
+            publish=publish,
+        )
+    return record, None

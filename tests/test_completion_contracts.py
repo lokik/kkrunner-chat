@@ -1676,6 +1676,8 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
     assert saved.files.outputs.captured_at is not None
     assert saved == run.record
     assert len(processed) == (1 if phase == RunFileState.POSTPROCESSED else 0)
+    # The processor may have run, but no application result is confirmed.
+    assert run.result is None
     # Submission acknowledgement is separate; only the result ACK is forbidden.
     assert not acknowledged
 
