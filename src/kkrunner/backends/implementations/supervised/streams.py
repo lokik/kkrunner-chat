@@ -141,7 +141,8 @@ class SupervisorStreams:
     def _register_follower(self, connection, offsets, *, output):
         validate_offsets(self.channels, offsets)
         cursors = {}
-        for kind, offset in offsets.items():
+        for kind in self.channels:
+            offset = offsets[kind]
             size = self._sizes[kind]
             # from_bytes=None means observe only newly arriving bytes.
             offset = size if offset is None else offset
