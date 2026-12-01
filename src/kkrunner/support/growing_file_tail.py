@@ -154,13 +154,14 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
         source = sources[kind]
         size = os.fstat(source.fileno()).st_size
         offset = offsets[kind]
-        if offset is None:
-            offsets[kind] = size if max_sizes is None else min(size, max_sizes[kind])
-            continue
-        if size < offset:
+        if offset is not None and size < offset:
             raise ValueError(f"Offset is beyond the spool: {paths[kind]}")
-        remaining = chunk_size if max_sizes is None else min(chunk_size, max(0, max_sizes[kind] - offset))
-        if size == offset or remaining == 0:
+        end = size if max_sizes is None else min(size, max_sizes[kind])
+        if offset is None:
+            offsets[kind] = end
+            continue
+        remaining = min(chunk_size, end - offset)
+        if remaining <= 0:
             continue
         if hasattr(os, "pread"):
             data = os.pread(source.fileno(), remaining, offset)
