@@ -1187,3 +1187,25 @@ def test_new_slurm_waiter_gets_initial_status_without_poll_interval(monkeypatch,
     assert calls == [{first}, {first, second}]
     assert target not in waits._groups
 
+
+def test_slurm_status_groups_clusters_and_validates_entire_batch_before_query(monkeypatch):
+    queries = []
+
+    def statuses(identities, cluster):
+        queries.append((identities, cluster))
+        return {identity: status_reply(RunState.RUNNING if cluster == "a" else RunState.QUEUED)
+                for identity in identities}
+
+    monkeypatch.setattr(slurm, "statuses", statuses)
+    first, second = handle("1", cluster="a"), handle("1", cluster="b")
+    third = handle("2", cluster="a")
+    with pytest.raises(ValueError, match="Invalid remote execution id"):
+        SlurmBackend.status([first, second, "invalid"])
+    assert not queries
+    replies = SlurmBackend.status([first, second, third, first])
+    assert [reply["state"] for reply in replies] == ["running", "queued", "running", "running"]
+    assert queries == [
+        ({("1", name("1")), ("2", name("2"))}, "a"),
+        ({("1", name("1"))}, "b"),
+    ]
+
