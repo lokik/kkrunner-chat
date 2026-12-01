@@ -11,11 +11,11 @@ import stat
 from dataclasses import replace
 from datetime import datetime, timezone
 from itertools import chain
-from functools import cache
+from functools import cache, partial
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import fsync_directory, sync_file_data
-from kkrunner.files.paths import directory_entry_path, discovered_paths
+from kkrunner.files.paths import directory_entry_path, discovered_paths, mapped_member_path
 from kkrunner.files.queries import discover_members
 from kkrunner.support.decorators import depends_on, portable
 
@@ -205,7 +205,12 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     # members have an append role in this ordered index.
     known = {entry.local_path: (None, entry) for _, entries in files.outputs.result_groups()
              for entry in entries if entry.kind != "pattern"}
-    map_other = cache(remote_to_local) if remote else None
+    map_other = remote_to_local
+    if not remote and files.shared_filesystem:
+        map_other = partial(mapped_member_path, local_root=files.mapping.local_root,
+                            remote_root=files.mapping.remote_root)
+    if map_other is not None:
+        map_other = cache(map_other)
     exclude = None
     replacements = {}
     diagnostics = []
@@ -230,7 +235,10 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 if exclude(path):
                     continue
             collected = True
-            local, target = discovered_paths(declaration, path, remote=remote, map_other=map_other)
+            local, target = discovered_paths(
+                declaration, path, remote=remote,
+                map_other=map_other if declaration.remote_path is not None else None,
+            )
             _, previous = known.get(local, (None, None))
             if previous is None:
                 previous = replace(declaration, local_path=local, remote_path=target,
