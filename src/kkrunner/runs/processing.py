@@ -107,12 +107,10 @@ def complete_processing(record, process_result, *, publish=None):
 
 
 def publish_file_fields(record, fields, *, publish=None):
-    """Publish through the owner; history need not write unchanged facts."""
-    if publish is not None:
-        return publish(**fields)
-    if _has_record_changes(record, fields):
-        return record.update_files(**fields)
-    return record
+    """Publish changed file facts through either owner, never a no-op transaction."""
+    if not _has_record_changes(record, fields):
+        return record
+    return (publish or record.update_files)(**fields)
 
 
 def failed_file_fields(record, exc):
