@@ -50,6 +50,45 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
         run.close()
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("kind", ["raw", "none", "parsed", "error"])
+def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind):
+    delivered = []
+    error = ValueError("parser failed")
+
+    def process(outcome):
+        if kind == "error":
+            raise error
+        return "parsed" if kind == "parsed" else None
+
+    def completed(result):
+        delivered.append(result)
+        # A completion callback cannot accidentally enter observation again.
+        with pytest.raises(RuntimeError, match="observation already completed"):
+            run.wait()
+
+    run = Run.create(
+        ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
+        tracked=RunManager(MemoryRunStore()) if tracked else False,
+        process_result=None if kind == "raw" else process,
+        callback=completed,
+    )
+    if kind == "error":
+        with pytest.raises(ValueError) as caught:
+            run.run()
+        assert caught.value is error
+    else:
+        assert run.run() is run.result
+    result, exception, record = run.result, run.exception, run.record
+    for observe in (run.wait, run.run):
+        with pytest.raises(RuntimeError, match="observation already completed"):
+            observe()
+    assert run.result is result
+    assert run.exception is exception
+    assert run.record is record
+    assert delivered == [result]
+
+
 def test_submit_returns_started_run_without_waiting(tmp_path):
     manager = RunManager(MemoryRunStore())
     received = []

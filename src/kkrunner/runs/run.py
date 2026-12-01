@@ -75,6 +75,7 @@ class Run:
         self.callback = callback
         self.result = None
         self._exception = None
+        self._settled = False
         # Record transactions may block on the store; observer control must
         # not wait for the submission or observation commits.
         self._lock = RLock()
@@ -260,6 +261,7 @@ class Run:
 
     def _finish(self, *, request=None, handles=(), on_submitted=None):
         """Observe execution once, then independently finalize its files."""
+        self._exception = None  # A failed pre-observation claim is retryable.
         receipt = None
         pending = None
         accepted = request is None
@@ -368,6 +370,7 @@ class Run:
         # An operational failure takes precedence over an unavailable result.
         if self._exception is None:
             self._exception = pending
+        self._settled = True
         try:
             if self.callback is not None:
                 self.callback(self.result)
@@ -573,7 +576,9 @@ class Run:
         return self.result
 
     def wait(self):
-        """Observe and finalize an already submitted execution."""
+        """Observe an already submitted execution once."""
+        if self._settled:
+            raise RuntimeError("Run observation already completed; use a fresh handle")
         if self.backend_id is None:
             raise RuntimeError("Run has not been submitted")
         # A rejected claim has not started an observation and must not consume
@@ -585,7 +590,7 @@ class Run:
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute and wait in the calling thread."""
-        if self.backend_id is not None:
+        if self._settled or self.backend_id is not None:
             return self.wait()
         self._submit_impl(validate_inputs, on_submitted=on_submitted)
         return self._result_or_raise()

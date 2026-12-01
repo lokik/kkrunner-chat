@@ -144,7 +144,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
 
     run, job, manager, client = _run(tmp_path, monkeypatch)
     job.finish(RunState.UNKNOWN, "connection lost")
-    run.wait()
+    result = run.wait()
     assert run.failure_message == "connection lost"
     assert run.return_code is None
 
@@ -163,6 +163,11 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     assert run.failure_message == message
     assert run.files.outputs.captured_at is not None
     assert run.files == run.record.files
+    # Refresh updates recorded facts, not the result of the completed observation.
+    assert run.result is result
+    assert result.state == RunState.UNKNOWN
+    with pytest.raises(RuntimeError, match="observation already completed"):
+        run.wait()
 
     @live_cancel
     async def unexpected_cancel(record):
