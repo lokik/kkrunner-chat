@@ -440,7 +440,7 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     other_path.write_text("independent result")
     other = FileEntry(other_path, availability_state="available", version=FileVersion.capture(other_path))
     cache = FileEntry(tmp_path / "cache", availability_state="available")
-    scratch = FileEntry(tmp_path / "scratch", collect=False)
+    scratch = FileEntry(tmp_path / "scratch")
     files = FileManifest(outputs=OutputFiles(declarations=(output, other), uncollected=(scratch,), caches=(cache,), stdout_index=0, stderr_index=0))
 
     def unexpected(*args):
@@ -464,8 +464,8 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     version = FileVersion.capture(path)
     output = FileEntry(path, availability_state="pending")
     cache = FileEntry(path, availability_state="pending")
-    scratch = FileEntry(path, collect=False)
-    files = FileManifest(outputs=named_outputs((scratch,), (cache,), stdout=output))
+    scratch = FileEntry(path)
+    files = FileManifest(outputs=named_outputs((), (cache,), uncollected=(scratch,), stdout=output))
     published = files.with_outputs(files.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}}))
     assert published.outputs.stdout.version is version
     assert published.outputs.stdout.availability_state == "available"
@@ -627,3 +627,21 @@ def test_pathless_content_identity_is_shared_without_sharing_file_location(tmp_p
     second.write_bytes(b"other content")
     assert version.is_current(first)
     assert not version.is_current(second)
+
+
+def test_manifest_version_selection_preserves_original_and_last_receipt(tmp_path):
+    from kkrunner.files import FileEntry, FileManifest
+
+    path = tmp_path / "in-place"
+    path.write_text("original")
+    original = FileVersion.capture(path)
+    path.write_text("first output")
+    first = FileVersion.capture(path)
+    path.write_text("last output")
+    final = FileVersion.capture(path)
+    path.unlink()
+    files = FileManifest(input_declarations=None, input_members=(FileEntry(path, version=original),),
+        outputs=OutputFiles(declarations=None, members=(FileEntry(path, version=first),
+            FileEntry(path, version=final), FileEntry(path))))
+    assert [entry.version for entry in files.versioned_entries()] == [final, first, original]
+    assert [entry.version for entry in files.versioned_entries(original_input=True)] == [original]

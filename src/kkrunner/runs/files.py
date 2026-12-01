@@ -55,17 +55,18 @@ def _historical_files(files, *, include_outputs=True):
     """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
     paths, versions = {}, {}
+    for entry in files.versioned_entries():
+        versions.setdefault(entry.local_path, entry.version)
     result_paths, retry, directories = set(), set(), {}
 
     for entry in files.input_members:
         if (version := entry.version) is not None:
             paths.setdefault(entry.local_path, (entry.remote_path, False))
-            versions.setdefault(entry.local_path, version)
     if not captured and not paths:
         paths.update((entry.local_path, (entry.remote_path, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
-    outputs = (entry for entry in files.outputs.collected() if entry.local_path is not None)
+    outputs = (entry for entry in files.outputs.entries if entry.local_path is not None)
     if captured and include_outputs:
         # Keep inputs in their original positions; append outputs in path order.
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
@@ -80,9 +81,6 @@ def _historical_files(files, *, include_outputs=True):
         if entry.kind != "file":
             continue
         result_paths.add(path)
-        if entry.version is not None:
-            # Even excluded outputs can provide the final identity of an input.
-            versions[path] = entry.version
         if include_outputs and (not captured or entry.version is not None):
             paths[path] = entry.remote_path, not captured
         if captured and include_outputs and unconfirmed:
@@ -104,7 +102,7 @@ def _historical_files(files, *, include_outputs=True):
     existing = {path for path in retry - missing.keys()
                 if path in versions and versions[path].digest is not None}
     result_paths.update(entry.local_path for entry in files.outputs.caches
-                        if entry.collect and entry.kind == "file" and entry.local_path in missing)
+                        if entry.kind == "file" and entry.local_path in missing)
     result_paths.intersection_update(missing.keys() | existing)
     result_paths.update(directories)
     return missing, versions, result_paths, existing, directories

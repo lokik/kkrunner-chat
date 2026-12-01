@@ -240,11 +240,10 @@ def named_outputs(entries=(), caches=(), *, stdout=None, stderr=None, concrete=F
         if entry not in streams:
             streams.append(entry)
         indices.append(streams.index(entry))
-    uncollected = (*options.pop("uncollected", ()), *(entry for entry in entries if not entry.collect))
-    members = (*streams, *(entry for entry in entries if entry not in streams and entry.collect))
+    members = (*streams, *(entry for entry in entries if entry not in streams))
     groups = (dict(declarations=None, members=members) if concrete
               else dict(declarations=members))
-    return OutputFiles(**groups, caches=caches, uncollected=uncollected,
+    return OutputFiles(**groups, caches=caches,
                        stdout_index=indices[0], stderr_index=indices[1], **options)
 
 

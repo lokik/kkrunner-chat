@@ -16,7 +16,7 @@ from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
-from kkrunner.files import FileAvailabilityState, FileEntry, FileManifest, FileMapping, OutputFiles
+from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
@@ -60,7 +60,7 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
     assert saved.file_state is RunFileState.FAILED
     assert saved.file_failure_phase is FailurePhase.DISCOVERY
     assert saved.file_message == "SFTP connection lost"
-    assert saved.files.outputs.availability_state == FileAvailabilityState.FAILED
+    assert saved.files.outputs.availability_state == "failed"
     assert saved.files.outputs.captured_at is None
 
 

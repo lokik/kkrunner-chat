@@ -15,7 +15,7 @@ import pytest
 from kkrunner import ExecutionSpec, FileSpec
 from ._helpers import local_execution_request
 from kkrunner.files.availability import discover_result_files, prepare_target_outputs
-from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
+from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.files.snapshots import matching_file
 from kkrunner.runs.conflicts import FileReference, FileReservation
 from kkrunner.runs.records import RunRecord
@@ -42,8 +42,6 @@ def test_file_spec_collect_is_part_of_identity_and_validated():
     assert len({FileSpec("a", collect=False), FileSpec("a")}) == 2
     with pytest.raises(TypeError, match="collect"):
         FileSpec("a", collect=0)
-    with pytest.raises(TypeError, match="collect"):
-        FileEntry(local_path="/tmp/a", collect=0)
 
 
 def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
@@ -52,9 +50,8 @@ def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     unused = str(tmp_path / "unused.dos")
     result = str(tmp_path / "result.dat")
     assert files.outputs.uncollected[0].local_path == unused
-    assert files.outputs.uncollected[0].collect is False
-    assert files.outputs.uncollected[0].availability_state is None
-    assert tuple(entry.local_path for entry in files.outputs.collected()) == (result,)
+    assert files.outputs.uncollected[0].availability_state == "pending"
+    assert tuple(entry.local_path for entry in files.outputs.entries) == (result,)
     assert matching_file(files, unused) is None
     assert matching_file(files, result) is not None
 
@@ -81,13 +78,13 @@ def test_uncollected_file_is_never_required_or_captured(tmp_path):
     unused.write_text("not a result")
     # A missing ordinary optional output must not be treated as required.
     files = discover_result_files(files, require_outputs=True)
-    assert files.outputs.uncollected[0].availability_state is None
+    assert files.outputs.uncollected[0].availability_state == "pending"
     assert ordinary_outputs(files.outputs)[0].availability_state == "skipped"
     captured = capture_output_fixture(files)
     assert captured.outputs.captured_at is not None
     assert all(Path(_path) != unused for _path, version in captured.outputs.versions_by_path().items())
     assert not captured.outputs.versions_by_path()
-    assert captured.outputs.uncollected[0].availability_state is None
+    assert captured.outputs.uncollected[0].availability_state == "pending"
 
 
 def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
@@ -114,7 +111,7 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     final = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert not (tmp_path / "unused.dos").exists()
     assert (tmp_path / "result.dat").read_text() == "result.dat"
-    assert final.outputs.uncollected[0].availability_state is None
+    assert final.outputs.uncollected[0].availability_state == "pending"
 
 
 def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
@@ -124,9 +121,10 @@ def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
     with pytest.raises(ValueError, match="collect=False"):
         ExecutionSpec.from_declarations(
             ["python"],directory=tmp_path, cache_files=(FileSpec("cache", collect=False),)).files
-    with pytest.raises(ValueError, match="collect=False"):
-        ExecutionSpec.from_declarations(
-            ["python"],directory=tmp_path, output_file=FileSpec("stdout", collect=False)).files
+    for role in ("output_file", "error_file"):
+        with pytest.raises(ValueError, match="collect=False"):
+            ExecutionSpec.from_declarations(
+                ["python"], directory=tmp_path, **{role: FileSpec("stream", collect=False)}).files
 
 
 @pytest.mark.parametrize("excluded, kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])
