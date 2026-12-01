@@ -192,7 +192,8 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = ExecutionClient(target=SshTarget("cluster"))
-    manager.register_client(client)
+    from ._helpers import use_test_client
+    use_test_client(manager, client)
     output = tmp_path / "result.out"
     files = FileManifest(
         outputs=OutputDeclarations(stdout=FileEntry(str(output), "/work/result.out")),
@@ -211,8 +212,12 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
         ExecutionStatus(RunState.FINISHED, return_code=0),
     )))
     from kkrunner.client.file_access import FileAccess
-    monkeypatch.setattr(FileAccess, "collect_ended_files",
-                        lambda *args: pytest.fail("No download of shared files"))
+    from kkrunner.files import transport
+    def unexpected_transfer(*args, **kwargs):
+        pytest.fail("No transfer of shared files")
+
+    monkeypatch.setattr(transport, "get_files", unexpected_transfer)
+    monkeypatch.setattr(transport, "put_files", unexpected_transfer)
     monkeypatch.setattr(client, "acknowledge", lambda *args: None)
 
     output.write_text("shared result")
@@ -220,7 +225,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     assert finished.state == RunState.FINISHED
     assert finished.files.shared_filesystem
     assert finished.files.output_versions[0].is_current()
-    assert manager.snapshot_file(finished, output) == b"shared result"
+    assert FileAccess(client.target).snapshot_file(finished, output) == b"shared result"
 
     # No separate copy is available if a shared result is later deleted.
     output.unlink()
@@ -239,7 +244,9 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     failed = manager.refresh((missing,))[0]
     assert failed.state == RunState.FINISHED
     assert failed.file_state == RunFileState.FAILED
-    assert failed.file_failure_phase == FailurePhase.FILES
+    assert failed.file_failure_phase == FailurePhase.DISCOVERY
+    assert failed.files.stdout.availability_state == "failed"
+    assert failed.files.captured_at is None
 
 
 def test_update_with_captured_shared_results_needs_no_download(tmp_path):
