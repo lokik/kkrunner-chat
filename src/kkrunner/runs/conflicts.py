@@ -40,6 +40,10 @@ class FileReservation:
     namespace: tuple = ("local",)
     key: tuple = field(default_factory=lambda: ("file-reservation", uuid4().hex))
 
+    @property
+    def empty(self):
+        return not any(self.local) and not (self.target and any(self.target))
+
     @classmethod
     def from_plan(cls, plan):
         directory = WorkingDirectory(os.path.abspath(os.fspath(plan.directory)))
@@ -64,15 +68,14 @@ def reservation_references(entries, directory, *, remote):
 
 def _entry_references(entries, directory, *, remote, local_root=None):
     for entry in entries:
-        if entry is None:
-            continue
         path = entry.remote_path if remote else entry.local_path
-        if path is None and local_root is not None and entry.local_path is not None:
+        if remote and path is None and local_root is not None and entry.local_path is not None:
             # Unmapped target declarations follow the local working directory.
-            path = os.path.relpath(os.path.join(local_root, entry.local_path), local_root)
+            path = os.path.relpath(entry.local_path, local_root)
         if path is not None:
-            yield entry, FileReference(os.path.normpath(path if os.path.isabs(path) else os.path.join(directory, path)),
-                                       entry.is_pattern(), entry.kind in ("directory", "tree"))
+            if remote:
+                path = os.path.normpath(path if os.path.isabs(path) else os.path.join(directory, path))
+            yield entry, FileReference(path, entry.is_pattern(), entry.kind in ("directory", "tree"))
 
 
 def _manifest_references(files, directory, entries, *, remote):
@@ -123,9 +126,8 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
     return reads, writes
 
 
-
 def _local_references(references, identities):
-    return {FileReference(path, ref.pattern, ref.directory)
+    return {ref if path == ref.path else FileReference(path, ref.pattern, ref.directory)
             for ref in references for path in identities(ref.path)}
 
 
@@ -156,16 +158,14 @@ def _record_accesses(record, *, remote):
 
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
-    reads = {FileReference(entry.local_path, directory=entry.kind in ("tree", "directory"))
-             for entry in files.outputs.caches if entry.local_path is not None and not entry.is_pattern()}
-    for entries, captured in ((files.inputs, isinstance(files.inputs, InputFiles)),
-                              (files.outputs.collected(), True)):
-        for entry in entries:
-            if captured and entry.version is not None:
-                reads.add(FileReference(entry.local_path))
-            elif entry.kind == "directory" and entry.availability_state == "available" and entry.local_path is not None:
-                reads.add(FileReference(entry.local_path, directory=True))
-    return reads, set()
+    selected = chain(
+        (entry for entry in files.outputs.caches if not entry.is_pattern()),
+        (entry for entries, captured in ((files.inputs, isinstance(files.inputs, InputFiles)),
+                                         (files.outputs.collected(), True))
+         for entry in entries if (captured and entry.version is not None)
+         or (entry.kind == "directory" and entry.availability_state == "available")),
+    )
+    return reservation_references(selected, None, remote=False), set()
 
 
 def filesystem_namespace(record):
@@ -249,7 +249,7 @@ def _candidate_conflicts(left, right, left_local, right_local):
 def conflicting_runs(left, candidates, *, all_details=False):
     """Compare actual accesses, independent of the reservation's source."""
     left = _reservation(left)
-    if not any(left.local) and not (left.target and any(left.target)):
+    if left.empty:
         return
 
     # Alias resolution is scan-local, not part of a persistent footprint.
@@ -257,7 +257,7 @@ def conflicting_runs(left, candidates, *, all_details=False):
     left_local = None
     for right in candidates:
         footprint = _reservation(right, other_namespace=left.namespace)
-        if not any(footprint.local) and not (footprint.target and any(footprint.target)):
+        if footprint.empty:
             continue
         if left_local is None:
             left_local = tuple(_local_references(refs, identities) for refs in left.local)
