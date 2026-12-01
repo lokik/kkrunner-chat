@@ -572,6 +572,24 @@ def test_close_all_retires_each_registered_target(loopback):
             target.close()
 
 
+@pytest.mark.parametrize("timeout", [False, True])
+def test_session_close_reaps_process_and_closes_each_pipe(timeout):
+    from unittest.mock import Mock, call
+
+    session = sessions._Session.__new__(sessions._Session)
+    process = session.process = Mock()
+    process.wait.side_effect = (
+        [sessions.subprocess.TimeoutExpired("ssh", 0.5), 0] if timeout else [0]
+    )
+    session.close()
+    assert process.wait.call_args_list == (
+        [call(timeout=0.5), call()] if timeout else [call(timeout=0.5)]
+    )
+    assert process.kill.call_count == int(timeout)
+    for stream in (process.stdin, process.stdout, process.stderr):
+        stream.close.assert_called_once_with()
+
+
 @pytest.mark.parametrize("source", ["pass", "print('wrong greeting', flush=True)"])
 def test_failed_session_handshake_reaps_worker(monkeypatch, source):
     monkeypatch.setattr(sessions, "WORKER_SOURCE", source)
