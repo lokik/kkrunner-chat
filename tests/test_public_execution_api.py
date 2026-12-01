@@ -190,6 +190,8 @@ def test_untracked_record_metadata_does_not_require_tracking():
 
 def test_removed_entry_points_are_not_aliases():
     assert not hasattr(Run, "untracked")
+    assert not hasattr(Run, "_create")
+    assert not hasattr(ExecutionClient, "_submission_files")
     assert not hasattr(RunManager, "create_run")
     assert not hasattr(ExecutionClient(), "computer")
 

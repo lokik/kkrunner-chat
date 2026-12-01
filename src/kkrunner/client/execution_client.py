@@ -38,14 +38,69 @@ class ExecutionClient:
         metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Create an unstarted Run using this configured client."""
-        from kkrunner.runs.run import Run
+        from uuid import uuid4
 
-        return Run._create(
-            self, spec,
-            tracked=tracked, detached=detached, process_result=process_result,
-            callback=callback, output_listener=output_listener,
-            preprocess=preprocess, metadata=metadata, processing_required=processing_required,
-            run_id=run_id, project_id=project_id,
+        from kkrunner.client.execution_request import require_named_files
+        from kkrunner.files.manifest import FileManifest
+        from kkrunner.runs.base import ExecutionSpec
+        from kkrunner.runs.manager import RunManager
+        from kkrunner.runs.model import WorkingDirectory
+        from kkrunner.runs.records import RunRecord
+        from kkrunner.runs.run import Run
+        from kkrunner.targets import require_persistable_target
+
+        if not isinstance(spec, ExecutionSpec):
+            spec = ExecutionSpec(spec)
+
+        if isinstance(tracked, RunManager):
+            manager = tracked
+        elif tracked is True:
+            manager = RunManager.get_default()
+        elif tracked is False:
+            manager = None
+        else:
+            raise TypeError("tracked must be bool or a RunManager")
+
+        if detached is None:
+            detached = self.default_detached
+        if type(detached) is not bool:
+            raise TypeError("detached must be None or bool")
+        if (detached != self.default_detached
+                and not self.backend.implementation.flexible_detachment):
+            raise ValueError("Detached policy is fixed by the selected backend")
+
+        if manager is not None:
+            if manager.store is None:
+                raise ValueError("A tracked Run requires a RunManager with a store")
+            require_persistable_target(self.target)
+        elif project_id is not None:
+            raise ValueError("Project membership requires a tracked Run")
+        if processing_required is False and process_result is not None:
+            raise ValueError("A result callback requires processing_required=True")
+
+        submission_key = uuid4().hex if manager is not None else None
+        from kkrunner.client.backend_execution import ExecutionBinding
+
+        plan = spec.file_plan
+        directory = WorkingDirectory(plan.directory)
+        files = FileManifest.from_plan(plan, directory=directory.local)
+        if not self.target.is_local:
+            require_named_files(plan, files, message="Remote execution requires named files")
+        mapping = plan.mapping.canonicalized(self.target)
+        execution = ExecutionBinding(self.backend, self.target)
+        record = RunRecord.new(
+            files=files, metadata=metadata,
+            processing_required=process_result is not None if processing_required is None else processing_required,
+            directory=directory, target=self.target, backend=self.backend,
+            run_id=run_id, project_id=project_id, submission_key=submission_key,
+            detached=detached,
+        )
+        return Run(
+            execution, client=self, manager=manager, record=record, spec=spec,
+            submission_mapping=mapping,
+            process_result=process_result, callback=callback,
+            preprocess=preprocess,
+            output_listener=output_listener,
         )
 
     def run(
@@ -165,14 +220,3 @@ class ExecutionClient:
         if not isinstance(remote_id, str) or not remote_id:
             raise RuntimeError("Recovered submission has no valid remote_id")
         return state
-
-    def _submission_files(self, plan):
-        from kkrunner.client.execution_request import require_named_files
-        from kkrunner.files.manifest import FileManifest
-        from kkrunner.runs.model import WorkingDirectory
-
-        directory = WorkingDirectory(plan.directory)
-        files = FileManifest.from_plan(plan, directory=directory.local)
-        if not self.target.is_local:
-            require_named_files(plan, files, message="Remote execution requires named files")
-        return directory, files

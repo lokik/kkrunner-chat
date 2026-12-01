@@ -97,84 +97,21 @@ class Run:
         if initial_status is not None:
             self._record_native(initial_status)
 
-    @classmethod
+    @staticmethod
     def create(
-        cls, spec, *, target=None, backend=None, tracked=False, detached=None, process_result=None,
+        spec, *, target=None, backend=None, tracked=False, detached=None, process_result=None,
         callback=None, output_listener=None, preprocess=None,
         metadata=None, processing_required=None, run_id=None, project_id=None,
     ):
         """Create an unstarted Run using a new execution client."""
         from kkrunner.client.execution_client import ExecutionClient
 
-        return cls._create(
-            ExecutionClient(backend, target=target), spec,
+        return ExecutionClient(backend, target=target).create_run(
+            spec,
             tracked=tracked, detached=detached, process_result=process_result,
             callback=callback, output_listener=output_listener,
             preprocess=preprocess, metadata=metadata, processing_required=processing_required,
             run_id=run_id, project_id=project_id,
-        )
-
-    @classmethod
-    def _create(
-        cls, client, spec, *, tracked=False, detached=None, process_result=None,
-        callback=None, output_listener=None, preprocess=None,
-        metadata=None, processing_required=None, run_id=None, project_id=None,
-    ):
-        """Assemble a new Run through one path, with optional tracking."""
-        from uuid import uuid4
-
-        from kkrunner.runs.base import ExecutionSpec
-        from kkrunner.runs.manager import RunManager
-        from kkrunner.targets import require_persistable_target
-
-        if not isinstance(spec, ExecutionSpec):
-            spec = ExecutionSpec(spec)
-
-        if isinstance(tracked, RunManager):
-            manager = tracked
-        elif tracked is True:
-            manager = RunManager.get_default()
-        elif tracked is False:
-            manager = None
-        else:
-            raise TypeError("tracked must be bool or a RunManager")
-
-        if detached is None:
-            detached = client.default_detached
-        if type(detached) is not bool:
-            raise TypeError("detached must be None or bool")
-        if (detached != client.default_detached
-                and not client.backend.implementation.flexible_detachment):
-            raise ValueError("Detached policy is fixed by the selected backend")
-
-        if manager is not None:
-            if manager.store is None:
-                raise ValueError("A tracked Run requires a RunManager with a store")
-            require_persistable_target(client.target)
-        elif project_id is not None:
-            raise ValueError("Project membership requires a tracked Run")
-        if processing_required is False and process_result is not None:
-            raise ValueError("A result callback requires processing_required=True")
-
-        submission_key = uuid4().hex if manager is not None else None
-        from kkrunner.client.backend_execution import ExecutionBinding
-
-        directory, files = client._submission_files(spec.file_plan)
-        mapping = spec.file_plan.mapping.canonicalized(client.target)
-        execution = ExecutionBinding(client.backend, client.target)
-        record = RunRecord.new(
-            files=files, metadata=metadata,
-            processing_required=process_result is not None if processing_required is None else processing_required,
-            directory=directory, target=client.target, backend=client.backend,
-            run_id=run_id, project_id=project_id, submission_key=submission_key,
-            detached=detached,
-        )
-        return cls(
-            execution, client=client, manager=manager, record=record, spec=spec,
-            submission_mapping=mapping,
-            process_result=process_result, callback=callback,
-            preprocess=preprocess,
-            output_listener=output_listener,
         )
 
     @property
