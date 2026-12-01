@@ -2,7 +2,7 @@ from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles
-from kkrunner.files import InputFiles
+
 from kkrunner import FilePlan
 from ._helpers import use_test_native
 
@@ -1463,6 +1463,7 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
 @pytest.mark.parametrize("evidence, expected", [
     ("uncaptured", False), ("uncaptured_missing", False), ("captured_without_input", False),
     ("captured_current", True), ("captured_changed", False), ("unrelated_version", False),
+    ("duplicate_changed_first", False), ("duplicate_current_first", True),
 ])
 def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence, expected):
     from kkrunner.files import FileVersion
@@ -1480,12 +1481,17 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
         other = tmp_path / "other.dat"
         other.write_bytes(b"input")
         versions = (FileVersion.capture(other, require_digest=True),)
+    if evidence.startswith("duplicate_"):
+        first = FileVersion.capture(source, require_digest=True)
+        source.write_bytes(b"new input")
+        second = FileVersion.capture(source, require_digest=True)
+        versions = (first, second) if evidence == "duplicate_changed_first" else (second, first)
     if evidence == "captured_changed":
         source.write_bytes(b"changed input")
     elif evidence == "uncaptured_missing":
         source.unlink()
-    inputs = (FileEntry(source),) if captured is None else InputFiles(tuple(FileEntry(v.path, version=v) for v in versions))
-    files = FileManifest(input_path=source, inputs=inputs,
+    inputs = (FileEntry(source),) if captured is None else tuple(FileEntry(v.path, version=v) for v in versions)
+    files = FileManifest(input_path=source, inputs=inputs, inputs_materialized=captured is not None,
                          outputs=OutputFiles(captured_at=captured, materialized=True) if captured is not None else OutputFiles())
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
@@ -1508,12 +1514,12 @@ def test_captured_directory_input_uses_common_directory_observation(tmp_path, mo
     unrelated.mkdir()
     files = FileManifest(
         input_path=root,
-        inputs=InputFiles((
+        inputs_materialized=True, inputs=(
             FileEntry(root, kind="directory", availability_state="available"),
             FileEntry(child, kind="directory", availability_state="available"),
             FileEntry(source, version=FileVersion.capture(source)),
             FileEntry(unrelated, kind="directory", availability_state="available"),
-        )),
+        ),
     )
     unrelated.rmdir()
     if change == "root_missing":

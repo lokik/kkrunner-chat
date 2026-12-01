@@ -1,3 +1,4 @@
+from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -288,7 +289,7 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     assert run.run().return_code == 0
     assert output.read_text() == "output\n"
     assert synced == ([source, output] if tracked == "disk" else [])
-    assert len(run.files.inputs.versions) == 1
+    assert len(input_versions(run.files)) == 1
     assert len(run.files.outputs.versions_by_path()) == 1
 
 

@@ -1,5 +1,6 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
+from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
@@ -83,8 +84,8 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert request["input_file"] == str(remote / "in")
     assert request["output_file"] == str(remote / "stdout")
     assert request["argv"][-1] == str(remote / "in")
-    assert session.files.inputs.version(local / "in").is_current()
-    assert session.files.inputs.version(local / "tree" / "data").is_current()
+    assert input_version(session.files, local / "in").is_current()
+    assert input_version(session.files, local / "tree" / "data").is_current()
     assert not (local / "stdout").exists()
 
     (remote / "stdout").write_text("out")
@@ -101,7 +102,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         "stdout", "stderr", "result.dat", "alias.dat", "result",
     }
     assert any(cache.availability_state == "available" for cache in files.outputs.caches)
-    assert all(version.is_current() for version in (*files.inputs.versions, *files.outputs.versions_by_path().values()))
+    assert all(version.is_current() for version in (*input_versions(files), *files.outputs.versions_by_path().values()))
     assert FileManifest.from_dict(asdict(files)).mapping == files.mapping
 
     # Discovery on the local mount must retain the target names of newly
@@ -341,8 +342,8 @@ def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, 
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount() if shared else LocalTarget()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
-    assert staged_files.inputs.versions[0].is_current()
+    assert tuple(version.path for version in input_versions(staged_files)) == (original,)
+    assert input_versions(staged_files)[0].is_current()
     assert synced == [str(original)]
     assert later.exists()
 

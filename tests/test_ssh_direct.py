@@ -1,5 +1,6 @@
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
+from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
 from ._helpers import mapped_file_session
@@ -412,7 +413,7 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     assert not missing.exists()
     assert str(missing) in request["protected_files"]
     assert not request["protected_patterns"]
-    assert not staged_files.inputs.versions
+    assert not input_versions(staged_files)
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs(request)
     assert stale.read_text() == "keep until preflight succeeds"

@@ -57,8 +57,6 @@ File declarations and materialized membership
    FileEntry
    FileMapping
    FilePlan
-   InputFiles
-   OutputDeclarations
    OutputFiles
    FileManifest
    FileSyncPolicy

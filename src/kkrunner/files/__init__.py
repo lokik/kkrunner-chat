@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kkrunner.files.operations import FileOperations
     from kkrunner.files.fingerprints import FileFingerprint
-    from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest, FileMapping, FileSyncPolicy, InputFiles, OutputFiles
+    from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest, FileMapping, FileSyncPolicy, OutputFiles
     from kkrunner.files.file_spec import FileSpec
     from kkrunner.files.plan import FilePlan
     from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError
@@ -26,7 +26,6 @@ __all__ = [
     "FileVersionCaptureError",
     "FileSpec",
     "FilePlan",
-    "InputFiles",
     "OutputFiles",
 ]
 
@@ -43,7 +42,6 @@ def __getattr__(name):
         "FileManifest",
         "FileMapping",
         "FileSyncPolicy",
-        "InputFiles",
         "OutputFiles",
     ):
         from . import manifest

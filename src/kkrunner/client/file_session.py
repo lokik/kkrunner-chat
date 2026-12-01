@@ -20,7 +20,6 @@ from kkrunner.files import transport as file_transport
 from kkrunner.files.manifest import (
     FileEntry,
     FileSyncPolicy,
-    InputFiles,
 )
 from kkrunner.files.paths import discovered_paths, mapped_member_path, rooted_literal_pattern
 from kkrunner.files.availability import observe_members
@@ -113,7 +112,7 @@ def map_submission(target, files, directory, mapping):
         return directory, files
     if directory.remote is not None or files.mapping is not None:
         raise ValueError("Submission mapping is already committed")
-    if isinstance(files.inputs, InputFiles) or files.outputs.materialized or files.outputs.failed_declarations:
+    if files.inputs_materialized or files.outputs.materialized or files.outputs.failed_declarations:
         raise ValueError("Submission mapping requires unmaterialized declarations")
     mapping = mapping.resolve(target)
     mapped_path = cache(mapping.map_local)
@@ -415,7 +414,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
     members = tuple(replace(entry, availability_state="available",
                             availability_message=None, version=version)
                     for entry, version in selected)
-    return replace(manifest, inputs=InputFiles(members),
+    return replace(manifest, inputs=members, inputs_materialized=True,
                    outputs=outputs)
 
 

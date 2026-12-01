@@ -88,14 +88,13 @@ def verify_processing_files(record):
 def captured_outcome(record):
     """Expose confirmed native facts and only captured named files."""
     from kkrunner.runs.base import ExecutionOutcome
-    from kkrunner.files.manifest import InputFiles
 
     if not record.state.is_terminal:
         return ExecutionOutcome(state=record.state, return_code=record.return_code)
 
     files = record.files
     input_file = None
-    if isinstance(files.inputs, InputFiles) and (primary := files.input) is not None:
+    if files.inputs_materialized and (primary := files.input) is not None:
         path = primary.local_path
         if primary.kind == "directory":
             from pathlib import Path
@@ -112,7 +111,8 @@ def captured_outcome(record):
                 and Path(entry.local_path).is_relative_to(path)
             )
         else:
-            version = files.inputs.version(path)
+            version = next((entry.version for entry in files.inputs
+                            if entry.local_path == path and entry.version is not None), None)
             current = version is not None and version.is_current()
         if current:
             input_file = path

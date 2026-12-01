@@ -56,10 +56,10 @@ def test_manifest_roles_availability_and_cache_baseline_roundtrip():
     manifest = FileManifest(
         input_path="/local/in",
         inputs=(FileEntry("/local/in", "/remote/in"),),
-        outputs=OutputFiles((FileEntry("/local/data", "/remote/data", availability_state="pending"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
+        outputs=OutputFiles((FileEntry("/local/data", "/remote/data", availability_state="pending"),), caches=(FileEntry("/local/cache", "/remote/cache"),), cache_baselines=(("/remote/cache", (100, 123)),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
     )
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
-    assert restored.outputs.caches[0].remote_baseline == (100, 123)
+    assert restored.outputs.cache_baselines == (("/remote/cache", (100, 123)),)
     assert restored == manifest
     assert restored.input_path == "/local/in"
     assert restored.outputs.stdout.local_path == "/local/stdout"

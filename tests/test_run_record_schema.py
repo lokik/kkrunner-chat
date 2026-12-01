@@ -1,4 +1,4 @@
-from kkrunner.files import InputFiles, OutputFiles
+from kkrunner.files import OutputFiles
 import json
 from dataclasses import replace
 
@@ -65,7 +65,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     cache = FileEntry(remote_path="/remote/cache")
     baselines = ((cache.remote_path, (1, 2, 3, 4, 5, 6)),)
     record = replace(record, files=FileManifest(
-        inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
+        inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),),
         outputs=OutputFiles(caches=(cache,), cache_baselines=baselines),
     ))
     saved = store.save(record)
@@ -80,9 +80,9 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert "caches" not in data["files"]
     assert data["files"]["outputs"]["cache_baselines"] == baselines
     assert "remote_baseline" not in data["files"]["outputs"]["caches"][0]
-    assert set(data["files"]["inputs"]) == {"entries"}
-    assert data["files"]["inputs"]["entries"][0]["version"]["path"] == str(path)
-    assert data["files"]["inputs"]["entries"][0]["version"]["digest"] == record.files.inputs.versions[0].digest
+    assert data["files"]["inputs_materialized"] is True
+    assert data["files"]["inputs"][0]["version"]["path"] == str(path)
+    assert data["files"]["inputs"][0]["version"]["digest"] == record.files.inputs[0].version.digest
     assert RunRecord.from_dict(json.loads(json.dumps(data))) == record
     with pytest.raises(TypeError, match="ExecutionMetadata"):
         replace(record, execution=data["execution"])

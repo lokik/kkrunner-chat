@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from kkrunner.files import InputFiles, OutputFiles
+from kkrunner.files import OutputFiles
 import os
 
 import pytest
@@ -304,26 +304,6 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
     assert files.outputs.stderr.version is None
 
 
-def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
-
-    source = tmp_path / "input.dat"
-    source.write_bytes(b"first")
-    sub = tmp_path / "sub"
-    sub.mkdir()
-    first = FileVersion.capture(sub / ".." / source.name, require_digest=True)
-    source.write_bytes(b"second")
-    second = FileVersion.capture(source, require_digest=True)
-    alias = tmp_path / "alias.dat"
-    alias.symlink_to(source)
-    files = FileManifest(inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in (first, second))))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.chdir(tmp_path)
-    for name in (source, source.name, sub / ".." / source.name, "~/input.dat"):
-        assert files.inputs.version(name) is first
-    assert files.inputs.version(alias) is None
-    assert files.inputs.version(tmp_path / "missing.dat") is None
-
 
 @pytest.mark.parametrize("failure", ["none", "transfer", "capture"])
 def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure):
@@ -375,9 +355,8 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     path.write_text("input")
     version = FileVersion.capture(path)
     entry = FileEntry(path, version=version)
-    files = FileManifest(inputs=InputFiles((entry,)), stdin_path=path)
-    assert files.inputs.versions == (version,)
-    assert files.inputs.version(path) is version
+    files = FileManifest(inputs_materialized=True, inputs=(entry,), stdin_path=path)
+    assert files.inputs[0].version is version
     with pytest.raises(ValueError, match="concrete local file"):
         FileEntry(tmp_path / "other", version=version)
     with pytest.raises(ValueError, match="concrete local file"):
@@ -442,13 +421,13 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     spelling = "alias/../value"
     version = FileVersion.capture(spelling, require_digest=True)
     entry = FileEntry(spelling, version=version)
-    files = FileManifest(inputs=InputFiles((entry,)), input_path=spelling, stdin_path=spelling)
+    files = FileManifest(inputs_materialized=True, inputs=(entry,), input_path=spelling, stdin_path=spelling)
     assert version.path == path
     assert version.digest == FileVersion.capture(path, require_digest=True).digest
     assert FileOperations().capture_version(spelling).digest == version.digest
     assert entry.local_path == str(path)
     assert files.input is files.stdin is entry
-    assert files.inputs.version(spelling) is version
+    assert files.input.version is version
     # Ordinary symbolic aliases remain distinct lexical identities.
     assert FileEntry("alias").local_path == str(tmp_path / "alias")
 
@@ -568,10 +547,10 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
 
     store = RunStore(tmp_path / "runs")
     record = RunManager(store).new_record(directory=tmp_path, files=FileManifest(
-        inputs=InputFiles((FileEntry(path, version=version),)),
+        inputs_materialized=True, inputs=(FileEntry(path, version=version),),
     ))
     stored = store.save(record)
-    restored = store.get(stored.id).files.inputs.entries[0].version
+    restored = store.get(stored.id).files.inputs[0].version
     assert restored == version
     assert isinstance(restored.fingerprint, FileFingerprint)
     assert restored.fingerprint == version.fingerprint

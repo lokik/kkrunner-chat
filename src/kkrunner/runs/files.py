@@ -13,7 +13,6 @@ from subprocess import SubprocessError
 
 from kkrunner.client import backend_execution
 from kkrunner.client.file_access import download_result_files, plan_result_downloads
-from kkrunner.files.manifest import InputFiles
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
@@ -55,7 +54,7 @@ def _historical_files(files, *, include_outputs=True):
     captured = files.outputs.captured_at is not None
     paths, versions = {}, {}
 
-    materialized = isinstance(files.inputs, InputFiles)
+    materialized = files.inputs_materialized
     for entry in files.inputs:
         if (version := entry.version) is not None:
             paths.setdefault(entry.local_path, (entry.remote_path, False))

@@ -1,5 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
+from ._helpers import input_versions
 from tests._helpers import execution_configuration
 
 from ._helpers import mapped_file_session
@@ -380,7 +381,7 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     )
     staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=sync)
-    assert tuple(version.path for version in staged_files.inputs.versions) == (literal,)
+    assert tuple(version.path for version in input_versions(staged_files)) == (literal,)
 
 
 def test_primary_input_and_stdin_are_literal_during_output_cleanup(tmp_path):
