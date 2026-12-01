@@ -333,56 +333,44 @@ def test_snapshot_does_not_depend_on_execution_backend(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("remote", [False, True])
-def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
-    manager, run, local, source_root = running_run(tmp_path, remote, "result*.dat", output_kind="pattern")
-    name = "result[1].dat"
-    (source_root / name).write_bytes(b"literal")
-    (source_root / "result1.dat").write_bytes(b"other")
-    declaration = run.files.outputs.entries[0]
-    # A glob match alone cannot establish a literal name containing magic.
-    with pytest.raises(ValueError, match="concrete file"):
-        snapshot_file(run, name)
-    member = FileEntry(local / name, source_root / name if remote else None)
-    run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=OutputFiles((declaration, member))),
-    ))
+@pytest.mark.parametrize("role", ["output", "stdout"])
+def test_snapshot_uses_literal_member_without_expanding_magic(tmp_path, remote, role):
+    from kkrunner.files.snapshots import matching_file
 
+    manager, run, local, source_root = running_run(
+        tmp_path, remote, "result*.dat" if role == "output" else "result.dat",
+        output_kind="pattern" if role == "output" else "file",
+    )
+    name = "result[1].dat" if role == "output" else "stdout[1].log"
+    decoy = name.replace("[1]", "1")
+    (source_root / name).write_bytes(b"literal")
+    (source_root / decoy).write_bytes(b"unrelated")
+    member = FileEntry(local / name, source_root / name if remote else None)
+    if role == "output":
+        with pytest.raises(ValueError, match="concrete file"):
+            snapshot_file(run, name)
+        outputs = OutputFiles((*run.files.outputs.entries, member))
+        # A concrete member alone must not be interpreted as a declaration.
+        literal = FileManifest(outputs=OutputFiles((member,)))
+        assert matching_file(literal, member.local_path) == member
+        assert matching_file(literal, local / decoy) is None
+    else:
+        outputs = replace(run.files.outputs, stdout=member)
+    run = manager.store.update(run, lambda latest: replace(
+        latest, files=replace(latest.files, outputs=outputs),
+    ))
     assert snapshot_file(run, name) == b"literal"
     assert snapshot_file(run, member) == b"literal"
-    with pytest.raises(ValueError, match="concrete file"):
-        snapshot_file(run, "result*.dat")
-    # A missing literal path must not pass validation by matching a
-    # different existing file.
+    if role == "output":
+        with pytest.raises(ValueError, match="concrete file"):
+            snapshot_file(run, "result*.dat")
+    else:
+        with pytest.raises(ValueError, match="not a declared"):
+            snapshot_file(run, decoy)
     (source_root / name).unlink()
     with pytest.raises(OSError if remote else FileNotFoundError):
         snapshot_file(run, name)
-    assert (source_root / "result1.dat").read_bytes() == b"other"
-
-
-def test_discovered_member_is_not_a_snapshot_declaration(tmp_path):
-    from kkrunner.files.snapshots import matching_file
-
-    member = FileEntry(tmp_path / "result[1].dat")
-    manifest = FileManifest(outputs=OutputFiles((member,)))
-    assert matching_file(manifest, member.local_path) == member
-    assert matching_file(manifest, tmp_path / "result1.dat") is None
-
-
-
-@pytest.mark.parametrize("remote", [False, True])
-def test_named_stream_snapshot_is_literal(tmp_path, remote):
-    manager, run, local, source_root = running_run(tmp_path, remote)
-    name = "stdout[1].log"
-    stream = FileEntry(local / name, source_root / name if remote else None)
-    run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=replace(latest.files.outputs, stdout=stream)),
-    ))
-    (source_root / name).write_bytes(b"stream")
-    (source_root / "stdout1.log").write_bytes(b"unrelated")
-    assert snapshot_file(run, name) == b"stream"
-    with pytest.raises(ValueError, match="not a declared"):
-        snapshot_file(run, "stdout1.log")
-
+    assert (source_root / decoy).read_bytes() == b"unrelated"
 
 
 def test_remote_snapshot_with_literal_mapped_root(tmp_path):
