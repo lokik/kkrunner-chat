@@ -92,33 +92,6 @@ def _run(tmp_path, state=RunState.FINISHED):
                initial_status=ExecutionStatus(RunState.RUNNING)), transport, destination
 
 
-def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
-    run, transport, destination = _run(tmp_path)
-    outcome = run.wait()
-    assert outcome.return_code == 0
-    assert outcome.output_file == str(destination)
-    assert outcome.input_file is None
-    assert outcome.error_file is None
-    assert run.state == RunState.FINISHED
-    assert destination.read_bytes() == b"streamed\n"
-    assert run.record.files.outputs.availability_state == "available"
-    assert transport.follow_calls == 1
-    assert transport.status_calls == 0
-
-
-def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp_path, monkeypatch):
-    run, _, destination = _run(tmp_path, RunState.UNKNOWN)
-
-    def fail_sync(*args, **kwargs):
-        raise AssertionError("Unknown execution must not download results")
-
-    monkeypatch.setattr(file_transport, "get_files", fail_sync)
-    outcome = run.wait()
-    assert outcome.output_file == str(destination)
-    assert run.state == RunState.UNKNOWN
-    assert destination.read_bytes() == b"old local output"
-
-
 @pytest.mark.parametrize(
     "state, expected_phase",
     [
@@ -157,32 +130,6 @@ def test_file_finalization_owns_pending_file_failures(tmp_path):
         collect_fixture(session, status)
     assert session.files.outputs.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
-
-
-@pytest.mark.parametrize("kind", ("follow", "status"))
-def test_remote_transport_failure_is_recoverable_unknown(tmp_path, kind):
-    run, transport, _ = _run(tmp_path, RunState.RUNNING)
-    if kind == "follow":
-        object.__setattr__(transport, "follow_error", ConnectionError("SSH disconnected"))
-    else:
-        object.__setattr__(transport, "status_error", OSError("SSH status unavailable"))
-    result = run.wait()
-    assert result.return_code is None
-    assert run.state == RunState.UNKNOWN
-    assert run.record.failure_phase is None
-
-
-def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_path, caplog):
-    run, transport, destination = _run(tmp_path, RunState.FINISHED)
-    object.__setattr__(
-        transport, "follow_error", subprocess.CalledProcessError(17, ("ssh",)),
-    )
-    assert run.wait().return_code == 0
-    assert "Output observation interrupted" in caplog.text
-    assert transport.status_calls == 1
-    assert destination.read_bytes() == b"streamed\n"
-    assert run.state == RunState.FINISHED
-    assert run.record.failure_phase is None
 
 
 @pytest.mark.parametrize("terminal", (RunState.FINISHED, RunState.FAILED, RunState.CANCELLED))
@@ -254,49 +201,81 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     assert (local / "result.dat").read_text() == "not produced by this run"
 
 
+@pytest.mark.parametrize("scenario", ["finished", "recovered", "unknown", "follow_error", "status_error"])
+def test_remote_output_is_collected_only_after_confirmed_terminal_state(tmp_path, monkeypatch, caplog, scenario):
+    terminal = scenario in ("finished", "recovered")
+    state = RunState.FINISHED if terminal else RunState.UNKNOWN if scenario == "unknown" else RunState.RUNNING
+    run, transport, destination = _run(tmp_path, state)
+    if scenario in ("recovered", "follow_error"):
+        object.__setattr__(transport, "follow_error", subprocess.CalledProcessError(17, ("ssh",)))
+    elif scenario == "status_error":
+        object.__setattr__(transport, "status_error", OSError("SSH status unavailable"))
+    if not terminal:
+        def fail_sync(*args, **kwargs):
+            pytest.fail("Unknown execution must not download results")
+        monkeypatch.setattr(file_transport, "get_files", fail_sync)
+
+    outcome = run.wait()
+    assert run.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
+    assert outcome.return_code == (0 if terminal else None)
+    assert outcome.output_file == (str(destination) if terminal else None)
+    assert run.record.failure_phase is None
+    assert destination.read_bytes() == (b"streamed\n" if terminal else b"old local output")
+    assert transport.follow_calls == 1
+    assert transport.status_calls == int(scenario in ("recovered", "follow_error", "status_error"))
+    if terminal:
+        assert outcome.input_file is None and outcome.error_file is None
+        assert run.record.files.outputs.availability_state == "available"
+    if scenario == "recovered":
+        assert "Output observation interrupted" in caplog.text
+
+
 @pytest.mark.parametrize("observer", ["untracked", "tracked", "historical"])
 def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monkeypatch, observer):
-    from kkrunner import MemoryRunStore, RunFileState, RunManager
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.files import availability
-    from kkrunner.execution import ExecutionStatus
+    from kkrunner import MemoryRunStore, RunFileState, RunManager, Run
+    from kkrunner.backends.support.messages import status_reply
 
     destination = tmp_path / "out"
     destination.write_bytes(b"old local output")
-    spec = ExecutionSpec.from_declarations(argv=(),directory=tmp_path, output_file=destination)
     client = execution_configuration(SupervisedBackend)
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(destination), availability_state="pending"),), stdout_index=0))
-    session = WorkingDirectory(spec.directory), file_fixture(client.target, files)
-    manager = record = None
-    if observer != "untracked":
-        manager = RunManager(MemoryRunStore())
-        record = manager.store.save(RunRecord.new(store=manager.store,
-            directory=tmp_path, target=client.target, backend=client.backend, files=files,
-        ))
-        record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                                    execution=record.execution.submitted("opaque-handle"))
+    manager = RunManager(MemoryRunStore()) if observer != "untracked" else None
+    record = RunRecord.new(store=manager.store if manager else None,
+        directory=tmp_path, target=client.target, backend=client.backend, files=files,
+        detached=True)
+    from dataclasses import replace
+    fields = dict(state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                  execution=record.execution.submitted("opaque-handle"))
+    record = save_snapshot(manager.store.save(record), **fields) if manager else replace(record, **fields)
+    facts = status_reply(RunState.FINISHED, 0, file_error="publisher lost")
+    facts["output_drained"] = True
+
+    async def follow(target, operation, identity, receive, **options):
+        assert identity == record.execution.backend_id
+        return facts
+
+    def call(target, operation, identity, *args, **kwargs):
+        if operation.method == "status":
+            return [facts]
+        assert operation.method == "acknowledge"
+        return True
 
     def unexpected(*args, **kwargs):
         pytest.fail("A failed publisher must not collect files")
 
-    monkeypatch.setattr(availability, "local_manifest", unexpected)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost")
+    monkeypatch.setattr(LocalTarget, "follow", follow)
+    monkeypatch.setattr(LocalTarget, "call", call)
+    monkeypatch.setattr(file_session, "discover_results", unexpected)
+    monkeypatch.setattr(file_session, "collect_results", unexpected)
     if observer == "historical":
-        result = manager._apply_file_observation(record.update_native(status))
+        manager.refresh([record])
+        result = manager.store.get(record.id)
     else:
-        result = native_run(execution, session, client=client, manager=manager, record=record,
-                     backend_id="opaque-handle" if record is None else None,
-                     initial_status=ExecutionStatus(RunState.RUNNING))
-        job = result
-
-        def wait(**kwargs):
-            result._record_native(status)
-
-        monkeypatch.setattr(job, "_execute_native", wait)
-        monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", lambda execution, operation: False)
+        run = manager.attach(record) if manager else Run(record=record)
         with pytest.raises(OSError, match="publisher lost"):
-            result.wait()
-    assert result.state == RunState.FINISHED
+            run.wait()
+        result = run.record
+    assert (result.state, result.return_code) == (RunState.FINISHED, 0)
     assert result.file_state == RunFileState.FAILED
     assert result.file_failure_phase == FailurePhase.OUTPUT
     assert result.files.outputs.stdout.availability_state == "failed"
@@ -304,4 +283,4 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     assert result.files.outputs.captured_at is None
     assert destination.read_bytes() == b"old local output"
     if manager is not None:
-        assert manager.store.get(record.id).files == result.files
+        assert manager.store.get(record.id) == result

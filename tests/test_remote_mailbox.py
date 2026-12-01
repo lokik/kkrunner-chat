@@ -209,3 +209,16 @@ def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_pat
     assert SupervisedBackend.acknowledge(handle)
     assert remote_mailbox.read_state(key) is None
     assert not SupervisedBackend.acknowledge(handle)
+
+
+def test_ticket_validation_is_independent_from_receipt_layout():
+    with pytest.raises(ValueError, match="Invalid persistent run id"):
+        remote_mailbox.publish_submission("../invalid", "job")
+
+
+@pytest.mark.parametrize("identity", ["", None, True, {"remote_id": "job"}])
+def test_submission_ticket_accepts_only_identity(tmp_path, monkeypatch, identity):
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="Invalid submission identity"):
+        remote_mailbox.publish_submission("run-key", identity)
+    assert remote_mailbox.recover_submission("run-key") is None

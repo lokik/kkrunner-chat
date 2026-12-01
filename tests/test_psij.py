@@ -168,118 +168,6 @@ def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor
     )
 
 
-@pytest.mark.parametrize("initial", ["NEW", "QUEUED"])
-def test_submit_returns_native_identity_without_creating_client_monitor(monkeypatch, tmp_path, initial):
-    class Executor(NativeExecutor):
-        def submit(self, job):
-            super().submit(job)
-            job.update(initial)
-
-    executor = Executor()
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    facts = PsijBackend.submit(request_at(tmp_path))
-    assert len(executor.submitted) == 1
-    native = executor.submitted[0].spec
-    assert not hasattr(native, "environment")
-    assert not hasattr(native, "attributes")
-    assert decode_psij_handle(facts["remote_id"])["native_id"] == "123"
-    assert facts["state"] == ("queued" if initial == "QUEUED" else "unknown")
-    assert native.directory == str(tmp_path)
-    assert native.stdout_path == str(tmp_path / "run.out")
-    assert (tmp_path / "run.out").read_bytes() == b""
-
-
-@pytest.mark.parametrize("code,message,error", [
-    (7, "native failure", None),
-    ("7", "native failure", "return_code must be an integer"),
-    (7, object(), "message must be a string"),
-])
-def test_immediate_native_failure_preserves_submission_identity_and_diagnostic(monkeypatch, tmp_path, code, message, error):
-    from kkrunner.client.backend_execution import confirm_submission
-
-    class FailedExecutor(NativeExecutor):
-        def submit(self, job):
-            super().submit(job)
-            job.update("FAILED", code, message)
-
-    executor = FailedExecutor()
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    identity, status = confirm_submission(PsijBackend.submit(request_at(tmp_path)))
-    assert decode_psij_handle(identity)["native_id"] == "123"
-    assert len(executor.submitted) == 1
-    if error is None:
-        assert status.state == RunState.FAILED
-        assert status.return_code == code
-        assert status.failure_phase == FailurePhase.EXECUTION
-        assert status.message == "native failure"
-    else:
-        assert status.state == RunState.UNKNOWN
-        assert status.return_code is None
-        assert status.failure_phase is None
-        assert error in status.message
-
-
-def test_scheduler_submission_error_is_uncertain_after_boundary(monkeypatch, tmp_path):
-    executor = NativeExecutor(error=OSError("scheduler reply lost"))
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    with pytest.raises(OSError, match="scheduler reply lost") as caught:
-        PsijBackend.submit(request_at(tmp_path))
-    assert not isinstance(caught.value, SubmissionNotStarted)
-    assert len(executor.submitted) == 1
-
-
-def test_preparation_error_is_definitively_not_submitted(monkeypatch, tmp_path):
-    executor = NativeExecutor()
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
-    monkeypatch.setattr(operations, "prepare_outputs",
-                        lambda request: (_ for _ in ()).throw(OSError("cannot prepare output")))
-    with pytest.raises(SubmissionNotStarted, match="cannot prepare output"):
-        PsijBackend.submit(request_at(tmp_path))
-    assert executor.submitted == []
-
-
-@pytest.mark.parametrize("process_count", (None, 16))
-def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_count, monkeypatch):
-    spec = ExecutionSpec.from_declarations(
-        ("serial",),
-        mpi_argv=("parallel", "input.inp"),
-        mpi=MpiSpec(required=True, autodetect=True, process_count=process_count),directory=str(tmp_path), stdin="input.inp")
-    job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
-    native = job.spec
-    assert native.executable == "parallel"
-    assert native.arguments == ["input.inp"]
-    assert native.launcher == "mpirun"
-    assert native.stdin_path == str(tmp_path / "input.inp")
-    assert (native.resources is None) is (process_count is None)
-    if process_count is not None:
-        assert native.resources.process_count == process_count
-
-
-def test_mpi_stdin_can_be_disabled_independently(tmp_path, monkeypatch):
-    spec = ExecutionSpec.from_declarations(
-        ("serial",),
-        mpi_argv=("parallel",),
-        mpi=MpiSpec(required=True, autodetect=True, process_count=2),
-        mpi_uses_stdin=False,stdin="input.inp", directory=str(tmp_path))
-    native = submit_native(monkeypatch, request_at(tmp_path, spec=spec)).spec
-    assert native.stdin_path is None
-
-
-@pytest.mark.parametrize("launcher, count, flags", [
-    ("mpirun", None, []),
-    ("mpirun", 4, ["-np", "4"]),
-    ("srun", 4, ["-n", "4"]),
-])
-def test_scheduler_explicit_launcher_does_not_probe_compute_node_binary(tmp_path, launcher, count, flags, monkeypatch):
-    spec = ExecutionSpec.from_declarations(
-        ("serial",),
-        mpi_argv=("/compute-only/programMPI", "input.inp"),
-        mpi=MpiSpec(required=True, launcher=(f"/compute-only/{launcher}",), process_count=count),directory=str(tmp_path))
-    job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
-    assert job.spec.executable == f"/compute-only/{launcher}"
-    assert job.spec.arguments == [*flags, "/compute-only/programMPI", "input.inp"]
-
-
 def test_psij_output_preparation_preserves_cache_and_cleans_stale_results(tmp_path):
     cache = tmp_path / "restart.pot"
     stale = tmp_path / "old.pot"
@@ -689,3 +577,99 @@ def test_psij_invalid_native_observation_reaches_waiting_client(monkeypatch, ini
 
     asyncio.run(exercise())
 
+
+@pytest.mark.parametrize("initial, code, message, expected, diagnostic", [
+    ("NEW", None, None, RunState.UNKNOWN, None),
+    ("QUEUED", None, None, RunState.QUEUED, None),
+    ("FAILED", 7, "native failure", RunState.FAILED, None),
+    ("FAILED", "7", "native failure", RunState.UNKNOWN, "return_code must be an integer"),
+    ("FAILED", 7, object(), RunState.UNKNOWN, "message must be a string"),
+])
+def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_path, initial, code, message, expected, diagnostic):
+    from kkrunner.client.backend_execution import confirm_submission
+
+    class Executor(NativeExecutor):
+        def submit(self, job):
+            super().submit(job)
+            job.update(initial, code, message)
+
+    executor = Executor()
+    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
+    identity, status = confirm_submission(PsijBackend.submit(request_at(tmp_path)))
+    native, = executor.submitted
+    assert decode_psij_handle(identity)["native_id"] == "123"
+    assert native.callback is None
+    assert native.spec.directory == str(tmp_path)
+    assert native.spec.stdout_path == str(tmp_path / "run.out")
+    assert not hasattr(native.spec, "environment") and not hasattr(native.spec, "attributes")
+    assert (tmp_path / "run.out").read_bytes() == b""
+    assert status.state == expected
+    assert status.return_code == (code if diagnostic is None else None)
+    assert status.failure_phase == (FailurePhase.EXECUTION if expected == RunState.FAILED else None)
+    if diagnostic:
+        assert diagnostic in status.message
+    else:
+        assert status.message == message
+
+
+@pytest.mark.parametrize("stage", ["prepare", "submit"])
+def test_psij_submission_certainty_changes_at_native_boundary(monkeypatch, tmp_path, stage):
+    error = OSError("scheduler reply lost" if stage == "submit" else "cannot prepare output")
+    executor = NativeExecutor(error=error if stage == "submit" else None)
+    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
+    if stage == "prepare":
+        def fail(request):
+            raise error
+        monkeypatch.setattr(operations, "prepare_outputs", fail)
+    with pytest.raises(SubmissionNotStarted if stage == "prepare" else OSError, match=str(error)) as caught:
+        PsijBackend.submit(request_at(tmp_path))
+    assert isinstance(caught.value, SubmissionNotStarted) is (stage == "prepare")
+    assert len(executor.submitted) == int(stage == "submit")
+
+
+@pytest.mark.parametrize("process_count", (None, 16))
+@pytest.mark.parametrize("use_stdin", [False, True])
+def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_count, monkeypatch, use_stdin):
+    spec = ExecutionSpec.from_declarations(
+        ("serial",),
+        mpi_argv=("parallel", "input.inp"),
+        mpi=MpiSpec(required=True, autodetect=True, process_count=process_count),
+        mpi_uses_stdin=use_stdin,
+        directory=str(tmp_path), stdin="input.inp",
+    )
+    job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
+    native = job.spec
+    assert native.executable == "parallel"
+    assert native.arguments == ["input.inp"]
+    assert native.launcher == "mpirun"
+    assert native.stdin_path == (str(tmp_path / "input.inp") if use_stdin else None)
+    assert (native.resources is None) is (process_count is None)
+    if process_count is not None:
+        assert native.resources.process_count == process_count
+
+
+@pytest.mark.parametrize("launcher, count, flags", [
+    (None, 4, ["-n", "4"]), ("mpirun", None, []),
+    ("mpirun", 4, ["-np", "4"]), ("srun", 4, ["-n", "4"]),
+])
+def test_scheduler_launchers_reserve_resources_without_probing_compute_binary(tmp_path, launcher, count, flags, monkeypatch):
+    import shlex
+    from kkrunner.backends.implementations.slurm.backend import _submission
+
+    binary = "/compute-only/programMPI"
+    command = (f"/compute-only/{launcher}",) if launcher else ()
+    spec = ExecutionSpec.from_declarations(("serial",), mpi_argv=(binary, "input.inp"),
+        mpi=MpiSpec(required=True, autodetect=launcher is None, launcher=command, process_count=count),
+        mpi_uses_stdin=False, directory=tmp_path, stdin="input")
+    request = request_at(tmp_path, spec=spec)
+    native = submit_native(monkeypatch, request).spec
+    args, script = _submission(request, {"cluster": None}, "kkrunner:test")
+    if launcher:
+        assert [native.executable, *native.arguments] == [*command, *flags, binary, "input.inp"]
+    else:
+        assert native.executable == binary and native.arguments == ["input.inp"]
+        assert native.launcher == "mpirun" and native.resources.process_count == count
+    assert shlex.split(script.splitlines()[1]) == ["exec", *(command or ("srun",)), *flags, binary, "input.inp"]
+    assert native.stdin_path is None and "--input=/dev/null" in args
+    if count is not None:
+        assert f"--ntasks={count}" in args

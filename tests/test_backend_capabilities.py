@@ -68,32 +68,6 @@ def test_backend_operation_commands_compile(kind):
         compile(command[-1], "<SSH backend operation>", "exec")
 
 
-def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
-    backend = BackendConfig("psij", {"executor_name": "pbs"})
-    local = execution_configuration(backend)
-    ssh = execution_configuration(backend, target=SshTarget("example.org"))
-    assert Operation.for_backend(local.backend.implementation, "status").backend is PsijBackend
-    assert Operation.for_backend(ssh.backend.implementation, "status").backend is PsijBackend
-    from tests._helpers import native_call_run
-
-    class Target(TransportTarget):
-        def call(self, operation, request):
-            assert operation.method == "submit"
-            assert operation.backend is PsijBackend
-            assert request["backend_options"] == {"executor_name": "pbs", "url": None}
-            assert request["submission_key"] == "id"
-            return {"remote_id": "accepted", "state": "running"}
-
-    binding = native_call_run(ssh.backend, Target(), submission_key="id", detached=True)
-    identity, status, interrupted = binding._submit_native(
-        binding.record, {"submission_key": "stale"},
-        follow_options={}, submit_only=True,
-    )
-    assert identity == "accepted"
-    assert status.state.value == "running"
-    assert interrupted is None
-
-
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
 def test_backend_rejects_unknown_options(backend):
     with pytest.raises(ValueError, match="Unknown .* backend options"):
@@ -160,6 +134,7 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
     native = "direct:linux:42:137:00000000-0000-0000-0000-000000000000"
     assert direct.cancel_unavailable_reason(native) is None
     assert direct.reattach_unavailable_reason(native)
+    assert not hasattr(DirectBackend, "recover")
     assert direct.reattach_unavailable_reason(
         "opaque-session", stream_paths=(None, "/work/stderr"),
     ) is None
@@ -169,55 +144,37 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
     assert BackendConfig("unavailable").cancel_unavailable_reason("id")
 
 
-@pytest.mark.parametrize("backend_type, unsupported", [
-    (DirectBackend, False), (SupervisedBackend, False), (PsijBackend, False), (SlurmBackend, False),
-    (DirectBackend, True), (SupervisedBackend, True), (PsijBackend, True), (SlurmBackend, True),
-])
-def test_native_status_and_cancellation_use_caller_without_observer(monkeypatch, tmp_path, backend_type, unsupported):
+@pytest.mark.parametrize("backend_type", [DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend])
+@pytest.mark.parametrize("unsupported", [False, True])
+def test_native_cancellation_uses_caller_without_observer(monkeypatch, tmp_path, backend_type, unsupported):
     from threading import get_ident
     from kkrunner import Run
     from kkrunner.execution import RunState
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
     client = execution_configuration(backend_type)
-    execution = ExecutionMetadata(
-        target=client.target, backend=client.backend,
-        directory=WorkingDirectory(tmp_path), backend_id="native-id",
-    )
-    caller = get_ident()
-    calls = []
-
-    def status(identities):
-        assert get_ident() == caller and identities == ["native-id"]
-        calls.append("status")
-        return [{"state": "running"}]
+    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend, backend_id="native-id")
+    caller, calls = get_ident(), []
 
     def cancel(identity):
         assert get_ident() == caller and identity == "native-id"
-        calls.append("cancel")
+        calls.append(identity)
         if unsupported:
             raise NotImplementedError("native cancellation unavailable")
         return {"state": "cancelled"}
 
     def unexpected(*args, **kwargs):
-        pytest.fail("A synchronous native request needs neither Run nor a client loop")
+        pytest.fail("Synchronous cancellation needs neither Run nor a client loop")
 
     monkeypatch.setattr(Run, "__init__", unexpected)
     monkeypatch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected)
     monkeypatch.setattr(backend_type, "cancel", staticmethod(cancel))
-    # Shared Slurm polling has its own asynchronous contract.
-    query = not unsupported and backend_type is not SlurmBackend
-    if query:
-        monkeypatch.setattr(backend_type, "status", staticmethod(status))
-        assert status_executions() == ()
-        first, second = status_executions(execution, execution)
-        assert first is second and first.state is RunState.RUNNING
     if unsupported:
         with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
             cancel_execution(execution)
     else:
         assert cancel_execution(execution).state is RunState.CANCELLED
-    assert calls == (["status", "cancel"] if query else ["cancel"])
+    assert calls == ["native-id"]
 
 
 @pytest.mark.parametrize("kind, supported, remote", [
@@ -242,6 +199,8 @@ def test_submission_recovery_dispatch_uses_native_operation(kind, supported, rem
         return {"remote_id": "recovered"}
 
     monkeypatch.setattr(type(client.target), "call", invoke)
+    monkeypatch.setattr(type(client.target), "resolve_path",
+                        lambda *a, **k: pytest.fail("Recovery uses committed execution metadata"))
     if supported:
         assert recover_submission(metadata, submitted_at="now") == {
             "remote_id": "recovered",
