@@ -1,6 +1,7 @@
 """Shared backend operations and stdlib-level process/MPI support."""
 from __future__ import annotations
 
+from kkrunner.backends.support.messages import process_exit_reply
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -181,37 +182,51 @@ async def start_piped_process(argv, *, cwd, stdin, merge_stderr=False, limit=655
 
 
 @portable
-@depends_on(stop_process_group, finish_owned_task)
+@depends_on(stop_process_group, finish_owned_task, process_exit_reply)
 async def collect_piped_process(process, exited, stop_requested, emit, *,
                                 on_exit=None, on_output_error=None, chunk_size=65536):
     """Own the two pipe readers, native exit and at most one group stop.
 
     The caller owns the control channel. The stop future's boolean result
     distinguishes cancellation from other reasons to terminate the group.
-    Report native exit before draining descendants' remaining output.
-    Return the exit callback's result (or the return code without a callback)
-    only after the pipes have been drained.
-    Without an output-error handler, a failed pipe or sink fails execution;
-    a supervisor can instead record the error and drain surviving pipes.
+    Classify native exit once and notify on_exit with the facts before
+    draining descendants' remaining output. Return those facts after drainage.
+    Without an output-error handler, a failed pipe or sink fails execution.
+    Otherwise report the first output error, stop the group and drain surviving
+    pipes; output failure takes precedence over cancellation before native exit.
     """
     import asyncio
 
+    output_failed = False
+
+    def report_error(exc):
+        nonlocal output_failed
+        if on_output_error is None:
+            raise exc
+        if not output_failed:
+            output_failed = True
+            on_output_error(exc)
+            if not stop_requested.done():
+                stop_requested.set_result(False)
+
     async def pump(source, kind):
         discard = False
-        try:
-            while data := await source.read(chunk_size):
-                if not discard:
-                    try:
-                        await emit(kind, data)
-                    except Exception as exc:
-                        if on_output_error is None:
-                            raise
-                        on_output_error(exc)
-                        discard = True
-        except (Exception, asyncio.CancelledError) as exc:
-            if on_output_error is None:
-                raise
-            on_output_error(exc)
+        while True:
+            try:
+                data = await source.read(chunk_size)
+            except (Exception, asyncio.CancelledError) as exc:
+                report_error(exc)
+                return
+            if not data:
+                return
+            if not discard:
+                try:
+                    await emit(kind, data)
+                except (Exception, asyncio.CancelledError) as exc:
+                    report_error(exc)
+                    if isinstance(exc, asyncio.CancelledError):
+                        return
+                    discard = True
 
     pumps = []
     stopping = None
@@ -224,9 +239,12 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
             if exited in done:
                 exited.result()
-                cancelled = stopping is not None and stop_requested.result()
-                result = (process.returncode if on_exit is None
-                          else on_exit(process.returncode, cancelled))
+                result = process_exit_reply(
+                    process.returncode,
+                    cancelled=stopping is not None and stop_requested.result() and not output_failed,
+                )
+                if on_exit is not None:
+                    on_exit(result)
             for task in pumps:
                 if task in done:
                     task.result()
