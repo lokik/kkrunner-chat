@@ -113,7 +113,7 @@ def map_submission(target, files, directory, mapping):
         return directory, files
     if directory.remote is not None or files.mapping is not None:
         raise ValueError("Submission mapping is already committed")
-    if isinstance(files.inputs, InputFiles) or isinstance(files.outputs, OutputFiles) or files.failed_declarations:
+    if isinstance(files.inputs, InputFiles) or isinstance(files.outputs, OutputFiles) or files.outputs.failed_declarations:
         raise ValueError("Submission mapping requires unmaterialized declarations")
     mapping = mapping.resolve(target)
     mapped_path = cache(mapping.map_local)
@@ -474,7 +474,7 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
 def validate_collection(target, files):
     """Use only the committed namespace when collecting recorded files."""
     if not target.is_local and files.mapping is None and (
-            files.failed_declarations or any(
+            files.outputs.failed_declarations or any(
                 True for _, entries in files.outputs.result_groups() for _ in entries
             )):
         raise ValueError("Remote result collection requires a committed file mapping")
@@ -616,14 +616,14 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
             )
     except BaseException as exc:
         error = exc
-    return manifest.publish_results(availability=availability, versions=versions), error
+    return manifest.with_outputs(manifest.outputs.publish_results(availability=availability, versions=versions)), error
 
 
 def _check_finalization(files, status):
     from kkrunner.execution import NO_EXECUTION_FAILURES
 
     if (not status.state.is_terminal or status.output_pending or status.file_error is not None
-            or status.failure_phase in NO_EXECUTION_FAILURES or files.captured_at is not None):
+            or status.failure_phase in NO_EXECUTION_FAILURES or files.outputs.captured_at is not None):
         raise RuntimeError("File finalization requires confirmed uncaptured producer output")
 
 
@@ -652,11 +652,11 @@ def discover_results(target, files, status):
                     require_outputs=required and FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER,
                 )
             else:
-                files = manifest.freeze_outputs()
-        if failure := files.first_failed_file:
+                files = manifest.with_outputs(manifest.outputs.freeze())
+        if failure := files.outputs.first_failed_file:
             raise FileNotFoundError(failure.availability_message or "File discovery failed")
     except Exception as exc:
-        return files.settle_pending_files(str(exc)), exc
+        return files.with_outputs(files.outputs.settle_pending_files(str(exc))), exc
     return files, None
 
 
@@ -675,10 +675,10 @@ def collect_results(target, files, status, *, sync=True, digest_regular_files=Tr
             )
             if error is not None:
                 if isinstance(error, Exception):
-                    files = files.settle_pending_files(str(error))
+                    files = files.with_outputs(files.outputs.settle_pending_files(str(error)))
                 return files, error
-            files = files.settle_pending_files()
-        if failure := files.first_failed_file:
+            files = files.with_outputs(files.outputs.settle_pending_files())
+        if failure := files.outputs.first_failed_file:
             error = FileNotFoundError if local else OSError
             raise error(failure.availability_message or "File collection failed")
         from kkrunner.files.availability import snapshot_result_files
@@ -688,6 +688,6 @@ def collect_results(target, files, status, *, sync=True, digest_regular_files=Tr
         )
         return files, None
     except Exception as exc:
-        return files.settle_pending_files(str(exc)), exc
+        return files.with_outputs(files.outputs.settle_pending_files(str(exc))), exc
     except BaseException as exc:
         return files, exc

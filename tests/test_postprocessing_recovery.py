@@ -466,7 +466,7 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
     def fail(outcome):
         current = manager.store.get(run.id)
         assert current.file_state == RunFileState.POSTPROCESSING
-        assert current.files.captured_at is not None
+        assert current.files.outputs.captured_at is not None
         attempts.append(current.files)
         raise error
 

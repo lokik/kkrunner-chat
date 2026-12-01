@@ -21,7 +21,7 @@ def _runner(tmp_path):
         mapping=FileMapping(tmp_path, tmp_path),
     )
     runner = file_fixture(
-        _OperationLoopbackTransport(), manifest.freeze_outputs())
+        _OperationLoopbackTransport(), manifest.with_outputs(manifest.outputs.freeze()))
     return (runner, local)
 
 

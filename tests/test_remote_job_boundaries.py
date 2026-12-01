@@ -243,10 +243,10 @@ class _Files:
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         if self.error is not None:
-            self.files = self.files.settle_pending_files(str(self.error))
+            self.files = self.files.with_outputs(self.files.outputs.settle_pending_files(str(self.error)))
             raise self.error
         from kkrunner.files.availability import snapshot_result_files
-        self.files = snapshot_result_files(self.files.settle_pending_files(), sync=sync,
+        self.files = snapshot_result_files(self.files.with_outputs(self.files.outputs.settle_pending_files()), sync=sync,
                                            digest_regular_files=digest_regular_files)
 
     def close(self):
@@ -331,7 +331,7 @@ def _restore_fake_files(monkeypatch, run, staging, tmp_path):
         return manifest
 
     def discover(target, manifest, status):
-        return manifest.freeze_outputs(), None
+        return manifest.with_outputs(manifest.outputs.freeze()), None
 
     def collect(target, manifest, status, **kwargs):
         collected = _Files(tmp_path, staging.events, error=staging.error)

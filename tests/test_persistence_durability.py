@@ -181,7 +181,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     def tracked_update(current, updater):
         def observe(latest):
             updated = updater(latest)
-            if updated.files.captured_at is not None:
+            if updated.files.outputs.captured_at is not None:
                 events.append(("capture", "committed"))
             return updated
         return real_update(current, observe)

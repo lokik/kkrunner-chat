@@ -183,7 +183,7 @@ file policy, and empty directories are retained. Destination-only files
 are not deleted by synchronization. Captured identities belong to regular
 files; directories record existence only. A directory remains a recursive
 reservation even when its members have been resolved.
-Historical applications should check ``record.files.state`` before interpreting
+Historical applications should check ``record.files.outputs.state`` before interpreting
 captured files. It distinguishes current, missing, overwritten and unavailable
 files. A missing required declaration is a ``DISCOVERY`` failure; a later local
 collection failure is a ``FILES`` failure and a failed remote transfer is a

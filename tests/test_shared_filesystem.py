@@ -87,7 +87,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "outdir" / "result").write_text("directory")
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert files.shared_filesystem
-    assert files.first_failed_file is None
+    assert files.outputs.first_failed_file is None
     assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
         "stdout", "stderr", "result.dat", "result",
     }
@@ -247,7 +247,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     assert failed.file_state == RunFileState.FAILED
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
     assert failed.files.outputs.stdout.availability_state == "failed"
-    assert failed.files.captured_at is None
+    assert failed.files.outputs.captured_at is None
 
 
 def test_update_with_captured_shared_results_needs_no_download(tmp_path):

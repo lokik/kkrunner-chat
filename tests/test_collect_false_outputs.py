@@ -84,7 +84,7 @@ def test_uncollected_file_is_never_required_or_captured(tmp_path):
     assert files.outputs[0].availability_state is None
     assert files.outputs[1].availability_state == "skipped"
     captured = capture_result_files(files)
-    assert captured.captured_at is not None
+    assert captured.outputs.captured_at is not None
     assert all(version.path != unused for version in captured.outputs.versions_by_path().values())
     assert not captured.outputs.versions_by_path()
     assert captured.outputs[0].availability_state is None
@@ -158,10 +158,10 @@ def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp
         file_plan=FilePlan(directory=tmp_path, output_files=(FileSpec("scratch.dat", collect=False), "*.dat")),
     ).file_plan)
     files = capture_result_files(files)
-    assert files.first_failed_file is None
+    assert files.outputs.first_failed_file is None
     assert not files.outputs.versions_by_path()
     assert len(files.outputs) == 1
-    assert files.availability_state == "skipped"
+    assert files.outputs.availability_state == "skipped"
 
 
 @pytest.mark.parametrize("excluded,kind", [("scratch.dat", "file"), ("scratch*.dat", "pattern")])

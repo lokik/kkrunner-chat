@@ -146,7 +146,7 @@ class RunManager:
             if owned is None or latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return latest.update_files(
-                files=latest.files.settle_pending_files(),
+                files=latest.files.with_outputs(latest.files.outputs.settle_pending_files()),
                 file_state=RunFileState.FAILED,
                 file_failure_phase=FailurePhase.PREPROCESSING,
                 file_message="Client preprocessing was interrupted before submission",
@@ -388,11 +388,11 @@ class RunManager:
         if (current.file_state != RunFileState.FAILED
                 or current.file_failure_phase != FailurePhase.DOWNLOAD
                 or not current.state.is_terminal
-                or current.files.captured_at is not None):
+                or current.files.outputs.captured_at is not None):
             raise ValueError("Only failed downloads of ended jobs can be retried")
         # File ownership keeps the manifest stable while reserving.
         return self._reactivate_file_reservation(
-            current, RunFileState.COLLECTING, files=current.files.retry_failed_files(),
+            current, RunFileState.COLLECTING, files=current.files.with_outputs(current.files.outputs.retry_failed_files()),
         )
 
     def collect_files(self, run):

@@ -100,7 +100,7 @@ def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
     assert outcome.error_file is None
     assert run.state == RunState.FINISHED
     assert destination.read_bytes() == b"streamed\n"
-    assert run.files.availability_state == "available"
+    assert run.files.outputs.availability_state == "available"
     assert transport.follow_calls == 1
     assert transport.status_calls == 0
 
@@ -250,7 +250,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     assert error is None
     assert fields["file_state"] is RunFileState.DONE
     final = fields["files"]
-    assert final.captured_at is None
+    assert final.outputs.captured_at is None
     assert not final.outputs.versions_by_path()
     assert not final.outputs.caches
     assert all(entry.availability_state == "skipped" for _, entries in final.outputs.result_groups() for entry in entries)
@@ -304,7 +304,7 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     assert result.file_failure_phase == FailurePhase.OUTPUT
     assert result.files.outputs.stdout.availability_state == "failed"
     assert result.files.outputs.stdout.availability_message == "publisher lost"
-    assert result.files.captured_at is None
+    assert result.files.outputs.captured_at is None
     assert destination.read_bytes() == b"old local output"
     if manager is not None:
         assert manager.store.get(record.id).files == result.files

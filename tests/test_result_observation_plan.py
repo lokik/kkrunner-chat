@@ -477,7 +477,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
         sync=False,
     )
     assert error is failure
-    assert result.captured_at is None
+    assert result.outputs.captured_at is None
     assert result.outputs[0].availability_state == "available"
     assert result.outputs[0].version.is_current()
     assert result.outputs[1].availability_state == (

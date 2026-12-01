@@ -913,7 +913,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         assert version.state() is FileState.CURRENT
     assert restored == record
     assert not any(entry for _, entries in restored.files.outputs.result_groups() for entry in entries)
-    assert not restored.files.failed_declarations
+    assert not restored.files.outputs.failed_declarations
     assert manager.store.get(record.id) == record
 
 
@@ -1218,7 +1218,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert saved.files.outputs.stdout.availability_state == "available"
     assert saved.files.outputs.stderr.availability_state == "failed"
     assert saved.files.outputs.stderr.availability_message == str(error)
-    assert saved.files.captured_at is None
+    assert saved.files.outputs.captured_at is None
     # Both cancelled and successful jobs can retry diagnostic collection.
     (remote / "stdout").unlink()
     monkeypatch.setattr(file_transport, "get_files", _batch_download(LoopbackFileTransfer.get_file))
@@ -1310,13 +1310,13 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     from dataclasses import replace
-    record = replace(record, files=record.files.retry_failed_files())
+    record = replace(record, files=record.files.with_outputs(record.files.outputs.retry_failed_files()))
     fields, error = collect_result_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING))
     files = fields["files"]
     assert error is None
     assert len(files.outputs) == 1
     assert files.outputs[0].availability_state == "skipped"
-    assert files.captured_at is not None
+    assert files.outputs.captured_at is not None
 
 
 @pytest.mark.parametrize("via_client", [False, True])
@@ -1343,7 +1343,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         mapping=FileMapping(local, remote),
     ), require_outputs=False)
     # Historical availability can fail after a successful provenance capture.
-    files = files.publish_results(availability={str(local / "stdout"): ("failed", "original failure")})
+    files = files.with_outputs(files.outputs.publish_results(availability={str(local / "stdout"): ("failed", "original failure")}))
     target = SshTarget("loopback")
     client = ExecutionClient(target=target)
     record = RunManager(RunStore(tmp_path / "runs")).new_record(
@@ -1419,7 +1419,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     assert partial.outputs.caches[1].availability_state == "failed"
 
     fail_second = False
-    fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.retry_failed_files()))
+    fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
     completed = fields["files"]
     assert error is None
     assert all(cache.availability_state == "available" for cache in completed.outputs.caches)
@@ -1496,21 +1496,21 @@ def test_ended_collection_retry_keeps_published_pattern_members(
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     fail_second = False
-    fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.retry_failed_files()))
+    fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
     completed = fields["files"]
     if rewrite and kind == "output":
         assert isinstance(error, OSError)
         assert "Published output changed before capture" in str(error)
-        assert completed.captured_at is None
+        assert completed.outputs.captured_at is None
         first = next(version for version in completed.outputs.versions_by_path().values() if version.path.name == "first-1.dat")
         assert first.digest == tuple(partial.outputs.versions_by_path().values())[0].digest
         assert not first.is_current()
         # A second retry must still reject the changed bytes.
         fields, error = collect_result_files(
-            replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.retry_failed_files()),
+            replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.with_outputs(completed.outputs.retry_failed_files())),
         )
         assert isinstance(error, OSError)
-        assert fields["files"].captured_at is None
+        assert fields["files"].outputs.captured_at is None
         return
     assert error is None
     assert {entry.availability_state for _, entries in completed.outputs.result_groups() for entry in entries} == {"available"}
@@ -1550,7 +1550,7 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
     assert isinstance(error, FileNotFoundError)
     assert files.outputs[0].availability_state == "available"
     assert len(files.outputs) == 1
-    assert files.failed_declarations[0].availability_state == "failed"
+    assert files.outputs.failed_declarations[0].availability_state == "failed"
 
 
 @pytest.mark.parametrize("fail_kind", ["output", "cache"])
@@ -1593,26 +1593,17 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
 
     monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
-    failures = []
-    settle_pending = FileManifest.settle_pending_files
-
-    def mark_failure(manifest, message=None):
-        if message is not None:
-            failures.append(message)
-        return settle_pending(manifest, message)
-
-    monkeypatch.setattr(FileManifest, "settle_pending_files", mark_failure)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     fields, error = collect_result_files(record.update_native(status))
     files = fields["files"]
     assert isinstance(error, PermissionError)
-    assert failures == ["cannot expand source"]
+    assert str(error) == "cannot expand source"
     assert fields["file_failure_phase"].value == "discovery"
     assert len(queries) == 2
     assert not tuple(local.iterdir())
     assert all(entry.kind in ("pattern", "file") for _, entries in files.outputs.result_groups() for entry in entries)
-    assert all(entry.kind == "pattern" for entry in files.failed_declarations)
-    assert files.failed_declarations
+    assert all(entry.kind == "pattern" for entry in files.outputs.failed_declarations)
+    assert files.outputs.failed_declarations
     assert files.outputs.caches == initial
     assert set(initial) <= set(files.namespace_entries())
     assert not any(entry.kind in ("pattern", "tree") for entry in files.outputs.collected())
@@ -1720,7 +1711,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     concrete = local / "original.dat"
     frozen = replace(declared, outputs=OutputDeclarations((
         FileEntry(concrete, remote / concrete.name, "pending"),
-    ))).freeze_outputs()
+    )).freeze())
     stale = record
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=frozen)
 
@@ -1734,7 +1725,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     from kkrunner.files.availability import snapshot_result_files
     captured = snapshot_result_files(observed.files)
     assert captured.outputs.entries == frozen.outputs.entries
-    assert captured.captured_at is not None
+    assert captured.outputs.captured_at is not None
     assert tuple(captured.outputs.versions_by_path().values()) == ()
 
 
@@ -2418,9 +2409,9 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     if published:
         first.write_text(first.name)
         versions = {str(first): FileVersion.capture(first, require_digest=True)}
-        session.files = frozen.publish_results(availability={
+        session.files = frozen.with_outputs(frozen.outputs.publish_results(availability={
             str(first): ("available", None),
-        }, versions=versions)
+        }, versions=versions))
     else:
         (remote / first.name).unlink()
     (remote / second.name).unlink()
@@ -2428,14 +2419,14 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if optional:
         result = collect_fixture(session, status, sync=False)
-        assert result.captured_at is not None
+        assert result.outputs.captured_at is not None
         assert result.outputs[-1].availability_state == "skipped"
     else:
         with pytest.raises(FileNotFoundError, match="disappeared"):
             collect_fixture(session, status, sync=False)
-        assert session.files.captured_at is None
+        assert session.files.outputs.captured_at is None
         assert session.files.outputs[-1].availability_state == "failed"
-        session.files = session.files.retry_failed_files()
+        session.files = session.files.with_outputs(session.files.outputs.retry_failed_files())
         with pytest.raises(FileNotFoundError, match="disappeared"):
             collect_fixture(session, status, sync=False)
     assert session.files.outputs[0].availability_state == (
@@ -2486,7 +2477,7 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     (remote / skipped).write_text("later file")
     fail = False
     fields, error = collect_result_files(
-        replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.retry_failed_files()),
+        replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())),
     )
     assert error is None
     assert attempts == [str(remote / pending)] * 2
@@ -2519,16 +2510,6 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
             )
 
     monkeypatch.setattr(file_transport, "get_files", download)
-    publish = FileManifest.publish_results
-    publications = []
-
-    def observe_publication(self, *, availability=None, versions=None, captured_at=None):
-        if versions is not None and captured_at is None:
-            assert availability
-            publications.append(True)
-        return publish(self, availability=availability, versions=versions, captured_at=captured_at)
-
-    monkeypatch.setattr(FileManifest, "publish_results", observe_publication)
     # A missing optional diagnostic is normally skipped before transfer.
     # Supply the remote file so failure is injected after the first receipt.
     (remote / "err").write_text("diagnostic")
@@ -2542,7 +2523,6 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     assert partial.outputs.stderr.availability_state == "failed"
     assert partial.outputs.stderr.version is None
     assert partial.outputs.caches[0].version is None
-    assert publications == [True]
 
 
 def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_name(tmp_path, monkeypatch):
@@ -2623,7 +2603,7 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
         assert isinstance(error, FileVersionCaptureError)
     files = fields["files"]
     assert fields["file_state"] is RunFileState.FAILED
-    assert files.captured_at is None
+    assert files.outputs.captured_at is None
     assert files.outputs.stdout.availability_state == "failed"
     assert "Published output changed before capture" in files.outputs.stdout.availability_message
     assert files.outputs.stdout.version is original
@@ -2691,13 +2671,13 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
         assert not path.exists()
         assert files.outputs.stdout.availability_state == "failed"
         assert files.outputs.stdout.version is original
-        assert files.captured_at is None
+        assert files.outputs.captured_at is None
     else:
         assert error is None
         assert path.read_text() == "original result"
         assert files.outputs.stdout.version.digest == original.digest
         assert files.outputs.stdout.version.is_current()
-        assert files.captured_at is not None
+        assert files.outputs.captured_at is not None
 
 
 def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):

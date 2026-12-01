@@ -323,7 +323,7 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     session = attached_file_fixture(target, files)
     assert not hasattr(session, "working_directory")
     # An exact declaration needs no pattern discovery or working directory.
-    assert discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0)) == files.freeze_outputs()
+    assert discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0)) == files.with_outputs(files.outputs.freeze())
 
 
 def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):

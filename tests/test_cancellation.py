@@ -124,7 +124,7 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     assert not run.record.is_active
     cancelled = run.record
     assert cancelled.finished_at is not None
-    assert run.files.captured_at is None
+    assert run.files.outputs.captured_at is None
     assert all(entry.availability_state == "skipped" for entry in run.files.outputs.entries)
     assert run.cancel() is None
     for start in ((run.run, run.submit) if detached else (run.run,)):

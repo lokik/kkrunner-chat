@@ -102,7 +102,7 @@ def download_result_files(target, transfers, *, source_directory, destination_di
 def snapshot_file(run, file, *, destination=None):
     """Read or copy a declared file using the recorded filesystem target."""
     execution, files = run.execution, run.files
-    if execution is None or (execution.backend_id is None and files.captured_at is None):
+    if execution is None or (execution.backend_id is None and files.outputs.captured_at is None):
         raise RuntimeError("Run has not been submitted and has no captured artifacts")
     target = execution.target
     local = target.is_local or files.shared_filesystem

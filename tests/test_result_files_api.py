@@ -17,7 +17,7 @@ from kkrunner.targets.implementations.unavailable import UnavailableTarget
 
 def test_result_file_names_use_canonical_public_api():
     manifest = FileManifest()
-    assert manifest.state is FileState.CURRENT
+    assert manifest.outputs.state is FileState.CURRENT
     assert FileState.CURRENT.value == "current"
     assert FileState.OVERWRITTEN.value == "overwritten"
 
@@ -190,4 +190,4 @@ def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monke
         return original_state(version)
 
     monkeypatch.setattr(FileVersion, "state", observe)
-    assert manifest.state is FileState.OVERWRITTEN
+    assert manifest.outputs.state is FileState.OVERWRITTEN

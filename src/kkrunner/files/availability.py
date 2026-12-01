@@ -309,8 +309,8 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     outputs = tuple(resolved_entries("output", files.outputs))
     return replace(files, outputs=OutputFiles(outputs,
                                               bind_cache_baselines(caches) if remote else tuple(caches),
-                                              stdout=files.outputs.stdout, stderr=files.outputs.stderr),
-                   failed_declarations=(*files.failed_declarations, *diagnostics))
+                                              stdout=files.outputs.stdout, stderr=files.outputs.stderr,
+                                              failed_declarations=(*files.outputs.failed_declarations, *diagnostics)))
 
 
 def result_discovery_plan(outputs, *, remote=False):
@@ -341,22 +341,22 @@ def discover_local_files(files, *, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
     exact, patterns, requests = result_discovery_plan(files.outputs)
     if not requests:
-        return files.freeze_outputs()
+        return files.with_outputs(files.outputs.freeze())
     discovered = dict(zip(requests, discover_members(requests)))
 
     # Explicit paths retain their existing priority over expanded members.
-    files = files.publish_results(availability={
+    files = files.with_outputs(files.outputs.publish_results(availability={
         entry.local_path: _result_availability(
             role, entry, "available" if discovered[request] else "skipped", require_outputs,
         )
         for role, entry, request in exact
-    })
+    }))
     if patterns:
         return record_result_patterns(
             files, ((role, entry, discovered[request]) for role, entry, request in patterns),
             require_outputs=require_outputs,
         )
-    return files.freeze_outputs()
+    return files.with_outputs(files.outputs.freeze())
 
 
 def local_manifest(files, status):
@@ -373,9 +373,9 @@ def local_manifest(files, status):
         decision = "skipped", None
 
     return discover_local_files(
-        files.publish_results(availability={
+        files.with_outputs(files.outputs.publish_results(availability={
             path: decision for path in files.stream_paths() if path is not None
-        }),
+        })),
         require_outputs=required,
     )
 
@@ -409,14 +409,14 @@ def snapshot_paths(versions, *, sync, digest_regular_files=True):
 
 def capture_result_files(result_files, *, require_outputs=True):
     """Discover and capture existing local files for an explicit import."""
-    if result_files is None or result_files.captured_at is not None:
+    if result_files is None or result_files.outputs.captured_at is not None:
         return result_files
     return snapshot_result_files(discover_local_files(result_files, require_outputs=require_outputs))
 
 
 def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True):
     """Capture resolved files without discovering declarations again."""
-    if result_files.captured_at is not None or result_files.first_failed_file is not None:
+    if result_files.outputs.captured_at is not None or result_files.outputs.first_failed_file is not None:
         return result_files
     if not isinstance(result_files.outputs, OutputFiles):
         raise ValueError("File capture requires materialized output membership")
@@ -437,4 +437,4 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         if entry.version is not None and entry.local_path in versions:
             versions[entry.local_path] = entry.version
     snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files)
-    return result_files.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat())
+    return result_files.with_outputs(result_files.outputs.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat()))

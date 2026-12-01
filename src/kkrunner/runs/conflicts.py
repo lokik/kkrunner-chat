@@ -146,7 +146,7 @@ def _record_accesses(record, *, remote):
     if record.file_state.is_finalizing:
         return _manifest_accesses(files, directory, remote=remote, collecting=True)
     if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
-            or files.captured_at is None):
+            or files.outputs.captured_at is None):
         return _manifest_accesses(files, directory, remote=remote)
     if remote:
         if not files.shared_filesystem:

@@ -166,7 +166,7 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
         if transfer_error is not None:
             return files, transfer_error
         from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(files.settle_pending_files()), None
+        return snapshot_result_files(files.with_outputs(files.outputs.settle_pending_files())), None
 
     monkeypatch.setattr(file_session, "collect_results", collect)
     cancelled = manager.cancel(record.id)
@@ -221,12 +221,12 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state, monkey
     updated = record.update_native(status)
     assert updated.state == state
     assert updated.file_state == RunFileState.DISCOVERING
-    assert updated.files.captured_at is None
+    assert updated.files.outputs.captured_at is None
     assert updated in manager.store.runs(active=True)
 
     refreshed, = manager.refresh((updated,))
     assert refreshed.state == state
-    assert refreshed.files.captured_at is not None
+    assert refreshed.files.outputs.captured_at is not None
     assert len(refreshed.files.outputs.versions_by_path()) == 1
     expected = RunFileState.DONE if state == RunState.CANCELLED else RunFileState.READY
     assert refreshed.file_state == expected

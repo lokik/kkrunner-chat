@@ -48,9 +48,9 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     acknowledged = []
 
     def interrupted(target, files, status, **kwargs):
-        progress = files.publish_results(
+        progress = files.with_outputs(files.outputs.publish_results(
             availability={str(output): ("failed", "partial transfer diagnostic")},
-        )
+        ))
         return progress, asyncio.CancelledError("collection interrupted")
 
     def publish(record, **fields):
@@ -81,7 +81,7 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     saved = manager.store.get(run_id)
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.COLLECTING
-    assert saved.files.captured_at is None
+    assert saved.files.outputs.captured_at is None
     assert (saved.files.outputs.stdout.availability_message == "partial transfer diagnostic") is committed
     assert writes == [RunFileState.COLLECTING, RunFileState.COLLECTING]
     assert not acknowledged

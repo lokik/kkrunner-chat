@@ -159,7 +159,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     assert run.return_code == return_code
     assert run.failure_phase == phase
     assert run.failure_message == message
-    assert run.files.captured_at is not None
+    assert run.files.outputs.captured_at is not None
     assert run.files == run.record.files
 
     @live_cancel
@@ -361,7 +361,7 @@ def test_manifest_merge_failure_releases_reservation_and_preserves_files(tmp_pat
 
     def reject_capture(record, **fields):
         files = fields.get("files")
-        if files is not None and files.captured_at is not None:
+        if files is not None and files.outputs.captured_at is not None:
             raise OSError("manifest publication failed")
         return change(record, **fields)
 

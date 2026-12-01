@@ -178,7 +178,7 @@ def test_cancelled_run_collects_without_postprocessing(tmp_path):
     assert stored.processing_required
     assert stored.state == RunState.CANCELLED
     assert stored.file_state == RunFileState.DONE
-    assert stored.files.captured_at is not None
+    assert stored.files.outputs.captured_at is not None
 
 
 @pytest.mark.parametrize("file_state", [

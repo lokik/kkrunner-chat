@@ -300,7 +300,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     output.close()
     discover_fixture(session, status)
     result = collect_fixture(session, status)
-    assert result.captured_at is not None
+    assert result.outputs.captured_at is not None
     assert output.close_calls == 1
 
 

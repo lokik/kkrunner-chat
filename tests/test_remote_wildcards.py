@@ -282,7 +282,7 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     assert second.optional
     assert first.availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
     assert second.availability_state == "available"
-    assert not runner.files.failed_declarations
+    assert not runner.files.outputs.failed_declarations
 
 
 def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
@@ -422,10 +422,10 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     )
     (remote / "result-late.dat").write_text("not in the frozen set")
     session = file_fixture(
-        _OperationLoopbackTransport(), files.freeze_outputs())
+        _OperationLoopbackTransport(), files.with_outputs(files.outputs.freeze()))
     files = collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert files.captured_at is not None
-    assert files.first_failed_file is None
+    assert files.outputs.captured_at is not None
+    assert files.outputs.first_failed_file is None
     assert stale.read_text() == "unrelated old local data"
     assert (local / "result-new.dat").read_text() == "current result"
     assert not (local / "result-late.dat").exists()
@@ -534,7 +534,7 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
     stream = run.files.outputs.stdout if role == "output_file" else run.files.outputs.stderr
     assert stream.local_path == str(source), run.files
     assert stream.availability_state == "available", run.files
-    assert run.files.captured_at is not None, run.files
+    assert run.files.outputs.captured_at is not None, run.files
     assert tuple(version.path for version in run.files.outputs.versions_by_path().values()) == (source,), run.files
 
 
@@ -688,9 +688,9 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
         with pytest.raises(FileNotFoundError, match="did not match any files"):
             discover_fixture(session, status)
         assert calls == [(pattern,)]
-        assert session.files.first_failed_file is not None
+        assert session.files.outputs.first_failed_file is not None
         assert not session.files.outputs
-        assert all(entry.kind == "pattern" for entry in session.files.failed_declarations)
+        assert all(entry.kind == "pattern" for entry in session.files.outputs.failed_declarations)
         return
     discover_fixture(session, status)
     member = str(local / "part-one.dat")
@@ -699,7 +699,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     assert [entry.local_path for entry in concrete] == [member]
     assert not concrete[0].optional
     assert not any(entry.is_pattern() for entry in session.files.outputs)
-    assert session.files.first_failed_file is None
+    assert session.files.outputs.first_failed_file is None
 
 
 @pytest.mark.parametrize("present", (False, True))

@@ -1040,7 +1040,7 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
         with pytest.raises(OSError, match="Published output changed before capture"):
             discover_and_collect(session, status)
         assert hashes == ["exact.dat"]
-        assert session.files.captured_at is None
+        assert session.files.outputs.captured_at is None
         return
     files = discover_and_collect(session, status)
     assert not hashes
@@ -1094,7 +1094,7 @@ def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, mo
     if rewrite:
         with pytest.raises(OSError, match="Published output changed before capture"):
             discover_and_collect(session, status)
-        assert session.files.captured_at is None
+        assert session.files.outputs.captured_at is None
         assert sorted(hashes) == sorted((*names, "exact.dat"))
         return
     files = discover_and_collect(session, status)
@@ -1829,7 +1829,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
             discover_and_collect(session, status, sync=False)
         assert not destination.exists()
         assert not session.files.outputs.entries
-        failed, = session.files.failed_declarations
+        failed, = session.files.outputs.failed_declarations
         assert failed.local_path == str(destination)
         assert failed.availability_state == "failed"
 
@@ -1996,11 +1996,11 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     assert (local / "tree" / "extra").read_bytes() == b"preserve"
     if remote_run:
         assert transfer_log.downloads == [(remote / "tree" / "changed", local / "tree" / "changed")]
-    assert result.state is FileState.CURRENT
+    assert result.outputs.state is FileState.CURRENT
     (local / "tree" / "new").write_bytes(b"unrelated")
-    assert result.state is FileState.CURRENT
+    assert result.outputs.state is FileState.CURRENT
     (local / "tree" / "changed").write_bytes(b"overwritten")
-    assert result.state is FileState.OVERWRITTEN
+    assert result.outputs.state is FileState.OVERWRITTEN
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
