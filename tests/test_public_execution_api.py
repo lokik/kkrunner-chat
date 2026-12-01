@@ -316,7 +316,7 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
     calls = []
     run = None
 
-    def submit(self, request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
+    def submit(self, request, on_output, *, output_requested=None, submit_only=False, follow_options=None, detached=None):
         assert run.state == kkrunner.RunState.SUBMITTING
         assert detached is run.record.detached
         assert not hasattr(self, "_detached")
@@ -325,7 +325,7 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
         assert run.failure_message is None
         calls.append((self, None if output_requested is None else output_requested.enabled))
         return launch(self, request, on_output, output_requested=output_requested,
-                            submit_only=submit_only, local_io=local_io, follow_options=follow_options, detached=detached)
+                            submit_only=submit_only, follow_options=follow_options, detached=detached)
 
     monkeypatch.setattr(Run, "_submit_native", submit)
     client = ExecutionClient(backend)
