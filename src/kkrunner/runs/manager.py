@@ -18,7 +18,7 @@ from kkrunner.runs.conflicts import (
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, check_processing, collection_fields, complete_processing,
-    finish_files, publish_file_fields, verify_processing_files,
+    finish_files, publish_file_fields,
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record, validate_record_identity
 from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
@@ -378,13 +378,10 @@ class RunManager:
         ) as (record, _):
             check_processing(record)
             if record.is_active:
-                verify_processing_files(record)
                 claimed = record.update_files(file_state=RunFileState.POSTPROCESSING)
             else:
                 try:
                     claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
-                    if claimed.file_state == RunFileState.POSTPROCESSING:
-                        verify_processing_files(claimed)
                 except BaseException:
                     # An interrupted waiter may have lost the return value of
                     # an already committed claim. File ownership excludes any

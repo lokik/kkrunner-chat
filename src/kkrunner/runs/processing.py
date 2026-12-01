@@ -129,6 +129,7 @@ def complete_processing(record, process_result, *, publish=None):
         return record, None, None
     result = error = None
     try:
+        verify_processing_files(record)
         result = process_result(captured_outcome(record))
         if record.files.outputs.state is not FileState.CURRENT:
             raise RuntimeError("Historical files changed during postprocessing")

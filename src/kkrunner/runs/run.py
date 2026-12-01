@@ -25,8 +25,7 @@ from kkrunner.runs.files import (
 )
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, check_processing, complete_processing,
-    failed_file_fields, finish_files, skipped_collection_fields,
-    verify_processing_files,
+    finish_files, skipped_collection_fields,
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import claim_file_ownership, resolve_record
@@ -323,19 +322,11 @@ class Run:
             )
             if (error is None and confirmed.file_state == RunFileState.READY
                     and self._process_result is not None):
-                try:
-                    check_processing(confirmed)
-                    verify_processing_files(confirmed)
-                except BaseException as exc:
-                    confirmed = self._set_file_state(
-                        **failed_file_fields(confirmed, exc, phase=FailurePhase.POSTPROCESSING)
-                    )
-                    error = exc
-                else:
-                    claimed = self._set_file_state(RunFileState.POSTPROCESSING)
-                    confirmed, self.result, error = complete_processing(
-                        claimed, self._process_result, publish=self._set_file_state,
-                    )
+                check_processing(confirmed)
+                claimed = self._set_file_state(RunFileState.POSTPROCESSING)
+                confirmed, self.result, error = complete_processing(
+                    claimed, self._process_result, publish=self._set_file_state,
+                )
             if record.file_state.is_finalizing:
                 receipt = confirmed
             if confirmed.file_state == RunFileState.DONE:
