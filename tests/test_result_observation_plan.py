@@ -113,24 +113,34 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
 
 
 @pytest.mark.parametrize("request_digests", [False, True])
-def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monkeypatch, request_digests):
+@pytest.mark.parametrize("shared_source", [False, True])
+def test_changed_inputs_recheck_new_content_matches_in_one_batch(
+        tmp_path, monkeypatch, request_digests, shared_source):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
     entries = {}
     for name in ("one", "two"):
-        source, target = local / name, remote / name
+        source, target = local / ("shared" if shared_source else name), remote / name
         source.write_text("different size")
         target.write_text("same")
         entries[str(target)] = FileEntry(source, target)
     calls = []
+    local_reads = []
+    local_stat = file_session_module._local_stat
+    sources = dict.fromkeys(entry.local_path for entry in entries.values())
+
+    def observe_local(path, **kwargs):
+        local_reads.append(path)
+        return local_stat(path, **kwargs)
 
     def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
         result = query_files(paths, digest=digest)
         if len(calls) == 1:
-            for entry in entries.values():
-                (local / entry.local_path.rsplit("/", 1)[-1]).write_text("same")
+            for path in sources:
+                from pathlib import Path
+                Path(path).write_text("same")
         return result
 
     def unexpected_upload(*args, **kwargs):
@@ -138,6 +148,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
+    monkeypatch.setattr(file_session_module, "_local_stat", observe_local)
     session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = dict.fromkeys(entries) if request_digests else {}
@@ -146,6 +157,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
     assert entries == original_entries
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
                      (list(entries), True)]
+    assert local_reads == list(sources) * 3
     assert digests == {item["path"]: item["digest"] for item in query_files(list(entries), digest=True)}
 
 

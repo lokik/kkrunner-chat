@@ -44,25 +44,26 @@ def _local_stat(path, *, regular_only=False):
     return info if not regular_only or stat.S_ISREG(info.st_mode) else None
 
 
-def _observe_file_pairs(target, candidates, *, local_observe=None, digest_paths=()):
+def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=()):
     """Observe concrete remote paths and optionally compare their local copies.
 
     A digest is needed only for a possible content match or independent
     identity consumption. Refresh local metadata after each remote query
     and batch any newly necessary content observations.
     """
-    if not candidates:
+    if not entries:
         return {}, {}
-    sources = dict.fromkeys(entry.remote_path for entry in candidates.values())
+    sources = dict.fromkeys(entry.remote_path for entry in entries)
 
     def observe_local():
-        return {key: local_observe(entry.local_path) for key, entry in candidates.items()}
+        return {path: local_observe(path)
+                for path in dict.fromkeys(entry.local_path for entry in entries)}
 
     local_info = observe_local() if local_observe is not None else {}
     digest = {}
-    for key, info in local_info.items():
-        if info is not None:
-            remote = candidates[key].remote_path
+    for entry in entries:
+        if (info := local_info.get(entry.local_path)) is not None:
+            remote = entry.remote_path
             size = info.st_size if stat.S_ISREG(info.st_mode) else None
             digest[remote] = size if digest.get(remote, size) == size else None
     for remote in digest_paths:
@@ -74,11 +75,10 @@ def _observe_file_pairs(target, candidates, *, local_observe=None, digest_paths=
                 file_transport.query_target_files(target, list(sources), digest=selection)}
     if local_observe is not None:
         while True:
-            comparable = observe_local()
-            local_info = comparable
+            local_info = observe_local()
             needed = list(dict.fromkeys(
-                remote for key, info in comparable.items()
-                for remote in (candidates[key].remote_path,)
+                remote for entry in entries
+                for remote, info in ((entry.remote_path, local_info[entry.local_path]),)
                 if observed[remote]["status"] == "ok" and observed[remote]["type"] == "file"
                 and info is not None and "digest" not in observed[remote]
                 and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["size"])
@@ -267,14 +267,14 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
         candidates[target] = entry
 
     observed, local_info = _observe_file_pairs(
-        endpoint, candidates,
+        endpoint, candidates.values(),
         local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
         digest_paths=digests,
     )
     for target, entry in candidates.items():
         source = entry.local_path
         remote = observed.get(target)
-        local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info.get(target))
+        local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info.get(source))
         if policy == FileSyncPolicy.MISSING and remote_value is None:
             info = _local_stat(source, regular_only=True)
             local_value = None if info is None else info.st_size
@@ -520,7 +520,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind, required,
         return
     compare = output or policy == FileSyncPolicy.NEVER
     observed, local_info = _observe_file_pairs(
-        target, regular,
+        target, regular.values(),
         local_observe=_local_stat if compare and policy != FileSyncPolicy.ALWAYS else None,
     )
     if required and output:
