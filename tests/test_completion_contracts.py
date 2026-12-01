@@ -2004,7 +2004,8 @@ def test_collection_outcome_uses_confirmed_native_facts(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("historical", [False, True])
-def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, monkeypatch, historical):
+@pytest.mark.parametrize("cancel_at", [RunFileState.COLLECTING, RunFileState.READY])
+def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, historical, cancel_at):
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.run import Run
 
@@ -2014,12 +2015,13 @@ def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, mo
     assert record.file_state == RunFileState.DISCOVERING
     writes = []
     update_files = RunRecord.update_files
+
     def publish(record, **fields):
-        state = fields.get("file_state")
-        writes.append(state)
-        if state == RunFileState.COLLECTING:
+        if fields.get("file_state") == cancel_at:
             record = record.update_native(ExecutionStatus(RunState.CANCELLED, return_code=1))
-        return update_files(record, **fields)
+        confirmed = update_files(record, **fields)
+        writes.append(confirmed.file_state)
+        return confirmed
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
     if historical:
