@@ -222,7 +222,7 @@ def test_scoped_preprocessing_is_temporary_conflict_checked_and_never_observable
         "project": lambda: RunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=disk)),
     }[mode]()
     other = RunManager(RunStore(tmp_path / "independent"))
-    plan = FilePlan(directory=tmp_path, input_files=(FileSpec("input[1]", write=True),
+    plan = FilePlan(directory=tmp_path, input_files=(FileSpec("input[1]", kind="file", write=True),
         FileSpec("*.aux", kind="pattern", write=True)), output_file="stdout[1].log")
     reader = RunRecord.new(store=other.store, directory=tmp_path, files=FileManifest.from_plan(
         FilePlan(directory=tmp_path, input_file="input[1]")))

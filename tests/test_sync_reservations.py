@@ -42,8 +42,8 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
 
     if phase == RunFileState.NEW:
         local_read = {"input", "cache"} | (collected if filesystem == "separate" and policy == "never" else set())
-        local_write = (producer_names if filesystem != "separate" else
-                       collected if policy == "changed" else set())
+        local_write = (set(producer_names) if filesystem != "separate" else
+                       set(collected) if policy == "changed" else set())
         if explicit:
             local_write |= {"input", "output", "scratch", "cache"}
         target_read = {"input", "cache", "remote-cache"}

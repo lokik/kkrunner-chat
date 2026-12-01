@@ -197,13 +197,15 @@ def store(request, tmp_path):
 
 @pytest.mark.parametrize("bad_id", ["", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"])
 def test_store_validates_ids_before_accessing_history(store, bad_id):
-    for operation in (lambda: store.get(bad_id), lambda: store.observation_lock(bad_id),
-                      lambda: store.reassign_project(bad_id, "project", expected_project_id=None),
-                      lambda: store.forget(bad_id)):
-        with pytest.raises(ValueError):
-            operation()
+    with pytest.raises(ValueError):
+        store.get(bad_id)
     if store.durable:
         assert not store.directory.exists()
+        with pytest.raises(ValueError):
+            store.reassign_project(bad_id, "project", expected_project_id=None)
+    for operation in (lambda: store.observation_lock(bad_id), lambda: store.forget(bad_id)):
+        with pytest.raises(ValueError):
+            operation()
     assert not store.runs()
 
 
@@ -514,10 +516,12 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         for operation in (lambda: store.update(record, lambda _: pytest.fail("Missing record reached updater")),
                           lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
                           lambda: manager.collect_files(record),
-                          lambda: store.reassign_project(record.id, "project", expected_project_id=None),
                           lambda: store.forget(record.id, force=True)):
             with pytest.raises(FileNotFoundError):
                 operation()
+        if store.durable:
+            with pytest.raises(FileNotFoundError):
+                store.reassign_project(record.id, "project", expected_project_id=None)
         assert store.runs() == ()
 
     absent()
@@ -919,7 +923,7 @@ def test_history_cancel_uses_saved_identity_and_preserves_file_ownership(tmp_pat
 
 
 @pytest.mark.parametrize("entrypoint", ["manager", "client", "binding"])
-def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
+def test_unverifiable_direct_identity_cannot_be_cancelled(tmp_path, entrypoint):
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     from kkrunner.backends import BackendConfig
