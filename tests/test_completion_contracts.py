@@ -1009,27 +1009,41 @@ def test_file_state_publication_does_not_create_application_exception(tmp_path, 
     assert run.exception is None
 
 
-def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypatch):
-    from kkrunner.runs.records import RunRecord
-
+@pytest.mark.parametrize("operation", ["files", "native", "submission"])
+@pytest.mark.parametrize("committed", [False, True])
+def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypatch, operation, committed):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record)
-    run._record = save_snapshot(record, state=RunState.FINISHED,
-                                file_state=RunFileState.DISCOVERING)
-    original = RunRecord.update_files
+    if operation == "files":
+        record = save_snapshot(record, state=RunState.FINISHED,
+                               file_state=RunFileState.DISCOVERING)
+        publish = lambda: run._set_file_state(RunFileState.COLLECTING)
+        expected = RunState.FINISHED, RunFileState.COLLECTING
+    elif operation == "native":
+        record = record.begin_submission()
+        publish = lambda: run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
+        expected = RunState.RUNNING, RunFileState.WAITING
+    else:
+        publish = run._begin_native_submission
+        expected = RunState.SUBMITTING, RunFileState.WAITING
+    run._record = record
+    update = manager.store.update
     failure = OSError("progress write uncertain")
 
-    def publish(record, **fields):
-        original(record, **fields)
+    def interrupted(*args, **kwargs):
+        if committed:
+            update(*args, **kwargs)
         raise failure
 
-    monkeypatch.setattr(RunRecord, "update_files", publish)
+    monkeypatch.setattr(manager.store, "update", interrupted)
     with manager.store.observation_lock(record):
         with pytest.raises(OSError) as caught:
-            run._set_file_state(RunFileState.COLLECTING)
+            publish()
         assert caught.value is failure
         assert run.record == manager.store.get(run.id)
-        assert run.file_state == RunFileState.COLLECTING
+        assert (run.state, run.file_state) == (expected if committed else (record.state, record.file_state))
+        if operation == "native":
+            assert run.backend_id == ("job" if committed else None)
         assert run.exception is None
 
 
