@@ -28,6 +28,7 @@ class DirectBackend(Backend):
     name = "direct"
 
     flexible_detachment = True
+    accepts_local_io = True
 
     @staticmethod
     @portable
@@ -175,7 +176,7 @@ class DirectBackend(Backend):
         from contextlib import ExitStack
 
         detached = bool(request.get("detached", False))
-        identity = None
+        identity = facts = output_error = None
         mpi_warning = None
 
         def outcome(facts):
@@ -233,7 +234,8 @@ class DirectBackend(Backend):
                         while line := await control.readline():
                             command = line.strip()
                             if command == b"cancel":
-                                stop_requested.set_result(True)
+                                if not stop_requested.done():
+                                    stop_requested.set_result(True)
                                 return
                             if command in (b"follow", b"unfollow"):
                                 output = command == b"follow"
@@ -241,19 +243,34 @@ class DirectBackend(Backend):
                         if child.returncode is None and not stop_requested.done():
                             stop_requested.set_result(False)
 
+                def native_exit(result):
+                    nonlocal facts
+                    facts = result
+
                 async def wait_native():
                     code = await wait_detached_process(child)
+                    native_exit(process_exit_reply(code, cancelled=stopping is not None))
                     if stopping is not None:
                         await asyncio.shield(stopping)
-                    return process_exit_reply(code, cancelled=stopping is not None)
+                    return facts
 
                 async def emit(kind, data):
+                    nonlocal output, output_error
                     target = outputs.get(kind)
                     if target is not None:
                         target.write(data)
                         target.flush()
                     if output:
-                        await deliver_output(stdout if kind == "out" else stderr, data)
+                        try:
+                            await deliver_output(stdout if kind == "out" else stderr, data)
+                        except Exception as exc:
+                            # A broken observer must not discard the producer's
+                            # remaining named bytes or overwrite its exit code.
+                            if output_error is None:
+                                output_error = str(exc)
+                            output = False
+                            if not exited.done() and not stop_requested.done():
+                                stop_requested.set_result(False)
 
                 async def feed_input():
                     # Only attached execution can depend on the caller's feeder.
@@ -328,7 +345,9 @@ class DirectBackend(Backend):
                         stop_requested = asyncio.get_running_loop().create_future()
                         tasks.append(asyncio.create_task(read_control(stop_requested)))
                         owns_pipes = True
-                        facts = await collect_piped_process(child, exited, stop_requested, emit)
+                        facts = await collect_piped_process(
+                            child, exited, stop_requested, emit, on_exit=native_exit,
+                        )
                         for task in reversed(tasks):
                             if task.done():
                                 task.result()
@@ -354,8 +373,12 @@ class DirectBackend(Backend):
                             await finish_owned_task(retirement)
                             raise
 
+            if output_error is not None:
+                facts = dict(facts, output_error=output_error)
             return outcome(facts)
         except Exception as exc:
+            if facts is not None:
+                return outcome(dict(facts, output_error=output_error or facts.get("output_error") or str(exc)))
             if identity is not None and detached:
                 return outcome(status_reply("unknown", error=str(exc)))
             return outcome(status_reply("failed", failure_phase="launch" if identity is None else "execution", error=str(exc)))

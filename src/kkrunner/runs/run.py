@@ -461,7 +461,7 @@ class Run:
             execution = record.execution
             request, files = prepare_submission(
                 execution.target, record.files, execution.directory, spec=self._spec,
-                allow_live_streams=not execution.backend.implementation.independent_outcome,
+                allow_live_streams=execution.backend.implementation.accepts_local_io,
                 sync=record.durable,
                 digest_inputs=record.requires_file_digests or validate_inputs is not None,
             )
@@ -665,7 +665,7 @@ class Run:
         streaming = hasattr(backend, "stream") and (not submit_only or not hasattr(backend, "submit"))
         operation = Operation.for_backend(backend, "stream" if streaming else "submit")
         local_io = None
-        if streaming and not backend.independent_outcome and execution.target.is_local:
+        if streaming and backend.accepts_local_io and execution.target.is_local:
             from kkrunner.client.execution_request import local_call_io
 
             try:

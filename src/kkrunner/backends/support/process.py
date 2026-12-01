@@ -184,28 +184,25 @@ async def start_piped_process(argv, *, cwd, stdin, merge_stderr=False, limit=655
 @portable
 @depends_on(stop_process_group, finish_owned_task, process_exit_reply)
 async def collect_piped_process(process, exited, stop_requested, emit, *,
-                                on_exit=None, on_output_error=None, chunk_size=65536):
+                                on_exit=None, chunk_size=65536):
     """Own the two pipe readers, native exit and at most one group stop.
 
     The caller owns the control channel. The stop future's boolean result
     distinguishes cancellation from other reasons to terminate the group.
     Classify native exit once and notify on_exit with the facts before
     draining descendants' remaining output. Return those facts after drainage.
-    Without an output-error handler, a failed pipe or sink fails execution.
-    Otherwise report the first output error, stop the group and drain surviving
-    pipes; output failure takes precedence over cancellation before native exit.
+    A failed producer pipe or sink requests group termination and records a
+    separate file diagnostic. It never replaces a confirmed native exit.
+    Producer output failure takes precedence over cancellation before exit.
     """
     import asyncio
 
-    output_failed = False
+    file_error = None
 
     def report_error(exc):
-        nonlocal output_failed
-        if on_output_error is None:
-            raise exc
-        if not output_failed:
-            output_failed = True
-            on_output_error(exc)
+        nonlocal file_error
+        if file_error is None:
+            file_error = f"Failed to write process output: {exc}"
             if not stop_requested.done():
                 stop_requested.set_result(False)
 
@@ -241,7 +238,7 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
                 exited.result()
                 result = process_exit_reply(
                     process.returncode,
-                    cancelled=stopping is not None and stop_requested.result() and not output_failed,
+                    cancelled=stopping is not None and stop_requested.result() and file_error is None,
                 )
                 if on_exit is not None:
                     on_exit(result)
@@ -254,7 +251,7 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
                 pending.add(stopping)
             if stopping in done:
                 stopping.result()
-        return result
+        return result if file_error is None else dict(result, file_error=file_error)
     except BaseException:
         # Normal completion has already retrieved every pump result.
         # Keep draining during termination, then retire the remaining readers.
