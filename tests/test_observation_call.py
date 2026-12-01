@@ -8,28 +8,74 @@ import pytest
 from kkrunner.targets.calls import Call
 
 
-@pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
-def test_target_follow_releases_call(outcome):
-    from types import SimpleNamespace
-    from contextlib import nullcontext
+@pytest.mark.parametrize("observation, retirement", [
+    ("terminal", "absent"), ("terminal", "error"), ("terminal", "cancel"),
+    ("unknown", "error"), ("error", "absent"), ("cancel", "absent"),
+    ("error", "invalid"), ("error", "unknown"), ("error", "error"),
+    ("error", "terminal"), ("cancel", "invalid"), ("cancel", "unknown"),
+    ("cancel", "error"), ("cancel", "terminal"),
+])
+def test_target_follow_settles_real_call_and_preserves_confirmed_facts(observation, retirement):
     from kkrunner.targets import Target
     from kkrunner.client.output import OutputObservers
 
     async def exercise():
-        facts = {"state": "finished"}
-        failure = {"failure": RuntimeError("observation failed"),
-                   "cancelled": asyncio.CancelledError()}.get(outcome)
-        call = SimpleNamespace(wait=AsyncMock(return_value=facts, side_effect=failure),
-                               close=AsyncMock(return_value=None))
-        target = Target()
-        target.open_call = AsyncMock(return_value=call)
+        loop = asyncio.get_running_loop()
+        completion, receipt = loop.create_future(), loop.create_future()
+        release = asyncio.Event()
+        facts = {"state": "finished", "return_code": 7}
+        failure = OSError("observation failed") if observation == "error" else asyncio.CancelledError()
+        cleanup = OSError("cleanup failed") if retirement == "error" else asyncio.CancelledError()
+        controls, closed = [], []
         subscription = OutputObservers()
-        completion = AsyncMock()
-        with nullcontext() if failure is None else pytest.raises(type(failure)):
-            assert await target.follow(None, "saved", lambda *_: None,
-                                       subscription=subscription, completion=completion) is facts
-        call.wait.assert_awaited_once_with(subscription, completion=completion)
-        call.close.assert_awaited_once_with()
+
+        async def invoke(started, receive):
+            assert started is None
+            await release.wait()
+            if observation in ("error", "cancel"):
+                raise failure
+            return facts if observation == "terminal" else {"state": "unknown"}
+
+        async def send(command):
+            controls.append(command)
+            if command == b"follow":
+                completion.set_result(None)
+            elif command == b"complete":
+                release.set()
+
+        async def retire(task):
+            assert task.done()
+            closed.append(True)
+            if retirement in ("error", "cancel"):
+                raise cleanup
+            if retirement != "absent":
+                receipt.set_result({
+                    "invalid": {"state": "not-a-state"},
+                    "unknown": {"state": "unknown"},
+                    "terminal": facts,
+                }[retirement])
+
+        class TestTarget(Target):
+            async def open_call(self, operation, identity, on_output, **options):
+                assert identity == "saved"
+                assert options == dict(submitting=False, observe_only=True, output=False)
+                call = Call(invoke, send, retire=retire, receipt=receipt,
+                            submitting=False, observe_only=True, output=False)
+                subscription.add(lambda *_: None)
+                return call
+
+        following = TestTarget().follow(None, "saved", lambda *_: None,
+                                        subscription=subscription, completion=completion)
+        if observation == "terminal" or retirement == "terminal":
+            assert await asyncio.wait_for(following, 2) is facts
+        else:
+            expected = cleanup if observation == "unknown" else failure
+            with pytest.raises(type(expected)) as caught:
+                await asyncio.wait_for(following, 2)
+            if isinstance(expected, OSError):
+                assert caught.value is expected
+        assert controls == [b"follow", b"complete"]
+        assert closed == [True]
 
     asyncio.run(exercise())
 
@@ -446,23 +492,6 @@ def test_failed_control_close_still_retires_invocation(outcome, caplog):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("cleanup_error", [OSError, asyncio.CancelledError])
-def test_target_follow_preserves_confirmed_result_during_cleanup(cleanup_error):
-    from types import SimpleNamespace
-    from kkrunner.targets import Target
-
-    async def exercise():
-        facts = {"state": "finished", "return_code": 7}
-        call = SimpleNamespace(wait=AsyncMock(return_value=facts),
-                               close=AsyncMock(side_effect=cleanup_error()))
-        target = Target()
-        target.open_call = AsyncMock(return_value=call)
-        assert await target.follow(None, "saved", lambda *_: None) is facts
-        call.close.assert_awaited_once()
-
-    asyncio.run(exercise())
-
-
 @pytest.mark.parametrize("terminal", [False, True])
 def test_interrupted_follow_keeps_only_confirmed_exit(terminal):
     from kkrunner.targets import LocalTarget
@@ -530,38 +559,6 @@ def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
         finally:
             completion.cancel()
             await call.close()
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("retirement", ["invalid", "unknown", "failure", "terminal"])
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_follow_retires_once_without_replacing_primary_failure(retirement, interrupted):
-    from types import SimpleNamespace
-    from kkrunner.targets import Target
-
-    async def exercise():
-        error = asyncio.CancelledError() if interrupted else OSError("observation failed")
-        terminal = {"state": "failed", "return_code": 7}
-        reply = {
-            "invalid": {"state": "not-a-state"},
-            "unknown": {"state": "unknown"},
-            "terminal": terminal,
-        }.get(retirement)
-        call = SimpleNamespace(
-            wait=AsyncMock(side_effect=error),
-            close=AsyncMock(return_value=reply, side_effect=OSError("cleanup failed")
-                            if retirement == "failure" else None),
-        )
-        target = Target()
-        target.open_call = AsyncMock(return_value=call)
-        if retirement == "terminal":
-            assert await target.follow(None, "saved", lambda *_: None) is terminal
-        else:
-            with pytest.raises(type(error)) as caught:
-                await target.follow(None, "saved", lambda *_: None)
-            assert caught.value is error
-        call.close.assert_awaited_once_with()
 
     asyncio.run(exercise())
 
