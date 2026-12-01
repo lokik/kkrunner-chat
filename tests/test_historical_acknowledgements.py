@@ -289,28 +289,6 @@ def test_client_receipt_operations_use_only_saved_submission_key(tmp_path, monke
     assert calls == [("recover", "saved-key"), ("acknowledge_submission", "saved-key")]
 
 
-def test_live_completion_acknowledges_with_record_configuration(tmp_path, monkeypatch):
-    import sys
-    from kkrunner.runs.base import ExecutionSpec
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    run = configured_run(client, ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
-                            tracked=manager)
-    use_test_native(monkeypatch, client)
-    acknowledged = []
-    original = lambda execution: acknowledge_native(execution, "acknowledge")
-
-    def acknowledge(execution):
-        assert manager.store.get(run.id).file_state == RunFileState.DONE
-        acknowledged.append(execution.backend_id)
-        return original(execution)
-
-    monkeypatch.setattr(client, "acknowledge", acknowledge, raising=False)
-    assert run.run().return_code == 0
-    assert acknowledged == [run.backend_id]
-
-
 def test_recovered_completion_uses_saved_identities_for_both_receipts(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
@@ -362,6 +340,10 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
         assert execution.backend == client.backend
         if run is not None:
             assert run.record.file_state == RunFileState.DONE
+        if tracked:
+            record, = manager.store.runs()
+            assert record.file_state == RunFileState.DONE
+            assert record.execution == execution
         acknowledged.append(execution.backend_id)
         result = original(execution)
         if ack_error:
@@ -375,7 +357,9 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     if explicit_run:
         run = configured_run(client, ExecutionSpec(argv, file_plan=FilePlan(directory=tmp_path)), tracked=manager if tracked else False)
         result = run.run()
-        assert run.wait().return_code == result.return_code
+        with pytest.raises(RuntimeError, match="observation already completed"):
+            run.wait()
+        assert run.result is result
     else:
         result = configured_command(client, argv, directory=tmp_path, tracked=manager if tracked else False)
     assert result.return_code == 0
@@ -449,5 +433,5 @@ def test_sync_acknowledgement_dispatches_only_supported_saved_identity(
         return True
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    assert getattr(client, operation)(execution) is (supported and present)
+    assert acknowledge_native(execution, operation) is (supported and present)
     assert calls == ([(operation, getattr(execution, field))] if supported and present else [])
