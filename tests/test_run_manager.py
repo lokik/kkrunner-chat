@@ -653,7 +653,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.collect_result_files", unexpected)
-    monkeypatch.setattr("kkrunner.runs.processing.processing_claim_fields", unexpected)
+    monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
     monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
 
     def settle():
@@ -732,7 +732,7 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     monkeypatch.setattr(client, "status", status)
     monkeypatch.setattr(client, "acknowledge", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.collect_result_files", unexpected)
-    monkeypatch.setattr("kkrunner.runs.processing.processing_claim_fields", unexpected)
+    monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
     settled, = manager.refresh((stale,))
     assert len(calls) == 1
     assert settled.state == RunState.CANCELLED
