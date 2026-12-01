@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from typing import Callable, Protocol
 
-from kkrunner.runs.records import RunRecord, validate_record_identity
+from kkrunner.runs.records import RunRecord, retain_target, validate_record_identity
 
 
 class RunLock(Protocol):
@@ -38,4 +38,4 @@ def resolve_record(run, default):
     store = store_for(run, default)
     current = store.get(run if isinstance(run, str) else run.id)
     validate_record_identity(current, run)
-    return current
+    return retain_target(current, run)
