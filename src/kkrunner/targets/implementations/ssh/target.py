@@ -55,26 +55,14 @@ class SshTarget(Target):
 
     supports_file_transfer = True
 
-    async def _open_framed_call(self, operation, argument, on_output, *, submitting, observe_only, output, options):
+    async def open_call(self, operation, argument, on_output, *, local_io=None,
+                        submitting=True, observe_only=False, output=True, **options):
         from .call import SshCall
+        if not submitting or not output:
+            options["output"] = output
         command = operation_command(operation, python=self.python_command, submitting=submitting)
         process = await self._start_command((*command, operation_payload((argument,), options)))
         return SshCall(process, on_output, observe_only=observe_only, output=output, submitting=submitting)
-
-    async def open_call(self, operation, request, on_output, *, local_io=None,
-                        observe_only=False, output=True):
-        return await self._open_framed_call(
-            operation, request, on_output, submitting=True, observe_only=observe_only,
-            output=output, options={} if output else {"output": False},
-        )
-
-    async def follow(self, operation, identity, on_output, *, subscription=None, completion=None, **options):
-        enabled = options.get("output", True) if subscription is None else subscription.enabled
-        options["output"] = enabled
-        call = await self._open_framed_call(
-            operation, identity, on_output, submitting=False, observe_only=True, output=enabled, options=options,
-        )
-        return await call.observe(subscription, completion)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
         if self.pool_size and type(self) is SshTarget:

@@ -47,11 +47,12 @@ async def inspect_invocation(argument, stdout, stderr, **options):
     ("execute", True), ("execute", False), ("observe", None),
     ("observe", True), ("observe", False),
 ])
-def test_framed_invocation_modes_preserve_arguments(monkeypatch, mode, output):
+@pytest.mark.parametrize("local", [False, True])
+def test_invocation_modes_preserve_arguments(monkeypatch, mode, output, local):
     from kkrunner.client.contracts import OutputSubscription
 
     monkeypatch.setattr(SshTarget, "_command", lambda self, argv, cwd=None: tuple(argv))
-    target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
+    target = LocalTarget() if local else SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
     operation = Operation.standalone(inspect_invocation)
 
     async def exercise():

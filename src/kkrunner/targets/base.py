@@ -37,10 +37,11 @@ class Target:
         from . import target_to_dict
         return target_to_dict(self)
 
-    async def open_call(self, operation, request, on_output, *, local_io=None,
-                        observe_only=False, output=True):
+    async def open_call(self, operation, argument, on_output, *, local_io=None,
+                        submitting=True, observe_only=False, output=True, **options):
         """Open an invocation with explicitly requested local I/O and output.
 
+        A submitting invocation publishes acceptance; a follow invocation does not.
         Local I/O, when supplied, is an already validated (files, stdin) pair.
         An observation-only invocation has no in-band cancellation commands;
         closing its connection releases the observation.
@@ -49,8 +50,15 @@ class Target:
 
     async def follow(self, operation, identity, on_output, *, subscription=None,
                      completion=None, **options):
-        """Observe through a control channel, optionally forwarding subscription or completion."""
-        raise NotImplementedError
+        """Own an observation through the same invocation boundary as submission."""
+        enabled = options.pop("output", True)
+        if subscription is not None:
+            enabled = subscription.enabled
+        call = await self.open_call(
+            operation, identity, on_output, submitting=False, observe_only=True,
+            output=enabled, **options,
+        )
+        return await call.observe(subscription, completion)
 
     def run(self, argv, *, cwd=None, input=None, check=True):
         raise NotImplementedError
