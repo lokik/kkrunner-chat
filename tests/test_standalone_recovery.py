@@ -162,7 +162,7 @@ def test_retry_uses_current_processing_eligibility_not_supplied_snapshot(tmp_pat
 def test_modified_artifacts_are_not_reprocessed(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = pending(manager, tmp_path)
-    Path(record.files.output_file).write_text("different")
+    Path(record.files.outputs.stdout.local_path).write_text("different")
     with pytest.raises(ValueError, match="unchanged captured artifacts"):
         manager.retry_postprocessing(record.id, lambda outcome: pytest.fail("unverified callback"))
     assert manager.store.get(record.id).file_state == RunFileState.POSTPROCESSING

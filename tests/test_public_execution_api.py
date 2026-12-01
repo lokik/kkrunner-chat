@@ -195,7 +195,7 @@ def test_project_binding_and_version_one_serialization(tmp_path):
         tracked=manager, project_id=project.id,
     )
     assert run.record.project_id == project.id
-    assert run.record.files.output_file == str(tmp_path / "project.out")
+    assert run.record.files.outputs.stdout.local_path == str(tmp_path / "project.out")
     assert run.record.files == run.files
     assert run.record.to_dict()["execution"]["transport"] == {"kind": "local"}
     assert "target" not in run.record.to_dict()["execution"]
@@ -246,8 +246,8 @@ def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
     outcome = run.run()
     assert outcome.files is run.files
     assert outcome.input_file == (None if primary is None else str(tmp_path / primary))
-    assert outcome.input_file == run.files.input_file
-    assert outcome.output_file == run.files.output_file == str(tmp_path / "stdout.log")
+    assert outcome.input_file == run.files.input_path
+    assert outcome.output_file == run.files.outputs.stdout.local_path == str(tmp_path / "stdout.log")
     assert outcome.error_file == run.files.outputs.stderr.local_path == str(tmp_path / "stderr.log")
 
 
