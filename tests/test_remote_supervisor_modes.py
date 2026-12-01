@@ -84,70 +84,76 @@ def test_stop_group_preserves_native_exit_future(monkeypatch, leader_exits, grou
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("output", [False, True])
-def test_attached_run_stops_when_follow_connection_drops(tmp_path, monkeypatch, output, _spec):
-
+@pytest.mark.parametrize("detached,output,live_only,write_failure", [
+    (False, False, False, False),
+    (False, True, False, False),
+    (True, True, False, False),
+    (True, True, True, False),
+    (False, True, True, True),
+    (True, True, True, True),
+])
+def test_initial_observer_loss_respects_process_ownership(
+    tmp_path, monkeypatch, detached, output, live_only, write_failure, _spec,
+):
     async def check():
+        if write_failure:
+            write = asyncio.StreamWriter.write
+            initial_writer = None
+
+            def fail_output(writer, data):
+                nonlocal initial_writer
+                if data == STREAM_MAGIC:
+                    initial_writer = writer
+                elif writer is initial_writer:
+                    raise BrokenPipeError("lost output connection")
+                return write(writer, data)
+
+            monkeypatch.setattr(asyncio.StreamWriter, "write", fail_output)
         captured = []
-        _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome)
-        )
+        _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome))
         rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=False)
+        spec = _spec(tmp_path, wr, detached=detached, argv=[
+            sys.executable, "-c",
+            "import time; from pathlib import Path; print('first', flush=True)\n"
+            "while not Path('continue').exists(): time.sleep(.01)\n"
+            "print('last', flush=True); Path('completed').touch()",
+        ])
         spec["initial_output"] = output
-        connection = _initial_connection(spec)
-        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
-        with os.fdopen(rd, "rb") as pipe:
-            assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
-        reader, writer = await asyncio.open_unix_connection(sock=connection)
-        assert await reader.readexactly(8) == STREAM_MAGIC
-        writer.close()
-        await writer.wait_closed()
-        assert await asyncio.wait_for(task, timeout=5) != 0
-        assert captured[0]["state"] == "cancelled"
-        assert captured[0]["error"] is None
-        assert "file_error" not in captured[0]
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize("live_only", [False, True])
-def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_only, _spec):
-
-    async def check():
-        captured = []
-        _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome)
-        )
-        rd, wr = os.pipe()
-        spec = _spec(
-            tmp_path,
-            wr,
-            detached=True,
-            argv=[
-                sys.executable,
-                "-c",
-                "import time; from pathlib import Path; print('first', flush=True); "
-                "time.sleep(.2); print('last', flush=True); Path('completed').touch()",
-            ],
-        )
         if live_only:
             spec["channels"] = {"out": None, "err": None}
         connection = _initial_connection(spec)
         task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
-        with os.fdopen(rd, "rb") as pipe:
-            assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
-        reader, writer = await asyncio.open_unix_connection(sock=connection)
-        assert await reader.readexactly(8) == STREAM_MAGIC
-        writer.close()
-        await writer.wait_closed()
-        assert await asyncio.wait_for(task, timeout=5) == 0
-        assert (tmp_path / "completed").exists()
-        if live_only:
-            assert not (tmp_path / "stdout").exists()
-        else:
-            assert (tmp_path / "stdout").read_bytes() == b"first\nlast\n"
-        assert captured[0]["state"] == "finished"
-        assert captured[0]["error"] is None
-        assert "file_error" not in captured[0]
+        try:
+            with os.fdopen(rd, "rb") as pipe:
+                assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
+            reader, writer = await asyncio.open_unix_connection(sock=connection)
+            try:
+                assert await reader.readexactly(8) == STREAM_MAGIC
+                if write_failure:
+                    assert await asyncio.wait_for(reader.read(), 5) == b""
+                else:
+                    writer.close()
+                    await writer.wait_closed()
+                if detached:
+                    (tmp_path / "continue").touch()
+                code = await asyncio.wait_for(task, 5)
+                assert (code == 0) == detached
+                assert captured[0]["state"] == ("finished" if detached else "cancelled")
+                assert captured[0]["error"] is None
+                assert "file_error" not in captured[0]
+                assert (tmp_path / "completed").exists() == detached
+                if live_only:
+                    assert not (tmp_path / "stdout").exists()
+                elif detached:
+                    assert (tmp_path / "stdout").read_bytes() == b"first\nlast\n"
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            connection.close()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
 

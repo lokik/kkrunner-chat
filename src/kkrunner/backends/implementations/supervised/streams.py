@@ -129,14 +129,11 @@ class SupervisorStreams:
                     else:
                         writer.transport.abort()
             except (ConnectionError, OSError):
-                if follower.owner:
-                    self.request_stop()
                 writer.transport.abort()
         if drain_writer is not None:
             try:
                 await drain_writer.drain()
             except (ConnectionError, OSError):
-                self.request_stop()
                 drain_writer.transport.abort()
 
     def sync(self):
@@ -292,6 +289,7 @@ class SupervisorStreams:
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, asyncio.IncompleteReadError):
             pass
         finally:
+            # Socket failures in publish() also retire this handler.
             if follower.owner and self._terminal is None:
                 self.request_stop()
             if disconnect_watch is not None:
