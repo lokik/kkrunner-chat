@@ -10,7 +10,7 @@ from kkrunner.backends.support.process import collect_piped_process, finish_owne
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
-from kkrunner.support.growing_file_tail import controlled_named_files, observe_file_subscription
+from kkrunner.support.growing_file_tail import controlled_named_files
 
 from kkrunner.support.procfs import read_boot_id, read_proc_stat
 
@@ -142,7 +142,7 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(observe_file_subscription, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
+    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         stdout: Union[ByteSink, AsyncByteSink],
@@ -317,11 +317,10 @@ class DirectBackend(Backend):
                         if inspect.isawaitable(notification):
                             await notification
                     if detached:
-                        facts = await observe_file_subscription(
-                            wait_native(),
-                            paths,
-                            {"out": stdout, "err": stderr}, {"out": 0, "err": 0}, control,
-                            output=output, poll_interval=0.2, cancel=stop,
+                        facts = await controlled_named_files(
+                            wait_native(), stdout, stderr,
+                            stdout_path=paths["out"], stderr_path=paths["err"],
+                            control=control, output=output, cancel=stop,
                         )
                     else:
                         if forwarded_input is not None:
