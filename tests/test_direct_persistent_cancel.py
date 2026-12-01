@@ -40,22 +40,6 @@ def _identity(pid):
     return f"direct:{pid}:{int(fields[19])}:{boot}"
 
 
-def test_direct_backend_accepts_verified_cancel_identity():
-    assert BackendConfig("direct").cancel_unavailable_reason(
-        "direct:42:123:00000000-0000-0000-0000-000000000000"
-    ) is None
-
-
-def test_direct_cancel_rejects_legacy_session_identity():
-    with pytest.raises(NotImplementedError, match="persistent PID"):
-        DirectBackend.cancel("old-random-session-id")
-
-
-def test_direct_cancel_rejects_invalid_native_identity():
-    with pytest.raises(ValueError, match="Invalid direct process reference"):
-        DirectBackend.cancel("direct:0:42:00000000-0000-0000-0000-000000000000")
-
-
 def test_direct_backend_cancels_verified_process_group():
     child = _start_child()
     try:

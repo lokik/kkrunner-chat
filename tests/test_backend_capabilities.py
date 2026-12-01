@@ -200,17 +200,17 @@ def test_saved_psij_options_are_validated(options):
         BackendConfig("psij", options)
 
 
-@pytest.mark.parametrize("identity,exception", [
-    ("opaque-session", NotImplementedError),
-    ("ps:42:time:42", NotImplementedError),
-    ("direct:0:42:00000000-0000-0000-0000-000000000000", ValueError),
-    ("direct:42:bad:00000000-0000-0000-0000-000000000000", ValueError),
-    ("direct:42:137:bad", ValueError),
+@pytest.mark.parametrize("identity,exception,message", [
+    ("opaque-session", NotImplementedError, "persistent PID"),
+    ("ps:42:time:42", NotImplementedError, "persistent PID"),
+    ("direct:0:42:00000000-0000-0000-0000-000000000000", ValueError, "Invalid direct process reference"),
+    ("direct:42:bad:00000000-0000-0000-0000-000000000000", ValueError, "Invalid direct process reference"),
+    ("direct:42:137:bad", ValueError, "Invalid direct process reference"),
 ])
-def test_direct_cancel_reference_check_agrees_with_native_validation(identity, exception):
+def test_direct_cancel_reference_check_agrees_with_native_validation(identity, exception, message):
     config = BackendConfig("direct")
     assert config.cancel_unavailable_reason(identity)
-    with pytest.raises(exception):
+    with pytest.raises(exception, match=message):
         DirectBackend.cancel(identity)
 
 

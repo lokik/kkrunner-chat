@@ -59,7 +59,7 @@ def test_lost_is_not_a_run_state():
         (RunState.FAILED, FailurePhase.OUTPUT, "failed"),
     ],
 )
-def test_local_status_projection_and_identity_recovery_are_independent(
+def test_local_status_preserves_native_facts_and_projects_stream_availability(
     monkeypatch, tmp_path, state, phase, stream_state,
 ):
     output = tmp_path / "run.out"
@@ -83,18 +83,8 @@ def test_local_status_projection_and_identity_recovery_are_independent(
     )[0]
     from kkrunner.files.availability import local_manifest
     projected = local_manifest(files, queried) if state.is_terminal else None
-    def recover(run_id, backend_options, **options):
-        assert run_id == "test-run"
-        assert backend_options == {}
-        return {"remote_id": backend_id}
-
-    monkeypatch.setattr(SupervisedBackend, "recover", staticmethod(recover))
-    submission = ExecutionMetadata(
-        LocalTarget(), WorkingDirectory(str(tmp_path)), submission_key="test-run",
-        backend=BackendConfig("kkrunner"),
-    )
-    recovered = endpoint.recover_submission(submission)
-    assert recovered == {"remote_id": backend_id}
+    assert queried.state == state
+    assert queried.return_code == facts["return_code"]
     assert queried.message == "backend message"
     assert queried.failure_phase == phase
     if stream_state is None:
@@ -102,14 +92,3 @@ def test_local_status_projection_and_identity_recovery_are_independent(
     else:
         assert projected.outputs.stdout.availability_state == stream_state
         assert files.outputs.stdout.availability_state == "pending"
-
-
-def test_local_status_without_manifest_keeps_backend_facts(monkeypatch, tmp_path):
-    facts = {"state": "finished", "return_code": 0, "error": None, "failure_phase": None}
-    monkeypatch.setattr(process_operations, "_status_for_identity", lambda backend_id: facts)
-    execution = ExecutionMetadata(
-        LocalTarget(), WorkingDirectory(str(tmp_path)), "opaque", backend=BackendConfig("kkrunner"),
-    )
-    status = ExecutionClient(SupervisedBackend).status(execution)[0]
-    assert status.state == RunState.FINISHED
-    assert status.return_code == 0

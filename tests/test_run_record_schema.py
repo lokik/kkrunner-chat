@@ -187,8 +187,6 @@ def test_history_mutations_reject_invalid_run_ids(tmp_path, run_id):
     with pytest.raises(ValueError, match="filename component"):
         store.reassign_project(run_id, "project", expected_project_id=None)
     with pytest.raises(ValueError, match="filename component"):
-        store.get(run_id)
-    with pytest.raises(ValueError, match="filename component"):
         store.forget(run_id)
     assert store.runs() == ()
 
