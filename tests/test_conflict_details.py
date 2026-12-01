@@ -38,16 +38,18 @@ def test_rejected_reservation_reports_all_conflicting_runs(tmp_path):
             outputs=OutputFiles(tuple(FileEntry(str(tmp_path / name)) for name in names)),
         ))
 
-    first = reserve_submitting(manager, record("first.out"))
+    first = reserve_submitting(manager, record("first.out", "another.out"))
     second = reserve_submitting(manager, record("second.out"))
     reserve_submitting(manager, record("unrelated.out"))
-    candidate = record("first.out", "second.out")
+    candidate = record("first.out", "another.out", "second.out")
 
     with pytest.raises(DuplicateSubmissionError) as error:
         reserve_submitting(manager, candidate)
 
     assert set(r.key for r in error.value.conflicts) == {first.key, second.key}
-    assert error.value.conflicts == manager.conflicts(candidate)
+    assert error.value.conflicts == manager.conflicts(candidate) == (first, second)
+    assert manager.conflicts(first) == ()
+    assert len(conflicting_files(candidate, first)) == 2
     assert error.value.file_conflicts == {
         r.key: conflicting_files(candidate, r) for r in (first, second)
     }
@@ -102,11 +104,15 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
     from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
     from kkrunner.targets import SshTarget
 
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs import DuplicateSubmissionError
+
+    manager = RunManager(MemoryRunStore())
     records = []
     for index, write in enumerate((first_write, second_write)):
-        local = tmp_path / (str(index) if remote else "shared")
+        local = tmp_path / str(index)
         target_path = "/work/result.dat" if remote else None
-        entry = FileEntry(local / "result.dat", target_path)
+        entry = FileEntry((local if remote else tmp_path / "shared") / "result.dat", target_path)
         mapping = FileMapping(local, "/work") if remote else None
         files = FileManifest(
             inputs=() if write else (entry,),
@@ -114,7 +120,7 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
             mapping=mapping, input_sync="never",
         )
         records.append(RunRecord.new(
-            directory=local, files=files,
+            store=manager.store, directory=local, files=files,
             target=SshTarget("cluster") if remote else None,
             remote_directory="/work" if remote else None,
         ))
@@ -125,6 +131,13 @@ def test_conflict_decision_and_details_share_access_rules(tmp_path, first_write,
     if expected:
         assert {detail.namespace for detail in details} == {"target" if remote else "local"}
         assert all(detail.first_access == "write" or detail.second_access == "write" for detail in details)
+    active = reserve_submitting(manager, left)
+    if expected:
+        with pytest.raises(DuplicateSubmissionError) as error:
+            reserve_submitting(manager, right)
+        assert error.value.conflicts == (active,)
+    else:
+        assert reserve_submitting(manager, right).state.value == "submitting"
 
 
 def test_unrelated_output_files_have_no_conflict_details(tmp_path):
@@ -173,11 +186,17 @@ def test_cleanup_reference_overlap(path, reference, directory, expected):
     ("directory", "tree[1]", "pattern", "tree1/**/*.dat", False),
     ("input", "input[1]", "stream", "input[1]", True),
     ("input", "input[1]", "stream", "input1", False),
+    ("stream", "same.out", "file", "same.out", True),
+    ("pattern", "spectrum-*.dat", "pattern", "spectrum-?.dat", True),
+    ("pattern", "bsf-*.dat", "pattern", "dos-*.dat", False),
 ])
 def test_reservations_preserve_literal_and_expanded_path_semantics(
     tmp_path, left_kind, left, right_kind, right, expected,
 ):
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    from kkrunner import MemoryRunStore
+    from kkrunner.runs import DuplicateSubmissionError
+
+    manager = RunManager(MemoryRunStore())
 
     def record(kind, name):
         if kind == "input":
@@ -192,6 +211,13 @@ def test_reservations_preserve_literal_and_expanded_path_semantics(
     for a, b in ((first, second), (second, first)):
         assert submission_conflicts(a, b) == expected
         assert bool(conflicting_files(a, b)) == expected
+    active = reserve_submitting(manager, first)
+    if expected:
+        with pytest.raises(DuplicateSubmissionError) as error:
+            reserve_submitting(manager, second)
+        assert error.value.conflicts == (active,)
+    else:
+        reserve_submitting(manager, second)
 
 
 def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
@@ -324,24 +350,6 @@ def test_cache_read_write_conflicts_respect_separate_filesystem_policy(tmp_path,
         expected.add(("local", "write", "write"))
     assert {(item.namespace, item.first_access, item.second_access)
             for item in conflicting_files(cached, writer)} == expected
-
-
-def test_conflict_inspection_returns_each_run_once_even_with_multiple_collisions(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-
-    def record(*names):
-        return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(str(tmp_path / name)) for name in names)),
-        ))
-
-    first = reserve_submitting(manager, record("one", "two"))
-    second = reserve_submitting(manager, record("three"))
-    reserve_submitting(manager, record("unrelated"))
-    candidate = record("one", "two", "three")
-    assert len(conflicting_files(candidate, first)) == 2
-    assert manager.conflicts(candidate) == (first, second)
-    # Inspection excludes the queried record itself.
-    assert manager.conflicts(first) == ()
 
 
 def test_conflict_scan_refreshes_aliases_between_scans(tmp_path):
