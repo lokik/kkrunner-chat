@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import os
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -215,51 +214,6 @@ async def _wait_for_command_pid(path):
     raise AssertionError("Subprocess never reported its PID")
 
 
-async def _cancel_and_check_reaped(task, pid):
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=5)
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="PID cleanup assertion is POSIX-only")
-def test_async_ssh_rpc_cancellation_reaps_subprocess(tmp_path):
-    from kkrunner.support.decorators import portable
-    from kkrunner.targets.contracts import Operation
-
-    pid_file = tmp_path / "command.pid"
-
-    @portable
-    def blocking_rpc(path):
-        import os
-        import time
-
-        with open(path, "w") as marker:
-            marker.write(str(os.getpid()))
-        time.sleep(30)
-
-    async def check():
-        task = asyncio.create_task(_LoopbackSshTransport().call_async(
-            Operation.standalone(blocking_rpc), str(pid_file),
-        ))
-        pid = None
-        try:
-            pid = await _wait_for_command_pid(pid_file)
-            await _cancel_and_check_reaped(task, pid)
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            if pid is not None:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-
-    asyncio.run(check())
-
-
 @pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell and PID semantics")
 @pytest.mark.parametrize("method", ["download", "snapshot_file"])
 @pytest.mark.parametrize("failure", ["interrupt", "remote"])
@@ -400,8 +354,12 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
         if name != "second.dat":
             assert path.stat().st_mtime_ns == timestamp
             assert stat.S_IMODE(path.stat().st_mode) == 0o640
-    assert sent == {str(remote / name): file_digest(remote / name)
-                    for name in ("literal[1].dat", long_name, "second.dat")}
+    assert sent == {str(remote / name): hashlib.sha256(data).hexdigest()
+                    for name, data in (("literal[1].dat", b"content"), (long_name, b"content"),
+                                       ("second.dat", b"other content"))}
+    if compression == "in_process":
+        with pytest.raises(FileNotFoundError):
+            file_transport.get_files(target, ("missing",), remote, returned)
 
 
 def test_ssh_batch_incomplete_archive_does_not_publish(tmp_path):

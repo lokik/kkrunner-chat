@@ -410,6 +410,19 @@ for index, line in enumerate(sys.stdin):
         loopback.close()
 
 
+def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
+    monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
+    session = sessions._Session(LoopbackTransport())
+    try:
+        session.close()
+        assert session.process.poll() is not None
+        assert all(stream.closed for stream in (session.process.stdin, session.process.stdout, session.process.stderr))
+    finally:
+        if session.process.poll() is None:
+            session.process.kill()
+            session.process.wait()
+
+
 @pytest.mark.parametrize("failure, error, message", [
     ("spawn", OSError, "SSH unavailable"),
     ("eof", ConnectionError, "Remote Python session did not start"),
@@ -704,6 +717,15 @@ def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size, monkeyp
         target.close()
 
 
+@portable
+def _blocked_rpc(marker):
+    import os
+    import time
+    with open(marker, "a") as source:
+        source.write(str(os.getpid()) + "\n")
+    time.sleep(30)
+
+
 @pytest.mark.parametrize("pool_size", [0, 1, 2])
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path, pool_size, asynchronous):
@@ -711,15 +733,29 @@ def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path,
     from concurrent.futures import ThreadPoolExecutor
 
     target = replace(loopback, pool_size=pool_size)
-    started, release = tmp_path / "started", tmp_path / "release"
-    operation = Operation.standalone(_wait_for_file)
+    marker = tmp_path / "started"
+    operation = Operation.standalone(_blocked_rpc)
     pid = Operation.standalone(_remote_pid)
+
+    def started():
+        return marker.exists() and bool(marker.read_text().strip())
+
+    def reaped():
+        if os.name != "posix":
+            return True
+        child, = map(int, marker.read_text().splitlines())
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            return True
+        return False
+
     try:
         if asynchronous:
             async def interrupt():
-                task = asyncio.create_task(target.call_async(operation, str(started), str(release)))
+                task = asyncio.create_task(target.call_async(operation, str(marker)))
                 try:
-                    await _until(started.exists)
+                    await _until(started)
                     task.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await asyncio.wait_for(task, 5)
@@ -730,15 +766,16 @@ def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path,
             asyncio.run(interrupt())
         else:
             with ThreadPoolExecutor(max_workers=1) as callers:
-                task = callers.submit(target.call, operation, str(started), str(release), rpc_timeout=2)
-                asyncio.run(_until(started.exists))
+                task = callers.submit(target.call, operation, str(marker), rpc_timeout=2)
+                asyncio.run(_until(started))
                 with pytest.raises(TimeoutError):
                     task.result(timeout=5)
+        asyncio.run(_until(reaped))
         if pool_size:
             asyncio.run(_until(lambda: _registered(target) is None))
-        assert isinstance(target.call(pid, rpc_timeout=5), int)
+        child, = map(int, marker.read_text().splitlines())
+        assert target.call(pid, rpc_timeout=5) != child
     finally:
-        release.touch()
         target.close()
 
 
