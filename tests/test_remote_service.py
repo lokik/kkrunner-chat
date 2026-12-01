@@ -57,7 +57,7 @@ def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
     assert remote_id != str(handle)
     decoded = decode_handle(remote_id)
     assert decoded["kind"] == "kkrunner"
-    assert decoded["identity"]["pid"] == 123
+    assert decoded["identity"].pid == 123
     assert "state" not in decoded
     assert "failure_phase" not in decoded
     assert set(decoded) == {"kind", "identity", "receipt_id", "socket_path"}
@@ -360,7 +360,7 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
 
     async def run(received, remote_id):
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        assert handle["identity"] == process_operations.ProcessIdentity.read(os.getpid()).to_dict()
+        assert handle["identity"] == process_operations.ProcessIdentity.read(os.getpid())
         assert handle["receipt_id"] == received["receipt_id"]
         assert handle["socket_path"] == received["socket_path"]
         directory = Path(handle["socket_path"]).parent

@@ -36,7 +36,6 @@ from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.files.streams import select_stream_paths, validate_offsets
 from kkrunner.remote.handles import decode_handle
-from kkrunner.support.process_identity import ProcessIdentity
 
 
 class SupervisedBackend(Backend):
@@ -201,7 +200,7 @@ def _status(handle) -> StatusReply:
     """Observe an already validated supervisor handle."""
     # Probe first: a confirmed dead worker cannot publish a later state.
     # An alive worker may advance during the read; either snapshot is valid.
-    running = ProcessIdentity.from_dict(handle["identity"]).is_running()
+    running = handle["identity"].is_running()
     facts = mailbox.read_state(handle["receipt_id"])
     error = "Supervisor exited without an available output receipt" if running is False else None
     if facts is not None:

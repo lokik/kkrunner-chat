@@ -146,12 +146,8 @@ def test_receipt_state_root_respects_override_and_xdg(tmp_path, monkeypatch, ove
 
 
 def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):
-    from kkrunner.backends.implementations.supervised.backend import _status
     key = uuid4().hex
-    handle = {
-        "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
-        "receipt_id": key,
-    }
+    handle = _handle(tmp_path, key)
     pending = status_reply(RunState.FINISHED, 0, output_pending=True)
     final = status_reply(RunState.FINISHED, 0)
     remote_mailbox.publish_state(key, pending)
@@ -170,7 +166,7 @@ def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ProcessIdentity, "is_running", exited)
     monkeypatch.setattr(remote_mailbox, "read_state", observe)
-    assert _status(handle) == final
+    assert SupervisedBackend.status([handle]) == [final]
     assert calls == ["probe", "read"]
 
 

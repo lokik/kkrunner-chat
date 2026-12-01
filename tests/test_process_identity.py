@@ -261,7 +261,7 @@ from kkrunner.support.process_identity import ProcessIdentity
 identity = ProcessIdentity(42, 123.0, "epoch")
 handle = {"kind": "kkrunner", "receipt_id": "a" * 32,
           "socket_path": "/tmp/socket", "identity": identity.to_dict()}
-assert decode_handle(encode_handle(handle)) == handle
+assert decode_handle(encode_handle(handle)) == dict(handle, identity=identity)
 assert ProcessIdentity.read(0) is None
 assert "psutil" not in sys.modules
 
