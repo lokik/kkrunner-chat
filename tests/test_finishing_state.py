@@ -138,8 +138,8 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
     with pytest.raises(ValueError, match="original execution failure"):
         run.run()
     assert run.state == RunState.UNKNOWN
-    assert run.failure_phase is None
-    assert run.failure_message == "original execution failure"
+    assert run.record.failure_phase is None
+    assert run.record.message == "original execution failure"
     assert str(run.exception) == "original execution failure"
 
 
@@ -318,13 +318,13 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unknown)
     assert run.refresh() == RunState.UNKNOWN
-    assert run.failure_message == "old connection error"
+    assert run.record.message == "old connection error"
     run._record_native(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution",
                                 message="process exited with 7"))
     assert run.state == RunState.FAILED
-    assert run.return_code == 7
-    assert run.failure_phase == FailurePhase.EXECUTION
-    assert run.failure_message == "process exited with 7"
+    assert run.record.return_code == 7
+    assert run.record.failure_phase == FailurePhase.EXECUTION
+    assert run.record.message == "process exited with 7"
     run.close()
 
 
@@ -343,6 +343,6 @@ def test_prelaunch_failure_is_not_replaced_by_refresh(tmp_path, tracked):
         run.run()
     assert run.refresh() == RunState.NEW
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run.file_message == "invalid input"
-    assert run.failure_message is None
+    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.record.file_message == "invalid input"
+    assert run.record.message is None

@@ -247,11 +247,11 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
     monkeypatch.setattr(type(endpoint.target), "call", status)
     attached = open_native_run_parts(endpoint, run.execution, run.files)
     assert calls == ["opaque-handle"]
-    assert attached.record.observed_status().state == RunState.RUNNING
+    assert attached.record.state == RunState.RUNNING
     assert attached.spec is None
     assert not hasattr(attached, "_file_session")
-    assert attached.files == run.files
-    assert attached.execution.directory == run.execution.directory
+    assert attached.record.files == run.files
+    assert attached.record.execution.directory == run.execution.directory
     assert attached._configure_observation()["stdout_offset"] == 0
     assert local_output.read_bytes() == b"partial"
 

@@ -177,7 +177,7 @@ def test_remote_output_glob_does_not_download_excluded_files(tmp_path, excluded,
     assert (remote_root / "calculation" / "scratch.dat").read_text() == "temporary"
     assert not (workdir / "scratch.dat").exists()
     assert (workdir / "result.dat").read_text() == "result"
-    assert matching_file(runner.files, workdir / "scratch.dat") is None
+    assert matching_file(runner.record.files, workdir / "scratch.dat") is None
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -213,12 +213,12 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     client = _executor() if remote else execution_configuration()
     run = configured_run(client, spec, tracked=False)
     assert run.run().return_code == 0
-    assert {version.path for version in run.files.outputs.versions_by_path().values()} == {local / "result.dat"}
+    assert {version.path for version in run.record.files.outputs.versions_by_path().values()} == {local / "result.dat"}
     assert (local / "cache.dat").read_text() == "new cache"
-    assert matching_file(run.files, local / "input.dat") is None
-    assert matching_file(run.files, local / "protected" / "inside.dat") is None
-    assert matching_file(run.files, local / "cache.dat") is not None
-    assert not any(entry.is_pattern() for entry in run.files.outputs.entries)
+    assert matching_file(run.record.files, local / "input.dat") is None
+    assert matching_file(run.record.files, local / "protected" / "inside.dat") is None
+    assert matching_file(run.record.files, local / "cache.dat") is not None
+    assert not any(entry.is_pattern() for entry in run.record.files.outputs.entries)
 
 
 def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):

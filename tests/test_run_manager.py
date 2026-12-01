@@ -826,6 +826,6 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     assert run.refresh() == RunState.FINISHED
     pending = phase == RunFileState.WAITING
     assert queries == ([["native"]] if pending else [])
-    assert run.return_code == (0 if pending else None)
+    assert run.record.return_code == (0 if pending else None)
     assert run.file_state == RunFileState.DONE
-    assert run.files.outputs.captured_at is not None
+    assert run.record.files.outputs.captured_at is not None

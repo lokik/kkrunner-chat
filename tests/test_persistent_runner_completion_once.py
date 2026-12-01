@@ -146,8 +146,8 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     run, job, manager, client = _run(tmp_path, monkeypatch)
     job.finish(RunState.UNKNOWN, "connection lost")
     result = run.wait()
-    assert run.failure_message == "connection lost"
-    assert run.return_code is None
+    assert run.record.message == "connection lost"
+    assert run.record.return_code is None
 
     state = RunState.FINISHED if return_code == 0 else RunState.FAILED
     phase = None if return_code == 0 else FailurePhase.EXECUTION
@@ -159,11 +159,10 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     )), raising=False)
     assert run.refresh() == state
     assert run.record == manager.store.get(run.id)
-    assert run.return_code == return_code
-    assert run.failure_phase == phase
-    assert run.failure_message == message
-    assert run.files.outputs.captured_at is not None
-    assert run.files == run.record.files
+    assert run.record.return_code == return_code
+    assert run.record.failure_phase == phase
+    assert run.record.message == message
+    assert run.record.files.outputs.captured_at is not None
     # Refresh updates recorded facts, not the result of the completed observation.
     assert run.result is result
     assert result.state == RunState.UNKNOWN
@@ -248,7 +247,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
                 monkeypatch.setattr(client, "status", Mock(return_value=(status,)), raising=False)
                 assert run.refresh() == state
                 assert run.record.state == run.state == state
-                assert run.failure_message == status.message
+                assert run.record.message == status.message
                 assert run.record.is_active
                 assert run.record.file_state == (
                     RunFileState.DISCOVERING if state.is_terminal else RunFileState.WAITING
@@ -262,7 +261,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
     assert run.state == states[-1]
     assert manager.store.get(run.id).state == states[-1]
     if stale:
-        assert run.failure_message == job.record.message == "requeued"
+        assert run.record.message == job.record.message == "requeued"
 
 
 def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
@@ -295,7 +294,7 @@ def test_live_native_exit_is_immediately_visible_in_record(tmp_path, monkeypatch
     run, job, manager, _ = _run(tmp_path, monkeypatch)
     job.finish(RunState.FINISHED)
     assert run.state == run.record.state == RunState.FINISHED
-    assert run.return_code == run.record.return_code == 0
+    assert run.record.return_code == 0
     assert manager.store.get(run.id).return_code == 0
     assert run.file_state == RunFileState.DISCOVERING
     assert run.wait().return_code == 0

@@ -78,8 +78,8 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     assert run.backend_id is None
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run.file_message == "invalid input"
+    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.record.file_message == "invalid input"
     if tracked:
         record = manager.store.get(run.id)
         assert record.file_state == RunFileState.FAILED
@@ -124,7 +124,7 @@ def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeyp
     assert caught.value is failure
     assert run.state is RunState.NEW
     assert run.file_state is RunFileState.FAILED
-    assert run.file_failure_phase is FailurePhase.PREPROCESSING
+    assert run.record.file_failure_phase is FailurePhase.PREPROCESSING
     assert run.backend_id is None
     if committed:
         assert store.get(run.id) == run.record
@@ -221,7 +221,7 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
     prepare = file_session_module.prepare_submission
 
     def observe(endpoint, manifest, directory, **kwargs):
-        assert manifest == run.files
+        assert manifest == run.record.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
         return prepare(endpoint, manifest, directory, **kwargs)
@@ -303,7 +303,7 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     run = configured_run(execution_configuration(), ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=manager)
 
     def reject(endpoint, manifest, directory, **kwargs):
-        assert manifest == run.files
+        assert manifest == run.record.files
         assert run.record.file_state == RunFileState.PREPROCESSING
         raise OSError("staging failed")
     monkeypatch.setattr(file_session_module, "prepare_submission", reject)
@@ -457,7 +457,6 @@ def test_untracked_preprocessing_does_not_create_run_history(tmp_path):
     assert run.record.store is None
     assert run.record.file_state == RunFileState.DONE
     assert run.record.state == RunState.FINISHED
-    assert run.record.files == run.files
 
 
 def test_save_only_reservation_does_not_synchronize_files(tmp_path, monkeypatch):
@@ -580,7 +579,7 @@ def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, track
     with pytest.raises(exception, match=message):
         run.run()
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.POSTPROCESSING
+    assert run.record.file_failure_phase == FailurePhase.POSTPROCESSING
     assert run.record.state == RunState.FINISHED
     if tracked:
         assert manager.store.get(run.id) == run.record

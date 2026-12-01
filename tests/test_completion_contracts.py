@@ -189,8 +189,8 @@ def test_postprocessing_completion_does_not_publish_manifest(tmp_path, monkeypat
     else:
         assert run.run() == "parsed"
     assert run.file_state == (RunFileState.FAILED if fails else RunFileState.POSTPROCESSED)
-    assert run.files.outputs.captured_at is not None
-    assert manager.store.get(run.id).files == run.files
+    assert run.record.files.outputs.captured_at is not None
+    assert manager.store.get(run.id).files == run.record.files
 
 
 @pytest.mark.parametrize("processor", [False, True])
@@ -652,7 +652,7 @@ def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh
 
     def finalized():
         run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        fields = dict(files=capture_result_files(run.files), file_state=file_state)
+        fields = dict(files=capture_result_files(run.record.files), file_state=file_state)
         if file_state == RunFileState.FAILED:
             fields.update(file_failure_phase=FailurePhase.FILES, file_message="recorded failure")
         run._set_file_state(**fields)
@@ -690,7 +690,6 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     from kkrunner.execution import ExecutionStatus
 
     run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=lambda outcome: outcome)
-    assert run.execution is run.record.execution
     job = run
     observed = []
 
@@ -779,8 +778,7 @@ def test_known_backend_identity_survives_failed_client_submission(tmp_path, monk
     with pytest.raises(OSError, match="could not start observer"):
         run.submit()
     saved = manager.store.get(run.id)
-    assert run.execution == saved.execution
-    assert run.execution is run.record.execution
+    assert run.record.execution == saved.execution
     assert saved.execution == reserved[0].submitted("native-1")
     assert saved.execution.directory.local == str(tmp_path)
     assert saved.execution.submission_key == run.record.execution.submission_key
@@ -1087,8 +1085,8 @@ def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tm
         run._set_file_state(files=manifest, file_state=RunFileState.DONE)
     assert run.exception is None
     assert len(calls) == 1 and calls[0] is manifest
-    assert run.files.outputs.stdout.local_path == str(path)
-    assert run.return_code == 0
+    assert run.record.files.outputs.stdout.local_path == str(path)
+    assert run.record.return_code == 0
     assert run.file_state == RunFileState.DONE
 
 
@@ -1326,7 +1324,7 @@ def test_submission_error_after_terminal_evidence_cannot_rewrite_native_result(t
         run.submit()
     saved = manager.store.get(run.id)
     assert saved.state == run.state == RunState.FINISHED
-    assert saved.return_code == run.return_code == 0
+    assert saved.return_code == run.record.return_code == 0
     assert saved.execution.backend_id == run.backend_id == "native-1"
 
 
@@ -1385,7 +1383,6 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
         ["status"] if receipt_status != {"state": "running"} else []
     )
     assert run.backend_id == "recovered"
-    assert run.files is run.record.files
     assert run.record == manager.store.get(run.id)
     run.cancel()
     assert calls[-1] == "cancel"
@@ -1771,7 +1768,7 @@ def test_native_boundary_closes_streams_before_pending_or_incomplete_result(
     assert run.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
     assert run.file_state == (RunFileState.FAILED if terminal else RunFileState.NEW)
     if terminal:
-        assert run.file_failure_phase == FailurePhase.FILES
+        assert run.record.file_failure_phase == FailurePhase.FILES
         assert run.record.file_message == str(close_error)
 
 
@@ -1984,7 +1981,7 @@ def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monke
     assert isinstance(run.exception, KeyboardInterrupt)
     assert run.state == RunState.FINISHED
     assert run.file_state == RunFileState.DISCOVERING
-    assert run.file_failure_phase is None
+    assert run.record.file_failure_phase is None
 
 
 def test_unfinished_observation_does_not_expose_declared_files(tmp_path, monkeypatch):

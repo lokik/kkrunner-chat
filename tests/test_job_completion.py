@@ -86,7 +86,7 @@ def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, mo
     assert operations == []
     path = tmp_path / "out"
     path.write_text("previous output")
-    assert run.files.outputs.stdout.local_path == str(path)
+    assert run.record.files.outputs.stdout.local_path == str(path)
     result = getattr(run, operation)()
     if operation == "run":
         assert result.return_code == 0

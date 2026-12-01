@@ -63,7 +63,7 @@ class _Executor:
 
     def create_run(self, spec, **kwargs):
         run = configured_run(self, spec, **kwargs)
-        self.run_id = run.execution.submission_key
+        self.run_id = run.record.execution.submission_key
         self.runner = _Runner()
         self.runner.spec = spec
         inject_native_operations(run, self.runner)

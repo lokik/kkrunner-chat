@@ -148,14 +148,14 @@ import sys
 from kkrunner import LocalTarget, Run
 module = 'kkrunner.targets.implementations.ssh.target'
 local = Run.create("program")
-assert type(local.execution.target) is LocalTarget
-assert Run.create("program", target=local.execution.target).execution.target is local.execution.target
+assert type(local.record.execution.target) is LocalTarget
+assert Run.create("program", target=local.record.execution.target).record.execution.target is local.record.execution.target
 assert module not in sys.modules
 
 remote = Run.create("program", target="cluster")
 assert module in sys.modules
 from kkrunner import SshTarget
-assert remote.execution.target == SshTarget("cluster")
+assert remote.record.execution.target == SshTarget("cluster")
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
 

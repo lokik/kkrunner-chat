@@ -90,7 +90,7 @@ def mapped_file_session(client, plan):
     from kkrunner.client.file_session import map_submission
 
     run = configured_run(client, ExecutionSpec(("true",), file_plan=plan))
-    directory, files = map_submission(client.target, run.files, run.execution.directory, run._submission_mapping)
+    directory, files = map_submission(client.target, run.record.files, run.record.execution.directory, run._submission_mapping)
     return directory, file_fixture(client.target, files)
 
 
@@ -108,7 +108,7 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
     if files is None and record is None:
         spec = ExecutionSpec(("true",)) if spec is None else spec
         declared = configured_run(client, spec)
-        files = declared.execution.directory, file_fixture(client.target, declared.files)
+        files = declared.record.execution.directory, file_fixture(client.target, declared.record.files)
     if record is None:
         directory, files = files
         record = RunRecord.new(
@@ -146,8 +146,8 @@ def create_native_run_parts(client, spec, *, submission_key=None):
 
     run = configured_run(client, spec)
     if submission_key is not None:
-        run._record = replace(run.record, execution=replace(run.execution, submission_key=submission_key))
-    return run, file_fixture(client.target, run.files)
+        run._record = replace(run.record, execution=replace(run.record.execution, submission_key=submission_key))
+    return run, file_fixture(client.target, run.record.files)
 
 
 def prepare_native_submission(job, request):

@@ -200,7 +200,7 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     client = execution_configuration(DirectBackend)
     live = native_call_run(client.backend, client.target, backend_id="live")
     independent = native_call_run(client.backend, client.target, backend_id="job", detached=True)
-    execution = independent.execution
+    execution = independent.record.execution
     loops, calls = [], []
     entered, release = Event(), Event()
     caller = get_ident()

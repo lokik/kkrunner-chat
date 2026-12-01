@@ -291,8 +291,8 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     assert run.run().return_code == 0
     assert output.read_text() == "output\n"
     assert synced == ([source, output] if tracked == "disk" else [])
-    assert len(input_versions(run.files)) == 1
-    assert len(run.files.outputs.versions_by_path()) == 1
+    assert len(input_versions(run.record.files)) == 1
+    assert len(run.record.files.outputs.versions_by_path()) == 1
 
 
 @pytest.mark.parametrize("missing_ok", [False, True])

@@ -477,7 +477,7 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
     ),
     )
     run = configured_run(execution_configuration(target=SshTarget("cluster")), spec)
-    directory = run.execution.directory
+    directory = run.record.execution.directory
     monkeypatch.chdir(second)
     opened = []
 
@@ -493,7 +493,7 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
     with pytest.raises(ValueError, match="stop before submission"):
         run.run()
     assert len(opened) == 1
-    assert run.execution.directory == directory
+    assert run.record.execution.directory == directory
     assert run.spec is spec
 
 

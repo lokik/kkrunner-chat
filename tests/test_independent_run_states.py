@@ -81,9 +81,9 @@ def test_processor_failure_does_not_change_successful_execution(tmp_path, tracke
         run.run()
     assert run.result is None
     assert run.state is RunState.FINISHED
-    assert run.return_code == 0
+    assert run.record.return_code == 0
     assert run.file_state is RunFileState.FAILED
-    assert run.file_failure_phase is FailurePhase.POSTPROCESSING
+    assert run.record.file_failure_phase is FailurePhase.POSTPROCESSING
     if tracked:
         record = manager.store.get(run.id)
         assert record.state is RunState.FINISHED
@@ -99,8 +99,8 @@ def test_processor_failure_does_not_change_successful_execution(tmp_path, tracke
         assert manager.refresh((failed,)) == (record,)
         assert run.refresh() is RunState.FINISHED
         assert run.file_state is RunFileState.POSTPROCESSED
-        assert run.file_failure_phase is None
-        assert run.file_message is None
+        assert run.record.file_failure_phase is None
+        assert run.record.file_message is None
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Independent native cancellation needs Linux identity")
@@ -132,7 +132,7 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
             assert cancelled.is_active
             assert second.store.get(run.id).state is RunState.CANCELLED
             assert second.store.runs(active=True) == (cancelled,)
-            conflict = RunRecord.new(store=second.store, directory=tmp_path, files=run.files)
+            conflict = RunRecord.new(store=second.store, directory=tmp_path, files=run.record.files)
             with pytest.raises(DuplicateSubmissionError):
                 reserve_submitting(second, conflict)
         finally:
@@ -486,11 +486,11 @@ def test_normal_completion_does_not_import_local_files(tmp_path, monkeypatch, tr
     result = run.run()
     assert result.return_code == 0
     assert run.file_state == RunFileState.DONE
-    assert run.files.outputs.captured_at is not None
-    assert len(run.files.outputs.versions_by_path()) == 1
+    assert run.record.files.outputs.captured_at is not None
+    assert len(run.record.files.outputs.versions_by_path()) == 1
     assert (tmp_path / "out").read_text() == "output\n"
     if tracked:
-        assert manager.store.get(run.id).files == run.files
+        assert manager.store.get(run.id).files == run.record.files
 
 
 def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch):
@@ -540,7 +540,7 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
 
     def open_session(*args):
         assert run.state.is_terminal
-        opened.append(run.files)
+        opened.append(run.record.files)
         return original(*args)
 
     monkeypatch.setattr(file_session_module, "validate_collection", open_session)
@@ -549,8 +549,8 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     assert not hasattr(run, "_file_session")
     assert (tmp_path / "out").read_text() == "output\n"
     assert run.spec is spec
-    assert (tuple(run.files.outputs.versions_by_path().values())[0].digest is not None) == tracked
-    assert tuple(run.files.outputs.versions_by_path().values())[0].is_current()
+    assert (tuple(run.record.files.outputs.versions_by_path().values())[0].digest is not None) == tracked
+    assert tuple(run.record.files.outputs.versions_by_path().values())[0].is_current()
 
 
 def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
@@ -749,9 +749,9 @@ def test_live_missing_required_artifact_preserves_execution_outcome(tmp_path, tr
     with pytest.raises(OSError, match="missing"):
         run.run()
     assert run.state == RunState.FINISHED
-    assert run.return_code == 0
+    assert run.record.return_code == 0
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.DISCOVERY
+    assert run.record.file_failure_phase == FailurePhase.DISCOVERY
     if tracked:
         assert manager.store.get(run.id).file_failure_phase == FailurePhase.DISCOVERY
 
@@ -901,10 +901,10 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
                            file_state=RunFileState.DISCOVERING)
     recovered = manager.collect_files(record)
     assert recovered.file_state == live.file_state
-    assert recovered.file_failure_phase == live.file_failure_phase
+    assert recovered.file_failure_phase == live.record.file_failure_phase
     assert recovered.files.outputs.entries[0].availability_state == live.record.files.outputs.entries[0].availability_state
     assert recovered.state == live.state == RunState.FINISHED
-    assert recovered.return_code == live.return_code == 0
+    assert recovered.return_code == live.record.return_code == 0
     assert bool(recovered.files.outputs.captured_at) == bool(live.record.files.outputs.captured_at)
 
 
@@ -1198,14 +1198,14 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     assert result.return_code == 0
     assert result.input_file == str(source)
     assert result.output_file == str(output)
-    assert run.files.outputs.captured_at is not None
-    assert input_version(run.files, source).is_current()
-    assert tuple(run.files.outputs.versions_by_path().values())[0].is_current()
+    assert run.record.files.outputs.captured_at is not None
+    assert input_version(run.record.files, source).is_current()
+    assert tuple(run.record.files.outputs.versions_by_path().values())[0].is_current()
     expected = {"raw": [], "tracked": ["input.dat", "out"],
                 "processor": [], "validator": ["input.dat"]}[mode]
     assert hashed == expected
-    assert (input_version(run.files, source).digest is not None) == (mode in ("tracked", "validator"))
-    assert (tuple(run.files.outputs.versions_by_path().values())[0].digest is not None) == (mode == "tracked")
+    assert (input_version(run.record.files, source).digest is not None) == (mode in ("tracked", "validator"))
+    assert (tuple(run.record.files.outputs.versions_by_path().values())[0].digest is not None) == (mode == "tracked")
 
 
 @pytest.mark.parametrize("validate", [False, True])
@@ -1237,8 +1237,8 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
 
     assert run.run(validate_inputs=validator if validate else None).return_code == 0
     assert len(calls) == int(validate)
-    assert input_version(run.files, tree) is None
-    version = input_version(run.files, tree / "data")
+    assert input_version(run.record.files, tree) is None
+    version = input_version(run.record.files, tree / "data")
     assert version.is_current()
     assert version.digest == (original(tree / "data") if validate else None)
 
@@ -1302,13 +1302,13 @@ def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monke
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
         (run.wait if detached else run.run)()
     assert run.state is RunState.FINISHED
-    assert run.return_code == 0
+    assert run.record.return_code == 0
     assert run.file_state is RunFileState.COLLECTING
-    assert run.file_failure_phase is None
-    assert run.files.outputs.stdout.availability_state == "available"
+    assert run.record.file_failure_phase is None
+    assert run.record.files.outputs.stdout.availability_state == "available"
     assert not hasattr(run, "_file_session")
     if tracked:
-        assert manager.store.get(run.id).files == run.files
+        assert manager.store.get(run.id).files == run.record.files
 
 
 def test_collection_rejects_nonterminal_record(tmp_path):

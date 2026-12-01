@@ -75,7 +75,7 @@ def test_completion_callback_failure_does_not_replace_execution_result(tmp_path,
         assert caught.value is error
         assert runner.exception is error
         assert runner.file_state == RunFileState.FAILED
-        assert runner.file_failure_phase == FailurePhase.POSTPROCESSING
+        assert runner.record.file_failure_phase == FailurePhase.POSTPROCESSING
     else:
         assert runner.run().return_code == 0
         assert runner.exception is None
@@ -111,7 +111,7 @@ def test_unknown_raw_state_is_preserved_and_not_postprocessed():
     assert processed == []
     assert runner.result is outcome
     assert runner.state == RunState.UNKNOWN
-    assert runner.failure_phase is None
+    assert runner.record.failure_phase is None
 
 
 def test_file_availability_failure_does_not_change_finished_state(tmp_path):

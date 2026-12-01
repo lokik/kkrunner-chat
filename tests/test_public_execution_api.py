@@ -38,8 +38,8 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
     assert capsys.readouterr().out == ""
     run = configured_run(client, [sys.executable, "-c", "pass"])
     try:
-        assert run.execution.target is client.target
-        assert run.execution.backend == client.backend
+        assert run.record.execution.target is client.target
+        assert run.record.execution.backend == client.backend
         assert run.record.store is None
         with pytest.raises(RuntimeError, match="Run has not been submitted"):
             run.wait()
@@ -141,11 +141,22 @@ print(42)
     assert manager.store.get(job.id).state == kkrunner.RunState.FINISHED
 
 
+def test_run_exposes_detailed_facts_only_through_record():
+    run = Run.create("program")
+    record = run.record
+    assert (run.id, run.backend_id, run.state, run.file_state, run.detached) == (
+        record.id, record.execution.backend_id, record.state, record.file_state, record.detached,
+    )
+    for name in ("execution", "files", "return_code", "failure_phase",
+                 "failure_message", "file_failure_phase", "file_message"):
+        assert not hasattr(run, name)
+
+
 def test_create_with_default_configuration():
     run = Run.create(sys.executable)
     assert run.spec.argv == (sys.executable,)
-    assert isinstance(run.execution.target, LocalTarget)
-    assert run.execution.backend.implementation is DirectBackend
+    assert isinstance(run.record.execution.target, LocalTarget)
+    assert run.record.execution.backend.implementation is DirectBackend
     assert run.record.store is None
     run.close()
 
@@ -156,10 +167,10 @@ def test_remote_target_and_backend_are_independent(tmp_path, backend):
     spec = ExecutionSpec("program", file_plan=FilePlan(directory=tmp_path))
     run = Run.create(spec, target="user@cluster", **options)
     try:
-        assert run.execution.target == SshTarget("user@cluster")
-        assert run.execution.backend.name == (backend or "direct")
+        assert run.record.execution.target == SshTarget("user@cluster")
+        assert run.record.execution.backend.name == (backend or "direct")
         if backend == "psij":
-            assert dict(run.execution.backend.options)["executor_name"] == "slurm"
+            assert dict(run.record.execution.backend.options)["executor_name"] == "slurm"
     finally:
         run.close()
 
@@ -219,7 +230,6 @@ def test_project_binding_and_version_one_serialization(tmp_path):
     )
     assert run.record.project_id == project.id
     assert run.record.files.outputs.stdout.local_path == str(tmp_path / "project.out")
-    assert run.record.files == run.files
     assert run.record.to_dict()["execution"]["transport"] == {"kind": "local"}
     assert "target" not in run.record.to_dict()["execution"]
     assert run.run().return_code == 0
@@ -267,11 +277,11 @@ def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
     ),
     ))
     outcome = run.run()
-    assert outcome.files is run.files
+    assert outcome.files is run.record.files
     assert outcome.input_file == (None if primary is None else str(tmp_path / primary))
-    assert outcome.input_file == run.files.input_path
-    assert outcome.output_file == run.files.outputs.stdout.local_path == str(tmp_path / "stdout.log")
-    assert outcome.error_file == run.files.outputs.stderr.local_path == str(tmp_path / "stderr.log")
+    assert outcome.input_file == run.record.files.input_path
+    assert outcome.output_file == run.record.files.outputs.stdout.local_path == str(tmp_path / "stdout.log")
+    assert outcome.error_file == run.record.files.outputs.stderr.local_path == str(tmp_path / "stderr.log")
 
 
 def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
@@ -368,9 +378,9 @@ def test_run_and_submit_share_native_launch(tmp_path, monkeypatch, backend):
         assert record.state == kkrunner.RunState.SUBMITTING
         assert record.detached
         assert not hasattr(self, "_detached")
-        assert run.return_code is None
-        assert run.failure_phase is None
-        assert run.failure_message is None
+        assert run.record.return_code is None
+        assert run.record.failure_phase is None
+        assert run.record.message is None
         calls.append((self, None if submit_only else self._output_observers.enabled))
         return launch(self, record, request, submit_only=submit_only, follow_options=follow_options)
 
@@ -442,7 +452,7 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
             run.wait()
     else:
         assert run.wait().return_code == 0
-    assert run.files == published.files
+    assert run.record.files == published.files
     assert manager.store.get(run.id) == published
     assert (tmp_path / "out").read_text() == "42\n"
 
@@ -568,8 +578,8 @@ def test_untracked_preflight_failure_remains_a_client_file_failure(tmp_path):
         run.run()
     assert run.state == kkrunner.RunState.NEW
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run.failure_phase is None
+    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.record.failure_phase is None
     assert run.backend_id is None
 
 
@@ -585,14 +595,14 @@ def test_failed_native_launch_preserves_backend_diagnostic(tmp_path, tracked):
     with pytest.raises(SubmissionNotStarted):
         run.run()
     assert run.state == kkrunner.RunState.FAILED
-    assert run.failure_phase == FailurePhase.LAUNCH
-    assert run.failure_message
+    assert run.record.failure_phase == FailurePhase.LAUNCH
+    assert run.record.message
     assert run.backend_id is None
     assert run.file_state == RunFileState.DONE
     if tracked:
         record = manager.store.get(run.id)
         assert record.failure_phase == FailurePhase.LAUNCH
-        assert record.message == run.failure_message
+        assert record.message == run.record.message
 
 
 def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monkeypatch):
@@ -616,9 +626,9 @@ def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monk
     try:
         run.submit()
         assert run.state == kkrunner.RunState.FINISHED
-        assert run.return_code is None
+        assert run.record.return_code is None
         assert run.refresh() == kkrunner.RunState.FAILED
-        assert run.return_code == 7
+        assert run.record.return_code == 7
         assert run.refresh() == kkrunner.RunState.FAILED
         assert calls == ["native-job"]
     finally:

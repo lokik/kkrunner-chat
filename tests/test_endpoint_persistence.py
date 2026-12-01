@@ -79,8 +79,8 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
     restarted = RunManager(store)
     attached = restarted.attach(record.id, process_result=lambda outcome: outcome)
     try:
-        assert attached.execution.target == transport
-        assert attached.execution.backend == backend
+        assert attached.record.execution.target == transport
+        assert attached.record.execution.backend == backend
         assert attached.record == record
         assert attached.backend_id == "native-job-42"
         assert openings == []
@@ -89,7 +89,7 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
         lock.release()
         assert attached.refresh() == RunState.RUNNING
         assert openings == [transport]
-        assert attached.execution.target is openings[0]
+        assert attached.record.execution.target is openings[0]
     finally:
         attached.close()
     assert lock.acquire(blocking=False)

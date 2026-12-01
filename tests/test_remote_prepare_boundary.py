@@ -190,10 +190,10 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     from kkrunner.execution import FailurePhase
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run.execution.directory == expected_directory
-    assert run.files.outputs.stdout.remote_path == ("/remote/out" if remote else None)
-    assert (run.files.mapping is not None) is remote
+    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.record.execution.directory == expected_directory
+    assert run.record.files.outputs.stdout.remote_path == ("/remote/out" if remote else None)
+    assert (run.record.files.mapping is not None) is remote
 
 
 @pytest.mark.parametrize("method", ("submit", "run"))
@@ -223,9 +223,9 @@ def test_cancel_during_untracked_remote_mapping_skips_staging(tmp_path, monkeypa
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.DONE
     assert run.backend_id is None
-    assert run.execution.directory.remote == "/remote"
-    assert run.files.outputs.stdout.remote_path == "/remote/out"
-    assert run.files.outputs.stdout.availability_state == "skipped"
+    assert run.record.execution.directory.remote == "/remote"
+    assert run.record.files.outputs.stdout.remote_path == "/remote/out"
+    assert run.record.files.outputs.stdout.availability_state == "skipped"
 
 
 def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(tmp_path, monkeypatch):
@@ -239,10 +239,10 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
     spec = ExecutionSpec(("ignored",), file_plan=plan)
     owner = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
     directory, files = file_session_module.map_submission(
-        target, owner.files, owner.execution.directory, plan.mapping.canonicalized(target),
+        target, owner.record.files, owner.record.execution.directory, plan.mapping.canonicalized(target),
     )
     reserved = manager.reserve(replace(
-        owner.record, files=files, execution=replace(owner.execution, directory=directory),
+        owner.record, files=files, execution=replace(owner.record.execution, directory=directory),
     ))
     run = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
 
@@ -256,10 +256,10 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
     assert run.state is RunState.NEW
     assert run.file_state is RunFileState.FAILED
     assert run.record.store is None
-    assert run.execution.directory.remote is None
-    assert run.files.mapping is None
-    assert run.files.outputs.stdout.remote_path is None
-    assert run.files.outputs.stdout.availability_state == "skipped"
+    assert run.record.execution.directory.remote is None
+    assert run.record.files.mapping is None
+    assert run.record.files.outputs.stdout.remote_path is None
+    assert run.record.files.outputs.stdout.availability_state == "skipped"
     assert manager.store.get(reserved.id) == reserved
     assert tuple(manager.store.runs()) == (reserved,)
 
@@ -371,16 +371,16 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     def stop(*args, **kwargs):
         record = manager.store.get(run.id)
-        assert record.execution.directory == reserved_directories[0] == run.execution.directory
+        assert record.execution.directory == reserved_directories[0] == run.record.execution.directory
         assert record.execution.directory.remote == str(target)
         mapped_directory, mapped_manifest = calls[0]
         assert record.execution.directory == mapped_directory
-        assert record.files.inputs == run.files.inputs
+        assert record.files.inputs == run.record.files.inputs
         assert record.files.inputs_materialized
         entry, = record.files.inputs
         assert entry.remote_path == mapped_manifest.input.remote_path
         assert entry.local_path == mapped_manifest.input.local_path
-        assert record.files.outputs.stdout == mapped_manifest.outputs.stdout == run.files.outputs.stdout
+        assert record.files.outputs.stdout == mapped_manifest.outputs.stdout == run.record.files.outputs.stdout
         assert len(calls) == 1
         assert (target / "input").read_text() == "data"
         raise SubmissionNotStarted("stop before native execution")
@@ -463,7 +463,7 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
 
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
     monkeypatch.setattr(SshTarget, "call", unexpected)
-    assert run.files.mapping is None
+    assert run.record.files.mapping is None
     run.cancel()
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.DONE
@@ -472,8 +472,8 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
     with pytest.raises(asyncio.CancelledError):
         run.run()
     assert run.record is cancelled
-    assert run.files.outputs.stdout.availability_state == "skipped"
-    assert run.files.mapping is None
+    assert run.record.files.outputs.stdout.availability_state == "skipped"
+    assert run.record.files.mapping is None
     assert not hasattr(run, "_file_session")
 
 
@@ -500,7 +500,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
     def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")
         assert run._submission_mapping is None
-        assert run.files.shared_filesystem is shared
+        assert run.record.files.shared_filesystem is shared
         raise SubmissionNotStarted("native rejection")
 
     monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
@@ -509,8 +509,8 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
         run.submit()
     assert run.state is RunState.FAILED
     assert run.file_state is RunFileState.FAILED
-    assert run.file_failure_phase is (FailurePhase.FILES if shared else FailurePhase.DOWNLOAD)
-    assert run.files.outputs.stdout.availability_message == "existing file failure"
+    assert run.record.file_failure_phase is (FailurePhase.FILES if shared else FailurePhase.DOWNLOAD)
+    assert run.record.files.outputs.stdout.availability_message == "existing file failure"
 
 
 def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):

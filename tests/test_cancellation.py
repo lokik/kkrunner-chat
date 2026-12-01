@@ -120,14 +120,14 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     monkeypatch.setattr(run, "_cancel_native", unexpected)
     assert run.cancel() is None
     assert run.backend_id is None
-    assert run.return_code is None
+    assert run.record.return_code is None
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.DONE
     assert not run.record.is_active
     cancelled = run.record
     assert cancelled.finished_at is not None
-    assert run.files.outputs.captured_at is None
-    assert all(entry.availability_state == "skipped" for entry in run.files.outputs.entries)
+    assert run.record.files.outputs.captured_at is None
+    assert all(entry.availability_state == "skipped" for entry in run.record.files.outputs.entries)
     assert run.cancel() is None
     for start in ((run.run, run.submit) if detached else (run.run,)):
         with pytest.raises(asyncio.CancelledError):
@@ -649,7 +649,7 @@ def test_queued_cancel_does_not_contact_backend_after_native_completion(monkeypa
         submission.result(timeout=5)
     assert execution.cancel_calls == 0
     assert run.state is RunState.FINISHED
-    assert run.return_code == 0
+    assert run.record.return_code == 0
 
 
 def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):
@@ -795,7 +795,7 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
         observation.result(timeout=5)
     assert closed == [True]
     assert run.state is RunState.FINISHED
-    assert run.return_code == 0
+    assert run.record.return_code == 0
 
 
 def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypatch):

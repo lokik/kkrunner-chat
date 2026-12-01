@@ -75,7 +75,7 @@ def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, ba
     """Prepare one client session without introducing an alternate Run implementation."""
     client = execution_configuration(backend, backend_options=backend_options)
     part_job, part_files = create_native_run_parts(client, spec, submission_key=submission_key)
-    request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.execution.directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.record.execution.directory, spec=spec)
     prepare_native_submission(part_job, request)
     return part_job, staged_files, request
 
@@ -116,7 +116,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert seen == [("output\n", "out")]
     acknowledge_native(_record(tmp_path, handle).execution, "acknowledge")
     assert runner.state == RunState.FINISHED
-    assert runner.return_code == 0
+    assert runner.record.return_code == 0
 
 
 def test_project_file_objects_are_not_serialized(tmp_path):
@@ -192,7 +192,7 @@ def test_failed_execution_replaces_stale_stdout(tmp_path):
     drive_native(runner, request=request, submit_only=True)
     assert drive_native(runner).return_code == 7
     assert runner.state == RunState.FAILED
-    assert runner.failure_phase == FailurePhase.EXECUTION
+    assert runner.record.failure_phase == FailurePhase.EXECUTION
     assert out.read_bytes() == b""
 
 
@@ -213,8 +213,8 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert not (tmp_path / "err.txt").exists()
     attached = open_native_run(execution_configuration(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
-    assert attached.files.outputs.stdout is None
-    assert attached.files.outputs.stderr is None
+    assert attached.record.files.outputs.stdout is None
+    assert attached.record.files.outputs.stderr is None
     assert attached.state == RunState.FINISHED
 
 
@@ -234,7 +234,7 @@ def test_untracked_supervised_run_acknowledges_backend_outcome_without_submissio
     assert job.wait().return_code == 0
     assert not list((state / "remote-submissions").glob("*.json"))
     # The completed Run owns the confirmed result; its backend receipt is retired.
-    assert job.return_code == 0
+    assert job.record.return_code == 0
     assert SupervisedBackend.status([job.backend_id])[0]["return_code"] is None
     assert not list((state / "remote-outcomes").glob("*.json"))
 
@@ -263,7 +263,7 @@ def test_local_prelaunch_error_is_known_submission_failure(tmp_path, monkeypatch
         drive_native(runner, request=request, submit_only=True)
     assert runner.backend_id is None
     assert runner.state == RunState.FAILED
-    assert runner.failure_phase == FailurePhase.SUBMISSION
+    assert runner.record.failure_phase == FailurePhase.SUBMISSION
     assert not recover_submission(RUN_ID)
 
 
@@ -289,7 +289,7 @@ def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch)
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", forbidden_status)
     assert runner.state is RunState.FINISHED
-    assert runner.return_code == 0
+    assert runner.record.return_code == 0
 
 
 def test_project_request_flushes_each_declared_file_once(tmp_path):

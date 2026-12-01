@@ -31,7 +31,7 @@ def run(
     )
     # Managed jobs and detached Direct do not implicitly subscribe to
     # files. Only a native attached Direct session has console streams.
-    if (output_listener is None and run.execution.backend.name == "direct"
+    if (output_listener is None and run.record.execution.backend.name == "direct"
             and not run.detached and (plan.output_file is None or plan.error_file is None)):
         def console_output(text, kind):
             if kind == "out" and plan.output_file is None:
