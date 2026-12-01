@@ -12,28 +12,27 @@ def _call(**options):
     return Call(lambda _: asyncio.get_running_loop().create_future(), AsyncMock(), **options)
 
 
-@pytest.mark.parametrize("with_completion", [False, True])
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
-def test_observation_releases_call(with_completion, outcome):
+def test_target_follow_releases_call(outcome):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    from kkrunner.targets import Target
+    from kkrunner.client.contracts import OutputSubscription
+
     async def exercise():
-        call = _call()
-        subscription = object()
-        completion = AsyncMock() if with_completion else None
-        call.close = AsyncMock()
-        wait = call.wait = AsyncMock()
         facts = {"state": "finished"}
-        if outcome == "failure":
-            wait.side_effect = RuntimeError("observation failed")
-            with pytest.raises(RuntimeError, match="observation failed"):
-                await call.observe(subscription, completion)
-        elif outcome == "cancelled":
-            wait.side_effect = asyncio.CancelledError
-            with pytest.raises(asyncio.CancelledError):
-                await call.observe(subscription, completion)
-        else:
-            wait.return_value = facts
-            assert await call.observe(subscription, completion) is facts
-        wait.assert_awaited_once_with(subscription, completion=completion)
+        failure = {"failure": RuntimeError("observation failed"),
+                   "cancelled": asyncio.CancelledError()}.get(outcome)
+        call = SimpleNamespace(wait=AsyncMock(return_value=facts, side_effect=failure),
+                               close=AsyncMock())
+        target = Target()
+        target.open_call = AsyncMock(return_value=call)
+        subscription = OutputSubscription(lambda: False)
+        completion = AsyncMock()
+        with nullcontext() if failure is None else pytest.raises(type(failure)):
+            assert await target.follow(None, "saved", lambda *_: None,
+                                       subscription=subscription, completion=completion) is facts
+        call.wait.assert_awaited_once_with(subscription, completion=completion)
         call.close.assert_awaited_once_with()
 
     asyncio.run(exercise())

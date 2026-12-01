@@ -276,14 +276,15 @@ async def portable_controlled_follow(identity, stdout, stderr, *, control, outpu
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
 def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatch):
     from kkrunner.client.contracts import OutputSubscription
-    from kkrunner.targets.calls import Call
-
-    observe = Call.observe
     seen = []
+    open_call = endpoint_type.open_call
     enabled = False
 
-    async def verify_call(call, subscription, completion=None):
+    subscription = OutputSubscription(lambda: enabled)
+
+    async def verify_call(target, *args, **kwargs):
         nonlocal enabled
+        call = await open_call(target, *args, **kwargs)
         assert call.observe_only
         assert call._accepted is None
         with pytest.raises(RuntimeError, match="no submission"):
@@ -291,14 +292,14 @@ def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatc
         seen.append(True)
         enabled = True
         subscription.notify()
-        return await observe(call, subscription, completion)
+        return call
 
-    monkeypatch.setattr(Call, "observe", verify_call)
+    monkeypatch.setattr(endpoint_type, "open_call", verify_call)
 
     async def verify():
         facts = await asyncio.wait_for(endpoint_type().follow(
             Operation.standalone(portable_controlled_follow), "saved",
-            lambda *_: None, subscription=OutputSubscription(lambda: enabled),
+            lambda *_: None, subscription=subscription,
         ), 5)
         assert facts == {"state": "finished", "return_code": 0, "identity": "saved"}
         assert seen == [True]
