@@ -1,4 +1,4 @@
-"""A live native pipe is not a named-file subscription."""
+"""Output subscriptions do not own native execution lifetime."""
 
 import asyncio
 
@@ -18,7 +18,7 @@ from threading import get_ident
     ("kkrunner", False),
     ("kkrunner", True),
 ])
-def test_live_call_uses_subscription_only_for_named_output(backend, detached):
+def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, detached):
     def exercise():
         enabled = False
         subscription = OutputSubscription(lambda: enabled)
@@ -32,16 +32,16 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
                 return {"remote_id": "accepted", "state": "running"}
 
             async def wait(self, requested=None):
-                if requested is None:
-                    calls.append("wait")
-                    return {"state": "finished", "return_code": 0}
                 assert requested is subscription
                 calls.append("subscribed")
-                return {"state": "finished", "return_code": 0, "output_drained": True}
+                facts = {"state": "finished", "return_code": 0}
+                if not attached_pipe:
+                    facts["output_drained"] = True
+                return facts
 
         class Target:
             async def open_call(self, operation, request, on_output, **options):
-                assert options["output"] is attached_pipe
+                assert options["output"] is False
                 assert options["observe_only"] is (backend != "direct")
                 assert operation.method == ("stream" if backend == "direct" else "submit_and_follow")
                 return Call()
@@ -63,7 +63,7 @@ def test_live_call_uses_subscription_only_for_named_output(backend, detached):
         )
         assert native_error is observation_interrupt is interrupted is None
         status, error = reply
-        assert calls == (["wait"] if attached_pipe else ["subscribed"])
+        assert calls == ["subscribed"]
         assert status.state is RunState.FINISHED
         assert status.return_code == 0
         assert error is None
@@ -222,7 +222,7 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
 
         class Call:
             async def wait(self, requested):
-                assert requested is (subscription if observe_only else None)
+                assert requested is subscription
                 return {"state": "finished", "return_code": 0, "output_drained": True}
 
             async def cancel(self):
