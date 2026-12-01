@@ -15,6 +15,8 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState, SlurmBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
+from kkrunner.backends.config import BackendConfig
+from kkrunner.runs import ExecutionMetadata, WorkingDirectory
 from kkrunner.backends.implementations.slurm import scheduler as slurm
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.client import slurm as waits
@@ -362,7 +364,8 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output)
     monkeypatch.setattr(waits, "wait_slurm", wait)
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
-        SlurmBackend, LocalTarget(), handle(), lambda chunk, kind: data.append(chunk),
+        ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), handle(), backend=BackendConfig("slurm")),
+        lambda chunk, kind: data.append(chunk),
         subscription=None if output is None else OutputObservers((lambda *_: None) if output else None),
         stdout_path=str(path), stderr_path=None,
         stdout_offset=0, stderr_offset=None,
@@ -814,12 +817,12 @@ def test_slurm_backend_recovery_reuses_observed_identity(monkeypatch, accounting
 def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch, with_files):
     async def unexpected(*args, **kwargs):
         pytest.fail("Invalid identity must not start observation")
-    monkeypatch.setattr(waits, "wait_slurm", unexpected)
+    monkeypatch.setattr(LocalTarget, "call_async", unexpected)
     monkeypatch.setattr(LocalTarget, "follow", unexpected)
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         run_on_client_loop_sync(follow_native,
-            SlurmBackend, LocalTarget(), "invalid", lambda *_: None,
-            stdout_path="out" if with_files else None,
+            ExecutionMetadata(LocalTarget(), WorkingDirectory("."), "invalid", backend=BackendConfig("slurm")),
+            lambda *_: None, subscription=None, stdout_path="out" if with_files else None,
         )
 
 
@@ -841,7 +844,8 @@ def test_slurm_file_observation_is_standalone_portable_rpc(monkeypatch, tmp_path
     monkeypatch.setattr(waits, "wait_slurm", wait)
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
-        SlurmBackend, target, handle(), lambda chunk, kind: data.append((kind, chunk)),
+        ExecutionMetadata(target, WorkingDirectory(str(tmp_path), str(tmp_path)), handle(), backend=BackendConfig("slurm")),
+        lambda chunk, kind: data.append((kind, chunk)),
         stdout_path=str(path), subscription=OutputObservers(lambda *_: None),
     ), 5)
     assert observed == [handle()]
