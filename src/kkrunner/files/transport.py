@@ -57,9 +57,8 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         files, source_root, destination_root,
         source_path=source_path, destination_path=destination_path,
     )
-    names = tuple(members)
     expected = members.keys()
-    hashed = (set(expected) if digest else set()) if isinstance(digest, bool) else {
+    hashed = (expected if digest else set()) if isinstance(digest, bool) else {
         relative_transfer_name(path, destination_root, destination_path)
         for path in _sources(digest)
     }
@@ -70,7 +69,8 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         name = relative_transfer_name(path, destination_root, destination_path)
         if name not in expected or name in publication:
             raise ValueError(f"Invalid expected digest destination: {path}")
-        hashed.add(name)
+        if digest is not True:
+            hashed.add(name)
         publication[name] = expected_digest
     if not members:
         return {} if results is None else results
@@ -79,7 +79,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     if upload:
         digests = target.call_stream(
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
-            names=names, digest=selection,
+            names=tuple(members), digest=selection,
             stream_from=partial(send_archive, source_root, compression=compression, files=members),
         )
         if not isinstance(digests, dict) or digests.keys() != expected:
@@ -91,7 +91,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
                     raise OSError("Invalid file transfer digest")
             elif value is not None:
                 raise OSError("Unexpected file transfer digest")
-        return {os.fspath(destination_root / name): digests[name] for name in names}
+        return {os.fspath(destination_root / name): digests[name] for name in members}
 
     if results is None:
         results = {}
@@ -101,7 +101,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         nonlocal receipts
         # Keep ownership even if the RPC fails after the callback returns.
         receipts = receive_archive(destination_root, compression, stream=stream,
-                                   names=names, digest=selection, best_effort=best_effort)
+                                   names=members, digest=selection, best_effort=best_effort)
 
     try:
         target.call_stream(
@@ -114,7 +114,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     try:
         publish_archive(receipts, overwrite=overwrite, expected_digests=publication, best_effort=best_effort)
     finally:
-        for name in names:
+        for name in members:
             if name not in receipts:
                 continue
             receipt = receipts[name]
