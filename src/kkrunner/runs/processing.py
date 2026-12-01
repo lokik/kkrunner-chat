@@ -27,10 +27,9 @@ def skipped_collection_fields(files, *, transfers_files):
     )
 
 
-def collection_fields(record, *, files=None, file_state=None, collection_error=None):
+def collection_fields(record, *, files=None, collection_error=None):
     """Classify one committed producer outcome and optional new file progress."""
     files = record.files if files is None else files
-    file_state = record.file_state if file_state is None else file_state
     transfers_files = requires_file_transfer(record.execution.target, shared_filesystem=files.shared_filesystem)
     phase = message = None
     state = RunFileState.FAILED
@@ -38,14 +37,14 @@ def collection_fields(record, *, files=None, file_state=None, collection_error=N
         phase, message = FailurePhase.OUTPUT, record.file_message
         files = files.settle_pending_files(message)
     elif collection_error is not None:
-        phase, message = collection_failure_phase(transfers_files, file_state), str(collection_error)
+        phase, message = collection_failure_phase(transfers_files, record.file_state), str(collection_error)
     elif record.failure_phase in NO_EXECUTION_FAILURES:
         return skipped_collection_fields(files, transfers_files=transfers_files)
     elif (failed := files.first_failed_file):
-        phase = collection_failure_phase(transfers_files, file_state)
+        phase = collection_failure_phase(transfers_files, record.file_state)
         message = failed.availability_message or "File collection failed"
     elif files.captured_at is None:
-        state = file_state
+        state = record.file_state
     else:
         state = (RunFileState.READY if record.processing_required and record.state != RunState.CANCELLED
                  else RunFileState.DONE)
@@ -196,24 +195,19 @@ def complete_processing(record, process_result, *, publish=None):
     """Execute and publish one claimed attempt, without reclassifying a write error."""
     from kkrunner.files.versions import FileState
 
+    # The claim can confirm cancellation. Use ordinary raw completion,
+    # never call a processor for an already cancelled calculation.
+    if record.state == RunState.CANCELLED:
+        return publish_completion(record, dict(file_state=RunFileState.DONE),
+                                  publish=publish, make_outcome=True)
     try:
-        outcome = captured_outcome(record.files, record)
-        # Native facts may be refined independently of file ownership, including
-        # while the processor claim is being committed. Never invoke a processor
-        # for a claim that already contains confirmed cancellation.
-        if record.state == RunState.CANCELLED:
-            result, fields = outcome, dict(file_state=RunFileState.DONE)
-        else:
-            result = process_result(outcome)
-            if record.files.state is not FileState.CURRENT:
-                raise RuntimeError("Historical artifacts changed during postprocessing")
-            fields = dict(file_state=RunFileState.POSTPROCESSED)
-        error = None
+        result = process_result(captured_outcome(record.files, record))
+        if record.files.state is not FileState.CURRENT:
+            raise RuntimeError("Historical artifacts changed during postprocessing")
     except BaseException as exc:
-        result, error = None, exc
-        fields = failed_file_fields(record, exc, phase=FailurePhase.POSTPROCESSING)
-    return publish_completion(record, fields, error, result=result, publish=publish,
-                              make_outcome=record.state == RunState.CANCELLED)
+        return publish_completion(record, failed_file_fields(record, exc), exc, publish=publish)
+    return publish_completion(record, dict(file_state=RunFileState.POSTPROCESSED),
+                              result=result, publish=publish)
 
 
 def publish_file_fields(record, fields, *, publish=None):
@@ -247,11 +241,12 @@ def publish_completion(record, fields, error=None, *, publish=None, result=None,
     if fields["file_state"] == RunFileState.FAILED:
         if error is None:
             error = OSError(fields["file_message"] or "Run file processing failed")
-    elif fields["file_state"] == RunFileState.DONE and make_outcome and result is None:
+    elif fields["file_state"] == RunFileState.DONE and make_outcome:
+        files = fields.get("files", record.files)
         try:
-            result = captured_outcome(fields["files"], record)
+            result = captured_outcome(files, record)
         except BaseException as exc:
-            fields, error = failed_file_fields(record, exc, files=fields["files"]), exc
+            fields, error = failed_file_fields(record, exc, files=files), exc
     try:
         confirmed = publish_file_fields(record, fields, publish=publish)
     except BaseException as exc:
@@ -297,7 +292,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
             record = receipt
         if record.state == RunState.CANCELLED:
             return publish_completion(
-                record, dict(file_state=RunFileState.DONE, files=record.files), None,
+                record, dict(file_state=RunFileState.DONE),
                 publish=publish, make_outcome=make_outcome,
             )
         if record.file_state == RunFileState.POSTPROCESSING:
