@@ -970,7 +970,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("The committed producer decision needs no filesystem collection")
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     assert error is None
     if decision == "publication_error":
         assert fields["file_state"] == RunFileState.FAILED
@@ -990,7 +990,7 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "out", availability_state="pending"))),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost"))
 
-    fields, error = collect_result_files(record, close_error=OSError("close failed"))
+    _, fields, error = collect_result_files(record, close_error=OSError("close failed"))
     assert str(error) == fields["file_message"] == "publisher lost"
     assert fields["file_failure_phase"] == FailurePhase.OUTPUT
     assert fields["files"].stdout.availability_state == "failed"
@@ -1068,7 +1068,7 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
     failure = OSError("raw transfer exception")
 
     def collect(record, **kwargs):
-        return dict(
+        return record, dict(
             files=record.files, file_state=RunFileState.FAILED,
             file_failure_phase=FailurePhase.FILES,
             file_message="classified collection diagnostic",
@@ -1202,8 +1202,12 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
         return progress, asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(file_session_module, "collect_results", interrupted)
+    def publish(**fields):
+        saved.append(fields)
+        return record.update_files(**fields)
+
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
-        collect_result_files(record, publish_progress=lambda **fields: saved.append(fields))
+        collect_result_files(record, publish=publish)
     assert saved == [dict(files=progress, file_state=RunFileState.COLLECTING)]
 
 
@@ -1284,7 +1288,7 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
 
     monkeypatch.setattr(file_session_module, "validate_collection", restore)
     monkeypatch.setattr(file_session_module, "discover_results", discover)
-    fields, error = collect_result_files(
+    _, fields, error = collect_result_files(
         record, retrieve_ended=False,
     )
     expected = []

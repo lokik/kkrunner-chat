@@ -52,18 +52,11 @@ def collection_fields(record, *, files=None, file_state=None, collection_error=N
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-def collect_result_files(record, *, close_error=None, publish_progress=None,
-                               retrieve_ended=True):
-    """Plan and collect confirmed output under the caller's file ownership.
+def collect_result_files(record, *, close_error=None, publish=None, retrieve_ended=True):
+    """Collect under file ownership; return the confirmed checkpoint and final fields.
 
-    Live and historical callers use only committed producer and file facts.
-    The live caller releases its staging streams before collection and can
-    supply a closure error. No staging session participates in collection.
-    Do not access files if the recorded decision is sufficient.
-    The caller publishes the returned fields after its own resource cleanup.
-    None fields mean a checkpoint write failed, not a file collection failure.
-    A discovery checkpoint returns the confirmed record, including native
-    facts refined during its publication.
+    Only actual filesystem operations are classified as file failures.
+    Checkpoint writes and interrupts propagate to the completion boundary.
     """
     from subprocess import SubprocessError
 
@@ -72,63 +65,52 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
     if not record.state.is_terminal or record.file_state == RunFileState.WAITING:
         raise ValueError("File collection requires confirmed terminal output")
     files = record.files
-    phase = record.file_state
-    transfers = requires_file_transfer(record.execution.target, shared_filesystem=files.shared_filesystem)
-
+    target = record.execution.target
+    transfers = requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
     fields = collection_fields(record)
     if close_error is not None:
         if fields["file_failure_phase"] == FailurePhase.OUTPUT:
-            # A stream-close error cannot replace the producer error.
-            return fields, OSError(fields["file_message"])
-        return collection_fields(
+            return record, fields, OSError(fields["file_message"])
+        return record, collection_fields(
             record, files=files.settle_pending_files(str(close_error)), collection_error=close_error,
         ), close_error
     if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
-        return fields, None
+        return record, fields, None
 
-    target = record.execution.target
     try:
         validate_collection(target, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-        return collection_fields(
+        return record, collection_fields(
             record, files=files.settle_pending_files(str(exc)), collection_error=exc,
         ), exc
 
-    error = None
-    try:
-        if phase == RunFileState.DISCOVERING:
+    if record.file_state == RunFileState.DISCOVERING:
+        try:
             files, error = discover_results(target, files, record.observed_status())
-            if error is None:
-                # The selected file set and collection phase are one checkpoint.
-                if publish_progress is not None:
-                    try:
-                        record = publish_progress(files=files, file_state=RunFileState.COLLECTING)
-                    except BaseException as exc:
-                        return None, exc
-                elif record.store is not None:
-                    raise RuntimeError("Tracked discovery requires a file progress owner")
-                phase = RunFileState.COLLECTING
-        if error is None:
-            files, error = collect_results(
-                target, files, record.observed_status(), sync=record.durable,
-                digest_regular_files=record.requires_file_digests,
-            )
-    except Exception as exc:
-        error = exc
+        except Exception as exc:
+            error = exc
+        if error is not None:
+            if not isinstance(error, Exception):
+                raise error
+            return record, collection_fields(record, files=files, collection_error=error), error
+        record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+        files = record.files
+
+    try:
+        files, error = collect_results(
+            target, files, record.observed_status(), sync=record.durable,
+            digest_regular_files=record.requires_file_digests,
+        )
     except BaseException as exc:
         error = exc
     if error is not None and not isinstance(error, Exception):
-        if phase == RunFileState.COLLECTING and publish_progress is not None:
-            try:
-                publish_progress(files=files, file_state=phase)
-            except BaseException as exc:
-                return None, exc
+        (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
         raise error
 
-    fields = collection_fields(record, files=files, file_state=phase, collection_error=error)
+    fields = collection_fields(record, files=files, collection_error=error)
     if fields["file_state"].is_finalizing:
         raise RuntimeError("Successful file collection did not capture its files")
-    return fields, error
+    return record, fields, error
 
 
 class ProcessingPending(RuntimeError):
@@ -262,8 +244,6 @@ def failed_file_fields(record, exc, *, files=None, phase=None):
 
 def publish_completion(record, fields, error=None, *, publish=None, result=None, make_outcome=False):
     """Publish completed file facts, preserving an unconfirmed write as an operation error."""
-    if fields is None:
-        return None, None, error  # An unconfirmed checkpoint is not a transfer failure.
     if fields["file_state"] == RunFileState.FAILED:
         if error is None:
             error = OSError(fields["file_message"] or "Run file processing failed")
@@ -296,11 +276,6 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
     if not record.state.is_terminal:
         raise ValueError("Completion requires a confirmed terminal execution state")
 
-    def progress(**fields):
-        nonlocal record
-        record = (record.update_files(**fields) if publish is None else publish(**fields))
-        return record
-
     try:
         if not record.is_active:
             return record, None, None
@@ -310,8 +285,8 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
         if record.file_state == RunFileState.WAITING:
             return None, None, None
         if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
-            fields, error = collect_result_files(
-                record, close_error=close_error, publish_progress=progress,
+            record, fields, error = collect_result_files(
+                record, close_error=close_error, publish=publish,
                 retrieve_ended=retrieve_ended,
             )
             receipt, result, error = publish_completion(
@@ -334,7 +309,7 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
         except BaseException as exc:
             fields = failed_file_fields(record, exc, phase=FailurePhase.POSTPROCESSING)
             return publish_completion(record, fields, exc, publish=publish)
-        claimed = progress(**fields)
+        claimed = (publish or record.update_files)(**fields)
         return complete_processing(claimed, process_result, publish=publish)
     except BaseException as exc:
         # In particular, a claim or checkpoint publication can fail after commit.

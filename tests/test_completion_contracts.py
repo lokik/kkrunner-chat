@@ -318,7 +318,7 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
 
     def collect(record, **kwargs):
         assert run.result is None
-        return dict(files=record.files, file_state=RunFileState.FAILED,
+        return record, dict(files=record.files, file_state=RunFileState.FAILED,
                     file_failure_phase=FailurePhase.FILES, file_message=str(failure)), failure
 
     monkeypatch.setattr(run, "_submit_native", submit)

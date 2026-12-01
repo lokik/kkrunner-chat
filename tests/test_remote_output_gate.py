@@ -246,7 +246,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
         collect_fixture(session, record.observed_status())
     monkeypatch.setattr(file_session, "validate_collection", unexpected_transfer)
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     assert error is None
     assert fields["file_state"] is RunFileState.DONE
     final = fields["files"]
