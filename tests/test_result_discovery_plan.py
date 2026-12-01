@@ -122,17 +122,14 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
 
 @pytest.mark.parametrize("kind", ["file", "pattern"])
 def test_collection_and_capture_require_materialized_outputs(tmp_path, kind):
-    from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.targets import LocalTarget
 
     entry = FileEntry(tmp_path / "result", kind=kind)
     files = FileManifest(outputs=OutputFiles((entry,)))
     session = file_fixture(LocalTarget(), files)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-
     with pytest.raises(ValueError, match="materialized output membership"):
-        collect_fixture(session, status)
+        collect_fixture(session)
     with pytest.raises(ValueError, match="materialized output membership"):
         snapshot_result_files(files, sync=False)
     assert session.files is files
@@ -242,3 +239,32 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
     cache_member, = result.outputs.caches
     assert cache_member.local_path == str(local / "cache-one")
     assert cache_member.optional
+
+
+@pytest.mark.parametrize("return_code, optional, required", [
+    (1, False, False), (None, False, False),
+    (0, True, False), (0, False, True),
+])
+def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_code, optional, required):
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files.manifest import FileMapping
+    from ._helpers import discover_fixture
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local.out", tmp_path / "remote.out"
+    files = FileManifest(
+        mapping=FileMapping(tmp_path, tmp_path),
+        outputs=OutputFiles((FileEntry(local, remote, optional=optional, availability_state="pending"),)),
+    )
+    session = file_fixture(_OperationLoopbackTransport(), files)
+    status = ExecutionStatus(RunState.FAILED if return_code == 1 else RunState.FINISHED, return_code=return_code)
+    discover_fixture(session, status)
+    assert session.files.outputs.materialized
+    assert session.files.outputs.entries[0].optional is not required
+    if required:
+        with pytest.raises(FileNotFoundError, match="was not created"):
+            collect_fixture(session)
+    else:
+        collect_fixture(session)
+    assert session.files.outputs.entries[0].availability_state == ("failed" if required else "skipped")
+    assert not local.exists()

@@ -2173,51 +2173,24 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
 
 
 @pytest.mark.parametrize("exists", [False, True])
-def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monkeypatch, exists):
+@pytest.mark.parametrize("membership", ["captured", "declared", "declared_with_input"])
+def test_historical_paths_observed_once_across_input_and_output_entries(tmp_path, monkeypatch, exists, membership):
     import os
     from kkrunner.runs.files import _historical_files
 
-    path = tmp_path / "result.dat"
+    path = tmp_path / "stdout[1].log"
     path.write_text("before")
     before = FileVersion.capture(path)
     path.write_text("after")
     after = FileVersion.capture(path)
     if not exists:
         path.unlink()
-    files = FileManifest(
-        inputs=InputFiles((FileEntry(path, version=before),)),
-        outputs=OutputFiles((FileEntry(path, version=after),), captured_at="2026-10-13T08:00:00+00:00", materialized=True),
-    )
-    original_stat = os.stat
-    calls = []
-
-    def stat(value, *args, **kwargs):
-        if value == str(path):
-            calls.append(value)
-        return original_stat(value, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", stat)
-    assert tuple(_historical_files(files)[0]) == (() if exists else (str(path),))
-    assert calls == [str(path)]
-
-
-@pytest.mark.parametrize("exists", [False, True])
-@pytest.mark.parametrize("captured_input", [False, True])
-def test_historical_declared_paths_observed_once_across_distinct_entries(
-    tmp_path, monkeypatch, exists, captured_input,
-):
-    import os
-    from kkrunner.runs.files import _historical_files
-
-    path = tmp_path / "stdout[1].log"
-    path.write_text("result")
-    versions = (FileVersion.capture(path),) if captured_input else ()
-    if not exists:
-        path.unlink()
-    files = FileManifest(
-        inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in versions)),
-        outputs=OutputFiles((FileEntry(path, optional=True),), stdout=FileEntry(path, "/remote/stdout"), stderr=FileEntry(path, "/remote/stderr")),
-    )
+    captured = membership == "captured"
+    inputs = InputFiles((FileEntry(path, version=before),)) if membership != "declared" else InputFiles(())
+    outputs = (OutputFiles((FileEntry(path, version=after),), captured_at="2026-10-13T08:00:00+00:00", materialized=True)
+               if captured else OutputFiles((FileEntry(path, optional=True),),
+                                            stdout=FileEntry(path, "/remote/stdout"), stderr=FileEntry(path, "/remote/stderr")))
+    files = FileManifest(inputs=inputs, outputs=outputs)
     original = os.stat
     calls = []
 
@@ -2226,8 +2199,11 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
         return original(value, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    assert tuple(_historical_files(files)[0]) == (() if exists else (str(path),))
+    missing, versions, _ = _historical_files(files)
+    assert tuple(missing) == (() if exists else (str(path),))
     assert calls == [str(path)]
+    if captured:
+        assert versions[str(path)] is after
 
 
 @pytest.mark.parametrize("captured", [False, True])

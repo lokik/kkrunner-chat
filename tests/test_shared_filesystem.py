@@ -277,7 +277,8 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
 
 
 
-def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, monkeypatch):
+@pytest.mark.parametrize("shared", [False, True])
+def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, monkeypatch, shared):
     from kkrunner.files import availability
 
     local = tmp_path / "local"
@@ -301,10 +302,12 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
         file_plan=FilePlan(
         directory=local,
         input_files=("input*.dat",),
-        mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True),
+        input_file=None if shared else original,
+        stdin=None if shared else original,
+        mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True) if shared else None,
     ),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount() if shared else LocalTarget()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
     assert staged_files.inputs.versions[0].is_current()
