@@ -18,7 +18,7 @@ from kkrunner.runs.conflicts import (
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, complete_processing,
-    finish_files,
+    finish_files, skipped_collection_fields,
 )
 from kkrunner.runs.records import RunRecord, _now, validate_record_identity
 from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
@@ -124,12 +124,11 @@ class RunManager:
         with self._try_file_ownership(record) as (latest, owned):
             if owned is None or latest.file_state != RunFileState.PREPROCESSING:
                 return latest
-            return latest.update_files(
-                files=latest.files.with_outputs(latest.files.outputs.publish_results(pending=("skipped", None))),
-                file_state=RunFileState.FAILED,
-                file_failure_phase=FailurePhase.PREPROCESSING,
-                file_message="Client preprocessing was interrupted before submission",
-            )
+            return latest.update_files(**skipped_collection_fields(
+                latest.execution.target, latest.files,
+                preprocessing_error=("Client preprocessing was interrupted before submission"
+                                     if latest.state != RunState.CANCELLED else None),
+            ))
 
     @contextmanager
     def preprocessing_reservation(self, plan):

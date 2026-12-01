@@ -514,18 +514,10 @@ class Run:
                     "File cleanup after failed submission also failed: %s", close_error,
                 )
             if definitely_absent:
-                if not submitted and not cancelled:
-                    fields = dict(
-                        files=files.with_outputs(files.outputs.publish_results(pending=("skipped", None))),
-                        file_state=RunFileState.FAILED,
-                        file_failure_phase=FailurePhase.PREPROCESSING,
-                        file_message=str(exc),
-                    )
-                else:
-                    # Only existing file failures need a collection phase.
-                    # Unmapped declarations have no such failures.
-                    fields = skipped_collection_fields(record.execution.target, files)
-                self._set_file_state(**fields)
+                self._set_file_state(**skipped_collection_fields(
+                    record.execution.target, files,
+                    preprocessing_error=str(exc) if not submitted and not cancelled else None,
+                ))
             # Otherwise retain the files needed by a possibly live producer.
         finally:
             self._release_observation()
