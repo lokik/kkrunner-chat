@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from kkrunner.backends import backend_class
-from kkrunner.targets.implementations.ssh.helpers import ssh_function
+from kkrunner.targets.implementations.ssh.source import operation_bundle
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 
@@ -45,9 +45,12 @@ def test_direct_backend_exposes_its_own_operations():
 def test_ssh_helper_imports_one_backend_method(kind):
     backend = backend_class(kind)
     operation = Operation.for_backend(backend, "submit")
-    helper = ssh_function(operation)
-    assert ssh_function(operation) is helper
-    source = helper.__source__
+    symbol, definitions = operation_bundle(operation)
+    assert operation_bundle(operation) == (symbol, definitions)
+    (name, source), = definitions
+    assert name == symbol
+    assert source.startswith(f"def {symbol}(")
+    compile(source, "<backend operation>", "exec")
     assert f"from {backend.__module__} import {backend.__name__}" in source
     assert f"return {backend.__name__}.submit(*args, **kwargs)" in source
     assert source.count("def ") == 1
@@ -75,7 +78,7 @@ def test_backend_operation_reference_is_well_formed(kind):
 
 def test_portable_direct_stream_is_self_contained():
     backend = backend_class("direct")
-    command = operation_command(Operation.for_backend(backend, "stream"), framed="execute")
+    command = operation_command(Operation.for_backend(backend, "stream"), submitting=True)
     code = command[-1]
     compile(code, "<portable direct stream>", "exec")
     from kkrunner.targets.implementations.ssh.source import portable_bundle

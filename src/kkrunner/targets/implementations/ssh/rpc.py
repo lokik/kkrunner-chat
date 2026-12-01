@@ -6,13 +6,12 @@ from itertools import chain
 
 from kkrunner.targets.contracts import Operation
 from .bootstrap import _json_call, _framed_call, _stream_call
-from .helpers import ssh_function
-from .source import portable_bundle
+from .source import operation_bundle, portable_bundle
 
 
 def operation_command(operation: Operation, *, python=("python3",), submitting=None, stream=None):
     """Compile an operation; a submission flag selects framed invocation."""
-    entrypoint, definitions = portable_bundle(ssh_function(operation))
+    entrypoint, definitions = operation_bundle(operation)
     framed = submitting is not None
     if stream not in (None, "input", "output") or (stream and framed):
         raise ValueError("Invalid operation stream mode")

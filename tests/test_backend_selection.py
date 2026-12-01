@@ -42,9 +42,9 @@ def test_removed_process_backend_name_is_rejected():
 
 
 def test_direct_backend_is_portable_without_agent():
-    from kkrunner.targets.implementations.ssh.helpers import ssh_function
+    from kkrunner.targets.implementations.ssh.source import operation_bundle, portable_bundle
     direct = backend_class("direct")
-    assert ssh_function(Operation.for_backend(direct, "status")) is direct.status
+    assert operation_bundle(Operation.for_backend(direct, "status")) == portable_bundle(direct.status)
 
 
 @pytest.mark.parametrize("kind, direct", [
