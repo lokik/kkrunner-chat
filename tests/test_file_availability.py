@@ -1258,3 +1258,58 @@ def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
 def test_output_collection_rejects_uncollected_named_stream(tmp_path, role):
     with pytest.raises(ValueError, match="collect=False"):
         OutputDeclarations(**{role: FileEntry(tmp_path / role, collect=False)})
+
+
+def test_published_local_streams_share_result_discovery(tmp_path, monkeypatch):
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files import availability
+
+    stream = tmp_path / "combined.log"
+    other = tmp_path / "result.dat"
+    stream.write_text("stream")
+    other.write_text("result")
+    entry = FileEntry(stream, availability_state="pending")
+    files = FileManifest(outputs=OutputDeclarations(
+        (FileEntry(other, availability_state="pending"),), stdout=entry, stderr=entry,
+    ))
+    requests = []
+    discover = availability.discover_members
+
+    def observe(declarations, **kwargs):
+        declarations = list(declarations)
+        requests.append(declarations)
+        return discover(declarations, **kwargs)
+
+    monkeypatch.setattr(availability, "discover_members", observe)
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    result = availability.local_manifest(files, status)
+    assert requests == [[(str(stream), "file"), (str(other), "file")]]
+    assert result.stdout == result.stderr
+    assert result.stdout.availability_state == "available"
+    assert result.outputs[0].availability_state == "available"
+    assert availability.local_manifest(result, status) is result
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("outcome,phase,code,expected", [
+    ("finished", None, 0, "failed"),
+    ("finished", None, 1, "skipped"),
+    ("cancelled", None, None, "skipped"),
+    ("failed", "execution", None, "skipped"),
+    ("failed", "output", None, "failed"),
+])
+def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch,
+                                                          outcome, phase, code, expected):
+    from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+    from kkrunner.files import availability
+
+    path = tmp_path / "stdout"
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path)))
+    status = ExecutionStatus(RunState(outcome), return_code=code,
+                             failure_phase=None if phase is None else FailurePhase(phase))
+    if phase == "output":
+        path.write_text("unpublished")
+        monkeypatch.setattr(availability, "discover_members",
+                            lambda *a, **k: pytest.fail("Unpublished stream must not be discovered"))
+    result = availability.local_manifest(files, status)
+    assert result.stdout.availability_state == expected

@@ -333,37 +333,23 @@ def discover_local_files(files, *, include_streams=True, require_outputs=True):
 
 
 def local_manifest(files, status):
-    """Resolve local availability after collection has been authorized.
-
-    The supervisor writes streams directly during execution. Cancellation and
-    execution failure do not retract already written bytes.
-    """
+    """Discover published streams together with the other local results."""
     from kkrunner.execution import FailurePhase, RunState
 
-    published = status.state in (RunState.FINISHED, RunState.CANCELLED) or (
-        status.state == RunState.FAILED and status.failure_phase == FailurePhase.EXECUTION
-    )
-    changes = {}
-    for path in dict.fromkeys(files.stream_paths()):
-        if path is None:
-            continue
-        if status.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
-            state, message = "failed", status.message or "Output publication failed"
-        elif published:
-            exists = os.path.isfile(path)
-            state, message = (
-                ("available", None) if exists else
-                ("failed", "Published output file is missing")
-                if status.state == RunState.FINISHED and status.return_code == 0
-                else ("skipped", None)
-            )
-        else:
-            state, message = "skipped", None
-        changes[path] = state, message
+    required = status.state == RunState.FINISHED and status.return_code == 0
+    if status.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
+        decision = "failed", status.message or "Output publication failed"
+    elif status.state in (RunState.FINISHED, RunState.CANCELLED) or (
+            status.state == RunState.FAILED and status.failure_phase == FailurePhase.EXECUTION):
+        return discover_local_files(files, require_outputs=required)
+    else:
+        decision = "skipped", None
 
     return discover_local_files(
-        files.publish_results(availability=changes), include_streams=False,
-        require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
+        files.publish_results(availability={
+            path: decision for path in files.stream_paths() if path is not None
+        }),
+        include_streams=False, require_outputs=required,
     )
 
 
