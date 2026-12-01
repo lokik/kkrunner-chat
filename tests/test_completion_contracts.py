@@ -1929,17 +1929,24 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("historical", [False, True])
 @pytest.mark.parametrize("committed", [False, True])
-def test_collection_failure_with_uncertain_publication(tmp_path, monkeypatch, historical, committed):
+@pytest.mark.parametrize("stage", ["validate_collection", "discover_results", "collect_results"])
+def test_collection_failure_with_uncertain_publication(tmp_path, monkeypatch, historical, committed, stage):
     from kkrunner import ExecutionSpec
+    from kkrunner.execution import FailurePhase
     from kkrunner.runs.records import RunRecord
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
+    output = tmp_path / "out"
+    run = configured_run(execution_configuration(DirectBackend),
+        ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output)),
         tracked=manager,
     )
     if historical:
-        record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
+        output.write_text("result")
+        record = manager.store.save(RunRecord.new(
+            store=manager.store, directory=tmp_path,
+            files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output, availability_state="pending"))),
+        ))
         record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
 
     failure = OSError("collection failed")
@@ -1958,7 +1965,7 @@ def test_collection_failure_with_uncertain_publication(tmp_path, monkeypatch, hi
             raise uncertain
         return update_files(record, **fields)
 
-    monkeypatch.setattr(file_session_module, "collect_results", fail)
+    monkeypatch.setattr(file_session_module, stage, fail)
     monkeypatch.setattr(RunRecord, "update_files", publish)
     with pytest.raises(OSError) as caught:
         if historical:
@@ -1969,7 +1976,18 @@ def test_collection_failure_with_uncertain_publication(tmp_path, monkeypatch, hi
     assert writes == [str(failure)]
     saved = manager.store.get(record.id if historical else run.id)
     assert saved.state == RunState.FINISHED
-    assert saved.file_state == (RunFileState.FAILED if committed else RunFileState.COLLECTING)
+    checkpoint = RunFileState.COLLECTING if stage == "collect_results" else RunFileState.DISCOVERING
+    assert saved.file_state == (RunFileState.FAILED if committed else checkpoint)
+    if committed:
+        assert saved.file_failure_phase == (FailurePhase.FILES if stage == "collect_results" else FailurePhase.DISCOVERY)
+        entry = saved.files.outputs.stdout
+        if stage == "collect_results":
+            assert entry.availability_state == "available"
+            assert entry.version is None
+        else:
+            assert entry.availability_state == "failed"
+            assert entry.availability_message == str(failure)
+        assert saved.files.outputs.captured_at is None
     if not historical:
         assert run.record == saved
 
