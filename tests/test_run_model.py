@@ -50,7 +50,7 @@ def test_manifest_roundtrip_includes_streams_and_cache_baseline():
     import json
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(original))))
     assert restored == original
-    assert restored.caches[0].remote_baseline == (100, 123)
+    assert restored.outputs.caches[0].remote_baseline == (100, 123)
 
 
 def test_empty_backend_identity_and_pathless_file_are_invalid():
@@ -113,8 +113,8 @@ def test_merged_stdout_stderr_publishes_both_role_entries():
         outputs=OutputDeclarations(stdout=FileEntry("/local/combined", "/remote/combined", "pending"), stderr=FileEntry("/local/combined", "/remote/combined", "pending")),
     )
     manifest = manifest.publish_results(availability={"/local/combined": ("available", None)})
-    assert manifest.stdout.availability_state == "available"
-    assert manifest.stderr.availability_state == "available"
+    assert manifest.outputs.stdout.availability_state == "available"
+    assert manifest.outputs.stderr.availability_state == "available"
     assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
@@ -204,15 +204,15 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
     )
     files = FileManifest.from_plan(spec.file_plan)
     assert files.input_files == (str(tmp_path / "input.inp"), str(tmp_path / "other.inp"))
-    assert files.stdout.local_path == str(tmp_path / "stdout.out")
-    assert files.stderr.local_path == str(tmp_path / "stderr.err")
+    assert files.outputs.stdout.local_path == str(tmp_path / "stdout.out")
+    assert files.outputs.stderr.local_path == str(tmp_path / "stderr.err")
     assert tuple((x.local_path for x in files.outputs)) == (str(tmp_path / "result.dat"),)
     assert files.output_files == (
         str(tmp_path / "stdout.out"),
         str(tmp_path / "stderr.err"),
         str(tmp_path / "result.dat"),
     )
-    assert len(files.caches) == 1
+    assert len(files.outputs.caches) == 1
     assert FileManifest.from_dict(asdict(files)) == files
 
 
@@ -220,7 +220,7 @@ def test_legacy_duplicate_stderr_declaration_is_updated_together():
     path = "/local/stderr"
     files = FileManifest( outputs=OutputDeclarations((FileEntry(path, availability_state="pending"),), stderr=FileEntry(path, availability_state="pending")))
     updated = files.publish_results(availability={path: ("available", None)})
-    assert updated.stderr.availability_state == "available"
+    assert updated.outputs.stderr.availability_state == "available"
     assert updated.outputs[0].availability_state == "available"
     assert updated.output_files == (path,)
 
@@ -352,7 +352,7 @@ def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
     ),
     )
     manifest = FileManifest.from_plan(spec.file_plan)
-    assert tuple((cache.optional for cache in manifest.caches)) == (True, False)
+    assert tuple((cache.optional for cache in manifest.outputs.caches)) == (True, False)
     assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
@@ -528,7 +528,7 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
         assert mapped.local == directory.local
         assert manifest.mapping.local_root == str(first.resolve())
         assert mapped.remote == "/remote/work"
-        assert manifest.stdout.remote_path == "/remote/work/out"
+        assert manifest.outputs.stdout.remote_path == "/remote/work/out"
         opened.append(manifest)
         raise ValueError("stop before submission")
 

@@ -140,8 +140,8 @@ def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, ex
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.DOWNLOAD
     assert run.failure_phase == expected_phase
-    assert run.files.stdout.availability_state == "failed"
-    assert run.files.stdout.availability_message == "download unavailable"
+    assert run.files.outputs.stdout.availability_state == "failed"
+    assert run.files.outputs.stdout.availability_message == "download unavailable"
 
 
 def test_file_finalization_owns_pending_file_failures(tmp_path):
@@ -154,7 +154,7 @@ def test_file_finalization_owns_pending_file_failures(tmp_path):
     discover_fixture(session, status)
     with pytest.raises(FileNotFoundError, match="was not created"):
         collect_fixture(session, status)
-    assert session.files.stdout.availability_state == "failed"
+    assert session.files.outputs.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
 
 
@@ -201,7 +201,7 @@ def test_untracked_refresh_after_observation_loss_reports_pending_download(tmp_p
         assert run.refresh() == expected
         assert run.state == expected
         assert destination.read_bytes() == b"old local output"
-        assert run.files.stdout.availability_state == "pending"
+        assert run.files.outputs.stdout.availability_state == "pending"
     assert run.return_code == (0 if terminal == RunState.FINISHED else 17 if terminal == RunState.FAILED else None)
     assert run.refresh() == terminal
     assert transport.follow_calls == 1
@@ -252,7 +252,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     final = fields["files"]
     assert final.captured_at is None
     assert not final.outputs.versions_by_path()
-    assert not final.caches
+    assert not final.outputs.caches
     assert all(entry.availability_state == "skipped" for _, entries in final.outputs.result_groups() for entry in entries)
     assert (local / "result.dat").read_text() == "not produced by this run"
 
@@ -302,8 +302,8 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     assert result.state == RunState.FINISHED
     assert result.file_state == RunFileState.FAILED
     assert result.file_failure_phase == FailurePhase.OUTPUT
-    assert result.files.stdout.availability_state == "failed"
-    assert result.files.stdout.availability_message == "publisher lost"
+    assert result.files.outputs.stdout.availability_state == "failed"
+    assert result.files.outputs.stdout.availability_message == "publisher lost"
     assert result.files.captured_at is None
     assert destination.read_bytes() == b"old local output"
     if manager is not None:

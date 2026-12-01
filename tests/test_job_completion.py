@@ -103,7 +103,7 @@ def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, mo
     run = ExecutionClient(DirectBackend).create_run(spec)
     assert operations == []
     assert not hasattr(run, "_file_session")
-    assert run.files.stdout.local_path == str(tmp_path / "out")
+    assert run.files.outputs.stdout.local_path == str(tmp_path / "out")
     result = getattr(run, operation)()
     if operation == "cancel":
         assert result is None  # No native execution existed to cancel.

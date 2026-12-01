@@ -35,7 +35,7 @@ def test_reusable_client_and_named_streams(tmp_path, capsys):
     run = client.create_run([sys.executable, "-c", "pass"])
     try:
         assert run.execution.target is client.target
-    assert run.execution.backend == client.backend
+        assert run.execution.backend == client.backend
         assert run.record.store is None
         with pytest.raises(RuntimeError, match="Run has not been submitted"):
             run.wait()
@@ -216,7 +216,7 @@ def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
     assert outcome.input_file == (None if primary is None else str(tmp_path / primary))
     assert outcome.input_file == run.files.input_file
     assert outcome.output_file == run.files.output_file == str(tmp_path / "stdout.log")
-    assert outcome.error_file == run.files.stderr.local_path == str(tmp_path / "stderr.log")
+    assert outcome.error_file == run.files.outputs.stderr.local_path == str(tmp_path / "stderr.log")
 
 
 def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):

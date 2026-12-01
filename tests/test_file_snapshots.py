@@ -421,11 +421,11 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
                  FileEntry(tmp_path / "*.*", kind="pattern")), caches=(FileEntry(tmp_path / "cache*.dat", kind="pattern"),)),
     )
     assert matching_file(manifest, tmp_path / "input.dat") is None
-    assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.caches[0]
+    assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.outputs.caches[0]
     assert matching_file(manifest, tmp_path / "result.dat") == manifest.outputs[1]
     # A cache still takes precedence over all matching output patterns when
     # its namespace excludes those outputs, including later output patterns.
-    assert matching_file(manifest, tmp_path / "cache-2.dat") is manifest.caches[0]
+    assert matching_file(manifest, tmp_path / "cache-2.dat") is manifest.outputs.caches[0]
     assert matching_file(manifest, tmp_path / "another.txt") is manifest.outputs[2]
 
 

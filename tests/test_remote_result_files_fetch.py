@@ -353,7 +353,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     assert writes == [record.id]
     assert main.read_bytes() == b"main output"
     assert not auxiliary.exists()
-    assert restored.files.stdout.availability_state == "available"
+    assert restored.files.outputs.stdout.availability_state == "available"
     assert restored.files.outputs[0].availability_state == "failed"
     assert ("cannot retrieve auxiliary" if transfer_error else "not retrieved") in restored.files.outputs[0].availability_message
     assert transfers == [caller]
@@ -469,8 +469,8 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         assert restored.state == RunState.FINISHED
         if concurrent == "mismatch":
             assert not path.exists()
-            assert restored.files.stdout.availability_state == "failed"
-            assert "overwritten" in restored.files.stdout.availability_message
+            assert restored.files.outputs.stdout.availability_state == "failed"
+            assert "overwritten" in restored.files.outputs.stdout.availability_message
         else:
             assert path.read_text() == "historical"
     assert not tuple(work.glob(".*.tmp"))
@@ -588,7 +588,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
         return LoopbackFileTransfer.get_file(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
-    assert manager.retrieve_result_files(record).files.stdout.availability_state == "available"
+    assert manager.retrieve_result_files(record).files.outputs.stdout.availability_state == "available"
     assert not manager.conflicts(proposed)
     assert path.read_text() == "historical"
     assert tuple(work.iterdir()) == (path,)
@@ -987,7 +987,7 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
     restored = reader.retrieve_result_files(record)
     assert manager.store.get(record.id) == restored
     assert path.read_text() == "historical result"
-    assert restored.files.stdout.availability_state == "available"
+    assert restored.files.outputs.stdout.availability_state == "available"
 
 
 def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
@@ -1156,8 +1156,8 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
     monkeypatch.setattr(file_transport, "get_files", _batch_download(concurrent_writer))
     restored = manager.retrieve_result_files(record)
     assert output.read_text() == "another producer"
-    assert restored.files.stdout.availability_state == "failed"
-    assert "exist" in restored.files.stdout.availability_message.lower()
+    assert restored.files.outputs.stdout.availability_state == "failed"
+    assert "exist" in restored.files.outputs.stdout.availability_message.lower()
     assert tuple(restored.files.outputs.versions_by_path().values()) == (version,)
 
 
@@ -1215,9 +1215,9 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert saved.file_state == RunFileState.FAILED
     assert (local / "stdout").read_text() == "stdout"
     assert not (local / "stderr").exists()
-    assert saved.files.stdout.availability_state == "available"
-    assert saved.files.stderr.availability_state == "failed"
-    assert saved.files.stderr.availability_message == str(error)
+    assert saved.files.outputs.stdout.availability_state == "available"
+    assert saved.files.outputs.stderr.availability_state == "failed"
+    assert saved.files.outputs.stderr.availability_message == str(error)
     assert saved.files.captured_at is None
     # Both cancelled and successful jobs can retry diagnostic collection.
     (remote / "stdout").unlink()
@@ -1225,9 +1225,9 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     finished = manager.collect_files(saved)
     assert finished.state == state
     assert finished.file_state == RunFileState.DONE
-    assert finished.files.stderr.availability_state == "available"
+    assert finished.files.outputs.stderr.availability_state == "available"
     assert (local / "stderr").read_text() == "stderr"
-    assert finished.files.stdout.availability_state == "available"
+    assert finished.files.outputs.stdout.availability_state == "available"
     assert (local / "stdout").read_text() == "stdout"
     assert {v.path.name for v in finished.files.outputs.versions_by_path().values()} == {"stdout", "stderr"}
 
@@ -1255,7 +1255,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     files = fields["files"]
     assert error is None
     assert (local / "stdout").read_text() == "result"
-    assert files.stdout.availability_state == "available"
+    assert files.outputs.stdout.availability_state == "available"
     assert tuple(files.outputs.versions_by_path().values())[0].is_current()
 
 
@@ -1285,8 +1285,8 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
     files = fields["files"]
     assert isinstance(error, ValueError)
     assert "file mapping" in str(error)
-    assert files.stdout.availability_state == "failed"
-    assert files.stdout.availability_message == str(error)
+    assert files.outputs.stdout.availability_state == "failed"
+    assert files.outputs.stdout.availability_message == str(error)
     assert not (local / "stdout").exists()
 
 
@@ -1376,8 +1376,8 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     assert output.read_text() == "original result"
     assert not (local / "new.dat").exists()
     assert tuple(files.outputs.versions_by_path().values())[0].is_current()
-    assert finalized.stdout.availability_state == "failed"
-    assert finalized.stdout.availability_message == "original failure"
+    assert finalized.outputs.stdout.availability_state == "failed"
+    assert finalized.outputs.stdout.availability_message == "original failure"
 
 @pytest.mark.parametrize("policy", ["missing", "always"])
 def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, policy):
@@ -1415,14 +1415,14 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     fields, error = collect_result_files(record.update_native(status))
     partial = fields["files"]
     assert isinstance(error, OSError)
-    assert partial.caches[0].availability_state == "available"
-    assert partial.caches[1].availability_state == "failed"
+    assert partial.outputs.caches[0].availability_state == "available"
+    assert partial.outputs.caches[1].availability_state == "failed"
 
     fail_second = False
     fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.retry_failed_files()))
     completed = fields["files"]
     assert error is None
-    assert all(cache.availability_state == "available" for cache in completed.caches)
+    assert all(cache.availability_state == "available" for cache in completed.outputs.caches)
     assert calls == [str(remote / name) for name in ("first.cache", "second.cache", "second.cache")]
     assert (local / "first.cache").read_text() == "first.cache"
     assert (local / "second.cache").read_text() == "second.cache"
@@ -1613,10 +1613,10 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert all(entry.kind in ("pattern", "file") for _, entries in files.outputs.result_groups() for entry in entries)
     assert all(entry.kind == "pattern" for entry in files.failed_declarations)
     assert files.failed_declarations
-    assert files.caches == initial
+    assert files.outputs.caches == initial
     assert set(initial) <= set(files.namespace_entries())
     assert not any(entry.kind in ("pattern", "tree") for entry in files.outputs.collected())
-    assert not any(entry.kind in ("pattern", "tree") for entry in files.caches)
+    assert not any(entry.kind in ("pattern", "tree") for entry in files.outputs.caches)
 
     (remote / "bad-new.dat").write_text("new")
     failed = replace(record.update_native(status), **fields)
@@ -1895,10 +1895,10 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     assert path.read_text() == "historical"
     assert (local / "stream1.dat").read_text() == "unrelated"
     if role == "merged":
-        assert restored.files.stdout == restored.files.stderr
-        assert restored.files.stdout.availability_state == "available"
+        assert restored.files.outputs.stdout == restored.files.outputs.stderr
+        assert restored.files.outputs.stdout.availability_state == "available"
     elif role != "stdin":
-        assert getattr(restored.files, role).availability_state == "available"
+        assert getattr(restored.files.outputs, role).availability_state == "available"
     else:
         assert restored == record
 
@@ -1936,7 +1936,7 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path, monkeypatch):
     restored = manager.retrieve_result_files(record)
     assert calls == [{str(output): str(remote / output.name)}]
     assert output.read_text() == "historical"
-    assert restored.files.stdout.availability_state == "available"
+    assert restored.files.outputs.stdout.availability_state == "available"
 
 
 @pytest.mark.parametrize("operation", ["mapping", "download"])
@@ -2537,12 +2537,12 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     assert isinstance(error, OSError)
     assert str(error) == "second transfer failed"
     partial = fields["files"]
-    assert partial.stdout.availability_state == "available"
-    assert partial.stdout.version is partial.outputs[0].version
-    assert partial.stdout.version.is_current()
-    assert partial.stderr.availability_state == "failed"
-    assert partial.stderr.version is None
-    assert partial.caches[0].version is None
+    assert partial.outputs.stdout.availability_state == "available"
+    assert partial.outputs.stdout.version is partial.outputs[0].version
+    assert partial.outputs.stdout.version.is_current()
+    assert partial.outputs.stderr.availability_state == "failed"
+    assert partial.outputs.stderr.version is None
+    assert partial.outputs.caches[0].version is None
     assert publications == [True]
 
 
@@ -2570,9 +2570,9 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     fields, error = collect_result_files(record)
     assert error is None
     files = fields["files"]
-    assert files.stdout.availability_state == "available"
-    assert files.stdout.version.is_current()
-    assert files.caches == (declaration,)
+    assert files.outputs.stdout.availability_state == "available"
+    assert files.outputs.stdout.version.is_current()
+    assert files.outputs.caches == (declaration,)
     assert (local / path).read_text() == "literal output"
 
 
@@ -2625,11 +2625,11 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     files = fields["files"]
     assert fields["file_state"] is RunFileState.FAILED
     assert files.captured_at is None
-    assert files.stdout.availability_state == "failed"
-    assert "Published output changed before capture" in files.stdout.availability_message
-    assert files.stdout.version is original
-    assert files.stderr.availability_state == "available"
-    assert files.stderr.version.is_current()
+    assert files.outputs.stdout.availability_state == "failed"
+    assert "Published output changed before capture" in files.outputs.stdout.availability_message
+    assert files.outputs.stdout.version is original
+    assert files.outputs.stderr.availability_state == "available"
+    assert files.outputs.stderr.version.is_current()
     assert second.read_text() == "independent result"
 
 
@@ -2690,14 +2690,14 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
         assert isinstance(error, OSError)
         assert "overwritten" in str(error)
         assert not path.exists()
-        assert files.stdout.availability_state == "failed"
-        assert files.stdout.version is original
+        assert files.outputs.stdout.availability_state == "failed"
+        assert files.outputs.stdout.version is original
         assert files.captured_at is None
     else:
         assert error is None
         assert path.read_text() == "original result"
-        assert files.stdout.version.digest == original.digest
-        assert files.stdout.version.is_current()
+        assert files.outputs.stdout.version.digest == original.digest
+        assert files.outputs.stdout.version.is_current()
         assert files.captured_at is not None
 
 

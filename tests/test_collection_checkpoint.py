@@ -82,7 +82,7 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.COLLECTING
     assert saved.files.captured_at is None
-    assert (saved.files.stdout.availability_message == "partial transfer diagnostic") is committed
+    assert (saved.files.outputs.stdout.availability_message == "partial transfer diagnostic") is committed
     assert writes == [RunFileState.COLLECTING, RunFileState.COLLECTING]
     assert not acknowledged
     if not historical:

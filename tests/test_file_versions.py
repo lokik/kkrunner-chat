@@ -332,15 +332,15 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
         completed = snapshot_result_files(files, sync=False)
         assert completed.captured_at is not None
         assert tuple(completed.outputs.versions_by_path().values()) == (version,)
-        assert completed.caches == tuple(replace(entry, remote_baseline=None) for entry in files.caches)
-        assert not any(entry.remote_baseline is not None for entry in completed.caches)
+        assert completed.outputs.caches == tuple(replace(entry, remote_baseline=None) for entry in files.outputs.caches)
+        assert not any(entry.remote_baseline is not None for entry in completed.outputs.caches)
         assert [(entry.local_path, entry.remote_path) for entry in completed.namespace_entries()] == [
             (entry.local_path, entry.remote_path) for entry in files.namespace_entries()
         ]
         assert snapshot_result_files(completed, sync=False) is completed
 
     assert files.captured_at is None
-    assert {entry.remote_path: entry.remote_baseline for entry in files.caches
+    assert {entry.remote_path: entry.remote_baseline for entry in files.outputs.caches
             if entry.remote_baseline is not None} == baselines
 
 
@@ -402,7 +402,7 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     entry = FileEntry(path, availability_state="available")
     files = FileManifest(outputs=OutputDeclarations(stdout=entry, stderr=entry))
     captured = files.publish_results(versions={str(path): version})
-    assert captured.stdout.version is captured.stderr.version is version
+    assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
     assert tuple(captured.outputs.versions_by_path().values()) == (version,)
     assert tuple(files.outputs.versions_by_path().values()) == ()
     assert tuple(captured.publish_results(versions={}).outputs.versions_by_path().values()) == ()
@@ -415,7 +415,7 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
     assert updated == version
-    assert captured.publish_results(versions={str(path): updated}).stdout.version is updated
+    assert captured.publish_results(versions={str(path): updated}).outputs.stdout.version is updated
 
 
 
@@ -436,7 +436,7 @@ def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeyp
     monkeypatch.setattr(versions, "file_digest", unexpected)
     captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
     assert captured.captured_at is not None
-    assert captured.stdout.version is captured.stderr.version is version
+    assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
 
 
 def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path):
@@ -504,9 +504,9 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     refreshed = files.publish_results(versions={str(path): updated})
-    assert refreshed.stdout.version is refreshed.outputs[0].version is updated
+    assert refreshed.outputs.stdout.version is refreshed.outputs[0].version is updated
     assert refreshed.outputs[1] is scratch
-    assert refreshed.caches[0] is cache
+    assert refreshed.outputs.caches[0] is cache
     assert refreshed.publish_results(versions={str(path): updated}) is refreshed
     assert refreshed.publish_results(availability={str(path): ("available", None)}) is refreshed
 
@@ -524,15 +524,15 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     published = files.publish_results(
         availability={str(path): ("available", None)}, versions={str(path): version},
     )
-    assert published.stdout.version is version
-    assert published.stdout.availability_state == "available"
-    assert published.caches[0].availability_state == "available"
-    assert published.caches[0].version is None
+    assert published.outputs.stdout.version is version
+    assert published.outputs.stdout.availability_state == "available"
+    assert published.outputs.caches[0].availability_state == "available"
+    assert published.outputs.caches[0].version is None
     assert published.outputs[0] is scratch
     assert published.publish_results(availability={str(path): ("available", None)},
                                      versions={str(path): version}) is published
-    assert published.publish_results(availability={str(path): ("failed", "error")}).stdout.version is version
-    assert published.publish_results(versions={}).stdout.version is None
+    assert published.publish_results(availability={str(path): ("failed", "error")}).outputs.stdout.version is version
+    assert published.publish_results(versions={}).outputs.stdout.version is None
 
 
 def test_file_state_reads_final_literal_versions(tmp_path):
@@ -577,10 +577,10 @@ def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tm
     assert updates == [OutputFiles, FileManifest]
     assert captured.captured_at is not None
     assert captured.outputs[0].version.is_current()
-    assert captured.caches[0].remote_baseline is None
-    assert captured.caches[0].remote_path == remote_cache.remote_path
-    assert captured.caches[1] is unchanged
-    assert files.caches[0] is remote_cache
+    assert captured.outputs.caches[0].remote_baseline is None
+    assert captured.outputs.caches[0].remote_path == remote_cache.remote_path
+    assert captured.outputs.caches[1] is unchanged
+    assert files.outputs.caches[0] is remote_cache
     assert files.outputs[0] is output
     assert files.captured_at is None
 
@@ -638,7 +638,7 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
     assert [entry["remote_baseline"] for entry in encoded["files"]["outputs"]["caches"]] == [
         list(signature), ["directory"],
     ]
-    assert store.get(record.id).files.caches == caches
+    assert store.get(record.id).files.outputs.caches == caches
     with pytest.raises(TypeError, match="tuple"):
         FileEntry(path, "/work/cache", remote_baseline=list(signature))
     encoded["files"]["outputs"]["caches"][0]["remote_baseline"] = "invalid"

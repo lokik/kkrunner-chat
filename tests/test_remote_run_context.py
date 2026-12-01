@@ -80,10 +80,10 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path):
     runner = attached_file_fixture(endpoint.target, restored.files)
     assert not hasattr(runner, "working_directory")
     assert runner.files is restored.files
-    assert runner.files.caches[0].remote_baseline == (2, 3)
-    assert runner.files.caches[1].remote_baseline is None
-    assert runner.files.caches[-1].local_path is None
-    assert runner.files.caches[-1].remote_baseline == (5, 7)
+    assert runner.files.outputs.caches[0].remote_baseline == (2, 3)
+    assert runner.files.outputs.caches[1].remote_baseline is None
+    assert runner.files.outputs.caches[-1].local_path is None
+    assert runner.files.outputs.caches[-1].remote_baseline == (5, 7)
 
 
 def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):

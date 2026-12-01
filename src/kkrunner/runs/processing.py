@@ -185,9 +185,9 @@ def captured_outcome(files, status):
             current = files.captured_at is None and os.path.isfile(path)
         if not current:
             outcome.input_file = None
-    if files.stdout is None or files.stdout.version is None:
+    if files.outputs.stdout is None or files.outputs.stdout.version is None:
         outcome.output_file = None
-    if files.stderr is None or files.stderr.version is None:
+    if files.outputs.stderr is None or files.outputs.stderr.version is None:
         outcome.error_file = None
     return outcome
 

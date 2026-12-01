@@ -36,7 +36,7 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     loaded = manager.store.get(record.id)
     assert not loaded.execution.available
     assert manager.store.runs() == (loaded,)
-    assert loaded.files.stdout.local_path == str(output)
+    assert loaded.files.outputs.stdout.local_path == str(output)
     assert output.read_text() == "old result"
     if state.is_terminal:
         assert manager.retrieve_result_files(loaded) == loaded

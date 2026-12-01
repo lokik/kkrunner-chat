@@ -327,9 +327,9 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     (completed,) = manager.refresh((pending,))
     assert completed.state == RunState.FINISHED
     assert completed.files.captured_at is not None
-    assert completed.files.stdout.version.is_current()
+    assert completed.files.outputs.stdout.version.is_current()
     output.write_text("changed")
-    assert not completed.files.stdout.version.is_current()
+    assert not completed.files.outputs.stdout.version.is_current()
 
 
 @pytest.mark.parametrize(
@@ -449,7 +449,7 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     assert reopened.file_message is None
     assert reopened.state == RunState.FAILED
     assert reopened.return_code == 7
-    assert reopened.files.stdout == files.stdout
+    assert reopened.files.outputs.stdout == files.outputs.stdout
     assert reopened.files.outputs.entries[0].availability_state == "pending"
     assert reopened.files.outputs.entries[0].availability_message is None
     assert manager.store.get(failed.id) == reopened

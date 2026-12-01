@@ -272,7 +272,7 @@ def _run_with_job(monkeypatch, job, files=None, *, initial_status=None, **option
         from dataclasses import replace
         from types import SimpleNamespace
 
-        handle = SimpleNamespace(name=files.files.stdout.local_path, flush=lambda: None, close=files.close)
+        handle = SimpleNamespace(name=files.files.outputs.stdout.local_path, flush=lambda: None, close=files.close)
         spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
 
         def prepare(endpoint, manifest, directory, **kwargs):
@@ -378,8 +378,8 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path, monkeyp
     assert run.state == RunState.FINISHED
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.DOWNLOAD
-    assert run.files.stdout.availability_state == "failed"
-    assert run.files.stdout.availability_message == "download unavailable"
+    assert run.files.outputs.stdout.availability_state == "failed"
+    assert run.files.outputs.stdout.availability_message == "download unavailable"
     assert events[-1] == "sync"
     assert events.count("close") == 1
 
@@ -400,7 +400,7 @@ def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path, 
     assert "submit" not in events
     assert events == ["stage", "close"]
     assert not hasattr(run, "_file_session")
-    assert run.files.stdout.availability_state == "skipped"
+    assert run.files.outputs.stdout.availability_state == "skipped"
 
 
 @pytest.mark.parametrize(

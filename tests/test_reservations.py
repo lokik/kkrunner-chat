@@ -40,7 +40,7 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     )
     first = client.create_run(spec, tracked=manager)
     assert first.record.execution.directory.remote is None
-    assert first.record.files.stdout.remote_path is None
+    assert first.record.files.outputs.stdout.remote_path is None
     assert calls == []
     staging_directory, with_session = mapped_file_session(client, spec.file_plan)
     directory, files = staging_directory, with_session.files
@@ -51,7 +51,7 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     with pytest.raises(DuplicateSubmissionError):
         second.run()
     assert resolved.execution.directory.remote == "/home/tester/case"
-    assert resolved.files.stdout.remote_path == "/home/tester/case/stdout"
+    assert resolved.files.outputs.stdout.remote_path == "/home/tester/case/stdout"
     assert len(calls) == 1  # HOME lookup is cached; no mkdir, upload or submit.
     assert not (tmp_path / "case/stdout").exists()
 

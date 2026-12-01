@@ -541,7 +541,7 @@ class FileManifest:
 
         exact = set()
         other = []
-        for entry in chain(self.inputs, self.caches,
+        for entry in chain(self.inputs, self.outputs.caches,
                            (entry for entry in self.outputs if not entry.collect)):
             declared = entry.remote_path if remote else entry.local_path
             if declared is None:
@@ -574,21 +574,9 @@ class FileManifest:
                                                  stdout=outputs.stdout, stderr=outputs.stderr))
 
     @property
-    def caches(self):
-        return self.outputs.caches
-
-    @property
     def captured_at(self):
         """Publication timestamp belongs to the materialized output set."""
         return self.outputs.captured_at if isinstance(self.outputs, OutputFiles) else None
-
-    @property
-    def stdout(self):
-        return self.outputs.stdout
-
-    @property
-    def stderr(self):
-        return self.outputs.stderr
 
     @property
     def first_failed_file(self):
@@ -666,16 +654,17 @@ class FileManifest:
                     transformed.append(member)
             return tuple(transformed) if changed else entries
 
-        stdout, stderr = mapped(self.stdout, "output"), mapped(self.stderr, "output")
-        entries = mapped_collection(self.outputs.entries, "output")
-        caches = mapped_collection(self.outputs.caches, "cache")
-        if (captured_at is None and not diagnostics and entries is self.outputs.entries
-                and caches is self.outputs.caches and stdout is self.stdout and stderr is self.stderr):
+        outputs = self.outputs
+        stdout, stderr = mapped(outputs.stdout, "output"), mapped(outputs.stderr, "output")
+        entries = mapped_collection(outputs.entries, "output")
+        caches = mapped_collection(outputs.caches, "cache")
+        if (captured_at is None and not diagnostics and entries is outputs.entries
+                and caches is outputs.caches and stdout is outputs.stdout and stderr is outputs.stderr):
             return self
         changes = dict(entries=entries, caches=caches, stdout=stdout, stderr=stderr)
         if captured_at is not None:
             changes["captured_at"] = captured_at
-        return replace(self, outputs=replace(self.outputs, **changes),
+        return replace(self, outputs=replace(outputs, **changes),
                        failed_declarations=(*self.failed_declarations, *diagnostics)
                        if diagnostics else self.failed_declarations)
 
@@ -736,13 +725,13 @@ class FileManifest:
 
     @property
     def output_file(self):
-        return self.stdout.local_path if self.stdout is not None else None
+        return self.outputs.stdout.local_path if self.outputs.stdout is not None else None
 
     def stream_paths(self, *, remote=False):
         """Named stdout/stderr paths on the filesystem of the observer."""
         return tuple(
             None if entry is None else (entry.remote_path if remote else entry.local_path)
-            for entry in (self.stdout, self.stderr)
+            for entry in (self.outputs.stdout, self.outputs.stderr)
         )
 
     def namespace_entries(self):

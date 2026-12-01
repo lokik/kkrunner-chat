@@ -118,8 +118,8 @@ def test_publication_failure_is_persisted_without_changing_native_exit(tmp_path,
     assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == FailurePhase.OUTPUT
-    assert saved.files.stdout.availability_state == "failed"
-    assert saved.files.stdout.availability_message == "publisher lost"
+    assert saved.files.outputs.stdout.availability_state == "failed"
+    assert saved.files.outputs.stdout.availability_message == "publisher lost"
 
 
 def test_unknown_observation_does_not_finalize_execution(tmp_path, monkeypatch):
