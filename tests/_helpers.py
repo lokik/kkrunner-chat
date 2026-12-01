@@ -50,10 +50,11 @@ def attached_file_fixture(target, files):
 
 def mapped_file_session(client, plan):
     """Prepare a mapped manifest for direct staging and collection tests."""
+    from kkrunner import ExecutionSpec
     from kkrunner.client.file_session import map_submission
 
-    directory, files = client._submission_files(plan)
-    directory, files = map_submission(client.target, files, directory, plan.mapping.canonicalized(client.target))
+    run = client.create_run(ExecutionSpec(("true",), file_plan=plan))
+    directory, files = map_submission(client.target, run.files, run.execution.directory, run._submission_mapping)
     return directory, file_fixture(client.target, files)
 
 
@@ -71,8 +72,8 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
         client = ExecutionClient()
     if files is None and record is None:
         spec = ExecutionSpec(("true",)) if spec is None else spec
-        directory, manifest = client._submission_files(spec.file_plan)
-        files = directory, file_fixture(client.target, manifest)
+        declared = client.create_run(spec)
+        files = declared.execution.directory, file_fixture(client.target, declared.files)
     if record is None:
         directory, files = files
         record = RunRecord.new(
@@ -92,12 +93,12 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
 
 
 def create_native_run_parts(client, spec, *, submission_key=None):
-    from kkrunner.client.backend_execution import ExecutionBinding
-    directory, manifest = client._submission_files(spec.file_plan)
-    execution = ExecutionBinding(client.backend, client.target)
-    files = file_fixture(client.target, manifest)
-    return native_run(execution, client=client, files=(directory, files), spec=spec, submission_key=submission_key,
-                      detached=client.default_detached), files
+    from dataclasses import replace
+
+    run = client.create_run(spec)
+    if submission_key is not None:
+        run._record = replace(run.record, execution=replace(run.execution, submission_key=submission_key))
+    return run, file_fixture(client.target, run.files)
 
 
 def prepare_native_submission(job, request):
