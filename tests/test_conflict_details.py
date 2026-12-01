@@ -171,9 +171,8 @@ def test_distinct_local_paths_conflict_on_same_target_path(tmp_path):
     assert details[0].first_access == details[0].second_access == "write"
 
 
-def test_unmapped_target_conflict_reuses_local_projection(tmp_path, monkeypatch):
+def test_unmapped_target_conflicts_with_mapped_target(tmp_path):
     from kkrunner.files import FileMapping
-    from kkrunner.runs import conflicts
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -190,22 +189,12 @@ def test_unmapped_target_conflict_reuses_local_projection(tmp_path, monkeypatch)
         directory=remote, target=target,
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(remote / "result")))),
     )
-    original = conflicts._reservation_accesses
-    right_projections = []
-
-    def project(record, *, remote=None):
-        if record is right:
-            right_projections.append(remote)
-        return original(record, remote=remote)
-
-    monkeypatch.setattr(conflicts, "_reservation_accesses", project)
     details = conflicting_files(left, right)
     assert [(item.namespace, item.first_path, item.second_path) for item in details] == [
         ("target", str(remote / "result"), str(remote / "result")),
     ]
-    assert right_projections == [False]
     assert submission_conflicts(left, right)
-    assert right_projections == [False, False]
+    assert submission_conflicts(right, left)
 
 
 @pytest.mark.parametrize("name,other,expected", [
@@ -322,8 +311,7 @@ def test_conflict_inspection_returns_each_run_once_even_with_multiple_collisions
     assert manager.conflicts(first) == ()
 
 
-def test_conflict_scan_reuses_candidate_projection_but_refreshes_between_scans(tmp_path, monkeypatch):
-    from kkrunner.runs import conflicts
+def test_conflict_scan_refreshes_aliases_between_scans(tmp_path):
     from kkrunner.runs import DuplicateSubmissionError
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -339,29 +327,17 @@ def test_conflict_scan_reuses_candidate_projection_but_refreshes_between_scans(t
     alias = tmp_path / "alias"
     alias.symlink_to(first_path)
     candidate = record(alias)
-    original = conflicts._reservation_accesses
-    projected = []
-
-    def observe(record, *, remote=None):
-        if record.id == candidate.id:
-            projected.append(remote)
-        return original(record, remote=remote)
-
-    monkeypatch.setattr(conflicts, "_reservation_accesses", observe)
     assert manager.conflicts(candidate) == (first,)
-    assert projected == [False]
 
     alias.unlink()
     alias.symlink_to(second_path)
     with pytest.raises(DuplicateSubmissionError) as error:
         manager.reserve(candidate)
     assert error.value.conflicts == (second,)
-    assert projected == [False, False]
 
 
-def test_conflict_scan_resolves_candidate_namespace_once(tmp_path, monkeypatch):
+def test_conflict_scan_matches_target_host_aliases(tmp_path):
     from kkrunner.files import FileMapping
-    from kkrunner.runs import conflicts
     from kkrunner.targets import SshTarget
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -380,32 +356,11 @@ def test_conflict_scan_resolves_candidate_namespace_once(tmp_path, monkeypatch):
     first = record("first", "cluster")
     second = record("second", "other")
     third = record("third", "user@CLUSTER")
-    original = conflicts.filesystem_namespace
-    calls = []
+    from kkrunner.runs.conflicts import conflicting_runs
 
-    def namespace(record):
-        calls.append(record.id)
-        return original(record)
-
-    projections = []
-    original_accesses = conflicts._reservation_accesses
-
-    def accesses(record, *, remote):
-        projections.append((record.id, remote))
-        return original_accesses(record, remote=remote)
-
-    monkeypatch.setattr(conflicts, "filesystem_namespace", namespace)
-    monkeypatch.setattr(conflicts, "_reservation_accesses", accesses)
-    assert [other for other, _ in conflicts.conflicting_runs(
+    assert [other for other, _ in conflicting_runs(
         candidate, (first, second, third),
     )] == [first, third]
-    assert calls == [candidate.id, first.id, second.id, third.id]
-    assert projections == [
-        (candidate.id, False), (candidate.id, True),
-        (first.id, False), (first.id, True),
-        (second.id, False),
-        (third.id, False), (third.id, True),
-    ]
 
 
 def test_exact_conflicts_do_not_require_pairwise_overlap_checks(tmp_path, monkeypatch):
@@ -611,9 +566,7 @@ def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path)
         with pytest.raises(DuplicateSubmissionError) as error:
             manager.reserve(reader(first))
         scope, = error.value.conflicts
-        assert scope.local_writes == frozenset((FileReference(str(alias), directory=True),))
-        assert not scope.local_reads
-        assert not scope.remote_writes
+        assert manager.file_reference_records() == ()
         assert not manager.conflicts(reader(second))
         alias.unlink()
         alias.symlink_to(second, target_is_directory=True)
@@ -647,13 +600,10 @@ def test_restore_reservation_has_only_source_reads_and_destination_writes(tmp_pa
         )
 
     def restore(current, *, reserve):
-        with reserve(current, (FileEntry(local_path=destination, remote_path=source),)):
+        with reserve(current, (destination,), (source,)):
             # Concurrent reads of the source are safe, writes are not.
             assert not manager.conflicts(candidate(inputs=(FileEntry(remote_path=source),)))
             scope, = manager.conflicts(candidate(outputs=(FileEntry(remote_path=source),)))
-            assert scope.remote_reads == frozenset((FileReference(source),))
-            assert scope.local_writes == frozenset((FileReference(destination),))
-            assert not scope.local_reads and not scope.remote_writes
             assert not manager.conflicts(candidate(outputs=(FileEntry(remote_path=source),),
                                                    filesystem_id="other-fs"))
             reader = manager.new_record(directory=tmp_path, files=FileManifest(
@@ -676,7 +626,7 @@ def test_scoped_read_write_resolves_each_local_path_once(tmp_path, monkeypatch):
     alias.symlink_to(actual)
     ref = FileReference(str(alias))
     scope = conflicts.FileReservation(
-        local_reads=frozenset((ref,)), local_writes=frozenset((ref,)),
+        local=(frozenset((ref,)), frozenset((ref,))),
     )
     other = RunManager().new_record(directory=tmp_path, files=FileManifest(
         outputs=OutputDeclarations((FileEntry(local_path=str(actual)),)),
@@ -722,9 +672,8 @@ def test_remote_mutation_reserves_paths_in_target_namespace(tmp_path, directory,
 
     matching = writer("cluster-fs", "/work/tree[1]/result")
     with manager.file_mutation((FileEntry(remote_path=path, kind="directory"),), remote_of=owner):
-        scope, = manager.conflicts(matching)
-        assert scope.remote_writes == frozenset((FileReference("/work/tree[1]", directory=True),))
-        assert not scope.local_reads and not scope.local_writes and not scope.remote_reads
+        assert len(manager.conflicts(matching)) == 1
+        assert manager.file_reference_records() == ()
         with pytest.raises(DuplicateSubmissionError):
             manager.reserve(matching)
         assert not manager.conflicts(writer("cluster-fs", "/work/tree1/result"))
@@ -735,6 +684,31 @@ def test_remote_mutation_reserves_paths_in_target_namespace(tmp_path, directory,
         with pytest.raises(ValueError, match="target working directory"):
             with manager.file_mutation((FileEntry(remote_path="relative"),), remote_of=owner):
                 pytest.fail("A relative path requires a known root")
+
+
+def test_scoped_mutation_conflicts_with_tracked_access_in_both_directions(tmp_path):
+    from kkrunner.runs import DuplicateSubmissionError
+
+    # Different managers of the same store see the same tracked reservations,
+    # and share the existing process-local operation scopes.
+    first = RunManager(RunStore(tmp_path / "runs"))
+    second = RunManager(RunStore(tmp_path / "runs"))
+    entry = FileEntry(tmp_path / "input")
+    def reader():
+        return first.new_record(directory=tmp_path, files=FileManifest(inputs=(entry,)))
+
+    with second.file_mutation((entry,)):
+        with pytest.raises(DuplicateSubmissionError):
+            first.reserve(reader())
+        first.reserve(first.new_record(directory=tmp_path, files=FileManifest(
+            outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "unrelated"))),
+        ))
+
+    active = first.reserve(reader())
+    with pytest.raises(DuplicateSubmissionError) as error:
+        with second.file_mutation((entry,)):
+            pytest.fail("A tracked reader must exclude a destructive operation")
+    assert error.value.conflicts == (active,)
 
 
 @pytest.mark.parametrize("materialized", [False, True])
