@@ -597,14 +597,13 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
 
     def mark(local, state, message=None, *, version=None, capture=True):
         if version is not None and capture:
-            path = local
-            previous = versions.get(path)
+            previous = versions.get(local)
             if previous is not None:
                 unchanged = (previous.digest == version.digest if previous.digest is not None
                              else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
                 if not unchanged:
-                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-            versions[path] = replace(version, path=local)
+                    raise FileVersionCaptureError(f"Published output changed before capture: {local}")
+            versions[local] = version if os.fspath(version.path) == local else replace(version, path=local)
         availability[local] = state, message
 
     error = None
