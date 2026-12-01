@@ -718,7 +718,9 @@ class Run:
                     submit_only=submit_only, local_io=local_io, follow_options=follow_options,
                 )
             except SubmissionNotStarted as exc:
-                self._record_native(exc.status or ExecutionStatus(
+                # A definite rejection is a confirmed native fact too. Keep
+                # that failure primary even if publishing it was interrupted.
+                self._record_received(exc.status or ExecutionStatus(
                     RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
                 ))
                 raise
