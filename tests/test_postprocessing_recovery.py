@@ -400,8 +400,8 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.READY, files=capture_result_files(record.files),
     )
-    from kkrunner.runs import manager as manager_module
-    verify = manager_module.verify_processing_files
+    from kkrunner.runs import processing as processing_module
+    verify = processing_module.verify_processing_files
     get = store.get
     reads = []
 
@@ -424,7 +424,7 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         assert outcome.output_file == str(output)
         return output.read_text()
 
-    monkeypatch.setattr(manager_module, "verify_processing_files", verify_and_reassign)
+    monkeypatch.setattr(processing_module, "verify_processing_files", verify_and_reassign)
     monkeypatch.setattr(store, "get", read)
     assert manager.retry_postprocessing(ready, process) == "result"
     assert reads == [ready.id]
