@@ -20,7 +20,7 @@ from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, check_processing, collection_fields, complete_processing,
     finish_files, publish_file_fields,
 )
-from kkrunner.runs.records import RunRecord, _now, _changed_record, validate_record_identity
+from kkrunner.runs.records import RunRecord, _now, validate_record_identity
 from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
 
 # Internal, process-wide reservations are not application run history.
@@ -380,17 +380,7 @@ class RunManager:
             if record.is_active:
                 claimed = record.update_files(file_state=RunFileState.POSTPROCESSING)
             else:
-                try:
-                    claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
-                except BaseException:
-                    # An interrupted waiter may have lost the return value of
-                    # an already committed claim. File ownership excludes any
-                    # other processor; roll back only if this claim exists.
-                    record.update(lambda latest: _changed_record(
-                        latest, file_state=record.file_state, finished_at=record.finished_at,
-                        file_failure_phase=record.file_failure_phase, file_message=record.file_message,
-                    ) if latest.file_state == RunFileState.POSTPROCESSING else latest)
-                    raise
+                claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
             confirmed, result, error = complete_processing(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.

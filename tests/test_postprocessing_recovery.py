@@ -492,8 +492,10 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatch, committed):
+@pytest.mark.parametrize("error_type", [KeyboardInterrupt, OSError])
+def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, monkeypatch, committed, error_type):
     from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.runs import records
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
@@ -507,31 +509,38 @@ def test_interrupted_retry_claim_restores_failed_processing(tmp_path, monkeypatc
         file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
         file_message="original error", files=capture_result_files(record.files),
     )
-    dispatch = manager._reactivate_file_reservation
-    decode = manager.store._decode
-    rollback_reads = []
+    write = records.durable_write_json
+    failure = error_type("claim publication uncertain")
+    writes = []
 
-    def counted(path):
-        rollback_reads.append(path)
-        return decode(path)
-
-    def interrupt(*args, **kwargs):
+    def interrupt(path, data, **kwargs):
+        writes.append(data["file_state"])
         if committed:
-            claimed = dispatch(*args, **kwargs)
-            assert claimed.file_state == RunFileState.POSTPROCESSING
-        # Count only reads after the interrupted claim, not initial acquisition.
-        monkeypatch.setattr(manager.store, "_decode", counted)
-        raise KeyboardInterrupt
+            write(path, data, **kwargs)
+        raise failure
 
-    monkeypatch.setattr(manager, "_reactivate_file_reservation", interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        manager.retry_postprocessing(failed, lambda _: pytest.fail("processor started"))
-    assert len(rollback_reads) == 1
-    restored = manager.store.get(failed.id)
-    if not committed:
-        assert restored == failed
-    assert restored.file_state == failed.file_state
-    assert restored.file_failure_phase == failed.file_failure_phase
-    assert restored.file_message == failed.file_message
-    assert restored.finished_at == failed.finished_at
-    assert not restored.is_active
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "durable_write_json", interrupt)
+        with pytest.raises(error_type) as caught:
+            manager.retry_postprocessing(failed, lambda _: pytest.fail("processor started"))
+        assert caught.value is failure
+    assert writes == [RunFileState.POSTPROCESSING]
+
+    # Reopen the store as an independent observer after ownership is released.
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    current = manager.store.get(failed.id)
+    if committed:
+        assert current.file_state == RunFileState.POSTPROCESSING
+        assert current.file_failure_phase is None
+        assert current.file_message is None
+        assert current.finished_at is None
+        assert manager.store.runs(active=True) == (current,)
+    else:
+        assert current == failed
+        assert manager.store.runs(active=True) == ()
+    assert current.files == failed.files
+    assert current.state == failed.state
+    assert current.return_code == failed.return_code
+    assert manager.retry_postprocessing(failed.id, lambda outcome: output.read_text()) == "result"
+    assert manager.store.get(failed.id).file_state == RunFileState.POSTPROCESSED
+    assert manager.store.runs(active=True) == ()
