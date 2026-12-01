@@ -21,6 +21,36 @@ from kkrunner.files.queries import discover_members
 from kkrunner.support.decorators import depends_on, portable
 
 
+def output_exclusion(files, *, remote=False):
+    """Resolve protected names once for output discovery or snapshot selection."""
+    from kkrunner.files.paths import declaration_matches, local_path_identities
+
+    exact, other = set(), []
+    for entry in chain(files.inputs, files.outputs.caches,
+                       (entry for entry in files.outputs if not entry.collect)):
+        declared = entry.remote_path if remote else entry.local_path
+        if declared is None:
+            continue
+        identities = (os.path.normpath(declared),) if remote else local_path_identities(declared)
+        pattern = entry.is_pattern()
+        directory = entry.kind in ("tree", "directory")
+        if pattern or directory:
+            other.extend((identity, pattern, directory) for identity in identities)
+        else:
+            exact.update(identities)
+
+    def excluded(path):
+        if not exact and not other:
+            return False
+        candidates = (os.path.normpath(path),) if remote else local_path_identities(path)
+        return not exact.isdisjoint(candidates) or any(
+            declaration_matches(candidate, identity, pattern=pattern, directory=directory)
+            for identity, pattern, directory in other for candidate in candidates
+        )
+
+    return excluded
+
+
 @portable
 @depends_on(directory_entry_path)
 def prepare_target_outputs(request):
@@ -215,7 +245,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                     declaration.remote_path if remote else declaration.local_path)):
                 if path not in excluded:
                     if exclude is None:
-                        exclude = files._output_exclusion(remote=remote)
+                        exclude = output_exclusion(files, remote=remote)
                     excluded[path] = exclude(path)
                 if excluded[path]:
                     continue

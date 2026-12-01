@@ -5,7 +5,7 @@ import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 import pytest
 from kkrunner.files import OutputFiles, OutputDeclarations
-from kkrunner.files.availability import discover_local_files, prepare_target_outputs
+from kkrunner.files.availability import discover_local_files, output_exclusion, prepare_target_outputs
 
 
 def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), stdout=None):
@@ -503,11 +503,12 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         inputs=(entry("input.dat"), entry("additional.dat"), entry("stdin.dat")),
         outputs=OutputDeclarations((entry("scratch*.dat", kind="pattern", collect=False), entry("*.dat", kind="pattern")), caches=(entry("cache[1]", kind="tree"),)),
     )
+    excluded = output_exclusion(files, remote=remote)
     for name in ("input.dat", "stdin.dat", "additional.dat", "cache[1]",
                  "cache[1]/.hidden/data", "scratch-1.dat"):
-        assert files.output_excluded(str(root / name), remote=remote)
+        assert excluded(str(root / name))
     for name in ("cache1/data", "cache[1]-other/data", "result.dat"):
-        assert not files.output_excluded(str(root / name), remote=remote)
+        assert not excluded(str(root / name))
 
 
 def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
@@ -520,8 +521,9 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     files = FileManifest(
         outputs=OutputDeclarations((FileEntry(tmp_path / "*.dat", kind="pattern"),), caches=(FileEntry(tmp_path / "cache-*.dat", kind="pattern"),)),
     )
-    assert files.output_excluded(link)
-    assert not files.output_excluded(result)
+    excluded = output_exclusion(files)
+    assert excluded(link)
+    assert not excluded(result)
     found = discover_local_files(files)
     assert {entry.local_path for entry in found.outputs if entry.kind == "file"} == {str(result)}
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
@@ -699,7 +701,7 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
 
     monkeypatch.setattr(paths, "local_path_identities", unexpected)
     found = discover_local_files(manifest)
-    assert not manifest.output_excluded(candidate)
+    assert not output_exclusion(manifest)(candidate)
     assert found.outputs[0].availability_state == "available"
     assert found.outputs[0].local_path == str(candidate)
 
