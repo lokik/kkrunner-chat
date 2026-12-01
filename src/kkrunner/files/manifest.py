@@ -317,18 +317,18 @@ class OutputDeclarations:
     def stream_entries(self):
         return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
 
-    def collected(self, *, include_streams=True):
+    def collected(self):
         """Iterate collected outputs, including remote-only entries and named streams."""
-        return chain(self.stream_entries if include_streams else (),
+        return chain(self.stream_entries,
                      (entry for entry in self.entries if entry.collect))
 
-    def result_groups(self, *, include_streams=True, remote=False):
+    def result_groups(self, *, remote=False):
         """Iterate local result destinations by role; remote collection requires both paths."""
         def selected(entries):
             return (entry for entry in entries if entry.local_path is not None
                     and (not remote or entry.remote_path is not None))
 
-        return (("output", selected(self.collected(include_streams=include_streams))),
+        return (("output", selected(self.collected())),
                 ("cache", selected(entry for entry in self.caches if entry.collect)))
 
     def versions_by_path(self):
