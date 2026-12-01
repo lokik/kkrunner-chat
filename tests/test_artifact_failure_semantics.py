@@ -47,9 +47,7 @@ def _record(tmp_path, *, local=False):
 ])
 def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, state, code, phase):
     manager, record = _record(tmp_path)
-    failed_files = record.files.with_outputs(record.files.outputs.publish_results(availability={
-        str(tmp_path / "run.out"): ("failed", "SFTP connection lost"),
-    }))
+    failed_files = record.files.with_outputs(record.files.outputs.publish_results({str(tmp_path / "run.out"): {"availability": ("failed", "SFTP connection lost")}}))
     record = save_snapshot(record, files=failed_files)
     saved = manager.collect_files(record.update_native(ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome")))
     assert manager.store.get(record.id) == saved
@@ -110,7 +108,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
         initial, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=initial.files.with_outputs(initial.files.outputs.freeze()),
         execution=initial.execution.submitted("existing-backend")
     )
-    failed_files = initial.files.with_outputs(initial.files.outputs.publish_results(availability={str(output): ("failed", "interrupted transfer")}))
+    failed_files = initial.files.with_outputs(initial.files.outputs.publish_results({str(output): {"availability": ("failed", "interrupted transfer")}}))
     failed = save_snapshot(
         initial,
         state=RunState.FINISHED,
@@ -137,7 +135,7 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
             manager.collect_files(resumed)
         output.write_bytes(b"complete")
         from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(resumed.files.with_outputs(resumed.files.outputs.publish_results(availability={str(output): ("available", None)}))), None
+        return snapshot_result_files(resumed.files.with_outputs(resumed.files.outputs.publish_results({str(output): {"availability": ("available", None)}}))), None
 
     monkeypatch.setattr(file_session_module, "collect_results", collect)
     complete = manager.collect_files(initial.id)
@@ -185,7 +183,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         output.write_text("already available")
         other.write_text("retrieved")
         from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(retried.files.with_outputs(retried.files.outputs.publish_results(availability={str(other): ("available", None)}))), None
+        return snapshot_result_files(retried.files.with_outputs(retried.files.outputs.publish_results({str(other): {"availability": ("available", None)}}))), None
 
     monkeypatch.setattr(file_session_module, "collect_results", collect)
     assert manager.collect_files(record.id).file_state == RunFileState.READY

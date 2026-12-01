@@ -75,15 +75,15 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
     manifest = FileManifest(
         outputs=OutputFiles((FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")), caches=(FileEntry("/local/cache", "/remote/cache", "pending"),)),
     )
-    manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={
-        "/local/one": ("available", None),
-        "/local/two": ("failed", "connection lost"),
+    manifest = manifest.with_outputs(manifest.outputs.publish_results({
+        "/local/one": {"availability": ("available", None)},
+        "/local/two": {"availability": ("failed", "connection lost")},
     }))
     assert manifest.outputs.entries[0].availability_state == "available"
     assert manifest.outputs.entries[1].availability_state == "failed"
     assert manifest.outputs.first_failed_file is manifest.outputs.entries[1]
     assert manifest.outputs.availability_state == "failed"
-    manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/cache": ("skipped", None)}))
+    manifest = manifest.with_outputs(manifest.outputs.publish_results({"/local/cache": {"availability": ("skipped", None)}}))
     assert [entry.availability_state for _, entries in manifest.outputs.result_groups() for entry in entries] == ["available", "failed", "skipped"]
     assert manifest.outputs.availability_message == "connection lost"
     assert FileManifest.from_dict(asdict(manifest)) == manifest
@@ -105,7 +105,7 @@ def test_merged_stdout_stderr_publishes_both_role_entries():
     manifest = FileManifest(
         outputs=OutputFiles(stdout=FileEntry("/local/combined", "/remote/combined", "pending"), stderr=FileEntry("/local/combined", "/remote/combined", "pending")),
     )
-    manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/combined": ("available", None)}))
+    manifest = manifest.with_outputs(manifest.outputs.publish_results({"/local/combined": {"availability": ("available", None)}}))
     assert manifest.outputs.stdout.availability_state == "available"
     assert manifest.outputs.stderr.availability_state == "available"
     assert FileManifest.from_dict(asdict(manifest)) == manifest
@@ -118,7 +118,7 @@ def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
     )))
     assert manifest.outputs.entries[0].availability_state == "pending"
     assert manifest.outputs.entries[1].kind == "file"
-    manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/one.dat": ("available", None)}))
+    manifest = manifest.with_outputs(manifest.outputs.publish_results({"/local/one.dat": {"availability": ("available", None)}}))
     assert manifest.outputs.entries[0].availability_state == "pending"
     manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs.entries, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
@@ -142,8 +142,9 @@ def test_successful_pattern_is_replaced_before_collection():
     )
     assert [entry.local_path for entry in manifest.outputs.entries] == ["/local/one.dat", "/local/two.dat"]
     assert manifest.outputs.availability_state == "pending"
-    manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={
-        "/local/one.dat": ("available", None), "/local/two.dat": ("available", None),
+    manifest = manifest.with_outputs(manifest.outputs.publish_results({
+        "/local/one.dat": {"availability": ("available", None)},
+        "/local/two.dat": {"availability": ("available", None)},
     }))
     assert manifest.outputs.availability_state == "available"
 
@@ -162,7 +163,7 @@ def test_unresolved_declarations_cannot_be_available(kind):
 def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
     manifest = FileManifest(outputs=OutputFiles((FileEntry("/local/result"),)))
     with pytest.raises(ValueError, match=error):
-        manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/result": (state, message)}))
+        manifest.with_outputs(manifest.outputs.publish_results({"/local/result": {"availability": (state, message)}}))
     with pytest.raises(ValueError, match=error):
         FileEntry("/local/result", availability_state=state, availability_message=message)
 
@@ -208,7 +209,7 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
 def test_legacy_duplicate_stderr_declaration_is_updated_together():
     path = "/local/stderr"
     files = FileManifest( outputs=OutputFiles((FileEntry(path, availability_state="pending"),), stderr=FileEntry(path, availability_state="pending")))
-    updated = files.with_outputs(files.outputs.publish_results(availability={path: ("available", None)}))
+    updated = files.with_outputs(files.outputs.publish_results({path: {"availability": ("available", None)}}))
     assert updated.outputs.stderr.availability_state == "available"
     assert updated.outputs.entries[0].availability_state == "available"
 

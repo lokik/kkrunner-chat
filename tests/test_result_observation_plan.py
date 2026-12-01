@@ -525,9 +525,7 @@ def test_materialized_download_shares_aliases_and_partial_receipts(
     requests = {first: source, alias: source, second: str(remote / "second")}
     mapping = FileMapping(local, remote)
     version = FileVersion(first, None, "a" * 64)
-    transfers, errors = plan_result_downloads(
-        mapping, requests, {alias: FileVersion(alias, None, version.digest)}, overwrite=overwrite,
-    )
+    transfers, errors = plan_result_downloads(mapping, requests, {alias: FileVersion(alias, None, version.digest)}.get, overwrite=overwrite)
     assert not errors
     failure = OSError("interrupted batch")
 
@@ -584,9 +582,7 @@ def test_shared_download_checks_alias_digest_before_publication(tmp_path, overwr
     requests = {str(first): str(source), str(alias): str(source),
                 str(second): str(remote / second.name)}
     mapping = FileMapping(local, remote)
-    transfers, errors = plan_result_downloads(
-        mapping, requests, {str(alias): version}, overwrite=overwrite,
-    )
+    transfers, errors = plan_result_downloads(mapping, requests, {str(alias): version}.get, overwrite=overwrite)
     assert not errors
     results = {}
 

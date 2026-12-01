@@ -105,7 +105,7 @@ def _update_file_availabilities(record, updates):
     def update(latest):
         if latest.is_active and latest.files.outputs.captured_at is None:
             raise RuntimeError("Uncaptured file progress belongs to the collection owner")
-        files = latest.files.with_outputs(latest.files.outputs.publish_results(availability=updates))
+        files = latest.files.with_outputs(latest.files.outputs.publish_results(updates))
         return _changed_record(latest, files=files)
 
     return record.update(update)
@@ -133,15 +133,15 @@ def retrieve_result_files(record, *, reserve):
     # requested aliases. Reserve all mapped requests before attempting I/O
     # on their remote sources, including sources that may have disappeared.
     try:
-        transfers, errors = plan_result_downloads(record.files.mapping, missing, versions)
+        transfers, errors = plan_result_downloads(record.files.mapping, missing, versions.get)
     except (OSError, SubprocessError) as exc:
         transfers, errors = {}, dict.fromkeys(missing, exc)
-    updates = {path: ("failed", str(error))
+    updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
 
     def mark(path, state, message=None, *, version=None):
         if path in result_paths:
-            updates[path] = state, message
+            updates[path] = {"availability": (state, message)}
 
     reservation = FileReservation(
         local=(frozenset(), frozenset(map(FileReference, transfers))),

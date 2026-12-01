@@ -13,7 +13,7 @@ from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
 
 
-def plan_result_downloads(mapping, files, versions, *, overwrite=False):
+def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
     """Resolve and group literal destinations before any transfer or reservation."""
     if mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
@@ -41,7 +41,7 @@ def plan_result_downloads(mapping, files, versions, *, overwrite=False):
         if previous != remote:
             raise ValueError(f"Different result sources map to {destination}")
         for key in (path, destination):
-            version = versions.get(key)
+            version = version_at(key) if version_at is not None else None
             if version is None or version.digest is None:
                 continue
             if digest is not None and digest != version.digest:

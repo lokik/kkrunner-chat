@@ -548,9 +548,9 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     assert files.with_outputs(files.outputs.settle_pending_files()) is files
     assert files.with_outputs(files.outputs.settle_pending_files("irrelevant")) is files
     assert files.with_outputs(files.outputs.retry_failed_files()) is files
-    assert files.with_outputs(files.outputs.publish_results(availability={stream.local_path: ("available", None)})) is files
+    assert files.with_outputs(files.outputs.publish_results({stream.local_path: {"availability": ("available", None)}})) is files
 
-    updated = files.with_outputs(files.outputs.publish_results(availability={stream.local_path: ("failed", "error")}))
+    updated = files.with_outputs(files.outputs.publish_results({stream.local_path: {"availability": ("failed", "error")}}))
     assert updated.outputs.stdout.availability_state == updated.outputs.stderr.availability_state == "failed"
     assert updated.outputs.stdout.availability_message == updated.outputs.stderr.availability_message == "error"
     assert updated.outputs.caches is files.outputs.caches
@@ -1013,7 +1013,7 @@ def test_resolved_directory_root_is_a_concrete_member(tmp_path):
     assert directory.local_path == str(root)
     # Even if the root needs to be checked again, it cannot select new files.
     (root / "later").write_text("later")
-    pending = resolved.with_outputs(resolved.outputs.publish_results(availability={directory.local_path: ("pending", None)}))
+    pending = resolved.with_outputs(resolved.outputs.publish_results({directory.local_path: {"availability": ("pending", None)}}))
     assert pending.outputs.materialized
     checked = discover_result_files(pending)
     assert checked == resolved

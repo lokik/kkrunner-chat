@@ -347,9 +347,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     files = FileManifest(outputs=OutputFiles(caches=caches, cache_baselines=tuple(baselines.items()),
                          stdout=FileEntry(output, availability_state="available", version=version), materialized=True))
     if failure == "transfer":
-        files = files.with_outputs(files.outputs.publish_results(availability={
-            str(tmp_path / "cache.dat"): ("failed", "download failed"),
-        }))
+        files = files.with_outputs(files.outputs.publish_results({str(tmp_path / "cache.dat"): {"availability": ("failed", "download failed")}}))
         assert snapshot_result_files(files, sync=False) is files
     elif failure == "capture":
         output.write_bytes(b"changed")
@@ -396,13 +394,13 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     version = FileVersion.capture(path)
     entry = FileEntry(path, availability_state="available")
     files = FileManifest(outputs=OutputFiles(stdout=entry, stderr=entry))
-    captured = files.with_outputs(files.outputs.publish_results(versions={str(path): version}))
+    captured = files.with_outputs(files.outputs.publish_results({str(path): {"version": version}}))
     assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
     assert tuple(captured.outputs.versions_by_path().values()) == (version,)
     assert tuple(files.outputs.versions_by_path().values()) == ()
-    assert captured.outputs.publish_results(versions={}) is captured.outputs
+    assert captured.outputs.publish_results({}) is captured.outputs
     with pytest.raises(ValueError, match="concrete collected file"):
-        OutputFiles().publish_results(versions={str(path): version})
+        OutputFiles().publish_results({str(path): {"version": version}})
 
 
 
@@ -478,13 +476,13 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
         pytest.fail("Publication must not compare content identities")
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
-    refreshed = files.with_outputs(files.outputs.publish_results(versions={str(path): updated}))
+    refreshed = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
     assert refreshed.outputs.stdout.version is refreshed.outputs.stderr.version is refreshed.outputs.entries[0].version is updated
     assert refreshed.outputs.entries[1] is scratch
     assert refreshed.outputs.entries[2] is other
     assert refreshed.outputs.caches[0] is cache
-    assert refreshed.with_outputs(refreshed.outputs.publish_results(versions={str(path): updated})) is refreshed
-    assert refreshed.with_outputs(refreshed.outputs.publish_results(availability={str(path): ("available", None)})) is refreshed
+    assert refreshed.with_outputs(refreshed.outputs.publish_results({str(path): {"version": updated}})) is refreshed
+    assert refreshed.with_outputs(refreshed.outputs.publish_results({str(path): {"availability": ("available", None)}})) is refreshed
 
 
 def test_result_publication_updates_identity_and_availability_together(tmp_path):
@@ -497,18 +495,15 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     cache = FileEntry(path, availability_state="pending")
     scratch = FileEntry(path, collect=False)
     files = FileManifest(outputs=OutputFiles((scratch,), (cache,), stdout=output))
-    published = files.with_outputs(files.outputs.publish_results(
-        availability={str(path): ("available", None)}, versions={str(path): version},
-    ))
+    published = files.with_outputs(files.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}}))
     assert published.outputs.stdout.version is version
     assert published.outputs.stdout.availability_state == "available"
     assert published.outputs.caches[0].availability_state == "available"
     assert published.outputs.caches[0].version is None
     assert published.outputs.entries[0] is scratch
-    assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("available", None)},
-                                     versions={str(path): version})) is published
-    assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("failed", "error")})).outputs.stdout.version is version
-    assert published.outputs.publish_results(versions={}) is published.outputs
+    assert published.with_outputs(published.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}})) is published
+    assert published.with_outputs(published.outputs.publish_results({str(path): {"availability": ("failed", "error")}})).outputs.stdout.version is version
+    assert published.outputs.publish_results({}) is published.outputs
 
 
 def test_file_state_reads_final_literal_versions(tmp_path):

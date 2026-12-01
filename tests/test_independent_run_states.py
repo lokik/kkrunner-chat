@@ -451,7 +451,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         # A collection policy can skip an output even when a local path exists.
         assert not hasattr(run, "_file_session")
         return capture_result_files(
-            files.with_outputs(files.outputs.publish_results(availability={str(output): ("skipped", None)})), require_outputs=False,
+            files.with_outputs(files.outputs.publish_results({str(output): {"availability": ("skipped", None)}})), require_outputs=False,
         ), None
 
     monkeypatch.setattr(file_session_module, "collect_results", finalize)
@@ -1190,7 +1190,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     record = RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ).update_files(file_state=RunFileState.COLLECTING)
-    progress = files.with_outputs(files.outputs.publish_results(availability={str(path): ("available", None)}))
+    progress = files.with_outputs(files.outputs.publish_results({str(path): {"availability": ("available", None)}}))
     saved = []
 
     def interrupted(target, files, **kwargs):
@@ -1227,7 +1227,7 @@ def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monke
     def interrupted(target, files, **kwargs):
         assert not hasattr(run, "_file_session")
         assert run.state is RunState.FINISHED
-        return files.with_outputs(files.outputs.publish_results(availability={str(output): ("available", None)})), asyncio.CancelledError("collection interrupted")
+        return files.with_outputs(files.outputs.publish_results({str(output): {"availability": ("available", None)}})), asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(file_session_module, "collect_results", interrupted)
     original = run._set_file_state

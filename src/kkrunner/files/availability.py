@@ -353,10 +353,10 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     remote_to_local = mapping.map_remote if mapping is not None else None
 
     # Explicit paths retain their existing priority over expanded members.
-    files = files.with_outputs(files.outputs.publish_results(availability={
-        entry.local_path: _result_availability(
+    files = files.with_outputs(files.outputs.publish_results({
+        entry.local_path: {"availability": _result_availability(
             role, entry, "available" if requests[request] else "skipped", require_outputs,
-        )
+        )}
         for role, entry, request in exact
     }))
     if patterns:
@@ -421,4 +421,5 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(path).st_mode):
             raise FileVersionCaptureError(f"Expected directory at {path}")
     snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files)
-    return result_files.with_outputs(outputs.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat()))
+    return result_files.with_outputs(outputs.publish_results({path: {"version": version} for path, version in versions.items()},
+                                                captured_at=datetime.now(timezone.utc).isoformat()))
