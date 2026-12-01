@@ -21,7 +21,7 @@ def _sequence(value):
     return (value,) if isinstance(value, (str, os.PathLike)) else value
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True)
 class FilePlan:
     """Declare the files and transfer policy of a calculation.
 
