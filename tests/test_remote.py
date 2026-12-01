@@ -901,18 +901,19 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
     )
 
     local_hashes = []
+    observe_contents = versions.observe_file_contents
 
-    def observe_hash(path, **kwargs):
+    def observe_hash(path, *args, **kwargs):
         local_hashes.append(Path(path).name)
-        return file_digest(path, **kwargs)
+        return observe_contents(path, *args, **kwargs)
 
     remote_hashes = []
 
-    def observe_remote_hash(path):
+    def observe_remote_hash(path, **kwargs):
         remote_hashes.append(Path(path).name)
-        return file_digest(path)
+        return file_digest(path, **kwargs)
 
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
     monkeypatch.setattr(queries, "file_digest", observe_remote_hash)
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
@@ -970,11 +971,13 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
                         source.write_text("same")
             return result
 
-    def observe_hash(path, **kwargs):
-        hashes.append(Path(path))
-        return file_digest(path, **kwargs)
+    observe_contents = versions.observe_file_contents
 
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    def observe_hash(path, *args, **kwargs):
+        hashes.append(Path(path))
+        return observe_contents(path, *args, **kwargs)
+
+    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
     spec = ExecutionSpec(
         ("unused",),
         file_plan=FilePlan(
@@ -1030,19 +1033,20 @@ def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatc
         (local / name).write_text(name if retained else "old")
         (remote / name).write_text(name if retained else "new " + name)
     digest = versions.file_digest
+    observe_contents = versions.observe_file_contents
     hashes = []
 
-    def observe_hash(path, **kwargs):
+    def observe_hash(path, *args, **kwargs):
         if scenario == "different_size":
             assert Path(path).read_text() == "new " + Path(path).name
         hashes.append(Path(path).name)
-        return digest(path, **kwargs)
+        return observe_contents(path, *args, **kwargs)
 
     def sync(path):
         if scenario == "rewrite" and Path(path).name == "exact.dat":
             Path(path).write_text("another producer")
 
-    monkeypatch.setattr(versions, "file_digest", observe_hash)
+    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
     if scenario != "different_size":
         monkeypatch.setattr(availability, "sync_file_data", sync)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -2088,7 +2092,7 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
         pytest.fail("A received file must not be hashed again during capture")
 
     monkeypatch.setattr(transport, "receive_archive", observe)
-    monkeypatch.setattr(versions, "file_digest", unexpected_rehash)
+    monkeypatch.setattr(versions, "observe_file_contents", unexpected_rehash)
     spec = ExecutionSpec(
         ("unused",),
         file_plan=FilePlan(
