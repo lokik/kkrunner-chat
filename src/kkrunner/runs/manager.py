@@ -8,20 +8,17 @@ from dataclasses import replace
 from itertools import chain
 from threading import Lock
 
-from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
 from kkrunner.files.transport import requires_file_transfer
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
-from kkrunner.client import backend_execution
+from kkrunner.execution import FailurePhase, RunFileState, RunState
 from kkrunner.runs.conflicts import (
     FileReservation, conflicting_runs, filesystem_namespace, reservation_references,
 )
-from kkrunner.runs import files as run_files
+from kkrunner.runs import files as run_files, observation as run_observation
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, complete_processing,
-    finish_files, skipped_collection_fields,
 )
-from kkrunner.runs.records import RunRecord, _now, validate_record_identity
-from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
+from kkrunner.runs.records import RunRecord, _now
+from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for, try_file_ownership
 
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
@@ -78,57 +75,8 @@ class RunManager:
 
     def retrieve_result_files(self, run):
         """Restore missing results, verifying captured digests before replacement."""
-        with self._try_file_ownership(run, required=True) as (record, _):
+        with try_file_ownership(run, self.store, required=True) as (record, _):
             return run_files.retrieve_result_files(record, reserve=self._scoped_reservation)
-
-    def _recover_submitting(self, record, *, retrieve_ended=False):
-        """Return the current record and whether submission recovery handled this refresh."""
-        with ExitStack() as ownership:
-            record, owned = ownership.enter_context(self._try_file_ownership(record))
-            if (not record.submission_recovery_pending or not record.is_active
-                    or record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
-                return record, False
-            if owned is None or not record.execution.available:
-                return record, True
-            try:
-                recovery = backend_execution.recover_submission(
-                    record.execution,
-                    submitted_at=record.updated_at,
-                )
-            except UnsupportedCapability as exc:
-                return record.update_native(ExecutionStatus(
-                    RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client",
-                )), True
-            if recovery is None:
-                return record, True
-
-            backend_id = recovery["remote_id"]
-            status = None
-            try:
-                if (observation := recovery.get("status")) is not None:
-                    status = decode_job_status(observation)
-            finally:
-                # A valid receipt establishes identity even without a valid
-                # status. Persist it before ACK or any further backend query.
-                recovered = record.update_native(status, backend_id=backend_id)
-                run_files.acknowledge_receipts(recovered, submission=True)
-            if status is None and recovered.native_observation_pending:
-                # The identity is durable; the normal refresh batch can observe it.
-                return recovered, False
-            if recovered.file_completion_pending:
-                recovered = self._finish_observed_files(recovered, ownership, retrieve_ended=retrieve_ended)
-            return recovered, True
-
-    def recover_preprocessing(self, record):
-        """Recover abandoned preprocessing without consulting an execution backend."""
-        with self._try_file_ownership(record) as (latest, owned):
-            if owned is None or latest.file_state != RunFileState.PREPROCESSING:
-                return latest
-            return latest.update_files(**skipped_collection_fields(
-                latest.execution.target, latest.files,
-                preprocessing_error=("Client preprocessing was interrupted before submission"
-                                     if latest.state != RunState.CANCELLED else None),
-            ))
 
     @contextmanager
     def preprocessing_reservation(self, plan):
@@ -264,45 +212,6 @@ class RunManager:
         with self._scoped_reservation(scope, owner=owner):
             yield
 
-    @contextmanager
-    def _try_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None):
-        """Read under file ownership for the duration of this operation."""
-        store, owner = claim_file_ownership(record, self.store, required=required, busy_error=busy_error)
-        try:
-            latest = resolve_record(record, store) if owner is not None or read_busy else None
-            yield latest, owner
-        finally:
-            if owner is not None:
-                owner.release()
-
-    def _apply_file_observation(self, record, *, collect=False,
-                                retrieve_ended=False, read_busy=False):
-        """Apply confirmed file facts under one ownership scope.
-
-        Cancellation only publishes known facts. Refresh may additionally
-        collect files and acknowledge their receipt after releasing ownership.
-        """
-        if not record.file_completion_pending:
-            return record
-        with ExitStack() as ownership:
-            latest, owned = ownership.enter_context(self._try_file_ownership(record, read_busy=read_busy))
-            if owned is None:
-                return record if latest is None else latest
-            if not latest.file_completion_pending:
-                return latest
-            return self._finish_observed_files(
-                latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
-            )
-
-    @staticmethod
-    def _finish_observed_files(record, ownership, *, collect=True, retrieve_ended=False):
-        """Finish under file ownership, then acknowledge newly settled collection."""
-        current, _ = finish_files(record, collect=collect, retrieve_ended=retrieve_ended)
-        ownership.close()
-        if collect and record.file_state.is_finalizing:
-            run_files.acknowledge_receipts(current, result=True)
-        return current
-
     def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
         with self._reservation_transaction(record.store) as check:
@@ -335,9 +244,9 @@ class RunManager:
         is never restarted or observed; postprocessing is a separate operation.
         """
         with ExitStack() as ownership:
-            current, _ = ownership.enter_context(self._try_file_ownership(run, required=True))
+            current, _ = ownership.enter_context(try_file_ownership(run, self.store, required=True))
             if not current.file_state.is_finalizing and current.file_completion_pending:
-                return self._finish_observed_files(current, ownership)
+                return run_observation.finish_observed_files(current, ownership)
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
             if (not current.state.is_terminal or (
@@ -348,7 +257,7 @@ class RunManager:
                 current = self._reopen_download_owned(current)
             if not current.file_state.is_finalizing:
                 raise ValueError("Backend output has not been confirmed ready for collection")
-            current = self._finish_observed_files(current, ownership, retrieve_ended=True)
+            current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing and not current.execution.target.available:
                 raise ValueError("File collection requires a confirmed exit and an available target")
             return current
@@ -357,8 +266,8 @@ class RunManager:
         """Retry a failed or interrupted processing attempt without rerunning a job."""
         if not callable(process_result):
             raise TypeError("Postprocessing retry requires a callable result processor")
-        with self._try_file_ownership(
-            run, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
+        with try_file_ownership(
+            run, self.store, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
         ) as (record, _):
             if record.state == RunState.CANCELLED:
                 raise ValueError("Cancelled calculations cannot be postprocessed")
@@ -381,77 +290,14 @@ class RunManager:
         )
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
-        """Refresh stored records on the caller thread, collecting confirmed output.
-
-        Explicit records must retain their owning store; omit records to scan
-        this manager's active history.
-        """
-        keys, current = self._refresh_records(records, on_error)
-        groups = {}
-        for key, record in tuple(current.items()):
-            fresh = records is None
-            while True:
-                if record.file_state == RunFileState.PREPROCESSING:
-                    try:
-                        record = self.recover_preprocessing(record)
-                    except FileNotFoundError:
-                        current.pop(key, None)
-                        break
-                    current[key] = record
-                    fresh = True
-                    if record.file_state == RunFileState.PREPROCESSING:
-                        break
-                if record.is_active and record.execution.available and record.submission_recovery_pending:
-                    record, handled = self._recover_submitting(record, retrieve_ended=retrieve_ended)
-                    current[key] = record
-                    fresh = True
-                    if handled:
-                        break
-                if record.file_completion_pending:
-                    current[key] = self._apply_file_observation(
-                        record, collect=True, retrieve_ended=retrieve_ended, read_busy=True,
-                    )
-                    break
-                if record.native_status_queryable:
-                    config = (record.execution.target, record.execution.backend.name)
-                    groups.setdefault(config, []).append(key)
-                    break
-                if fresh:
-                    break
-                # A caller's snapshot with no actionable facts may be stale.
-                # Reclassify the resolved record once, without an extra read
-                # for native queries or ownership-scoped recovery.
-                record = current[key] = resolve_record(record, record.store)
-                fresh = True
-
-        for group in groups.values():
-            statuses = backend_execution.status_executions(
-                *(current[key].execution for key in group)
-            )
-            for key, status in zip(group, statuses):
-                current[key] = self._apply_file_observation(
-                    current[key].update_native(status), collect=True,
-                    retrieve_ended=retrieve_ended,
-                )
-        return tuple(current[key] for key in keys if key in current)
-
-    def _refresh_records(self, records, on_error):
-        if records is None:
+        """Refresh selected records or scan this manager's active history."""
+        already_read = records is None
+        if already_read:
             options = {} if on_error is None else {"on_error": on_error}
-            current = {record.key: record for record in self.store.runs(active=True, **options)}
-            return tuple(current), current
-        # Preserve input positions but resolve each stored identity only once.
-        keys = []
-        current = {}
-        for record in records:
-            if record.store is None:
-                raise ValueError("Refresh requires store-bound RunRecords")
-            key = record.key
-            keys.append(key)
-            if key in current:
-                validate_record_identity(current[key], record)
-            current[key] = record
-        return keys, current
+            records = self.store.runs(active=True, **options)
+        return run_observation.refresh_records(
+            records, already_read=already_read, retrieve_ended=retrieve_ended,
+        )
 
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""
@@ -471,7 +317,7 @@ class RunManager:
         from kkrunner.client.backend_execution import cancel_native
 
         status = cancel_native(record.execution)
-        return self._apply_file_observation(record.update_native(status))
+        return run_observation.apply_file_observation(record.update_native(status))
 
     def attach(
         self, run, *, process_result=None,
@@ -491,7 +337,7 @@ class RunManager:
         if not record.execution.available:
             raise ValueError("Unsupported backend or transport; only local history is available")
         return Run(
-            manager=self, record=record,
+            record=record,
             process_result=process_result, callback=callback,
             output_listener=output_listener,
         )

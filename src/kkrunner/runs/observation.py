@@ -1,5 +1,14 @@
-"""Read-only observation of a recorded execution, without lifecycle ownership."""
+"""Native observation of saved executions, with explicit read-only or owned operations."""
 
+from contextlib import ExitStack
+
+from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
+from kkrunner.client import backend_execution
+from kkrunner.execution import ExecutionStatus, RunFileState, RunState
+from kkrunner.runs import files as run_files
+from kkrunner.runs.processing import finish_files, skipped_collection_fields
+from kkrunner.runs.records import validate_record_identity
+from kkrunner.runs.stores import resolve_record, try_file_ownership
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion
@@ -91,3 +100,144 @@ def follow_record(record, on_output, *, from_start=False):
         stdout_offset=0 if from_start and stdout is not None else None,
         stderr_offset=0 if from_start and stderr is not None else None,
     )
+
+
+def apply_file_observation(record, *, collect=False,
+                            retrieve_ended=False, read_busy=False):
+    """Apply confirmed file facts under one ownership scope.
+
+    Cancellation only publishes known facts. Refresh may additionally
+    collect files and acknowledge their receipt after releasing ownership.
+    """
+    if not record.file_completion_pending:
+        return record
+    with ExitStack() as ownership:
+        latest, owned = ownership.enter_context(try_file_ownership(record, read_busy=read_busy))
+        if owned is None:
+            return record if latest is None else latest
+        if not latest.file_completion_pending:
+            return latest
+        return finish_observed_files(
+            latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
+        )
+
+def finish_observed_files(record, ownership, *, collect=True, retrieve_ended=False):
+    """Finish under file ownership, then acknowledge newly settled collection."""
+    current, _ = finish_files(record, collect=collect, retrieve_ended=retrieve_ended)
+    ownership.close()
+    if collect and record.file_state.is_finalizing:
+        run_files.acknowledge_receipts(current, result=True)
+    return current
+
+
+def _recover_submitting(record, *, retrieve_ended=False):
+    """Return the current record and whether submission recovery handled this refresh."""
+    with ExitStack() as ownership:
+        record, owned = ownership.enter_context(try_file_ownership(record))
+        if (not record.submission_recovery_pending or not record.is_active
+                or record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
+            return record, False
+        if owned is None or not record.execution.available:
+            return record, True
+        try:
+            recovery = backend_execution.recover_submission(
+                record.execution,
+                submitted_at=record.updated_at,
+            )
+        except UnsupportedCapability as exc:
+            return record.update_native(ExecutionStatus(
+                RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client",
+            )), True
+        if recovery is None:
+            return record, True
+
+        backend_id = recovery["remote_id"]
+        status = None
+        try:
+            if (observation := recovery.get("status")) is not None:
+                status = decode_job_status(observation)
+        finally:
+            # A valid receipt establishes identity even without a valid
+            # status. Persist it before ACK or any further backend query.
+            recovered = record.update_native(status, backend_id=backend_id)
+            run_files.acknowledge_receipts(recovered, submission=True)
+        if status is None and recovered.native_observation_pending:
+            # The identity is durable; the normal refresh batch can observe it.
+            return recovered, False
+        if recovered.file_completion_pending:
+            recovered = finish_observed_files(recovered, ownership, retrieve_ended=retrieve_ended)
+        return recovered, True
+
+
+def recover_preprocessing(record):
+    """Recover abandoned preprocessing without consulting an execution backend."""
+    with try_file_ownership(record) as (latest, owned):
+        if owned is None or latest.file_state != RunFileState.PREPROCESSING:
+            return latest
+        return latest.update_files(**skipped_collection_fields(
+            latest.execution.target, latest.files,
+            preprocessing_error=("Client preprocessing was interrupted before submission"
+                                 if latest.state != RunState.CANCELLED else None),
+        ))
+
+
+def refresh_records(records, *, already_read=False, retrieve_ended=False):
+    """Refresh bound records, deduplicating native queries and owning file work."""
+    # Preserve input positions but resolve each stored identity only once.
+    keys = []
+    current = {}
+    for record in records:
+        if record.store is None:
+            raise ValueError("Refresh requires store-bound RunRecords")
+        key = record.key
+        keys.append(key)
+        if key in current:
+            validate_record_identity(current[key], record)
+        current[key] = record
+    groups = {}
+    for key, record in tuple(current.items()):
+        fresh = already_read
+        while True:
+            if record.file_state == RunFileState.PREPROCESSING:
+                try:
+                    record = recover_preprocessing(record)
+                except FileNotFoundError:
+                    current.pop(key, None)
+                    break
+                current[key] = record
+                fresh = True
+                if record.file_state == RunFileState.PREPROCESSING:
+                    break
+            if record.is_active and record.execution.available and record.submission_recovery_pending:
+                record, handled = _recover_submitting(record, retrieve_ended=retrieve_ended)
+                current[key] = record
+                fresh = True
+                if handled:
+                    break
+            if record.file_completion_pending:
+                current[key] = apply_file_observation(
+                    record, collect=True, retrieve_ended=retrieve_ended, read_busy=True,
+                )
+                break
+            if record.native_status_queryable:
+                config = (record.execution.target, record.execution.backend.name)
+                groups.setdefault(config, []).append(key)
+                break
+            if fresh:
+                break
+            # A caller's snapshot with no actionable facts may be stale.
+            # Reclassify the resolved record once, without an extra read
+            # for native queries or ownership-scoped recovery.
+            record = current[key] = resolve_record(record, record.store)
+            fresh = True
+
+    for group in groups.values():
+        statuses = backend_execution.status_executions(
+            *(current[key].execution for key in group)
+        )
+        for key, status in zip(group, statuses):
+            current[key] = apply_file_observation(
+                current[key].update_native(status), collect=True,
+                retrieve_ended=retrieve_ended,
+            )
+    return tuple(current[key] for key in keys if key in current)

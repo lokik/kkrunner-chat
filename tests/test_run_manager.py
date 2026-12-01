@@ -1,3 +1,4 @@
+from kkrunner.runs import observation as run_observation
 from kkrunner.files import FileManifest
 from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
@@ -569,7 +570,7 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
     manager = RunManager(store)
     record = manager.reserve(RunRecord.new(store=manager.store, directory=tmp_path))
     caller = get_ident()
-    recover = manager.recover_preprocessing
+    recover = run_observation.recover_preprocessing
     calls = []
 
     def recover_local(snapshot):
@@ -577,7 +578,7 @@ def test_refresh_preprocessing_only_needs_no_client_loop(tmp_path, monkeypatch, 
         calls.append(snapshot.key)
         return recover(snapshot)
 
-    monkeypatch.setattr(manager, "recover_preprocessing", recover_local)
+    monkeypatch.setattr(run_observation, "recover_preprocessing", recover_local)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Local preprocessing needs no client loop"))
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No native operation"))
@@ -826,7 +827,7 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
         return [{"state": "finished", "return_code": 0}]
 
     monkeypatch.setattr(type(client.target), "call", query)
-    run = Run(record=record, manager=manager)
+    run = Run(record=record)
     assert run.refresh() == RunState.FINISHED
     pending = phase == RunFileState.WAITING
     assert queries == ([["native"]] if pending else [])

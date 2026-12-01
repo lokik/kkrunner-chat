@@ -1,3 +1,4 @@
+from kkrunner.runs import observation as run_observation
 from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
@@ -1423,7 +1424,7 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_cancel_native", cancel)
     monkeypatch.setattr(run, "_observe_native", observe)
-    monkeypatch.setattr(manager, "_apply_file_observation", unexpected)
+    monkeypatch.setattr(run_observation, "apply_file_observation", unexpected)
 
     assert run.run().state == RunState.CANCELLED
     saved = manager.store.get(run.id)
@@ -1447,7 +1448,7 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
     run.submit()
 
     calls = []
-    original = manager._apply_file_observation
+    original = run_observation.apply_file_observation
     entered, release = Event(), Event()
 
     def publish(record):
@@ -1465,7 +1466,7 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
         assert record.execution.backend_id == "native-1"
         return ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
-    monkeypatch.setattr(manager, "_apply_file_observation", publish)
+    monkeypatch.setattr(run_observation, "apply_file_observation", publish)
     monkeypatch.setattr(run, "_cancel_native", cancel)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(run.cancel)

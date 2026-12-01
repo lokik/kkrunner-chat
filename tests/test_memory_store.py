@@ -1,4 +1,6 @@
 """Memory and disk stores share identity rules, not persistence."""
+from kkrunner.runs import observation as run_observation
+from kkrunner.runs.stores import try_file_ownership
 from tests._helpers import reserve_submitting
 from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run
@@ -417,6 +419,7 @@ def test_failed_wait_lookup_releases_observation_claim(tmp_path, monkeypatch, me
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native"))
     attached = manager.attach(record)
+    assert attached.manager is None
 
     def fail(run_id):
         assert run_id == record.id
@@ -714,13 +717,13 @@ def test_preprocessing_recovery_observes_foreign_owner_without_claiming_busy_fil
     assert owner.acquire(blocking=False)
     try:
         latest = record.update_files(file_state=RunFileState.PREPROCESSING, file_message="newer")
-        assert manager.recover_preprocessing(record) == latest
+        assert run_observation.recover_preprocessing(record) == latest
         with pytest.raises(RuntimeError, match="A live client owns this run"):
             manager.forget(record, force=True)
         assert not store.observation_lock(record).acquire(blocking=False)
     finally:
         owner.release()
-    recovered = manager.recover_preprocessing(record)
+    recovered = run_observation.recover_preprocessing(record)
     assert recovered.store is store
     assert recovered.file_state == RunFileState.FAILED
     assert manager.store.get(other.id) == other
@@ -776,7 +779,7 @@ def test_foreign_candidate_store_is_checked_even_if_not_configured(tmp_path, mem
     # The caller need not configure the record's owner as a conflict store.
     for manager in (RunManager(), RunManager(MemoryRunStore())):
         assert manager.conflicts(candidate) == (active,)
-        with manager._try_file_ownership(candidate, required=True) as (current, owned):
+        with try_file_ownership(candidate, required=True) as (current, owned):
             assert owned
             with pytest.raises(DuplicateSubmissionError) as exc:
                 asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING))
@@ -823,7 +826,7 @@ def test_nonblocking_file_observation_skips_busy_read_and_releases_on_lookup_err
     with monkeypatch.context() as patch:
         patch.setattr(store, "get", unexpected)
         with lock:
-            assert manager._apply_file_observation(record) == record
+            assert run_observation.apply_file_observation(record) == record
 
     def missing(*args):
         assert not lock.acquire(blocking=False)
@@ -831,7 +834,7 @@ def test_nonblocking_file_observation_skips_busy_read_and_releases_on_lookup_err
 
     monkeypatch.setattr(store, "get", missing)
     with pytest.raises(FileNotFoundError):
-        with manager._try_file_ownership(record):
+        with try_file_ownership(record):
             pytest.fail("Missing record reached caller")
     assert lock.acquire(blocking=False)
     lock.release()

@@ -1,3 +1,4 @@
+from kkrunner.runs import observation as run_observation
 from kkrunner.files import FileManifest, FileMapping
 from tests._helpers import reserve_submitting
 from ._helpers import input_version
@@ -173,7 +174,7 @@ def test_output_publication_failure_does_not_change_native_exit(tmp_path):
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    record = manager._apply_file_observation(record.update_native(
+    record = run_observation.apply_file_observation(record.update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0, file_error="disk full"),
     ))
     assert record.state is RunState.FINISHED
@@ -211,7 +212,7 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
     record = save_snapshot(record, state=RunState.FINISHED,
                                 return_code=0, file_state=RunFileState.WAITING)
-    record = manager._apply_file_observation(record.update_native(ExecutionStatus(
+    record = run_observation.apply_file_observation(record.update_native(ExecutionStatus(
         RunState(facts["state"]), return_code=facts.get("return_code"), file_error=facts["file_error"],
     )))
     assert record.state == RunState.FINISHED
@@ -647,7 +648,7 @@ def test_cancel_records_publication_without_collecting_files(tmp_path, monkeypat
     if owner == "history":
         cancelled = manager.cancel(record.id)
     else:
-        run = Run(record=record, manager=manager)
+        run = Run(record=record)
         run.cancel()
         cancelled = run.record
     assert cancelled.state == RunState.CANCELLED
@@ -932,7 +933,7 @@ def test_file_publication_decision_controls_ownership(tmp_path, monkeypatch, sta
         return acquire(run)
 
     monkeypatch.setattr(manager.store, "observation_lock", observation_lock)
-    manager._apply_file_observation(record)
+    run_observation.apply_file_observation(record)
     assert calls == ([record.id] if observed and state.is_terminal else [])
     lock = acquire(record)
     assert lock.acquire(blocking=False)
@@ -1006,7 +1007,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         confirmed, = manager.refresh((record,))
     elif route == "observe":
         monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
-        confirmed = manager._apply_file_observation(record)
+        confirmed = run_observation.apply_file_observation(record)
     elif decision == "pending":
         with pytest.raises(ValueError, match="available target"):
             manager.collect_files(record)
@@ -1101,7 +1102,7 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
     monkeypatch.setattr(store, "update", unexpected)
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     if live:
-        run = Run(record=record, manager=manager)
+        run = Run(record=record)
         with store.observation_lock(record):
             confirmed, error = finish_files(run.record, publish=run._set_file_state, retrieve_ended=False)
         assert error is None

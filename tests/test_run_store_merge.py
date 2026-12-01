@@ -1,3 +1,4 @@
+from kkrunner.runs import observation as run_observation
 from kkrunner.files import FileManifest, FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
@@ -280,7 +281,7 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
     with manager.store.observation_lock(waiting):
         released = waiting.update_files(file_state=RunFileState.FAILED,
                                         file_message="collection failed")
-    monkeypatch.setattr(manager, "_finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
+    monkeypatch.setattr(run_observation, "finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
     ended = waiting.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert manager.refresh((ended,)) == (ended,)
     assert ended.state == RunState.FINISHED

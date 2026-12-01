@@ -20,6 +20,7 @@ from kkrunner.client.output import OutputObservers
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.files.streams import _close_distinct
 from kkrunner.runs.base import SubmissionNotStarted
+from kkrunner.runs import observation as run_observation
 from kkrunner.runs.files import (
     acknowledge_receipts,
 )
@@ -60,8 +61,6 @@ class Run:
         preprocess=None,
         output_listener=None, submission_mapping=None,
     ):
-        if record.store is not None and manager is None:
-            raise ValueError("A stored record requires its RunManager")
         if process_result is not None and not record.processing_required:
             raise ValueError("Result processing was not declared in RunRecord")
         self._submission_mapping = submission_mapping
@@ -352,7 +351,7 @@ class Run:
         # The caller serializes lifecycle entry and close(). Cancellation
         # can publish a new immutable record, but does not consume staging.
         record = self._record
-        if self._spec is None:
+        if self._spec is None or record.store is not None:
             raise SubmissionNotStarted("An observation-only Run cannot submit")
         if record.state == RunState.CANCELLED and record.execution.backend_id is None:
             raise asyncio.CancelledError("Run was cancelled before submission")
@@ -524,8 +523,9 @@ class Run:
         return cancelled
 
     def _claim_observation(self):
-        if self.manager is not None and self._observation_lock is None:
-            _, self._observation_lock = claim_file_ownership(self._record, self.manager.store)
+        if self._observation_lock is None:
+            default = None if self.manager is None else self.manager.store
+            _, self._observation_lock = claim_file_ownership(self._record, default)
         # A prospective submission has no stored snapshot yet. An existing
         # run must read its authoritative record under the claimed ownership.
         try:
@@ -556,7 +556,7 @@ class Run:
             raise RuntimeError("Run has not been submitted")
         # A rejected claim has not started an observation and must not consume
         # this handle's resources. Only the owner may proceed.
-        if self.manager is not None:
+        if self._record.store is not None:
             self._claim_observation()
         self._finish()
         return self._result_or_raise()
@@ -572,7 +572,7 @@ class Run:
         """Observe native facts and settle confirmed local files without invoking the processor."""
         record = self._record
         if record.store is not None:
-            refreshed, = self.manager.refresh((record,))
+            refreshed, = run_observation.refresh_records((record,))
             # A local observation may have committed newer facts during the query.
             with self._lock:
                 self._record = (refreshed if self._record is record else
@@ -934,7 +934,7 @@ class Run:
                 # The active native scope owns file completion.
                 return
             if record.store is not None:
-                self._record = self.manager._apply_file_observation(record)
+                self._record = run_observation.apply_file_observation(record)
             else:
                 finish_files(record, publish=self._set_file_state, collect=False)
 
