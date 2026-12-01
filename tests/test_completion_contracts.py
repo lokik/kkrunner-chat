@@ -1517,7 +1517,9 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     outcome = captured_outcome(RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ))
-    assert outcome.input_file == (str(source) if expected else None)
+    from kkrunner.files.versions import current_input_file
+
+    assert outcome.input_file == current_input_file(files) == (str(source) if expected else None)
 
 
 @pytest.mark.parametrize("change", ["none", "root_missing", "member_symlink", "file_changed"])
