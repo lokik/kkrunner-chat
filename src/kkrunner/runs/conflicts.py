@@ -134,7 +134,7 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
 
 def _version_references(files):
     inputs = files.inputs if isinstance(files.inputs, InputFiles) else ()
-    return {FileReference(os.path.normpath(entry.version.path))
+    return {FileReference(entry.local_path)
             for entry in chain(inputs, files.outputs.collected()) if entry.version is not None}
 
 
@@ -210,13 +210,12 @@ def filesystem_namespace(record):
 
 
 def referenced_paths(record, *, remote=None):
-    """All declared references and captured local versions, without expanding globs."""
+    """All recorded namespace references, without expanding globs."""
     if remote is None:
         remote = record.execution.directory.remote is not None
     references = {ref for _, ref in _manifest_references(record.files, record.execution.directory, record.files.namespace_entries(), remote=remote)}
     if remote:
         return references
-    references.update(_version_references(record.files))
     return _local_references(references, lru_cache(maxsize=None)(local_path_identities))
 
 

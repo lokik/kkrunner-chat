@@ -21,7 +21,7 @@ def matching_file(manifest, path):
     patterns = {}
     for kind, entries in manifest.outputs.result_groups():
         for entry in entries:
-            declared = os.path.abspath(entry.local_path)
+            declared = entry.local_path
             if not entry.is_pattern():
                 if declared == path:
                     return entry

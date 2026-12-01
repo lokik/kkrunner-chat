@@ -11,7 +11,7 @@ import posixpath
 from typing import Optional
 
 from kkrunner.files.versions import FileState, FileVersion, directory_state
-from kkrunner.files.paths import relative_local_path
+from kkrunner.files.paths import normalized_local_path, relative_local_path
 
 
 class FileAvailabilityState(str, Enum):
@@ -40,12 +40,10 @@ class FileEntry:
     remote_baseline: Optional[tuple] = None
 
     def __post_init__(self):
-        import os
-
-        for name in ("local_path", "remote_path"):
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, os.fspath(value))
+        if self.local_path is not None:
+            object.__setattr__(self, "local_path", normalized_local_path(self.local_path))
+        if self.remote_path is not None:
+            object.__setattr__(self, "remote_path", os.fspath(self.remote_path))
         if type(self.collect) is not bool:
             raise TypeError("FileEntry.collect must be a bool")
         if type(self.optional) is not bool:
@@ -75,8 +73,7 @@ class FileEntry:
             if not isinstance(self.version, FileVersion):
                 raise TypeError("FileEntry.version must be a FileVersion or None")
             if (self.kind != "file" or self.local_path is None
-                    or (self.local_path != os.fspath(self.version.path)
-                        and os.path.abspath(self.local_path) != os.path.abspath(self.version.path))):
+                    or self.local_path != os.fspath(self.version.path)):
                 raise ValueError("A file version must identify its concrete local file")
 
 
@@ -285,13 +282,13 @@ class InputFiles:
         versions = {}
         for entry in self.entries:
             if entry.version is not None:
-                versions.setdefault(entry.version.path, entry.version)
+                versions.setdefault(entry.local_path, entry.version)
         return tuple(versions.values())
 
     def version(self, path):
-        normalized = os.path.abspath(os.path.expanduser(path))
+        normalized = normalized_local_path(path)
         return next((entry.version for entry in self.entries
-                     if entry.version is not None and os.path.abspath(entry.version.path) == normalized), None)
+                     if entry.version is not None and entry.local_path == normalized), None)
 
 
 @dataclass(frozen=True)
@@ -334,23 +331,10 @@ class OutputDeclarations:
         return (("output", selected(self.collected(include_streams=include_streams))),
                 ("cache", selected(entry for entry in self.caches if entry.collect)))
 
-    def literal_versions(self):
-        """Last captured output identity for each recorded pathname."""
-        return {entry.version.path: entry.version for entry in self.collected()
+    def versions_by_path(self):
+        """Last captured output identity for each canonical local name."""
+        return {entry.local_path: entry.version for entry in self.collected()
                 if entry.version is not None}
-
-    def normalized_versions(self):
-        """Index output evidence directly by absolute path, without sorting."""
-        versions = {}
-        for entry in self.collected():
-            if (version := entry.version) is not None:
-                path = os.path.abspath(version.path)
-                previous = versions.get(path)
-                # Same precedence as normalizing the sorted output_versions
-                # projection, including the last entry for identical names.
-                if previous is None or version.path >= previous.path:
-                    versions[path] = version
-        return versions
 
     def __iter__(self):
         return iter(self.entries)
@@ -558,7 +542,7 @@ class FileManifest:
         for name in ("input_path", "stdin_path"):
             path = getattr(self, name)
             if path is not None:
-                object.__setattr__(self, name, os.fspath(path))
+                object.__setattr__(self, name, normalized_local_path(path))
                 if not isinstance(self.inputs, InputFiles) and self._named_input(getattr(self, name)) is None:
                     raise ValueError(f"{name} must select a literal input declaration")
         if self.mapping is not None and not isinstance(self.mapping, FileMapping):
@@ -767,7 +751,7 @@ class FileManifest:
             )
             version = entry.version
             if versions is not None and role == "output" and entry.kind == "file":
-                path = os.path.abspath(entry.local_path)
+                path = entry.local_path
                 version = versions.get(path)
                 if version is not None:
                     matched.add(path)
@@ -837,8 +821,7 @@ class FileManifest:
     @property
     def output_versions(self):
         """Read-only view of the captured identities owned by collected outputs."""
-        versions = self.outputs.literal_versions()
-        return tuple(versions[path] for path in sorted(versions))
+        return tuple(sorted(self.outputs.versions_by_path().values(), key=lambda version: version.path))
 
     @property
     def state(self):
@@ -849,7 +832,7 @@ class FileManifest:
                        and entry.local_path is not None)
         state = FileState.CURRENT
         for observed in chain(map(directory_state, directories),
-                              (version.state() for version in self.outputs.literal_versions().values())):
+                              (version.state() for version in self.outputs.versions_by_path().values())):
             if observed is FileState.OVERWRITTEN:
                 return observed
             if observed is FileState.UNAVAILABLE or (

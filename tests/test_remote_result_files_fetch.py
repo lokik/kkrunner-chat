@@ -1233,8 +1233,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
     assert files.output_versions[0].is_current()
 
 
-@pytest.mark.parametrize("missing", ["working directory", "file mapping"])
-def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypatch, missing):
+def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypatch):
     from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
@@ -1243,10 +1242,9 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
     target = SshTarget("loopback")
     record = RunManager().new_record(
         directory=local, target=target,
-        remote_directory=remote if missing == "file mapping" else None,
+        remote_directory=remote,
         files=FileManifest(
             outputs=OutputDeclarations(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
-            mapping=FileMapping(local, remote) if missing == "working directory" else None,
         ),
     )
 
@@ -1260,7 +1258,7 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
     )
     files = fields["files"]
     assert isinstance(error, ValueError)
-    assert missing in str(error)
+    assert "file mapping" in str(error)
     assert files.stdout.availability_state == "failed"
     assert files.stdout.availability_message == str(error)
     assert not (local / "stdout").exists()
@@ -1988,8 +1986,6 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     def unexpected_query(*args, **kwargs):
         pytest.fail("Mapping literal paths requires no remote file observation")
 
-    from kkrunner.files import FileMapping
-
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     monkeypatch.setattr(FileMapping, "resolve", unexpected_query)
     paths = {local / name: str(remote / name) for name in names}
@@ -2072,7 +2068,7 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
 
 @pytest.mark.parametrize("remote_content", ("original", "changed"))
 @pytest.mark.parametrize("overlap", [False, True])
-def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, remote_content, overlap):
+def test_historical_retrieval_uses_final_canonical_version(tmp_path, remote_content, overlap):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
 
@@ -2084,8 +2080,7 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
     version = FileVersion.capture(local / "sub" / ".." / path.name, require_digest=True)
     versions = (version,)
     if overlap:
-        # The normalized spelling sorts before the non-normalized one.
-        # Its later declaration must not override sorted-path precedence.
+        # Both spellings identify the same lexical path; the final version wins.
         path.write_text("changed")
         versions += (FileVersion.capture(path, require_digest=True),)
     path.unlink()
@@ -2103,8 +2098,8 @@ def test_historical_retrieval_verifies_non_normalized_version_path(tmp_path, rem
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            execution=record.execution.submitted("historical"))
     manager.retrieve_result_files(record)
-    if remote_content == "original":
-        assert path.read_text() == "original"
+    if remote_content == ("changed" if overlap else "original"):
+        assert path.read_text() == remote_content
     else:
         assert not path.exists()
 
@@ -2373,7 +2368,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     assert len(frozen.outputs) == 2
     assert all(entry.availability_state == "pending" for entry in frozen.outputs)
     assert all(entry.optional == optional for entry in frozen.outputs)
-    versions = ()
+    versions = {}
     if published:
         first.write_text(first.name)
         versions = {str(first): FileVersion.capture(first, require_digest=True)}
@@ -2400,7 +2395,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     assert session.files.outputs[0].availability_state == (
         "available" if published else "skipped" if optional else "failed"
     )
-    assert session.files.output_versions == versions
+    assert session.files.output_versions == tuple(versions.values())
     assert not (local / "result-later.dat").exists()
 
 

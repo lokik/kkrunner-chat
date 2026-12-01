@@ -9,6 +9,7 @@ from enum import Enum
 from pathlib import Path
 
 from kkrunner.files.fingerprints import FileFingerprint, file_fingerprint
+from kkrunner.files.paths import normalized_local_path
 from kkrunner.files.queries import file_digest
 
 _STABLE_CAPTURE_ATTEMPTS = 2
@@ -62,7 +63,7 @@ class FileVersion:
     digest: str | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "path", Path(self.path).expanduser().absolute())
+        object.__setattr__(self, "path", Path(normalized_local_path(self.path)))
         object.__setattr__(self, "fingerprint", _fingerprint(self.fingerprint))
 
     @classmethod
@@ -82,7 +83,7 @@ class FileVersion:
         """
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
-        return cls._capture(Path(path).expanduser().absolute(),
+        return cls._capture(Path(normalized_local_path(path)),
                             digest=digest, require_digest=require_digest)
 
     @classmethod
