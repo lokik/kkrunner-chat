@@ -8,10 +8,6 @@ import pytest
 from kkrunner.targets.calls import Call
 
 
-def _call(**options):
-    return Call(lambda _, receive: asyncio.get_running_loop().create_future(), AsyncMock(), **options)
-
-
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
 def test_target_follow_releases_call(outcome):
     from types import SimpleNamespace
@@ -38,29 +34,35 @@ def test_target_follow_releases_call(outcome):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("observe_only", [False, True])
-@pytest.mark.parametrize("write_fails", [False, True])
+@pytest.mark.parametrize("observe_only, write_fails", [(True, False), (False, False), (False, True)])
 def test_cancel_control_respects_call_ownership(observe_only, write_fails):
-
     async def exercise():
+        release = asyncio.Event()
+        facts = {"state": "finished"}
+
+        async def invoke(*args):
+            await release.wait()
+            return facts
+
         send = AsyncMock(side_effect=OSError("closed") if write_fails else None)
-        call = Call(lambda _, receive: asyncio.get_running_loop().create_future(), send, observe_only=observe_only)
-        call.close = AsyncMock()
-
-        if observe_only:
-            with pytest.raises(RuntimeError, match="Observation-only"):
+        call = Call(invoke, send, observe_only=observe_only)
+        try:
+            if observe_only:
+                with pytest.raises(RuntimeError, match="Observation-only"):
+                    await call.cancel()
+                send.assert_not_awaited()
+            elif write_fails:
+                with pytest.raises(OSError, match="closed"):
+                    await call.cancel()
+                send.assert_awaited_once_with(b"cancel")
+            else:
                 await call.cancel()
-            send.assert_not_awaited()
-        elif write_fails:
-            with pytest.raises(OSError, match="closed"):
-                await call.cancel()
-            send.assert_awaited_once_with(b"cancel")
-        else:
-            await call.cancel()
-            send.assert_awaited_once_with(b"cancel")
-
-        # A failed control write does not own the invocation's lifetime.
-        call.close.assert_not_awaited()
+                send.assert_awaited_once_with(b"cancel")
+            # A failed control write must not retire the invocation.
+            release.set()
+            assert await call.wait() == facts
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
@@ -70,12 +72,10 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
     from kkrunner.client.output import OutputObservers
 
     async def exercise():
-        call = _call(output=False)
         loop = asyncio.get_running_loop()
         terminal, completion = loop.create_future(), loop.create_future()
         changing, released = asyncio.Event(), asyncio.Event()
         subscription = OutputObservers(lambda *_: None)
-        call._task = terminal
         commands = []
 
         async def send(command):
@@ -91,13 +91,16 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
             else:
                 terminal.set_result({"state": "finished"})
 
-        call._send_control = send
-        waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
-        await asyncio.wait_for(changing.wait(), 1)
-        completion.set_result({"state": "finished"})
-        assert await asyncio.wait_for(waiting, 1) == {"state": "finished"}
-        assert commands == [b"follow", b'complete {"state": "finished"}']
-        assert write_fails or released.is_set()
+        call = Call(lambda *_: terminal, send, output=False)
+        try:
+            waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
+            await asyncio.wait_for(changing.wait(), 1)
+            completion.set_result({"state": "finished"})
+            assert await asyncio.wait_for(waiting, 1) == {"state": "finished"}
+            assert commands == [b"follow", b'complete {"state": "finished"}']
+            assert write_fails or released.is_set()
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
@@ -106,18 +109,20 @@ def test_completion_control_failure_does_not_cancel_invocation():
     from kkrunner.client.output import OutputObservers
 
     async def exercise():
-        call = _call()
         loop = asyncio.get_running_loop()
-        call._task = loop.create_future()
-        completion = loop.create_future()
-        call._send_control = AsyncMock(side_effect=OSError("cannot send completion"))
-        completion.set_result({"state": "finished"})
-        with pytest.raises(OSError, match="cannot send completion"):
-            await asyncio.wait_for(call.wait(
-                OutputObservers(lambda *_: None), completion=lambda: completion,
-            ), 1)
-        assert not call._task.done()
-        call._task.cancel()
+        terminal = loop.create_future()
+        facts = {"state": "finished"}
+        send = AsyncMock(side_effect=OSError("cannot send completion"))
+        call = Call(lambda *_: terminal, send)
+        try:
+            with pytest.raises(OSError, match="cannot send completion"):
+                await asyncio.wait_for(call.wait(
+                    OutputObservers(lambda *_: None), completion=AsyncMock(return_value=facts),
+                ), 1)
+            terminal.set_result(facts)
+            assert await call.wait() == facts
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
@@ -126,20 +131,24 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
     from kkrunner.client.output import OutputObservers
 
     async def exercise():
-        call = _call()
         loop = asyncio.get_running_loop()
-        call._task, completion = loop.create_future(), loop.create_future()
-        call._send_control = AsyncMock()
+        terminal, completion = loop.create_future(), loop.create_future()
+        send = AsyncMock()
+        call = Call(lambda *_: terminal, send)
         subscription = OutputObservers(lambda *_: None)
-        waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        facts = {"state": "finished"}
-        call._task.set_result(facts)
-        assert await asyncio.wait_for(waiting, 1) is facts
-        assert completion.cancelled()
-        assert subscription._waiting is None
-        call._send_control.assert_not_awaited()
+        try:
+            waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            facts = {"state": "finished"}
+            terminal.set_result(facts)
+            assert await asyncio.wait_for(waiting, 1) == facts
+            assert completion.cancelled()
+            send.assert_not_awaited()
+            # A subsequent subscription can wait without the retired waiter.
+            assert await call.wait(subscription) == facts
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
@@ -148,85 +157,82 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
 @pytest.mark.parametrize("fails", [False, True])
 def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fails, monkeypatch):
     async def exercise():
-        call = _call()
         acceptance = {"state": "running", "remote_id": "job"}
         outcome = {"state": "failed"}
+        failure = RuntimeError("invocation failed")
+        ended = asyncio.Event()
 
-        async def invoke():
-            if accepted:
-                call._started(acceptance)
-            if fails:
-                raise RuntimeError("invocation failed")
-            return outcome
+        async def invoke(started, receive):
+            try:
+                if accepted:
+                    started(acceptance)
+                if fails:
+                    raise failure
+                return outcome
+            finally:
+                ended.set()
 
-        call._task = asyncio.create_task(invoke())
-        # Exercise the race where both facts are available before submission().
-        await asyncio.wait((call._task,))
+        call = Call(invoke, AsyncMock())
+        try:
+            await ended.wait()
 
-        def unexpected(*args, **kwargs):
-            pytest.fail("Already available submission facts need no wait")
+            def unexpected(*args, **kwargs):
+                pytest.fail("Already available submission facts need no wait")
 
-        monkeypatch.setattr(asyncio, "wait", unexpected)
-        if accepted:
-            assert await call.wait(acceptance=True) is acceptance
-        elif fails:
-            with pytest.raises(RuntimeError, match="invocation failed"):
-                await call.wait(acceptance=True)
-        else:
-            assert await call.wait(acceptance=True) is outcome
-        assert call._accepted.done() is accepted
-        if fails:
-            with pytest.raises(RuntimeError, match="invocation failed"):
-                await call.wait()
-        else:
-            assert await call.wait() is outcome
+            with monkeypatch.context() as patch:
+                patch.setattr(asyncio, "wait", unexpected)
+                if accepted:
+                    assert await call.wait(acceptance=True) == acceptance
+                elif fails:
+                    with pytest.raises(RuntimeError) as error:
+                        await call.wait(acceptance=True)
+                    assert error.value is failure
+                else:
+                    assert await call.wait(acceptance=True) == outcome
+                if fails:
+                    with pytest.raises(RuntimeError) as error:
+                        await call.wait()
+                    assert error.value is failure
+                else:
+                    assert await call.wait() == outcome
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
 
-def test_cancelled_submission_wait_does_not_cancel_acceptance_or_invocation():
+@pytest.mark.parametrize("acceptance_wait", [False, True])
+def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
+    from kkrunner.client.output import OutputObservers
+
     async def exercise():
-        call = _call()
         release = asyncio.Event()
         acceptance = {"state": "running", "remote_id": "job"}
         outcome = {"state": "finished"}
 
-        async def invoke():
+        async def invoke(started, receive):
             await release.wait()
-            call._started(acceptance)
+            started(acceptance)
             return outcome
 
-        call._task = asyncio.create_task(invoke())
-        submission = asyncio.create_task(call.wait(acceptance=True))
-        await asyncio.sleep(0)
-        submission.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await submission
-        assert not call._accepted.done() and not call._task.done()
-        release.set()
-        assert await call.wait(acceptance=True) is acceptance
-        assert await call.wait() is outcome
-
-    asyncio.run(exercise())
-
-
-def test_cancelled_output_wait_does_not_cancel_invocation():
-    from kkrunner.client.output import OutputObservers
-
-    async def exercise():
-        call = _call()
-        call._task = asyncio.get_running_loop().create_future()
-        subscription = OutputObservers(lambda *_: None)
-        waiting = asyncio.create_task(call.wait(subscription))
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        waiting.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiting
-        assert not call._task.done()
-        assert subscription._waiting is None
-        call._task.set_result({"state": "finished"})
-        assert await call.wait() == {"state": "finished"}
+        call = Call(invoke, AsyncMock())
+        subscription = None if acceptance_wait else OutputObservers(lambda *_: None)
+        try:
+            waiting = asyncio.create_task(call.wait(subscription, acceptance=acceptance_wait))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            second = asyncio.create_task(call.wait(subscription, acceptance=acceptance_wait))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            release.set()
+            assert await second == (acceptance if acceptance_wait else outcome)
+            assert await call.wait(acceptance=True) == acceptance
+            assert await call.wait() == outcome
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
@@ -312,10 +318,10 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
 
 def test_plain_wait_creates_no_control_tasks(monkeypatch):
     async def exercise():
-        call = _call()
-        call._task = asyncio.get_running_loop().create_future()
+        terminal = asyncio.get_running_loop().create_future()
+        call = Call(lambda *_: terminal, AsyncMock())
         facts = {"state": "finished"}
-        asyncio.get_running_loop().call_soon(call._task.set_result, facts)
+        asyncio.get_running_loop().call_soon(terminal.set_result, facts)
 
         def unexpected(*args, **kwargs):
             pytest.fail("Unsubscribed wait must not create control tasks")
@@ -331,15 +337,15 @@ def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
     from kkrunner.client.output import OutputObservers
 
     async def exercise():
-        call = _call(output=False)
-        call._task = asyncio.get_running_loop().create_future()
+        terminal = asyncio.get_running_loop().create_future()
+        call = Call(lambda *_: terminal, AsyncMock(), output=False)
         facts = {"state": "finished"}
         if outcome == "finished":
-            call._task.set_result(facts)
+            terminal.set_result(facts)
         elif outcome == "failed":
-            call._task.set_exception(RuntimeError("native failure"))
+            terminal.set_exception(RuntimeError("native failure"))
         else:
-            call._task.cancel()
+            terminal.cancel()
 
         def unexpected(coroutine, *args, **kwargs):
             coroutine.close()
@@ -363,19 +369,22 @@ def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
 
 def test_completion_without_subscription_creates_only_completion_forwarder():
     async def exercise():
-        call = _call()
-        call._task = asyncio.get_running_loop().create_future()
+        terminal = asyncio.get_running_loop().create_future()
         facts = {"state": "finished"}
 
         async def send(command):
             assert command == b'complete {"state": "finished"}'
-            call._task.set_result(facts)
+            terminal.set_result(facts)
 
-        call._send_control = AsyncMock(side_effect=send)
+        control = AsyncMock(side_effect=send)
+        call = Call(lambda *_: terminal, control)
         completion = AsyncMock(return_value=facts)
-        assert await asyncio.wait_for(call.wait(completion=completion), 1) is facts
-        completion.assert_awaited_once_with()
-        call._send_control.assert_awaited_once()
+        try:
+            assert await asyncio.wait_for(call.wait(completion=completion), 1) == facts
+            completion.assert_awaited_once_with()
+            control.assert_awaited_once()
+        finally:
+            await call.close()
 
     asyncio.run(exercise())
 
@@ -391,13 +400,14 @@ def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monk
             if not closed:
                 closed.append(True)
 
-        call = _call(retire=retire if transport == "ssh" else None)
+        terminal = asyncio.get_running_loop().create_future()
+        call = Call(lambda *_: terminal, AsyncMock(), retire=retire if transport == "ssh" else None)
         if outcome == "finished":
-            call._task.set_result({"state": "finished"})
+            terminal.set_result({"state": "finished"})
         elif outcome == "failed":
-            call._task.set_exception(RuntimeError("native failure"))
+            terminal.set_exception(RuntimeError("native failure"))
         else:
-            call._task.cancel()
+            terminal.cancel()
 
         def unexpected(*args, **kwargs):
             pytest.fail("A completed invocation requires no asynchronous cleanup wait")
