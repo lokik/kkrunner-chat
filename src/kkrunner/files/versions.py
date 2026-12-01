@@ -39,14 +39,6 @@ class FileVersionCaptureError(OSError):
     """A stable content identity could not be captured for an existing file."""
 
 
-def _fingerprint(value) -> FileFingerprint | None:
-    if value is None or isinstance(value, FileFingerprint):
-        return value
-    if isinstance(value, dict):
-        return FileFingerprint(**value)
-    return FileFingerprint(*value)
-
-
 @dataclass(frozen=True, eq=False)
 class FileVersion:
     """A path together with cheap metadata and authoritative content identity.
@@ -64,7 +56,19 @@ class FileVersion:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "path", Path(normalized_local_path(self.path)))
-        object.__setattr__(self, "fingerprint", _fingerprint(self.fingerprint))
+        if self.fingerprint is not None and not isinstance(self.fingerprint, FileFingerprint):
+            raise TypeError("FileVersion.fingerprint must be a FileFingerprint or None")
+
+    @classmethod
+    def from_dict(cls, data):
+        """Decode the recorded fingerprint array before constructing the version."""
+        data = dict(data)
+        fingerprint = data["fingerprint"]
+        if fingerprint is not None:
+            if not isinstance(fingerprint, (tuple, list)):
+                raise TypeError("Recorded fingerprint must be an array or None")
+            data["fingerprint"] = FileFingerprint(*fingerprint)
+        return cls(**data)
 
     @classmethod
     def capture(

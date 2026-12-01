@@ -471,7 +471,7 @@ class FileManifest:
         def entry(value):
             fields = dict(value)
             if fields.get("version") is not None:
-                fields["version"] = FileVersion(**fields["version"])
+                fields["version"] = FileVersion.from_dict(fields["version"])
             return FileEntry(**fields)
 
         def entries(values):

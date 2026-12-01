@@ -596,3 +596,35 @@ def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tm
     assert files.caches[0] is remote_cache
     assert files.outputs[0] is output
     assert files.captured_at is None
+
+
+def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
+    import json
+    from kkrunner import RunManager, RunStore
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.fingerprints import FileFingerprint
+
+    path = tmp_path / "input"
+    path.write_text("contents")
+    version = FileVersion.capture(path, require_digest=True)
+    raw = list(version.fingerprint)
+
+    with pytest.raises(TypeError, match="FileFingerprint"):
+        FileVersion(path, raw, version.digest)
+    with pytest.raises(TypeError, match="FileFingerprint"):
+        FileVersion(path, version.fingerprint._asdict(), version.digest)
+    with pytest.raises(TypeError, match="array"):
+        FileVersion.from_dict(dict(path=str(path), fingerprint=version.fingerprint._asdict(),
+                                   digest=version.digest))
+
+    store = RunStore(tmp_path / "runs")
+    record = RunManager(store).new_record(directory=tmp_path, files=FileManifest(
+        inputs=InputFiles((FileEntry(path, version=version),)),
+    ))
+    stored = store.save(record)
+    restored = store.get(stored.id).files.inputs.entries[0].version
+    assert restored == version
+    assert isinstance(restored.fingerprint, FileFingerprint)
+    assert restored.fingerprint == version.fingerprint
+    encoded = json.loads(json.dumps(stored.to_dict()))
+    assert encoded["files"]["inputs"]["entries"][0]["version"]["fingerprint"] == raw
