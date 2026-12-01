@@ -332,10 +332,12 @@ class Run:
                     self.result = ExecutionOutcome.from_files(record.files, record)
                     self._exception = close_error
                 return
-            receipt, self.result, error = finish_files(
+            confirmed, self.result, error = finish_files(
                 record, publish=self._set_file_state, close_error=close_error,
                 process_result=self._process_result, make_outcome=True,
             )
+            if record.file_state.is_finalizing:
+                receipt = confirmed
             if error is not None:
                 # A non-finalizing stream-close failure must not hide an
                 # existing observation error.
