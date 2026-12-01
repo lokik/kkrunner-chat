@@ -129,10 +129,10 @@ def close_output_sources(sources):
 
 @portable
 @depends_on(open_output_sources)
-def output_sizes(paths, sources):
+def output_sizes(paths, sources, *, required=False):
     import os
 
-    open_output_sources(paths, sources)
+    open_output_sources(paths, sources, required=required)
     return {kind: os.fstat(sources[kind].fileno()).st_size if kind in sources else 0
             for kind in paths}
 
@@ -150,10 +150,10 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
     if max_sizes is None:
         open_output_sources(paths, sources)
     for kind in paths:
-        if kind not in sources:
-            continue
-        source = sources[kind]
-        size = os.fstat(source.fileno()).st_size
+        source = sources.get(kind)
+        if source is None and max_sizes is None:
+            continue  # A growing file may still be created.
+        size = os.fstat(source.fileno()).st_size if source is not None else 0
         offset = offsets[kind]
         if offset is not None and size < offset:
             raise ValueError(f"Offset is beyond the spool: {paths[kind]}")
@@ -179,7 +179,7 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 @portable
 @depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes)
 async def follow_growing_files(paths, emit, completion, *, offsets, sources, poll_interval,
-                               stop=None):
+                               stop=None, required=False):
     """Drain selected named paths and borrowed sources; None means completion is known."""
     import asyncio
     import inspect
@@ -200,7 +200,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
             if limits is None and (completion is None or completion.done()):
                 if completion is not None:
                     completion.result()
-                limits = output_sizes(paths, sources)
+                limits = output_sizes(paths, sources, required=required)
                 if not active():
                     return False
             copied = False
@@ -230,7 +230,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
 
 @portable
-@depends_on(follow_growing_files, open_output_sources, close_output_sources, deliver_output, validate_offsets, select_stream_paths)
+@depends_on(follow_growing_files, close_output_sources, deliver_output, validate_offsets, select_stream_paths)
 async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None, stderr_path=None,
                                  stdout_offset=0, stderr_offset=0, poll_interval=0.2,
                                  output=True, control=None, cancel=None, required=False):
@@ -245,8 +245,8 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
     native facts for replay. None selects client-supplied completion through
     the control channel. Only pending completion needs an owned future.
     Return native facts with invocation-local output delivery information.
-    Required named spools must exist when reading begins; growing scheduler
-    files may instead be absent. A Direct execution can provide its native cancellation callback.
+    Required named spools must exist when the terminal range is frozen;
+    growing scheduler files may instead be absent. A Direct execution can provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
     """
     import asyncio
@@ -281,11 +281,9 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
     async def read(stop=None):
         nonlocal output_error
         try:
-            if required:
-                open_output_sources(paths, sources, required=True)
             return await follow_growing_files(
                 paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
-                stop=stop, sources=sources,
+                stop=stop, sources=sources, required=required,
             )
         except Exception as exc:
             output_error = str(exc)

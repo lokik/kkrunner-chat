@@ -399,8 +399,8 @@ def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, monkey
 
         snapshots = []
 
-        def snapshot(paths, sources):
-            sizes = output_sizes(paths, sources)
+        def snapshot(paths, sources, **options):
+            sizes = output_sizes(paths, sources, **options)
             snapshots.append(sizes)
             if len(snapshots) == 1:
                 if change == "remove":
@@ -906,7 +906,7 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset,
             finished.set_result("finished")
         return ()
 
-    def sizes(paths, sources):
+    def sizes(paths, sources, **options):
         snapshots.append(True)
         return {"out": size}
 
@@ -944,7 +944,7 @@ def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
     async def check():
         stop = asyncio.get_running_loop().create_future()
 
-        def sizes(paths, sources):
+        def sizes(paths, sources, **options):
             stop.set_result(None)
             return {"out": 0}
 
@@ -1083,7 +1083,8 @@ def test_completed_wakeup_returns_without_polling(stopped):
     asyncio.run(check())
 
 
-def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, notification_mode):
+@pytest.mark.parametrize("required", [False, True])
+def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, notification_mode, required):
 
     async def check():
         loop = asyncio.get_running_loop()
@@ -1095,7 +1096,7 @@ def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, notifica
         path.write_bytes(b"output")
         result = await follow_growing_files(
             {"out": path}, lambda *_: pytest.fail("Unexpected output"), wakeup,
-            offsets={"out": 0}, poll_interval=.02, stop=stop, sources=sources,
+            offsets={"out": 0}, poll_interval=.02, stop=stop, sources=sources, required=required,
         )
         assert result is False
         assert not sources
@@ -1535,3 +1536,32 @@ def test_interrupted_reader_preserves_confirmed_native_exit(tmp_path, interrupti
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("present", [False, True])
+@pytest.mark.parametrize("offset", [None, 0, 1])
+def test_terminal_empty_or_missing_stream_validates_cursor(tmp_path, present, offset):
+    import io
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    path = tmp_path / "out"
+    if present:
+        path.touch()
+    facts = {"state": "finished", "return_code": 0}
+    sink = io.BytesIO()
+
+    async def check():
+        reply = await controlled_named_files(
+            facts, sink, None, stdout_path=path, stdout_offset=offset,
+            control=asyncio.StreamReader(),
+        )
+        assert reply["state"] == "finished"
+        assert reply["return_code"] == 0
+        assert reply["output_drained"] is (offset != 1)
+        if offset == 1:
+            assert "Offset is beyond the spool" in reply["output_error"]
+        else:
+            assert "output_error" not in reply
+        assert sink.getvalue() == b""
+
+    asyncio.run(check())
