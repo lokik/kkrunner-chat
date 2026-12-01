@@ -58,29 +58,29 @@ def status_executions(*executions):
     return tuple(observed[identity] for identity in identities)
 
 
-def receipt_identity(execution, operation):
-    """Return the saved identity for a supported acknowledgement operation."""
-    backend = execution.backend
-    if not backend.available or not hasattr(backend.implementation, operation):
-        return None
-    return execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
-
-
 def acknowledge_native(execution, operation):
-    identity = receipt_identity(execution, operation)
-    if identity is None or not execution.target.available:
+    """Acknowledge an existing receipt only through a supported native operation."""
+    identity = execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
+    if identity is None or not execution.available:
         return False
-    return execution.target.call(Operation.for_backend(execution.backend.implementation, operation), identity)
+    backend = execution.backend.implementation
+    if not hasattr(backend, operation):
+        return False
+    return execution.target.call(Operation.for_backend(backend, operation), identity)
 
 
 def recover_submission(execution, *, submitted_at=None):
     """Recover a submission receipt without constructing a client or resubmitting."""
     if not execution.available:
         raise ValueError("Unsupported backend or transport; only local history is available")
-    require_submission_recovery(execution.backend, execution.submission_key)
+    backend = execution.backend.implementation
+    if not hasattr(backend, "recover"):
+        raise UnsupportedCapability("The selected backend has no submission recovery")
+    if execution.submission_key is None:
+        raise UnsupportedCapability("No saved submission key")
     try:
         state = execution.target.call(
-            Operation.for_backend(execution.backend.implementation, "recover"),
+            Operation.for_backend(backend, "recover"),
             execution.submission_key, dict(execution.backend.options),
             submitted_at=submitted_at,
         )
@@ -91,14 +91,6 @@ def recover_submission(execution, *, submitted_at=None):
     if not isinstance(state, dict) or not isinstance(state.get("remote_id"), str) or not state["remote_id"]:
         raise RuntimeError("Recovered submission has no valid remote_id")
     return state
-
-
-def require_submission_recovery(backend, submission_key):
-    """Check recovery prerequisites without constructing a client or contacting a target."""
-    if not hasattr(backend.implementation, "recover"):
-        raise UnsupportedCapability("The selected backend has no submission recovery")
-    if submission_key is None:
-        raise UnsupportedCapability("No saved submission key")
 
 
 def cancel_native(backend, target, backend_id):
