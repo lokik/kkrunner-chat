@@ -200,6 +200,26 @@ def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeyp
         assert error.value.errno == errno.EAGAIN
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO required")
+def test_digest_rejects_fifo_substituted_at_open(tmp_path, monkeypatch):
+    path = tmp_path / "input.dat"
+    path.write_bytes(b"old")
+    original_open = os.open
+
+    def replace_before_open(name, flags, *args, **kwargs):
+        if os.fspath(name) == str(path):
+            path.unlink()
+            os.mkfifo(path)
+            assert flags & os.O_NONBLOCK
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", replace_before_open)
+    reply, = queries.query_files([str(path)], digest=True)
+    assert reply["status"] == "error"
+    assert "digest" not in reply
+    assert reply["error"]["errno"] == errno.EINVAL
+
+
 def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "[literal]*"
     missing, denied = tmp_path / "missing", tmp_path / "denied"
@@ -214,6 +234,7 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
         return digest(path)
 
     def inspect(path, *args, **kwargs):
+        path = os.fspath(path)
         if path in paths:
             stats.append(path)
         if path == str(denied):
@@ -231,7 +252,7 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
     results = queries.query_files(sources(), digest=True)
     assert [item["path"] for item in results] == list(dict.fromkeys(paths))
     assert calls == [str(first), str(second)]
-    assert stats == list(map(str, (first, first, missing, second, second, denied)))
+    assert stats == list(map(str, (first, first, first, missing, second, second, second, denied)))
     assert results[1] == {"path": str(missing), "status": "missing"}
     assert results[3]["status"] == "error"
     assert results[3]["error"]["errno"] == errno.EACCES
