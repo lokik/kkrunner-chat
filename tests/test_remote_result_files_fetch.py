@@ -6,7 +6,7 @@ from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, 
 from ._helpers import use_test_native
 
 import asyncio
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 
@@ -18,7 +18,7 @@ from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
 from kkrunner.files.manifest import FileMapping
 from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import collect_result_files
-from kkrunner.client.file_access import download_result_files, plan_result_downloads
+from kkrunner.client.file_access import plan_result_downloads
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 
 from .transfer_helpers import LoopbackFileTransfer, local_query_files
@@ -102,129 +102,63 @@ def _freeze_historical_outputs(record):
     return discover_fixture(session, ExecutionStatus(RunState.CANCELLED))
 
 
-def _download_discovered(run, paths):
-    mapping = run.files.mapping
-    transfers, errors = plan_result_downloads(mapping, paths)
-    assert not errors
-    publications = {}
+def test_history_restores_only_requested_literal_files_and_aliases(tmp_path, monkeypatch):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
 
-    def mark(path, state, message=None, *, version=None):
-        publications[path] = state
+    local_root, remote_root = tmp_path / "local", tmp_path / "remote[1]"
+    local, remote = local_root / "calculation", remote_root / "calculation"
+    local.mkdir(parents=True)
+    remote.mkdir(parents=True)
+    for name in ("run.inp", "start.pot", "run.out", "part-*.dat",
+                 "part-a.dat", "part-b.dat", ".hidden.dat"):
+        (remote / name).write_text(name)
+    (local / "part-a.dat").write_text("keep local")
 
-    download_result_files(
-        run.execution.target, transfers, source_directory=mapping.remote_root,
-        destination_directory=mapping.local_root, overwrite=False, best_effort=True, mark=mark,
-    )
-    assert publications.keys() == paths.keys()
-    return publications
+    def entry(name, source=None):
+        return FileEntry(local / name, remote / (source or name))
 
-
-def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
-    local_root = tmp_path / "local"
-    remote_root = tmp_path / "remote"
-    local_directory = local_root / "calculation"
-    remote_directory = remote_root / "calculation"
-    local_directory.mkdir(parents=True)
-    remote_directory.mkdir(parents=True)
-    remote_input = remote_directory / "run.inp"
-    remote_potential = remote_directory / "start.pot"
-    remote_output = remote_directory / "run.out"
-    remote_first = remote_directory / "result-1.dat"
-    remote_second = remote_directory / "result-2.dat"
-    remote_later = remote_directory / "result-later.dat"
-    remote_input.write_text("input")
-    remote_potential.write_text("potential")
-    remote_output.write_text("output")
-    remote_first.write_text("one")
-    remote_second.write_text("two")
-    remote_later.write_text("not part of the historical snapshot")
-    local_first = local_directory / "result-1.dat"
-    local_first.write_text("keep-local")
-    target = SshTarget("loopback")
-    run = RunRecord(
-        id="20261013-historical",
-        state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(
-            target,
-            WorkingDirectory(str(local_directory), str(remote_directory)),
-            "opaque-historical-handle",
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"),
+        files=FileManifest(
+            inputs=(entry("run.inp"), entry("start.pot")),
+            outputs=OutputFiles((entry("part-a.dat"), entry("part-*.dat"),
+                                 entry("alias.dat", "part-*.dat"), entry("missing.dat")),
+                                stdout=entry("run.out")),
+            mapping=FileMapping(local_root, remote_root),
         ),
-        files=FileManifest(mapping=FileMapping(str(local_root), str(remote_root))),
-        metadata={"example": {"task": "DOS".upper()}},
-        processing_required=True,
-    )
-    local_input = local_directory / "run.inp"
-    local_potential = local_directory / "start.pot"
-    local_output = local_directory / "run.out"
-    local_second = local_directory / "result-2.dat"
-    local_later = local_directory / "result-later.dat"
-    assert target.supports_file_transfer
-    paths = dict.fromkeys((local_input, local_first, local_potential, local_output, local_second))
-    assert _download_discovered(run, paths) == {
-        path: "failed" if path == local_first else "available" for path in paths
-    }
-    assert local_input.read_text() == "input"
-    assert local_potential.read_text() == "potential"
-    assert local_output.read_text() == "output"
-    assert local_first.read_text() == "keep-local"
-    assert local_second.read_text() == "two"
-    assert not local_later.exists()
-    assert local_output.stat().st_mtime_ns == remote_output.stat().st_mtime_ns
-    assert local_second.stat().st_mtime_ns == remote_second.stat().st_mtime_ns
-
-
-def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
-    import os
-
-    downloaded = []
-    native_get = LoopbackFileTransfer.get_file
+    ))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           execution=record.execution.submitted("historical"))
 
     def unexpected_query(*args, **kwargs):
-        pytest.fail("Historical transfer must not query remote files first")
+        pytest.fail("Historical restoration must not query or discover remote files first")
 
-    def observed_get(self, source, destination, **kwargs):
-        downloaded.append(os.fspath(source))
-        return native_get(self, source, destination, **kwargs)
+    from kkrunner.files.queries import discover_members
+    original_call = SshTarget.call
 
-    from unittest.mock import patch
-    local_root = tmp_path / "local"
-    remote_root = tmp_path / "remote"
-    (local_root / "calc").mkdir(parents=True)
-    remote_dir = remote_root / "calc"
-    remote_dir.mkdir(parents=True)
-    (remote_dir / "exact.dat").write_text("exact")
-    (remote_dir / "part-a.dat").write_text("a")
-    (remote_dir / "part-b.dat").write_text("b")
-    (remote_dir / "part-*.dat").write_text("literal")
-    (remote_dir / ".hidden.dat").write_text("hidden")
-    existing = local_root / "calc" / "part-a.dat"
-    existing.write_text("keep")
-    target = SshTarget("loopback")
-    run = RunRecord(
-        id="20261013-wildcard-fetch",
-        state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(
-            target,
-            WorkingDirectory(str(local_root / "calc"), str(remote_dir)),
-            "opaque-handle",
-        ),
-        files=FileManifest(mapping=FileMapping(str(local_root), str(remote_root))),
-        metadata={"example": {"task": "DOS".upper()}},
-        processing_required=True,
-    )
-    with patch.object(file_transport, "query_target_files", unexpected_query), patch.object(file_transport, "get_files", _batch_download(observed_get)):
-        paths = dict.fromkeys((local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
-        assert _download_discovered(run, paths) == dict.fromkeys(paths, "available")
-    assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
-    assert (local_root / "calc" / "exact.dat").read_text() == "exact"
-    assert existing.read_text() == "keep"
-    assert (local_root / "calc" / "part-*.dat").read_text() == "literal"
-    assert not (local_root / "calc" / "part-b.dat").exists()
-    assert not (local_root / "calc" / ".hidden.dat").exists()
+    def call(target, operation, *args, **kwargs):
+        if operation.resolve() is discover_members:
+            unexpected_query()
+        return original_call(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "call", call)
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
+    restored = manager.retrieve_result_files(record)
+    for name in ("run.inp", "start.pot", "run.out", "part-*.dat"):
+        assert (local / name).read_text() == name
+        assert (local / name).stat().st_mtime_ns == (remote / name).stat().st_mtime_ns
+    assert (local / "alias.dat").read_text() == "part-*.dat"
+    assert (local / "part-a.dat").read_text() == "keep local"
+    for name in ("part-b.dat", ".hidden.dat", "missing.dat"):
+        assert not (local / name).exists()
+    outputs = {entry.local_path: entry for entry in restored.files.outputs.collected()}
+    for name in ("run.out", "part-*.dat", "alias.dat"):
+        assert outputs[str(local / name)].availability_state == "available"
+    assert outputs[str(local / "missing.dat")].availability_state == "failed"
+    assert restored.files.inputs == record.files.inputs
+    assert manager.store.get(record.id) == restored
 
 
 @pytest.mark.parametrize("wildcard", (False, True))
@@ -1158,7 +1092,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
 
 @pytest.mark.parametrize("state", [RunState.CANCELLED, RunState.FINISHED])
 @pytest.mark.parametrize("subprocess_error", [False, True])
-@pytest.mark.parametrize("operation", ["refresh", "complete"])
+@pytest.mark.parametrize("operation", ["refresh", "collect"])
 def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, subprocess_error, operation):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
@@ -1198,8 +1132,8 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     status = ExecutionStatus(state)
     observe = Mock(return_value=(status,))
     monkeypatch.setattr(client, "status", observe, raising=False)
-    if operation == "complete":
-        updated = manager.complete(record, status)
+    if operation == "collect":
+        updated = manager.collect_files(record.update_native(status))
         observe.assert_not_called()
     else:
         updated = manager.refresh((record,), retrieve_ended=True)[0]
@@ -1316,8 +1250,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     assert files.outputs.captured_at is not None
 
 
-@pytest.mark.parametrize("via_client", [False, True])
-def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatch, via_client):
+def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
@@ -1355,12 +1288,10 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("No file query needed"))
     monkeypatch.setattr(file_transport, "get_files", unexpected_io)
 
-    session = None
-    if not via_client:
-        session = attached_file_fixture(target, record.files)
-        with pytest.raises(RuntimeError, match="requires uncaptured output"):
-            collect_fixture(session)
-        assert session.files == files
+    session = attached_file_fixture(target, record.files)
+    with pytest.raises(RuntimeError, match="requires uncaptured output"):
+        collect_fixture(session)
+    assert session.files == files
     from kkrunner.client import file_session as file_session_module
     monkeypatch.setattr(file_session_module, "collect_results", lambda *args, **kwargs: pytest.fail("No collection needed"))
     _, fields, error = collect_result_files(record)
@@ -1776,7 +1707,6 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     assert not (local / "absent.dat").exists()
 
 
-
 @pytest.mark.parametrize("role", ["input", "output", "frozen_output", "captured_without_identity"])
 def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
     from kkrunner import RunStore
@@ -1873,7 +1803,6 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
     assert receipts[str(paths[2])].digest is None
 
 
-
 @pytest.mark.parametrize("role", ("stdin", "stdout", "stderr", "merged"))
 def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     from kkrunner import RunStore
@@ -1909,42 +1838,6 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
         assert getattr(restored.files.outputs, role).availability_state == "available"
     else:
         assert restored == record
-
-
-
-def test_historical_retrieval_with_literal_mapped_root(tmp_path, monkeypatch):
-    from kkrunner import RunStore
-    from kkrunner.runs import RunManager
-
-    local, remote = tmp_path / "local", tmp_path / "remote[1]"
-    local.mkdir()
-    remote.mkdir()
-    output = local / "result[1].dat"
-    (remote / output.name).write_text("historical")
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
-        directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output, remote / output.name)),
-                           mapping=FileMapping(local, remote)),
-    ))
-    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
-                                execution=record.execution.submitted("historical"))
-    calls = []
-    from kkrunner.runs import files as run_files
-    original = run_files.plan_result_downloads
-
-    def resolve(mapping, paths, version_at):
-        # Mapping performs local filesystem validation, not async target I/O.
-        with pytest.raises(RuntimeError, match="no running event loop"):
-            asyncio.get_running_loop()
-        calls.append(dict(paths))
-        return original(mapping, paths, version_at)
-
-    monkeypatch.setattr(run_files, "plan_result_downloads", resolve)
-    restored = manager.retrieve_result_files(record)
-    assert calls == [{str(output): str(remote / output.name)}]
-    assert output.read_text() == "historical"
-    assert restored.files.outputs.stdout.availability_state == "available"
 
 
 @pytest.mark.parametrize("operation", ["mapping", "download"])
@@ -2000,41 +1893,6 @@ def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypa
     assert manager.store.get(record.id) == restored
 
 
-
-def test_historical_resolution_maps_literal_names_without_observation(tmp_path, monkeypatch):
-    local, remote = tmp_path / "local", tmp_path / "remote[1]"
-    local.mkdir()
-    remote.mkdir()
-    names = ("first", "file[1].dat", "missing")
-    for name in names[:2]:
-        (remote / name).write_text(name)
-    target = SshTarget("loopback")
-    record = RunRecord(
-        id="20261013-batch", state=RunState.FINISHED, file_state=RunFileState.DONE,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
-        files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(local / name, remote / name) for name in names)),
-            mapping=FileMapping(local, remote),
-        ),
-    )
-    def unexpected_query(*args, **kwargs):
-        pytest.fail("Mapping literal paths requires no remote file observation")
-
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    monkeypatch.setattr(FileMapping, "resolve", unexpected_query)
-    paths = {local / name: str(remote / name) for name in names}
-    transfers, errors = plan_result_downloads(record.files.mapping, paths)
-    assert not errors
-    # Even absent remote files are resolved; transfer owns existence checks.
-    assert tuple(transfers) == tuple(map(str, paths))
-    for path, (source, _, aliases) in transfers.items():
-        assert path == str(aliases[0])
-        assert source == str(remote / aliases[0].name)
-        assert aliases == [local / aliases[0].name]
-
-
 @pytest.mark.parametrize("remote_content", ("original", "changed"))
 @pytest.mark.parametrize("overlap", ["none", "outputs", "input"])
 def test_historical_retrieval_uses_final_canonical_version(tmp_path, remote_content, overlap):
@@ -2082,36 +1940,6 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path, remote_cont
     assert restored.files.inputs == record.files.inputs
     if overlap == "input":
         assert restored.files.outputs.entries[0].availability_state == ("available" if valid else "failed")
-
-
-def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, monkeypatch):
-    from kkrunner.runs.manager import RunManager
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    member = remote / "part-*.dat"
-    (remote / "part-one.dat").write_text("not requested")
-    member.write_text("result")
-    aliases = tuple(str(local / name) for name in ("first.dat", "second.dat"))
-    target = SshTarget("loopback")
-    record = RunManager().new_record(
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
-            outputs=OutputFiles(tuple(FileEntry(path, member) for path in aliases)),
-            mapping=FileMapping(local, remote),
-        ),
-    )
-
-    def unexpected_query(*args, **kwargs):
-        pytest.fail("Historical aliases must not query the source")
-
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    paths = dict.fromkeys(aliases, str(member))
-    assert _download_discovered(record, paths) == dict.fromkeys(paths, "available")
-    for path in aliases:
-        from pathlib import Path
-        assert Path(path).read_text() == "result"
 
 
 @pytest.mark.parametrize("exists", [False, True])
@@ -2554,7 +2382,6 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     assert files.outputs.stderr.availability_state == "available"
     assert files.outputs.stderr.version.is_current()
     assert second.read_text() == "independent result"
-
 
 
 def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp_path):
