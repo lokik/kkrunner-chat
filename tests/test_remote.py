@@ -1327,7 +1327,7 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     )
     staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert calls == [tuple((str(remote / name), "directory") for name in names)]
+    assert calls == [tuple((str(remote / name), "tree") for name in names)]
     assert len(queries) == 1
     sources, options = queries[0]
     input_members = {str(remote / name / "data") for name in names[:2]}
@@ -1362,13 +1362,15 @@ def test_cache_tree_baselines_follow_path_components_and_overlap(tmp_path):
         ("unused",),
         file_plan=FilePlan(
             directory=local,
-            input_files=(FileSpec("tree", kind="directory"), FileSpec("tree-other", kind="directory")),
+            input_files=("tree/data", FileSpec("tree-other", kind="directory")),
             cache_files=(FileSpec("tree", kind="directory"), FileSpec("tree/nested", kind="directory")),
             **_launch(local, remote, input_files=FileSyncPolicy.NEVER),
         ),
     )
     directory, session = mapped_file_session(_executor(_OperationLoopbackTransport()), spec.file_plan)
-    _, captured = file_session_module.prepare_submission(session.target, session.files, directory, spec=spec, sync=False)
+    _, captured = file_session_module.prepare_submission(
+        session.target, session.files, directory, spec=spec, sync=False,
+    )
     assert {entry.remote_path: entry.remote_baseline for entry in captured.caches
             if entry.remote_baseline is not None} == {
         **{str(remote / name): ("directory",) for name in ("tree", "tree/nested")},
@@ -1376,7 +1378,7 @@ def test_cache_tree_baselines_follow_path_components_and_overlap(tmp_path):
            for name in ("tree", "tree/nested")},
     }
     assert {entry.remote_path for entry in captured.inputs.entries if entry.kind == "file"} == {
-        str(remote / name / "data") for name in ("tree", "tree/nested", "tree-other")
+        str(remote / name / "data") for name in ("tree", "tree-other")
     }
 
 
@@ -2138,7 +2140,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
         file_plan=FilePlan(
         directory=local,
         input_files=names[:2],
-        cache_files=("part-*.dat", names[0], names[3]),
+        cache_files=("part-*.dat", names[2], names[3]),
         **_launch(local, remote, input_files=FileSyncPolicy.NEVER,
                         output_files=FileSyncPolicy.CHANGED),
     ),
