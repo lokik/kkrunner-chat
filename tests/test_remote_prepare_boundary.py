@@ -157,10 +157,10 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     """The namespace and original preflight failure survive without an observer."""
     failure = SubmissionNotStarted("preflight refused")
     client = execution_configuration("kkrunner", target=SshTarget("cluster") if remote else None)
-    plan = ExecutionSpec.from_declarations(("true",),directory=tmp_path, output_file="out",
+    spec = ExecutionSpec.from_declarations(("ignored",), directory=tmp_path, output_file="out",
                     mapping=FileMapping(local_root=tmp_path, remote_root="/remote"))
     run = configured_run(
-        client, ExecutionSpec(("ignored",), file_plan=plan), tracked=False,
+        client, spec, tracked=False,
         process_result=lambda outcome: pytest.fail("No execution to process"),
     )
     expected_directory = WorkingDirectory(tmp_path, "/remote" if remote else None)
@@ -228,13 +228,12 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
     from kkrunner.runs import DuplicateSubmissionError
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    plan = ExecutionSpec.from_declarations(("true",),directory=tmp_path, output_file="out",
+    spec = ExecutionSpec.from_declarations(("ignored",), directory=tmp_path, output_file="out",
                     mapping=FileMapping(local_root=tmp_path, remote_root="/remote"))
     target = SshTarget("cluster")
-    spec = ExecutionSpec(("ignored",), file_plan=plan)
     owner = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
     directory, files = file_session_module.map_submission(
-        target, owner.record.files, owner.record.execution.directory, plan.mapping.canonicalized(target),
+        target, owner.record.files, owner.record.execution.directory, spec.mapping.canonicalized(target),
     )
     reserved = manager.reserve(replace(
         owner.record, files=files, execution=replace(owner.record.execution, directory=directory),
@@ -525,19 +524,24 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "_submit_native", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
         run.submit()
-    assert run.spec is spec
+    assert run.spec is None
     assert run._submission_mapping is None
 
 
-def test_close_discards_only_unused_submission_declaration(tmp_path):
-    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(("true",),directory=tmp_path))
-    spec = run.spec
-    run.close()
-    run.close()
+@pytest.mark.parametrize("remote", [False, True])
+def test_close_discards_only_unused_submission_declaration(tmp_path, remote):
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
+                                           mapping=FileMapping(tmp_path, "/remote"))
+    run = Run.create(spec, target=SshTarget("cluster") if remote else None, detached=True)
     assert run.spec is spec
+    assert run.record.files.mapping is None
+    run.close()
+    run.close()
+    assert run.spec is None
+    assert run._submission_mapping is None
     assert run.state is RunState.NEW
-    with pytest.raises(RuntimeError, match="no submission declaration"):
-        run.run()
+    with pytest.raises(SubmissionNotStarted, match="observation-only"):
+        run.submit()
 
 
 def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypatch):

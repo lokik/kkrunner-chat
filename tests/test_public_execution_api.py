@@ -734,7 +734,7 @@ print("live-after", file=sys.stderr, flush=True)
         # The cursor assertion is independent of when the supervisor drains
         # the initial stderr bytes from the child pipe.
         assert configured == [{"out": 0, "err": 0}, {"out": 0, "err": None}]
-        assert run.spec is spec
+        assert run.spec is None
         assert "".join(text for text, kind in received if kind == "out") == "named-before\n"
         assert "live-after\n" in "".join(text for text, kind in received if kind == "err")
     finally:
@@ -747,8 +747,7 @@ def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
     store = MemoryRunStore()
     record = store.save(RunRecord.new(directory=tmp_path))
     spec = ExecutionSpec((sys.executable, "-c", "raise SystemExit(99)"))
-    run = Run(record=record, spec=spec,
-              submission_mapping=spec.mapping.canonicalized(record.execution.target))
+    run = Run(record=record, spec=spec)
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         run.run()
     assert store.get(record.id) == record
