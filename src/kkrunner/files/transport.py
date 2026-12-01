@@ -46,7 +46,7 @@ def archive_compression(target):
 
 
 def _transfer_files(target, files, source_directory, destination_directory, *, upload,
-                          conditions=None, results=None, best_effort=False, digest=True):
+                          overwrite=True, expected_digests=None, results=None, best_effort=False, digest=True):
     if not target.supports_file_transfer:
         raise NotImplementedError("Target does not transfer files")
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
@@ -66,13 +66,12 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     if not hashed <= expected:
         raise ValueError("Digest requested for a file outside the transfer")
     publication = {}
-    for path, condition in (conditions or {}).items():
+    for path, expected_digest in (expected_digests or {}).items():
         name = relative_transfer_name(path, destination_root, destination_path)
         if name not in expected or name in publication:
-            raise ValueError(f"Invalid publication condition: {path}")
-        if condition[1] is not None:
-            hashed.add(name)
-        publication[name] = condition
+            raise ValueError(f"Invalid expected digest destination: {path}")
+        hashed.add(name)
+        publication[name] = expected_digest
     if not members:
         return {} if results is None else results
     selection = True if hashed == expected else sorted(hashed)
@@ -113,7 +112,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         discard_archive(receipts)
         raise
     try:
-        publish_archive(receipts, conditions=publication, best_effort=best_effort)
+        publish_archive(receipts, overwrite=overwrite, expected_digests=publication, best_effort=best_effort)
     finally:
         for name in names:
             if name not in receipts:
@@ -135,20 +134,20 @@ def put_files(target, files, source_directory, destination_directory, *, digest=
 
 
 def get_files(target, files, source_directory, destination_directory, *, results=None, digest=True,
-                    conditions=None, best_effort=False):
+                    overwrite=True, expected_digests=None, best_effort=False):
     """Return one absolute-destination map of FileVersions or error messages.
 
     An optional results mapping is populated and returned, preserving
     committed publications even when a later publication raises. Best-effort
     transfers record independent member errors as strings in the same map.
     Invalid archives and transport failures still raise for the entire batch.
-    Conditions map exact destination paths to (overwrite, expected digest).
+    Overwrite applies to the whole batch; expected_digests maps exact destination paths to digests.
     Expected digests always require hashing; digest selects additional files
     whose content identity the caller wants to retain.
     """
     return _transfer_files(target, files, source_directory, destination_directory,
                                  upload=False, results=results, digest=digest,
-                                 conditions=conditions, best_effort=best_effort)
+                                 overwrite=overwrite, expected_digests=expected_digests, best_effort=best_effort)
 
 
 def query_target_files(target, sources, *, root=None, digest=False, additional_sources=None):

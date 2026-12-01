@@ -275,18 +275,19 @@ def receive_archive(directory, compression="", *, stream, names, digest=True, be
 
 @portable
 @depends_on(_publish_staged_file, _discard_temporary, discard_archive)
-def publish_archive(receipts, *, conditions=None, best_effort=False):
+def publish_archive(receipts, *, overwrite=True, expected_digests=None, best_effort=False):
     """Replace each stage with its final identity or a member error in place.
 
     A file receipt is (temporary, destination, fingerprint, digest);
     publication removes the temporary path (sets it to None).
-    Conditions map member names to (overwrite, expected digest).
+    Expected digests map member names to content identities.
     Unpublished stages are discarded even on failure; committed receipts
     remain in the map.
     """
     try:
-        if conditions is not None and not conditions.keys() <= receipts.keys():
-            raise ValueError("Publication condition for a file outside the transfer")
+        expected_digests = expected_digests or {}
+        if not expected_digests.keys() <= receipts.keys():
+            raise ValueError("Expected digest for a file outside the transfer")
         # Preserve reverse-order publication.
         for name in reversed(receipts):
             receipt = receipts[name]
@@ -295,9 +296,7 @@ def publish_archive(receipts, *, conditions=None, best_effort=False):
             temporary, destination, fingerprint, digest = receipt
             if temporary is None:
                 continue
-            overwrite, expected_digest = (
-                (True, None) if conditions is None else conditions.get(name, (True, None))
-            )
+            expected_digest = expected_digests.get(name)
             try:
                 if expected_digest is not None and digest != expected_digest:
                     raise OSError(f"Historical result files have been overwritten: {destination}")

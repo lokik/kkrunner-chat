@@ -499,9 +499,10 @@ def test_materialized_download_shares_aliases_and_partial_receipts(
     assert not errors
     failure = OSError("interrupted batch")
 
-    def get_files(target, pairs, *, results, conditions, digest, **kwargs):
+    def get_files(target, pairs, *, results, expected_digests, digest, **kwargs):
         assert pairs == [(source, first), (str(remote / "second"), second)]
-        assert conditions[first] == (overwrite, version.digest)
+        assert expected_digests == {first: version.digest}
+        assert kwargs.get("overwrite", True) is overwrite
         assert kwargs.get("best_effort", False) is not overwrite
         results[first] = version
         raise failure

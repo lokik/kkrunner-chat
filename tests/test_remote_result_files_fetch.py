@@ -67,18 +67,18 @@ def _batch_download(download):
     from kkrunner.files.transfer import relative_file_map, transfer_path
 
     def get_files(self, files, source_directory, destination_directory, *,
-                        results=None, digest=True, conditions=None, best_effort=False):
+                        results=None, digest=True, overwrite=True, expected_digests=None, best_effort=False):
         source_root = Path(source_directory).resolve()
         destination_root = Path(destination_directory).resolve()
         result = {} if results is None else results
         for name, source in relative_file_map(files, source_root, destination_root).items():
             source = transfer_path(source_root, source, source=True)
             destination = transfer_path(destination_root, name, source=False)
-            options = {}
-            if conditions:
-                condition = conditions.get(str(destination), conditions.get(name))
-                if condition is not None:
-                    options["conditions"] = {destination.name: condition}
+            options = {} if overwrite else {"overwrite": False}
+            if expected_digests:
+                expected = expected_digests.get(str(destination), expected_digests.get(name))
+                if expected is not None:
+                    options["expected_digests"] = {destination.name: expected}
             try:
                 version = download(self, source, destination, digest=digest, **options)
             except (OSError, SubprocessError, RuntimeError) as exc:
@@ -97,7 +97,7 @@ def _download_resolved(access, destination, source, *, source_directory, expecte
     path = Path(destination)
     return file_transport.get_files(
         access.target, [(source, path.name)], source_directory, path.parent,
-        conditions={path.name: (False, expected_digest)},
+        overwrite=False, expected_digests={path.name: expected_digest} if expected_digest is not None else None,
     )
 
 
@@ -525,7 +525,7 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
         from pathlib import Path
         assert Path(destination).parent == local
         assert not Path(destination).exists()
-        assert next(iter(kwargs["conditions"].values()))[0] is False
+        assert kwargs["overwrite"] is False
         return original(self, source, destination, **kwargs)
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
@@ -2603,8 +2603,8 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
                      file_state=RunFileState.COLLECTING)
     failure = OSError("transport failed after publication")
 
-    def download(target, pairs, source_directory, destination_directory, *, results, digest=True, conditions=None):
-        assert conditions == {str(first): (True, original.digest)}
+    def download(target, pairs, source_directory, destination_directory, *, results, digest=True, expected_digests=None):
+        assert expected_digests == {str(first): original.digest}
         # Deliberately violate the publication condition in this double to
         # test the defensive receipt boundary independently.
         assert [str(source) for source, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
