@@ -136,32 +136,6 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     assert fingerprints == [path, path]
 
 
-@pytest.mark.parametrize("strict", [False, True])
-def test_capture_does_not_retry_io_errors(tmp_path, monkeypatch, strict):
-    from kkrunner.files import versions
-
-    path = tmp_path / "data"
-    path.write_bytes(b"data")
-    digest = versions.file_digest
-    error = PermissionError("cannot read data")
-    failed = False
-
-    def fail_once(path):
-        nonlocal failed
-        if not failed:
-            failed = True
-            raise error
-        return digest(path)
-
-    monkeypatch.setattr(versions, "file_digest", fail_once)
-    if strict:
-        with pytest.raises(PermissionError) as raised:
-            FileVersion.capture(path, require_digest=True)
-        assert raised.value is error
-    else:
-        assert not FileVersion.capture(path).available
-
-
 def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
     from kkrunner.files import versions
 
@@ -200,37 +174,50 @@ def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
     assert not FileVersion.capture(tree).available
 
 
+@pytest.mark.parametrize("operation", ["state", "strict", "best_effort"])
 @pytest.mark.parametrize("stage", ["before", "digest", "after"])
 @pytest.mark.parametrize("error, expected", [
     (FileNotFoundError, FileState.MISSING),
     (PermissionError, FileState.UNAVAILABLE),
 ])
-def test_version_state_classifies_io_failure_at_each_stage(tmp_path, monkeypatch, stage, error, expected):
+def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operation, stage, error, expected):
     from dataclasses import replace
     from kkrunner.files import versions
 
     path = tmp_path / "data"
     path.write_bytes(b"data")
-    captured = replace(FileVersion.capture(path, require_digest=True), fingerprint=None)
+    captured = FileVersion.capture(path, require_digest=True)
     fingerprint = versions.file_fingerprint
     digest = versions.file_digest
-    calls = 0
+    failure = error("test failure")
+    events = []
 
     def observe(path):
-        nonlocal calls
-        calls += 1
-        if (stage == "before" and calls == 1) or (stage == "after" and calls == 2):
-            raise error("test failure")
+        events.append("after" if events else "before")
+        if events[-1] == stage:
+            raise failure
         return fingerprint(path)
 
     def read(path):
+        events.append("digest")
         if stage == "digest":
-            raise error("test failure")
+            raise failure
         return digest(path)
 
     monkeypatch.setattr(versions, "file_fingerprint", observe)
     monkeypatch.setattr(versions, "file_digest", read)
-    assert captured.state() is expected
+    if operation == "state":
+        assert replace(captured, fingerprint=None).state() is expected
+    elif operation == "strict":
+        with pytest.raises(error) as raised:
+            FileVersion.capture(path, require_digest=True)
+        assert raised.value is failure
+    else:
+        observed = FileVersion.capture(path)
+        assert observed.digest is None
+        assert observed.fingerprint == (None if stage == "before" else captured.fingerprint)
+    stages = ["before", "digest", "after"]
+    assert events == stages[:stages.index(stage) + 1]
 
 
 def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch):
