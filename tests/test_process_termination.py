@@ -144,25 +144,18 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
         async def emit(kind, data):
             raise OSError("broken output")
 
-        def output_error(error):
-            errors.append(error)
-            if not stop.done():
-                stop.set_result(True)
-
-        def native_exit(code, stopped):
-            facts.append((code, stopped))
-            return code
-
         try:
             collecting = collect_piped_process(
                 process, exited, stop, emit,
-                on_exit=native_exit,
-                on_output_error=output_error if record_error else None,
+                on_exit=facts.append,
+                on_output_error=errors.append if record_error else None,
             )
             if record_error:
-                assert await asyncio.wait_for(collecting, 5) != 0
+                result = await asyncio.wait_for(collecting, 5)
                 assert len(errors) == 1
-                assert facts == [(process.returncode, True)]
+                assert result["state"] == "failed"
+                assert result["return_code"] == process.returncode
+                assert facts == [result]
             else:
                 with pytest.raises(OSError, match="broken output"):
                     await asyncio.wait_for(collecting, 5)
@@ -192,12 +185,12 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path):
             await release.wait()
             received[kind] = received.get(kind, b"") + data
 
-        native_facts = {"return_code": 7, "cancelled": False}
+        native_facts = []
 
-        def native_exit(code, stopped):
-            assert (code, stopped) == (7, False)
+        def native_exit(facts):
+            assert (facts["state"], facts["return_code"]) == ("failed", 7)
+            native_facts.append(facts)
             published.set()
-            return native_facts
 
         task = asyncio.create_task(collect_piped_process(
             process, exited, stop, emit, on_exit=native_exit,
@@ -208,7 +201,7 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path):
             assert not received
         finally:
             release.set()
-            assert await asyncio.wait_for(task, 5) is native_facts
+            assert await asyncio.wait_for(task, 5) is native_facts[0]
         assert received == {"out": b"out\n", "err": b"err\n"}
 
     asyncio.run(exercise())
