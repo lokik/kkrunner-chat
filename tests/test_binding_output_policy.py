@@ -124,12 +124,6 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
     calls = []
     caller = get_ident()
     facts = {"remote_id": "accepted", "state": "running"}
-    resources = object()
-
-    def local_io(detached):
-        assert backend == "direct" and detached and get_ident() == caller
-        return resources
-
     class Call:
         async def submission(self):
             return facts
@@ -141,7 +135,7 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
             assert op.method != "submit"
             assert options["observe_only"] is (backend != "direct")
             assert options["output"] is (not submit_only)
-            assert options["local_io"] is (resources if backend == "direct" else None)
+            assert options["local_io"] is None
             return Call()
 
         def call(self, op, request):
@@ -158,7 +152,7 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
         identity, status, interrupted = binding._submit_native(
             {}, lambda *_: None, detached=True, follow_options=options,
-            submit_only=submit_only, local_io=local_io,
+            submit_only=submit_only,
         )
         assert identity == "accepted"
         assert status.state is RunState.RUNNING
