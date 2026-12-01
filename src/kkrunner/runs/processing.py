@@ -176,8 +176,6 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
     if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
         files, target = record.files, record.execution.target
         fields = collection_fields(record, collection_error=error)
-        if close_error is not None and fields["file_failure_phase"] == FailurePhase.OUTPUT:
-            error = OSError(fields["file_message"])
         if collect and fields["file_state"].is_finalizing and target.available and (
             retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
@@ -224,8 +222,9 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
                 raise RuntimeError("Successful file collection did not capture its files")
 
         record = publish_file_fields(record, fields, publish=publish)
-        if error is None and record.file_state == RunFileState.FAILED:
-            error = OSError(record.file_message or "Run file processing failed")
+        if record.file_state == RunFileState.FAILED and (
+                error is None or record.file_failure_phase == FailurePhase.OUTPUT):
+            error = OSError(record.file_message if record.file_message is not None else "Run file processing failed")
         if error is not None or record.file_state != RunFileState.READY:
             return record, error
     if record.state == RunState.CANCELLED:
