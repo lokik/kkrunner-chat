@@ -215,14 +215,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     remote = remote_to_local is not None
     # A glob expression is not an identity: another glob can match a literal
     # pathname containing exactly the same characters.
-    known = {}
-    for _, entries in files.outputs.result_groups():
-        for entry in entries:
-            if entry.kind == "pattern":
-                continue
-            known[entry.local_path] = entry
+    known = {entry.local_path: entry for _, entries in files.outputs.result_groups()
+             for entry in entries if entry.kind != "pattern"}
     map_other = cache(remote_to_local) if remote else None
-    excluded = {}
     exclude = None
     members = {"output": [], "cache": []}
     replacements = {}
@@ -243,11 +238,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             matched = True
             if kind == "output" and (not is_directory or path != (
                     declaration.remote_path if remote else declaration.local_path)):
-                if path not in excluded:
-                    if exclude is None:
-                        exclude = output_exclusion(files, remote=remote)
-                    excluded[path] = exclude(path)
-                if excluded[path]:
+                if exclude is None:
+                    exclude = cache(output_exclusion(files, remote=remote))
+                if exclude(path):
                     continue
             collected = True
             local, target = discovered_paths(declaration, path, remote=remote, map_other=map_other)
@@ -286,11 +279,14 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                                        availability_message=result[1]))
             replacement = None
         else:
-            replacement = replace(declaration, kind="directory") if is_directory else None
-            if is_directory and result is not None:
-                replacement = replace(replacement, availability_state=result[0],
-                                      availability_message=result[1])
-                if not remote:
+            replacement = None
+            if is_directory:
+                state, message = result if result is not None else (
+                    declaration.availability_state, declaration.availability_message,
+                )
+                replacement = replace(declaration, kind="directory",
+                                      availability_state=state, availability_message=message)
+                if result is not None and not remote:
                     known[pattern] = replacement
         replacements[declaration_key(kind, declaration)] = replacement
 
