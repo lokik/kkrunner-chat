@@ -476,15 +476,12 @@ the filesystem namespace (roots, filesystem identity and shared-filesystem
 flag). Input and output synchronization policies are separate fields of the
 calculation's manifest, persisted alongside the mapping for later collection.
 
-RunManager composes a RunFiles service with the same RunStore.
-The service checks captured versions, reads live snapshots, restores missing
-historical files with digest verification, and persists file availability.
-FileAccess and file preparation/collection operate directly on a Target, without constructing
-an execution backend. Target home-directory lookup belongs to the target.
-Historical operations use the committed FileMapping, never a new staging
-declaration. Stateless
-manifest capture and file checks are module functions in runs/files.py;
-RunManager retains its public file methods as explicit delegates.
+File operations use the target recorded in ExecutionMetadata. Snapshot and
+cleanup functions do not construct an execution backend or retain a separate
+target reference. Historical retrieval verifies captured digests and persists
+file availability under RunManager's ownership. Target home-directory lookup
+belongs to the target. Historical operations use the committed FileMapping,
+never a new staging declaration.
 
 A direct execution receives an opaque session identity from its backend;
 the client Run never reads or serializes a PID. STATUS, REATTACH and RECOVER capabilities are independent

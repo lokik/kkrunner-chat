@@ -13,7 +13,7 @@ from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
 from kkrunner.files.manifest import FileMapping
-from kkrunner.client import ExecutionClient, FileAccess, SshTarget, LocalTarget
+from kkrunner.client import ExecutionClient, SshTarget, LocalTarget
 from kkrunner.runs.processing import collect_result_files
 from kkrunner.client.file_access import download_result_files, plan_result_downloads
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
@@ -26,7 +26,7 @@ from kkrunner.files import transport as file_transport
 def loopback_file_transport(monkeypatch):
     """Use a persistable SSH configuration with local filesystem primitives.
 
-    This test verifies FileAccess path mapping, not the SSH process protocol.
+    This test verifies historical path mapping, not the SSH process protocol.
     """
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
@@ -91,12 +91,12 @@ def _batch_download(download):
     return get_files
 
 
-def _download_resolved(access, destination, source, *, source_directory, expected_digest=None):
+def _download_resolved(target, destination, source, *, source_directory, expected_digest=None):
     """Exercise exact historical mapping with the shared transfer."""
     from pathlib import Path
     path = Path(destination)
     return file_transport.get_files(
-        access.target, [(source, path.name)], source_directory, path.parent,
+        target, [(source, path.name)], source_directory, path.parent,
         overwrite=False, expected_digests={path.name: expected_digest} if expected_digest is not None else None,
     )
 
@@ -108,7 +108,7 @@ def _freeze_historical_outputs(record):
     return discover_fixture(session, ExecutionStatus(RunState.CANCELLED))
 
 
-def _download_discovered(access, run, paths):
+def _download_discovered(run, paths):
     mapping = run.files.mapping
     transfers, errors = plan_result_downloads(mapping, paths, {})
     assert not errors
@@ -118,7 +118,7 @@ def _download_discovered(access, run, paths):
         publications[path] = state
 
     download_result_files(
-        access.target, transfers, source_directory=mapping.remote_root,
+        run.execution.target, transfers, source_directory=mapping.remote_root,
         destination_directory=mapping.local_root, overwrite=False, best_effort=True, mark=mark,
     )
     assert publications.keys() == paths.keys()
@@ -146,14 +146,14 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     remote_later.write_text("not part of the historical snapshot")
     local_first = local_directory / "result-1.dat"
     local_first.write_text("keep-local")
-    executor = FileAccess(SshTarget("loopback"))
+    target = SshTarget("loopback")
     run = RunRecord(
         id="20261013-historical",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(
-            executor.target,
+            target,
             WorkingDirectory(str(local_directory), str(remote_directory)),
             "opaque-historical-handle",
         ),
@@ -166,9 +166,9 @@ def test_remote_executor_fetches_only_requested_historical_files(tmp_path):
     local_output = local_directory / "run.out"
     local_second = local_directory / "result-2.dat"
     local_later = local_directory / "result-later.dat"
-    assert executor.target.supports_file_transfer
+    assert target.supports_file_transfer
     paths = dict.fromkeys((local_input, local_first, local_potential, local_output, local_second))
-    assert _download_discovered(executor, run, paths) == {
+    assert _download_discovered(run, paths) == {
         path: "failed" if path == local_first else "available" for path in paths
     }
     assert local_input.read_text() == "input"
@@ -207,14 +207,14 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
     (remote_dir / ".hidden.dat").write_text("hidden")
     existing = local_root / "calc" / "part-a.dat"
     existing.write_text("keep")
-    executor = FileAccess(SshTarget("loopback"))
+    target = SshTarget("loopback")
     run = RunRecord(
         id="20261013-wildcard-fetch",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(
-            executor.target,
+            target,
             WorkingDirectory(str(local_root / "calc"), str(remote_dir)),
             "opaque-handle",
         ),
@@ -224,7 +224,7 @@ def test_remote_fetch_treats_requested_names_as_literal(tmp_path):
     )
     with patch.object(file_transport, "query_target_files", unexpected_query), patch.object(file_transport, "get_files", _batch_download(observed_get)):
         paths = dict.fromkeys((local_root / "calc" / "exact.dat", local_root / "calc" / "part-*.dat"))
-        assert _download_discovered(executor, run, paths) == dict.fromkeys(paths, "available")
+        assert _download_discovered(run, paths) == dict.fromkeys(paths, "available")
     assert downloaded == [str(remote_dir / "exact.dat"), str(remote_dir / "part-*.dat")]
     assert (local_root / "calc" / "exact.dat").read_text() == "exact"
     assert existing.read_text() == "keep"
@@ -251,14 +251,14 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     name = "*.dat" if wildcard else "result.dat"
     local_path = local_root / "alias" / name
     remote_path = remote_dir / name
-    executor = FileAccess(SshTarget("loopback"))
+    target = SshTarget("loopback")
     run = RunRecord(
         id="20261013-escaped-result",
         state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(
-            executor.target, WorkingDirectory(str(local_root), str(remote_root)), "backend-id"
+            target, WorkingDirectory(str(local_root), str(remote_root)), "backend-id"
         ),
         files=FileManifest(
             outputs=OutputDeclarations((FileEntry(str(local_path), str(remote_path) if explicit_remote else None),)),
@@ -662,13 +662,13 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
             mapping=FileMapping(str(local), str(remote)),
         ),
     )
-    access = FileAccess(client.target)
+    target = client.target
     transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)}, {})
     assert not errors
     source, _, _ = transfers[str(destination)]
     source_directory = record.files.mapping.remote_root
     with pytest.raises(FileExistsError):
-        _download_resolved(access, destination, source, source_directory=source_directory)
+        _download_resolved(target, destination, source, source_directory=source_directory)
     if existing == "dangling_link":
         assert destination.is_symlink()
         assert not (local / "missing").exists()
@@ -804,12 +804,12 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
     remote.mkdir()
     destination = local / "result.dat"
     (remote / destination.name).write_text("result")
-    access = FileAccess(SshTarget("loopback"))
+    target = SshTarget("loopback")
     run = RunRecord(
         id="20261013-verified-fetch", state=RunState.FINISHED, file_state=RunFileState.DONE,
         created_at="2026-10-13T08:00:00+00:00",
         updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(access.target, WorkingDirectory(str(local), str(remote)), "job"),
+        execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "job"),
         files=FileManifest(mapping=FileMapping(str(local), str(remote))),
     )
 
@@ -820,9 +820,9 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
     source, _, _ = transfers[str(destination)]
     source_directory = run.files.mapping.remote_root
     with pytest.raises(OSError, match="overwritten"):
-        _download_resolved(access, destination, source, source_directory=source_directory, expected_digest="wrong-digest")
+        _download_resolved(target, destination, source, source_directory=source_directory, expected_digest="wrong-digest")
     assert not destination.exists()
-    _download_resolved(access,
+    _download_resolved(target,
         destination, source, source_directory=source_directory, expected_digest=file_digest(remote / destination.name),
     )
     assert destination.read_text() == "result"
@@ -2153,7 +2153,7 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     paths = dict.fromkeys(aliases, str(member))
-    assert _download_discovered(FileAccess(target), record, paths) == dict.fromkeys(paths, "available")
+    assert _download_discovered(record, paths) == dict.fromkeys(paths, "available")
     for path in aliases:
         from pathlib import Path
         assert Path(path).read_text() == "result"
@@ -2377,7 +2377,6 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     monkeypatch.setattr(file_transport, "get_files", _batch_download(LoopbackFileTransfer.get_file))
-    access = FileAccess(target)
     transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)}, {})
     assert not errors
     remote_path, _, _ = transfers[str(destination)]
@@ -2385,7 +2384,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     source.unlink()
     source.symlink_to(outside)
     with pytest.raises(ValueError):
-        _download_resolved(access, destination, remote_path, source_directory=root)
+        _download_resolved(target, destination, remote_path, source_directory=root)
     assert not destination.exists()
     assert outside.read_text() == "unrelated"
 

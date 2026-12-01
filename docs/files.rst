@@ -193,7 +193,7 @@ are recorded as skipped.
 Read files during a running calculation
 ----------------------------------------
 
-``FileAccess(record.execution.target).snapshot_file(record, file)`` reads the currently visible contents
+``snapshot_file(record, file)`` reads the currently visible contents
 of a declared output, saved stdout/stderr stream, or cache. It works while the
 calculation is running and after completion. A submitted ``Run`` with a
 supported local or SSH target also offers ``run.snapshot_file(file)``,
@@ -201,11 +201,10 @@ independently of whether it is tracked.
 
 .. code-block:: python
 
-   from kkrunner.client import FileAccess
+   from kkrunner.client import snapshot_file
 
    # Given a saved RunRecord (load it from the store if necessary):
-   access = FileAccess(record.execution.target)
-   current_bytes = access.snapshot_file(record, "progress.dat")
+   current_bytes = snapshot_file(record, "progress.dat")
    # Or use the live Run directly:
    current_bytes = run.snapshot_file("progress.dat")
    copy_path = run.snapshot_file(

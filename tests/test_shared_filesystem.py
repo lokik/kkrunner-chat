@@ -211,7 +211,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     monkeypatch.setattr(client, "status", Mock(return_value=(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     )))
-    from kkrunner.client.file_access import FileAccess
+    from kkrunner.client.file_access import snapshot_file
     from kkrunner.files import transport
     def unexpected_transfer(*args, **kwargs):
         pytest.fail("No transfer of shared files")
@@ -225,7 +225,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     assert finished.state == RunState.FINISHED
     assert finished.files.shared_filesystem
     assert tuple(finished.files.outputs.versions_by_path().values())[0].is_current()
-    assert FileAccess(client.target).snapshot_file(finished, output) == b"shared result"
+    assert snapshot_file(finished, output) == b"shared result"
 
     # No separate copy is available if a shared result is later deleted.
     output.unlink()

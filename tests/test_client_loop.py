@@ -138,7 +138,7 @@ def test_nested_synchronous_client_loop_call_is_rejected():
 
 def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tmp_path):
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.file_access import FileAccess
+    from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
     from kkrunner.files.manifest import FileEntry, FileManifest, OutputDeclarations
     from kkrunner.files.queries import remote_file_cleanup
     from threading import get_ident
@@ -146,7 +146,6 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     from kkrunner.execution import RunState
 
     client = ExecutionClient(target="example")
-    access = FileAccess(client.target)
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend, backend_id="job")
     path = tmp_path / "output"
@@ -177,12 +176,12 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
                         lambda *a, **k: pytest.fail("Standalone RPC must not enter the loop"))
     assert client.status(execution)[0].state is RunState.RUNNING
     assert client.cancel(execution).state is RunState.CANCELLED
-    preview, = access.inspect_remote_files(record, [remote])
+    preview, = inspect_remote_files(record, [remote])
     assert preview["status"] == "ok"
     expected = {remote: {key: preview[key] for key in (
         "kind", "mtime_ns", "size", "device", "inode", "contents",
     )}}
-    deleted, = access.delete_remote_files(record, expected)
+    deleted, = delete_remote_files(record, expected)
     assert deleted["status"] == "deleted"
     assert not path.exists()
     assert timeouts == [15, 45]
