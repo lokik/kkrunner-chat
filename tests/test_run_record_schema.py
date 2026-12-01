@@ -360,3 +360,23 @@ def test_history_rejects_non_object_nested_data(tmp_path, field, value):
     with pytest.raises(CorruptRunRecord, match="JSON object"):
         store.get(record.id)
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("missing", ["backend", "name", "options"])
+def test_history_never_defaults_missing_backend_configuration(tmp_path, missing):
+    from kkrunner.backends import BackendConfig
+
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(directory=tmp_path, backend=BackendConfig("slurm")))
+    path = store._path(record)
+    data = json.loads(path.read_text())
+    execution = data["execution"]
+    if missing == "backend":
+        del execution["backend"]
+    else:
+        del execution["backend"][missing]
+    path.write_text(json.dumps(data))
+    original = path.read_bytes()
+    with pytest.raises(CorruptRunRecord, match="backend"):
+        store.get(record.id)
+    assert path.read_bytes() == original
