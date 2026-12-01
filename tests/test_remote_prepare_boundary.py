@@ -334,7 +334,13 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         mapping=FileMapping(local_root=local, remote_root=target),
     ),
     )
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    from kkrunner.runs.records import retain_target
+
+    class ReloadingStore(RunStore):
+        def save(self, record):
+            return retain_target(self.get(super().save(record).id), record)
+
+    manager = RunManager(ReloadingStore(tmp_path / "runs"))
     run = configured_run(client, spec, tracked=manager)
     calls = []
     reserved_directories = []
@@ -346,6 +352,17 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         return result
 
     monkeypatch.setattr(file_session_module, "map_submission", mapped)
+    prepare = file_session_module.prepare_submission
+
+    def stage(endpoint, manifest, directory, **kwargs):
+        record = run.record
+        assert endpoint is record.execution.target is client.target
+        assert manifest is record.files
+        assert directory is record.execution.directory
+        assert manifest is not calls[0][1]  # Store reconstructed the reservation.
+        return prepare(endpoint, manifest, directory, **kwargs)
+
+    monkeypatch.setattr(file_session_module, "prepare_submission", stage)
 
     def preprocess():
         reserved_directories.append(manager.store.get(run.id).execution.directory)
