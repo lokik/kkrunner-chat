@@ -436,12 +436,22 @@ def test_slurm_accounting_absence_is_not_proof_of_no_submission(monkeypatch):
     assert slurm.recover("run", submitted_at="2026-10-13T08:00:00+02:00") is None
 
 
-def test_slurm_recovery_rejects_ambiguous_live_jobs(monkeypatch):
+@pytest.mark.parametrize("accounting", [False, True])
+def test_slurm_recovery_rejects_ambiguous_jobs(monkeypatch, accounting):
     marker = slurm.submission_marker("duplicate")
-    monkeypatch.setattr(slurm, "_scheduler_output", lambda argv:
-                        f"123|{marker}|RUNNING\n124|{marker}|PENDING\n")
+    commands = []
+
+    def output(argv):
+        commands.append(argv[0])
+        if argv[0] == "squeue":
+            return "" if accounting else f"123|{marker}|RUNNING\n124|{marker}|PENDING\n"
+        assert accounting and argv[0] == "sacct"
+        return f"123|{marker}\n124|{marker}\n"
+
+    monkeypatch.setattr(slurm, "_scheduler_output", output)
     with pytest.raises(RuntimeError, match="Multiple Slurm jobs"):
-        slurm.recover("duplicate")
+        slurm.recover("duplicate", submitted_at="2026-10-13T08:00:00")
+    assert commands == (["squeue", "sacct"] if accounting else ["squeue"])
 
 
 def test_slurm_recovery_propagates_accounting_query_error(monkeypatch):
