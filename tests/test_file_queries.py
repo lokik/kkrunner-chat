@@ -2,6 +2,7 @@
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
+from ._helpers import attached_file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
 import asyncio
@@ -505,8 +506,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     )
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    from kkrunner.client.file_session import FileSession
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     calls.clear()
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert set(names) <= {Path(cache.remote_path).name
@@ -563,8 +563,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     )
     staging_directory, session = mapped_file_session(ExecutionClient(target=Observed()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    from kkrunner.client.file_session import FileSession
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     if replace_remote_tree:
         # A wrong-type remote directory declaration is now rejected during discovery.
         (remote / "tree" / "data").unlink()

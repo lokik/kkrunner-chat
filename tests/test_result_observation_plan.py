@@ -2,8 +2,9 @@
 
 import pytest
 
+from ._helpers import file_fixture
 import kkrunner.client.file_session as file_session_module
-from kkrunner.client.file_session import FileSession, _file_pair_evidence
+from kkrunner.client.file_session import _file_pair_evidence
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
@@ -28,7 +29,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
         return query_files(paths, digest=digest)
 
     monkeypatch.setattr(transport, "query_target_files", observe)
-    session = FileSession(SshTarget("cluster"),
+    session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(local, remote), output_sync=policy))
     from dataclasses import replace
 
@@ -40,9 +41,9 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     def mark(path, state, message=None):
         changes[path] = (state, message)
 
-    regular, directories, observed, local_info = session._observe_results(
+    regular, directories, observed, local_info = file_session_module._observe_results(session.target,
         [entries[0], directory, published, skipped, entries[1],
-         replace(entries[0], optional=True)], kind=role, mark=mark,
+         replace(entries[0], optional=True)], policy=policy, kind=role, mark=mark,
     )
 
     paths = ([present] if policy == FileSyncPolicy.NEVER else
@@ -132,7 +133,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
-    session = FileSession(SshTarget("cluster"),
+    session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = dict.fromkeys(entries) if request_digests else {}
     missing = file_session_module._stage_regular_inputs(session.target, session.files, entries, remote, digests)
@@ -158,7 +159,7 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
-    session = FileSession(SshTarget("cluster"),
+    session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
@@ -200,7 +201,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     monkeypatch.setattr(versions, "file_digest", rewrite)
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
-    session = FileSession(SshTarget("cluster"),
+    session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = {str(remote): None}
     missing = file_session_module._stage_regular_inputs(session.target, session.files,
@@ -235,7 +236,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
-    session = FileSession(SshTarget("cluster"),
+    session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(local, remote), input_sync="always"))
     digests = dict.fromkeys(group)
     missing = file_session_module._stage_regular_inputs(session.target, session.files, group, remote, digests)
@@ -271,7 +272,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
-    session = FileSession(SshTarget("cluster"),
+    session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy))
     digests = {path: None}
     missing = file_session_module._stage_regular_inputs(session.target, session.files, {path: entry}, tmp_path, digests)
@@ -302,7 +303,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     declarations = (explicit, tree) if reverse else (tree, explicit)
     mapping = FileMapping(local, remote)
     files = FileManifest(inputs=declarations, mapping=mapping, input_sync=policy)
-    session = FileSession(_OperationLoopbackTransport(), files)
+    session = file_fixture(_OperationLoopbackTransport(), files)
     plan, inputs = file_session_module._resolve_inputs(session.target, files)
 
     assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
@@ -328,7 +329,7 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
         FileEntry(local / "another-*.dat", target_pattern, kind="pattern", write=True),
     )
     files = FileManifest(inputs=declarations, mapping=FileMapping(local, remote))
-    session = FileSession(SshTarget("cluster"), files)
+    session = file_fixture(SshTarget("cluster"), files)
     mapped = []
     original = FileMapping.map_remote
 
@@ -369,7 +370,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
             calls.append(operation.function)
             return super().call(operation, *args, **kwargs)
 
-    session = FileSession(Target(), files)
+    session = file_fixture(Target(), files)
     captured = file_session_module._materialize_inputs(session.target, files, plan, {first, second}, sync=False)
     assert calls == [query_files]
     assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
@@ -404,7 +405,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
             calls.append((args, kwargs))
             return super().call(operation, *args, **kwargs)
 
-    session = FileSession(Target(), files)
+    session = file_fixture(Target(), files)
     captured = file_session_module._materialize_inputs(session.target,
         files, plan, {present, missing}, sync=False, digest_inputs=digest_inputs,
     )
@@ -420,3 +421,45 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
         assert captured.caches[0].remote_baseline == tuple(query_files([cache])[0]["fingerprint"])
     else:
         assert captured.caches == ()
+
+
+@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
+def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, monkeypatch, error_type):
+    from kkrunner.execution import ExecutionStatus, RunState
+    from kkrunner.files.manifest import OutputFiles
+    from kkrunner.files.versions import FileVersion
+    from .test_remote import _OperationLoopbackTransport
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    entries = tuple(FileEntry(local / name, remote / name, availability_state="pending")
+                    for name in ("first", "second"))
+    from pathlib import Path
+
+    for entry in entries:
+        Path(entry.remote_path).write_text(entry.remote_path)
+    files = FileManifest(outputs=OutputFiles(entries), mapping=FileMapping(local, remote),
+                         output_sync="always")
+    failure = error_type("partial transfer")
+
+    def get_files(target, pairs, *, results, **kwargs):
+        source, destination = pairs[0]
+        Path(destination).write_bytes(Path(source).read_bytes())
+        results[destination] = FileVersion.capture(destination, require_digest=True)
+        raise failure
+
+    monkeypatch.setattr(transport, "get_files", get_files)
+    result, error = file_session_module.collect_results(
+        _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
+        sync=False,
+    )
+    assert error is failure
+    assert result.captured_at is None
+    assert result.outputs[0].availability_state == "available"
+    assert result.outputs[0].version.is_current()
+    assert result.outputs[1].availability_state == (
+        "failed" if error_type is OSError else "pending"
+    )
+    assert result.outputs[1].version is None
+    assert files.outputs[0].availability_state == "pending"

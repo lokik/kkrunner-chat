@@ -66,10 +66,9 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
         raise ValueError("invalid input")
 
     run = client.create_run(spec, tracked=manager if tracked else False, preprocess=preprocess)
-    from kkrunner.client.file_session import FileSession
 
     with monkeypatch.context() as patch:
-        patch.setattr(FileSession, "__init__", lambda *a, **k: pytest.fail("Preprocessing failure must not create a staging session"))
+        patch.setattr(file_session_module, "prepare_submission", lambda *a, **k: pytest.fail("Preprocessing failure must not stage files"))
         with pytest.raises(ValueError, match="invalid input"):
             run.run()
     assert run.backend_id is None
@@ -170,7 +169,6 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
         (sys.executable, "-c", "pass"),
         file_plan=FilePlan(directory=tmp_path, input_files=(FileSpec("input", write=True),)),
     ), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
-    from kkrunner.client.file_session import FileSession
     prepare = file_session_module.prepare_submission
 
     def observe(endpoint, manifest, directory, **kwargs):
@@ -251,7 +249,6 @@ def test_scoped_save_does_not_accumulate_history_or_locks(tmp_path):
 def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = ExecutionClient().create_run(ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=manager)
-    from kkrunner.client.file_session import FileSession
 
     def reject(endpoint, manifest, directory, **kwargs):
         assert manifest == run.files

@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
 from ._helpers import native_run, save_snapshot
 
 from kkrunner import ExecutionSpec, RunState
@@ -15,7 +16,7 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileMapping
 from kkrunner.client.backend_execution import ExecutionBinding
-from kkrunner.client.file_session import FileSession, map_submission
+from kkrunner.client.file_session import map_submission
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.runs.base import FailurePhase
@@ -69,7 +70,7 @@ class _Transport(LoopbackFileTransfer):
 def _session(tmp_path, transport, spec, *, files=None):
     client = ExecutionClient(SupervisedBackend, target=transport)
     return client, (WorkingDirectory(spec.file_plan.directory, tmp_path),
-                    FileSession(client.target, files))
+                    file_fixture(client.target, files))
 
 
 def _run(tmp_path, state=RunState.FINISHED):
@@ -107,10 +108,10 @@ def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
 def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp_path, monkeypatch):
     run, _, destination = _run(tmp_path, RunState.UNKNOWN)
 
-    async def fail_sync(*args, **kwargs):
+    def fail_sync(*args, **kwargs):
         raise AssertionError("Unknown execution must not download results")
 
-    monkeypatch.setattr(FileSession, "_collect_remote_results", fail_sync)
+    monkeypatch.setattr(file_session_module, "_collect_remote_results", fail_sync)
     outcome = run.wait()
     assert outcome.output_file == str(destination)
     assert run.state == RunState.UNKNOWN
@@ -128,10 +129,10 @@ def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp
 def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, expected_phase, monkeypatch):
     run, _, _ = _run(tmp_path, state)
 
-    async def unavailable(*args, **kwargs):
+    def unavailable(*args, **kwargs):
         raise OSError("download unavailable")
 
-    monkeypatch.setattr(FileSession, "_collect_remote_results", unavailable)
+    monkeypatch.setattr(file_session_module, "_collect_remote_results", unavailable)
     from kkrunner import RunFileState
     with pytest.raises(OSError, match="download unavailable"):
         run.wait()
@@ -147,12 +148,12 @@ def test_file_finalization_owns_pending_artifact_failures(tmp_path):
     from kkrunner.execution import ExecutionStatus
 
     run, _, destination = _run(tmp_path)
-    session = FileSession.from_attachment(run.execution.target, run.files)
+    session = attached_file_fixture(run.execution.target, run.files)
     (tmp_path / "authoritative.out").unlink()
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    session.discover(status)
+    discover_fixture(session, status)
     with pytest.raises(FileNotFoundError, match="was not created"):
-        session.finalize(status)
+        collect_fixture(session, status)
     assert session.files.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
 
@@ -227,9 +228,9 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     directory = WorkingDirectory(spec.file_plan.directory)
     files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
     directory, files = map_submission(client.target, files, directory, mapping)
-    session = FileSession(client.target, files)
+    session = file_fixture(client.target, files)
 
-    async def unexpected_transfer(*args, **kwargs):
+    def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")
 
     from dataclasses import replace
@@ -242,8 +243,8 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
                      state=RunState.FAILED, return_code=127, failure_phase=phase,
                      file_state=RunFileState.COLLECTING)
     with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
-        session.finalize(record.observed_status())
-    monkeypatch.setattr(FileSession, "from_attachment", unexpected_transfer)
+        collect_fixture(session, record.observed_status())
+    monkeypatch.setattr(file_session_module, "validate_collection", unexpected_transfer)
     fields, error = collect_result_files(record)
     assert error is None
     assert fields["file_state"] is RunFileState.DONE
@@ -267,7 +268,7 @@ def test_publication_error_never_collects_and_marks_pending_artifacts(tmp_path, 
     spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, output_file=destination))
     client = ExecutionClient(SupervisedBackend)
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(destination), availability_state="pending")))
-    session = WorkingDirectory(spec.file_plan.directory), FileSession(client.target, files)
+    session = WorkingDirectory(spec.file_plan.directory), file_fixture(client.target, files)
     execution = ExecutionBinding(
         client.backend, client.target,
     )

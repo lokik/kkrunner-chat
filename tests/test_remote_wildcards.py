@@ -1,3 +1,4 @@
+from ._helpers import collect_fixture, discover_fixture, file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
@@ -115,7 +116,6 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path, transf
 
 def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
     from kkrunner import RunState
-    from kkrunner.client.file_session import FileSession
     from kkrunner.execution import ExecutionStatus
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.runs.model import WorkingDirectory
@@ -149,10 +149,10 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
         )),
         mapping=FileMapping(local, remote), output_sync="always",
     )
-    session = FileSession(Target(), files)
+    session = file_fixture(Target(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    session.discover(status)
-    result = session.finalize(status, sync=False)
+    discover_fixture(session, status)
+    result = collect_fixture(session, status, sync=False)
     assert calls == [tuple(str(remote / name) for name in names)]
     assert [pairs for direction, pairs, _ in transfer_log.batches if direction == "get"] == [
         tuple((remote / name, local / name) for name in names)
@@ -395,7 +395,6 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
 def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     from kkrunner import RunState
     from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.execution import ExecutionStatus
 
@@ -418,9 +417,9 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
         mapping=FileMapping(str(local), str(remote)),
     )
     (remote / "result-late.dat").write_text("not in the frozen set")
-    session = FileSession(
-        _OperationLoopbackTransport(), files)
-    files = session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
+    session = file_fixture(
+        _OperationLoopbackTransport(), files.freeze_outputs())
+    files = collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert files.captured_at is not None
     assert not files.failed_files
     assert stale.read_text() == "unrelated old local data"
@@ -656,7 +655,6 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
 @pytest.mark.parametrize("present", [True, False])
 def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, present):
     from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.execution import ExecutionStatus, RunState
 
@@ -680,17 +678,17 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
     files = FileManifest(outputs=OutputDeclarations(tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations))),
                          mapping=FileMapping(str(local), str(remote)))
-    session = FileSession(Observed(), files)
+    session = file_fixture(Observed(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if not present:
         with pytest.raises(FileNotFoundError, match="did not match any files"):
-            session.discover(status)
+            discover_fixture(session, status)
         assert calls == [(pattern,)]
         assert session.files.failed_files
         assert not session.files.outputs
         assert all(entry.kind == "pattern" for entry in session.files.failed_declarations)
         return
-    session.discover(status)
+    discover_fixture(session, status)
     member = str(local / "part-one.dat")
     assert calls == [(pattern,)]
     concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
@@ -740,7 +738,6 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
 
 def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):
     from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -754,8 +751,8 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
         FileEntry(local / "unmapped-*.dat", kind="pattern"),
     ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
         mapping=FileMapping(local, remote))
-    session = FileSession(_OperationLoopbackTransport(), files)
-    assert tuple(session._remote_result_entries()) == (
+    session = file_fixture(_OperationLoopbackTransport(), files)
+    assert tuple(files.outputs.result_groups(remote=True)) == (
         ("output", (stream, stream, output)), ("cache", (cache,)),
     )
     assert not stream.is_pattern()
@@ -797,7 +794,6 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
 @pytest.mark.parametrize("tree", [False, True])
 def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.runs.model import WorkingDirectory
 
@@ -811,16 +807,16 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     files = FileManifest(outputs=OutputDeclarations((FileEntry(local / name, remote / name,
                                             kind="tree" if tree else "pattern"),)),
                          mapping=FileMapping(local, remote), output_sync="always")
-    session = FileSession(_OperationLoopbackTransport(),
+    session = file_fixture(_OperationLoopbackTransport(),
                           files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    with pytest.raises(ValueError, match="concrete result manifest"):
-        session.finalize(status, sync=False)
-    session.discover(status)
+    with pytest.raises(ValueError, match="materialized output membership"):
+        collect_fixture(session, status, sync=False)
+    discover_fixture(session, status)
     assert all(entry.kind in ("file", "directory")
                for entry in session.files.outputs)
     (parent / "part-later.dat").write_text("later")
-    captured = session.finalize(status, sync=False)
+    captured = collect_fixture(session, status, sync=False)
     destination = local / "tree" if tree else local
     assert (destination / "part-first.dat").read_text() == "first"
     assert not (destination / "part-later.dat").exists()

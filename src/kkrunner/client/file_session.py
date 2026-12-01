@@ -1,7 +1,7 @@
 """Client-side staging and terminal result-file synchronization.
 
 Staging consumes declarations and materializes inputs without holding state.
-Result collection retains partial file progress until the owner publishes it.
+Result collection returns partial file progress together with any error.
 """
 
 from __future__ import annotations
@@ -457,270 +457,249 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
         raise SubmissionNotStarted(str(exc)) from exc
 
 
-class FileSession:
-    """Retain concrete file progress while discovering and collecting results."""
+def validate_collection(target, files):
+    """Use only the committed namespace when collecting recorded files."""
+    if not target.is_local and files.mapping is None and files.result_files:
+        raise ValueError("Remote result collection requires a committed file mapping")
+    return _validated_manifest(files)
 
-    def __init__(self, target, files):
-        self.target = target
-        self._files = _validated_manifest(files)
 
-    @property
-    def output_policy(self):
-        if self.files_are_local or self.files.mapping is None:
-            return FileSyncPolicy.NEVER
-        return FileSyncPolicy(self.files.output_sync)
+def _published_locally(entry):
+    """A previous collection already published this concrete file."""
+    return entry.availability_state == "available" and (
+        os.path.isdir(entry.local_path) if entry.kind == "directory"
+        else os.path.isfile(entry.local_path)
+    )
 
-    @property
-    def local_root(self):
-        return Path(self.files.mapping.local_root)
 
-    @property
-    def files(self):
-        return self._files
+def _observe_results(target, entries, *, policy, kind, mark):
+    """Select concrete members once and observe the regular-file candidates."""
+    regular, directories = {}, {}
+    for entry in entries:
+        if entry.availability_state == "skipped" or _published_locally(entry):
+            continue
+        path = entry.remote_path
+        if path in regular or path in directories:
+            continue
+        (regular if entry.kind == "file" else directories)[path] = entry
+        mark(entry.local_path, "pending")
 
-    @property
-    def is_local(self):
-        return self.target.is_local
+    if policy == FileSyncPolicy.NEVER or kind == "cache" and policy == FileSyncPolicy.MISSING:
+        for path, entry in tuple(regular.items()):
+            local = entry.local_path
+            skip = (not os.path.exists(local) if policy == FileSyncPolicy.NEVER
+                    else _local_stat(local, regular_only=True) is not None)
+            if skip:
+                mark(local, "skipped")
+                del regular[path]
 
-    @property
-    def files_are_local(self):
-        return not file_transport.requires_file_transfer(
-            self.target, shared_filesystem=self.files.shared_filesystem,
+    compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
+    observed, local_info = _observe_file_pairs(
+        target, regular, local_observe=_local_stat if compare else None,
+    )
+    return regular.values(), directories.values(), observed, local_info
+
+
+def _collect_regular_files(target, mapping, candidates, observed, local_info, *, policy,
+                                 kind, mark, versions, digest_regular_files=True):
+    """Synchronize observed regular files without interpreting declarations."""
+    compare = kind == "output" or policy == FileSyncPolicy.NEVER
+
+    downloads = []
+    for entry in candidates:
+        local, remote = entry.local_path, entry.remote_path
+        item = observed.get(remote)
+        if item is None:
+            continue
+        version = None
+        if compare:
+            local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
+            transfer = policy.should_transfer(remote_value, local_value)
+            # Retaining a different local copy does not publish this result.
+            if transfer or local_value != remote_value:
+                version = None
+            available = transfer or version is not None
+        else:
+            signature = (tuple(item["fingerprint"])
+                         if item["status"] == "ok" and item["type"] == "file" else None)
+            available = transfer = signature is not None and signature != entry.remote_baseline
+        if transfer:
+            # Preserve the explicit destination's parent alias semantics.
+            downloads.append((remote, local, directory_entry_path(local)))
+        else:
+            mark(local, "available" if available else "skipped",
+                 version=version if kind == "output" else None)
+
+    if not downloads:
+        return
+    root = mapping.remote_root
+    conditions = {}
+    if kind == "output":
+        for _, local, destination in downloads:
+            previous = versions.get(os.path.abspath(local))
+            if previous is not None and previous.digest is not None:
+                conditions[destination] = (True, previous.digest)
+    received = {}
+    receipt_error = None
+    options = dict(results=received, digest=kind == "output" and digest_regular_files)
+    if conditions:
+        options["conditions"] = conditions
+        if not options["digest"]:
+            options["digest"] = tuple(conditions)
+    try:
+        file_transport.get_files(
+            target, [(remote, destination) for remote, _, destination in downloads],
+            source_directory=root, destination_directory=Path(mapping.local_root),
+            **options,
         )
-
-    @staticmethod
-    def _published_locally(entry):
-        """A previous collection already published this concrete file."""
-        return entry.availability_state == "available" and (
-            os.path.isdir(entry.local_path) if entry.kind == "directory"
-            else os.path.isfile(entry.local_path)
-        )
-
-    def _observe_results(self, entries, *, kind, mark):
-        """Select concrete members once and observe the regular-file candidates."""
-        regular, directories = {}, {}
-        for entry in entries:
-            if entry.availability_state == "skipped" or self._published_locally(entry):
-                continue
-            path = entry.remote_path
-            if path in regular or path in directories:
-                continue
-            (regular if entry.kind == "file" else directories)[path] = entry
-            mark(entry.local_path, "pending")
-
-        policy = self.output_policy
-        if policy == FileSyncPolicy.NEVER or kind == "cache" and policy == FileSyncPolicy.MISSING:
-            for path, entry in tuple(regular.items()):
-                local = entry.local_path
-                skip = (not os.path.exists(local) if policy == FileSyncPolicy.NEVER
-                        else _local_stat(local, regular_only=True) is not None)
-                if skip:
-                    mark(local, "skipped")
-                    del regular[path]
-
-        compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
-        observed, local_info = _observe_file_pairs(
-            self.target, regular, local_observe=_local_stat if compare else None,
-        )
-        return regular.values(), directories.values(), observed, local_info
-
-    def _collect_regular_files(self, candidates, observed, local_info, *,
-                                     kind, mark, versions, digest_regular_files=True):
-        """Synchronize observed regular files without interpreting declarations."""
-        transport = self.target
-        compare = kind == "output" or self.output_policy == FileSyncPolicy.NEVER
-
-        downloads = []
-        for entry in candidates:
-            local, remote = entry.local_path, entry.remote_path
-            item = observed.get(remote)
-            if item is None:
-                continue
-            version = None
-            if compare:
-                local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(remote))
-                transfer = self.output_policy.should_transfer(remote_value, local_value)
-                # Retaining a different local copy does not publish this result.
-                if transfer or local_value != remote_value:
-                    version = None
-                available = transfer or version is not None
-            else:
-                signature = (tuple(item["fingerprint"])
-                             if item["status"] == "ok" and item["type"] == "file" else None)
-                available = transfer = signature is not None and signature != entry.remote_baseline
-            if transfer:
-                # Preserve the explicit destination's parent alias semantics.
-                downloads.append((remote, local, directory_entry_path(local)))
-            else:
-                mark(local, "available" if available else "skipped",
-                     version=version if kind == "output" else None)
-
-        if not downloads:
-            return
-        root = self._files.mapping.remote_root
-        conditions = {}
-        if kind == "output":
-            for _, local, destination in downloads:
-                previous = versions.get(os.path.abspath(local))
-                if previous is not None and previous.digest is not None:
-                    conditions[destination] = (True, previous.digest)
-        received = {}
-        receipt_error = None
-        options = dict(results=received, digest=kind == "output" and digest_regular_files)
-        if conditions:
-            options["conditions"] = conditions
-            if not options["digest"]:
-                options["digest"] = tuple(conditions)
-        try:
-            file_transport.get_files(
-                transport, [(remote, destination) for remote, _, destination in downloads],
-                source_directory=root, destination_directory=self.local_root,
-                **options,
-            )
-        finally:
-            # Even a failed batch may have published verified files.
-            # Reject inconsistent evidence independently of later receipts.
-            for _, local, destination in downloads:
-                version = received.get(destination)
-                if version is not None:
-                    try:
-                        mark(local, "available", version=version if kind == "output" else None)
-                    except FileVersionCaptureError as exc:
-                        mark(local, "failed", str(exc))
-                        if receipt_error is None:
-                            receipt_error = exc
-        if receipt_error is not None:
-            raise receipt_error
-        if received.keys() != {destination for _, _, destination in downloads}:
-            raise OSError("Incomplete result publication receipt")
-
-    def _collect_remote_results(self, required, *, digest_regular_files=True):
-        """Observe and transfer concrete results once per role."""
-        required = required and self.output_policy != FileSyncPolicy.NEVER
-        manifest = self._files
-        versions = manifest.outputs.normalized_versions()
-        availability = {}
-
-        def mark(local, state, message=None, *, version=None):
+    finally:
+        # Even a failed batch may have published verified files.
+        # Reject inconsistent evidence independently of later receipts.
+        for _, local, destination in downloads:
+            version = received.get(destination)
             if version is not None:
-                path = os.path.abspath(local)
-                previous = versions.get(path)
-                if previous is not None:
-                    unchanged = (previous.digest == version.digest if previous.digest is not None
-                                 else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
-                    if not unchanged:
-                        raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-                versions[path] = replace(version, path=local)
-            availability[local] = state, message
+                try:
+                    mark(local, "available", version=version if kind == "output" else None)
+                except FileVersionCaptureError as exc:
+                    mark(local, "failed", str(exc))
+                    if receipt_error is None:
+                        receipt_error = exc
+    if receipt_error is not None:
+        raise receipt_error
+    if received.keys() != {destination for _, _, destination in downloads}:
+        raise OSError("Incomplete result publication receipt")
 
-        try:
-            for kind, entries in manifest.outputs.result_groups(remote=True):
-                regular, directories, observed, local_info = self._observe_results(
-                    entries, kind=kind, mark=mark,
-                )
-                if required and kind == "output":
-                    failures = []
-                    for entry in regular:
-                        item = observed.get(entry.remote_path)
-                        if (not entry.optional and item is not None
-                                and (item["status"] != "ok" or item["type"] != "file")):
-                            error = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
-                            mark(entry.local_path, "failed", error)
-                            failures.append(error)
-                    if failures:
-                        raise FileNotFoundError(failures[0])
 
-                paths = [member.local_path for member in directories]
-                existing = {}
-                transfers = self.output_policy != FileSyncPolicy.NEVER
-                if paths:
-                    create = transfers
-                    if transfers and kind == "cache":
-                        create = [member.local_path for member in directories
-                                  if member.remote_baseline != ("directory",)]
-                    existing = ensure_directories(paths, root=self.local_root, create=create)
-                self._collect_regular_files(
-                    regular, observed, local_info, kind=kind,
-                    mark=mark, versions=versions, digest_regular_files=digest_regular_files,
-                )
-                # Only absent directories may have been created implicitly by
-                # a selected child or by publishing a regular file.
-                missing = [path for path, present in existing.items() if not present]
-                if transfers and missing:
-                    existing.update(ensure_directories(missing, root=self.local_root, create=False))
-                for path, present in existing.items():
-                    mark(path, "available" if present else "skipped")
-        finally:
-            self._files = manifest.publish_results(availability=availability, versions=versions)
+def _collect_remote_results(target, manifest, required, *, policy, digest_regular_files=True):
+    """Observe and transfer concrete results once per role."""
+    required = required and policy != FileSyncPolicy.NEVER
+    versions = manifest.outputs.normalized_versions()
+    availability = {}
 
-    @classmethod
-    def from_attachment(cls, target, files):
-        """Collect recorded absolute file paths, without a submission directory."""
-        if not target.is_local and files.mapping is None and files.result_files:
-            raise ValueError("Remote result collection requires a committed file mapping")
-        return cls(target, files)
+    def mark(local, state, message=None, *, version=None):
+        if version is not None:
+            path = os.path.abspath(local)
+            previous = versions.get(path)
+            if previous is not None:
+                unchanged = (previous.digest == version.digest if previous.digest is not None
+                             else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
+                if not unchanged:
+                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+            versions[path] = replace(version, path=local)
+        availability[local] = state, message
 
-    def _check_finalization(self, status):
-        from kkrunner.execution import NO_EXECUTION_FAILURES
-
-        if (not status.state.is_terminal or status.output_pending or status.file_error is not None
-                or status.failure_phase in NO_EXECUTION_FAILURES or self._files.captured_at is not None):
-            raise RuntimeError("File finalization requires confirmed uncaptured producer output")
-
-    def discover(self, status):
-        """Resolve the result set before the owner commits its collection phase."""
-        self._check_finalization(status)
-        required = status.state == RunState.FINISHED and status.return_code == 0
-        try:
-            if self.files_are_local:
-                from kkrunner.files.availability import local_manifest
-                self._files = local_manifest(self._files, status)
-            else:
-                manifest = self._files
-                from kkrunner.files.availability import record_result_patterns, result_discovery_plan
-
-                _, patterns, requests = result_discovery_plan(manifest, remote=True)
-                if requests:
-                    root = manifest.mapping.remote_root
-                    discovered = dict(zip(requests, self.target.call(
-                        Operation.standalone(discover_members), requests, root=root,
-                    )))
-                    self._files = record_result_patterns(
-                        manifest, ((role, entry, discovered[request])
-                                   for role, entry, request in patterns),
-                        remote_to_local=manifest.mapping.map_remote,
-                        require_outputs=required and self.output_policy != FileSyncPolicy.NEVER,
-                    )
-                else:
-                    self._files = manifest.freeze_outputs()
-            if failure := self._files.first_failed_file:
-                raise FileNotFoundError(failure.availability_message or "File discovery failed")
-        except Exception as exc:
-            self._files = self._files.fail_pending_files(str(exc))
-            raise
-        return self._files
-
-    def finalize(self, status, *, sync=True, digest_regular_files=True):
-        """Collect the previously selected files; never expand declarations."""
-        self._check_finalization(status)
-        if not isinstance(self._files.outputs, OutputFiles):
-            raise ValueError("File collection requires materialized output membership")
-        try:
-            required = status.state == RunState.FINISHED and status.return_code == 0
-            if not self.files_are_local:
-                self._collect_remote_results(required, digest_regular_files=digest_regular_files)
-                self._files = self._files.skip_pending_files()
-            if failure := self._files.first_failed_file:
-                error = FileNotFoundError if self.files_are_local else OSError
-                raise error(failure.availability_message or "File collection failed")
-            from kkrunner.files.availability import snapshot_result_files
-
-            self._files = snapshot_result_files(
-                self._files, sync=sync, digest_regular_files=digest_regular_files,
+    error = None
+    try:
+        for kind, entries in manifest.outputs.result_groups(remote=True):
+            regular, directories, observed, local_info = _observe_results(
+                target, entries, policy=policy, kind=kind, mark=mark,
             )
-            return self._files
-        except Exception as exc:
-            self._files = self._files.fail_pending_files(str(exc))
-            raise
+            if required and kind == "output":
+                failures = []
+                for entry in regular:
+                    item = observed.get(entry.remote_path)
+                    if (not entry.optional and item is not None
+                            and (item["status"] != "ok" or item["type"] != "file")):
+                        error = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
+                        mark(entry.local_path, "failed", error)
+                        failures.append(error)
+                if failures:
+                    raise FileNotFoundError(failures[0])
+
+            paths = [member.local_path for member in directories]
+            existing = {}
+            transfers = policy != FileSyncPolicy.NEVER
+            if paths:
+                create = transfers
+                if transfers and kind == "cache":
+                    create = [member.local_path for member in directories
+                              if member.remote_baseline != ("directory",)]
+                existing = ensure_directories(paths, root=Path(manifest.mapping.local_root), create=create)
+            _collect_regular_files(
+                target, manifest.mapping, regular, observed, local_info, policy=policy, kind=kind,
+                mark=mark, versions=versions, digest_regular_files=digest_regular_files,
+            )
+            # Only absent directories may have been created implicitly by
+            # a selected child or by publishing a regular file.
+            missing = [path for path, present in existing.items() if not present]
+            if transfers and missing:
+                existing.update(ensure_directories(missing, root=Path(manifest.mapping.local_root), create=False))
+            for path, present in existing.items():
+                mark(path, "available" if present else "skipped")
+    except BaseException as exc:
+        error = exc
+    return manifest.publish_results(availability=availability, versions=versions), error
 
 
+def _check_finalization(files, status):
+    from kkrunner.execution import NO_EXECUTION_FAILURES
+
+    if (not status.state.is_terminal or status.output_pending or status.file_error is not None
+            or status.failure_phase in NO_EXECUTION_FAILURES or files.captured_at is not None):
+        raise RuntimeError("File finalization requires confirmed uncaptured producer output")
+
+
+def discover_results(target, files, status):
+    """Resolve the result set before the owner commits its collection phase."""
+    _check_finalization(files, status)
+    required = status.state == RunState.FINISHED and status.return_code == 0
+    try:
+        if not file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem):
+            from kkrunner.files.availability import local_manifest
+            files = local_manifest(files, status)
+        else:
+            manifest = files
+            from kkrunner.files.availability import record_result_patterns, result_discovery_plan
+
+            _, patterns, requests = result_discovery_plan(manifest, remote=True)
+            if requests:
+                root = manifest.mapping.remote_root
+                discovered = dict(zip(requests, target.call(
+                    Operation.standalone(discover_members), requests, root=root,
+                )))
+                files = record_result_patterns(
+                    manifest, ((role, entry, discovered[request])
+                               for role, entry, request in patterns),
+                    remote_to_local=manifest.mapping.map_remote,
+                    require_outputs=required and FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER,
+                )
+            else:
+                files = manifest.freeze_outputs()
+        if failure := files.first_failed_file:
+            raise FileNotFoundError(failure.availability_message or "File discovery failed")
+    except Exception as exc:
+        return files.fail_pending_files(str(exc)), exc
+    return files, None
+
+
+def collect_results(target, files, status, *, sync=True, digest_regular_files=True):
+    """Collect the previously selected files; never expand declarations."""
+    _check_finalization(files, status)
+    if not isinstance(files.outputs, OutputFiles):
+        raise ValueError("File collection requires materialized output membership")
+    local = not file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
+    try:
+        required = status.state == RunState.FINISHED and status.return_code == 0
+        if not local:
+            files, error = _collect_remote_results(
+                target, files, required, policy=FileSyncPolicy(files.output_sync),
+                digest_regular_files=digest_regular_files,
+            )
+            if error is not None:
+                if isinstance(error, Exception):
+                    files = files.fail_pending_files(str(error))
+                return files, error
+            files = files.skip_pending_files()
+        if failure := files.first_failed_file:
+            error = FileNotFoundError if local else OSError
+            raise error(failure.availability_message or "File collection failed")
+        from kkrunner.files.availability import snapshot_result_files
+
+        files = snapshot_result_files(
+            files, sync=sync, digest_regular_files=digest_regular_files,
+        )
+        return files, None
+    except Exception as exc:
+        return files.fail_pending_files(str(exc)), exc
+    except BaseException as exc:
+        return files, exc

@@ -1,5 +1,6 @@
 """Application output streams belong to the active submission, not file sessions."""
 
+from ._helpers import attached_file_fixture, collect_fixture, discover_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
@@ -232,7 +233,6 @@ def test_run_reports_file_session_close_error_without_changing_native_outcome(tm
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
 def test_staging_failure_closes_acquired_outputs_once(tmp_path, backend, monkeypatch):
-    from kkrunner.client.file_session import FileSession
 
     output = _TrackedOutput(str(tmp_path / "out"))
     spec = ExecutionSpec(
@@ -295,8 +295,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output))
     staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
-    from kkrunner.client.file_session import FileSession
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -304,8 +303,8 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     assert output.close_calls == 0
 
     output.close()
-    session.discover(status)
-    result = session.finalize(status)
+    discover_fixture(session, status)
+    result = collect_fixture(session, status)
     assert result.captured_at is not None
     assert output.close_calls == 1
 
@@ -314,7 +313,6 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
 def test_submission_releases_session_before_attempting_close(tmp_path, monkeypatch, remote):
     from kkrunner.client import SshTarget
     from kkrunner.files import FileMapping
-    from kkrunner.client.file_session import FileSession
 
     target = SshTarget("cluster") if remote else None
     error = OSError("close failed")

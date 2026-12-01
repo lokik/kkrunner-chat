@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 
+from ._helpers import file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import InputFiles
@@ -13,7 +14,6 @@ import pytest
 from kkrunner import ExecutionSpec, RunState, RunStore, FileSpec
 from kkrunner.client import ExecutionClient, SshTarget
 from kkrunner.files import FileMapping
-from kkrunner.client.file_session import FileSession
 from kkrunner.files import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.runs.manager import RunManager
@@ -164,7 +164,6 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
         process_result=lambda outcome: pytest.fail("No execution to process"),
     )
 
-    from kkrunner.client.file_session import FileSession
 
     def rejected(endpoint, manifest, directory, **kwargs):
         assert manifest == run.files
@@ -298,7 +297,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
 
 def test_remote_staging_requires_committed_mapping(tmp_path):
-    session = FileSession(SshTarget("cluster"), FileManifest())
+    session = file_fixture(SshTarget("cluster"), FileManifest())
     spec = ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path))
     with pytest.raises(SubmissionNotStarted, match="committed file mapping"):
         file_session_module.prepare_submission(session.target, session.files, WorkingDirectory(tmp_path), spec=spec)

@@ -251,7 +251,6 @@ def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypa
 
 
 def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(tmp_path, monkeypatch):
-    from kkrunner.client.file_session import FileSession
 
     path = tmp_path / "out"
     path.write_text("answer")
@@ -275,7 +274,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
 
     monkeypatch.setattr(run._binding, "submit", submit)
     monkeypatch.setattr(run._binding, "_observe", observe)
-    monkeypatch.setattr(FileSession, "finalize", unexpected_collection)
+    monkeypatch.setattr(file_session_module, "collect_results", unexpected_collection)
     with pytest.raises(OSError, match="close failed"):
         run.run()
     saved = manager.store.get(run.id)
@@ -546,7 +545,7 @@ def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
 
 
 def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file=None):
-    """Use real Run/FileSession, intercepting only the native submit boundary."""
+    """Use real Run/file collection, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = ExecutionClient(SupervisedBackend)
     monkeypatch.setattr(client, "acknowledge_submission", Mock(return_value=None))
@@ -1433,7 +1432,6 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
 @pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
 def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, committed, historical, error_type):
     from kkrunner import ExecutionSpec
-    from kkrunner.client.file_session import FileSession
     from kkrunner.runs.records import RunRecord
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -1463,7 +1461,7 @@ def test_uncertain_discovery_checkpoint_stops_collection(tmp_path, monkeypatch, 
         pytest.fail("Collection cannot start before its checkpoint is confirmed")
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
-    monkeypatch.setattr(FileSession, "finalize", finalize)
+    monkeypatch.setattr(file_session_module, "collect_results", finalize)
     with pytest.raises(error_type) as caught:
         if historical:
             manager.collect_files(record)

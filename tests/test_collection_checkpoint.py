@@ -8,7 +8,6 @@ import pytest
 from kkrunner import ExecutionSpec, FilePlan, RunFileState, RunState, RunStore
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
-from kkrunner.client.file_session import FileSession
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner.runs import files as run_files
@@ -46,11 +45,11 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     writes = []
     acknowledged = []
 
-    def interrupted(session, status, **kwargs):
-        session._files = session.files.publish_results(
+    def interrupted(target, files, status, **kwargs):
+        progress = files.publish_results(
             availability={str(output): ("failed", "partial transfer diagnostic")},
         )
-        raise asyncio.CancelledError("collection interrupted")
+        return progress, asyncio.CancelledError("collection interrupted")
 
     def publish(record, **fields):
         state = fields.get("file_state")
@@ -67,7 +66,7 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
         if kwargs.get("result"):
             acknowledged.append(args)
 
-    monkeypatch.setattr(FileSession, "finalize", interrupted)
+    monkeypatch.setattr(file_session_module, "collect_results", interrupted)
     monkeypatch.setattr(RunRecord, "update_files", publish)
     monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
     monkeypatch.setattr(run_files, "acknowledge_receipts", acknowledge)

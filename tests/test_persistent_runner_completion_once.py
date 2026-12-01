@@ -1,5 +1,6 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from ._helpers import use_test_client
 
@@ -196,18 +197,17 @@ def test_new_observer_can_complete_after_unknown_observation(tmp_path):
 def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypatch, terminal):
     run, job, manager, _ = _run(tmp_path)
     entered, release = Event(), Event()
-    from kkrunner.client.file_session import FileSession
 
     assert not hasattr(run, "_file_session")
-    finalize = FileSession.finalize_async
+    finalize = file_session_module.collect_results
 
-    async def blocked_finalize(session, status, **kwargs):
+    def blocked_finalize(target, files, status, **kwargs):
         assert run.state == terminal
         entered.set()
-        assert await asyncio.to_thread(release.wait, 5), "Finalization was never released"
-        return await finalize(session, status, **kwargs)
+        assert release.wait(5), "Finalization was never released"
+        return finalize(target, files, status, **kwargs)
 
-    monkeypatch.setattr(FileSession, "finalize_async", blocked_finalize)
+    monkeypatch.setattr(file_session_module, "collect_results", blocked_finalize)
     job.finish(terminal)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)

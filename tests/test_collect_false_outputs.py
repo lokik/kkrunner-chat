@@ -1,5 +1,6 @@
 """Uncollected output files still reserve and clear their paths."""
 from kkrunner import FilePlan
+from ._helpers import file_fixture
 from ._helpers import discover_and_collect
 
 import asyncio
@@ -11,7 +12,6 @@ import pytest
 
 from kkrunner import ExecutionSpec, FileSpec
 from ._helpers import local_execution_request
-from kkrunner.client.file_session import FileSession
 from kkrunner.files.availability import discover_local_files, prepare_target_outputs
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.files.snapshots import matching_file
@@ -112,10 +112,10 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
         replace(entry, remote_path=str(remote_root / Path(entry.local_path).name))
         for entry in files.outputs
     )))
-    session = FileSession(
+    session = file_fixture(
         LoopbackFileTransfer(),
         files)
-    final = asyncio.run(discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0)))
+    final = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert not (tmp_path / "unused.dos").exists()
     assert (tmp_path / "result.dat").read_text() == "result.dat"
     assert final.outputs[0].availability_state is None

@@ -505,7 +505,6 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     from kkrunner import ExecutionSpec
     from kkrunner.client import ExecutionClient
     from kkrunner.files import FileMapping
-    from kkrunner.client.file_session import FileSession
 
     first = tmp_path / "first"
     second = tmp_path / "second"
