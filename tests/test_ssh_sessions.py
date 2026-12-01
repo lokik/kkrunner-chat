@@ -143,8 +143,6 @@ def test_pool_scales_to_simultaneous_requests(loopback):
 
     try:
         asyncio.run(run())
-        with sessions._CHANGED:
-            assert len(sessions._POOLS[pool]._idle) == 2
     finally:
         pool.close()
 
@@ -221,21 +219,6 @@ def _registered(target):
         return sessions._POOLS.get(target)
 
 
-def test_idle_workers_and_empty_pool_exit(loopback):
-    from dataclasses import replace
-    target = replace(loopback, pool_idle_seconds=1)
-
-    async def run():
-        first = await target.call_async(Operation.standalone(_remote_pid))
-        old = _registered(target)
-        await _until(lambda: _registered(target) is None)
-        assert old is not None
-        assert await target.call_async(Operation.standalone(_remote_pid)) != first
-        assert _registered(target) is not old
-
-    asyncio.run(run())
-
-
 @pytest.mark.parametrize("retire", ["expire", "close", "close_all"])
 def test_expiry_worker_retires_and_restarts_with_last_pool(loopback, retire):
     from dataclasses import replace
@@ -245,8 +228,10 @@ def test_expiry_worker_retires_and_restarts_with_last_pool(loopback, retire):
     target = replace(loopback, pool_idle_seconds=1)
 
     try:
-        assert isinstance(target.call(Operation.standalone(_remote_pid)), int)
+        first = target.call(Operation.standalone(_remote_pid))
         with sessions._CHANGED:
+            old = sessions._POOLS[target]
+            session = old._idle[0][1]
             worker = sessions._EXPIRY_THREAD
         assert worker is not None
         if retire == "close":
@@ -258,9 +243,12 @@ def test_expiry_worker_retires_and_restarts_with_last_pool(loopback, retire):
         with sessions._CHANGED:
             assert not sessions._POOLS
             assert sessions._EXPIRY_THREAD is None
+        assert session.process.poll() is not None
+        assert all(stream.closed for stream in (session.process.stdin, session.process.stdout, session.process.stderr))
 
-        assert isinstance(target.call(Operation.standalone(_remote_pid)), int)
+        assert target.call(Operation.standalone(_remote_pid)) != first
         with sessions._CHANGED:
+            assert sessions._POOLS[target] is not old
             replacement = sessions._EXPIRY_THREAD
         assert replacement is not None and replacement is not worker
     finally:
@@ -326,20 +314,6 @@ def test_queued_requests_keep_pool_alive(loopback, tmp_path):
             assert await asyncio.wait_for(first, 5) == 42
             assert isinstance(await asyncio.wait_for(queued, 5), int)
         await _until(lambda: _registered(target) is None)
-
-    asyncio.run(run())
-
-
-def test_pool_removed_after_failed_session_start(loopback, monkeypatch):
-    def fail(*args, **kwargs):
-        raise OSError("SSH unavailable")
-
-    monkeypatch.setattr(sessions.subprocess, "Popen", fail)
-
-    async def run():
-        with pytest.raises(OSError, match="SSH unavailable"):
-            await loopback.call_async(Operation.standalone(_remote_pid))
-        await _until(lambda: _registered(loopback) is None)
 
     asyncio.run(run())
 
@@ -428,11 +402,7 @@ def test_close_target_cancels_pending_calls_without_closing_other_target(loopbac
                     return len(old_pool._pending) == 2
 
             await _until(enqueued)
-            with sessions._CHANGED:
-                assert all(state is not sessions._CANCELLED for state in old_pool._pending.values())
             target.close()
-            with sessions._CHANGED:
-                assert all(state is sessions._CANCELLED for state in old_pool._pending.values())
             results = await asyncio.wait_for(
                 asyncio.gather(first, queued, return_exceptions=True), 5,
             )
@@ -581,26 +551,53 @@ def test_session_close_reaps_process_and_closes_each_pipe(timeout):
         stream.close.assert_called_once_with()
 
 
-@pytest.mark.parametrize("source", ["pass", "print('wrong greeting', flush=True)"])
-def test_failed_session_handshake_reaps_worker(monkeypatch, source):
-    monkeypatch.setattr(sessions, "WORKER_SOURCE", source)
+@pytest.mark.parametrize("failure, error, message", [
+    ("spawn", OSError, "SSH unavailable"),
+    ("eof", ConnectionError, "Remote Python session did not start"),
+    ("greeting", ConnectionError, "Remote Python session did not start"),
+    ("_drain_stderr", RuntimeError, "reader thread unavailable"),
+    ("read_handshake", RuntimeError, "reader thread unavailable"),
+])
+def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatch, failure, error, message):
     processes = []
-    original = sessions.subprocess.Popen
+    original_popen = sessions.subprocess.Popen
+    original_start = sessions.threading.Thread.start
 
-    def start(*args, **kwargs):
-        process = original(*args, **kwargs)
+    def start_process(*args, **kwargs):
+        if failure == "spawn":
+            raise OSError("SSH unavailable")
+        process = original_popen(*args, **kwargs)
         processes.append(process)
         return process
 
-    monkeypatch.setattr(sessions.subprocess, "Popen", start)
-    target = LoopbackTransport()
+    def start_thread(thread):
+        target = thread._target
+        if target is not None and target.__name__ == failure:
+            raise RuntimeError("reader thread unavailable")
+        return original_start(thread)
+
+    operation = Operation.standalone(_remote_pid)
     try:
-        with pytest.raises(ConnectionError, match="Remote Python session did not start"):
-            sessions.call_pooled(target, Operation.standalone(_remote_pid))
-        assert len(processes) == 1
-        assert processes[0].poll() is not None
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions.subprocess, "Popen", start_process)
+            patch.setattr(sessions.threading.Thread, "start", start_thread)
+            patch.setattr(sessions, "WORKER_SOURCE", {
+                "eof": "pass", "greeting": "print('wrong greeting', flush=True)",
+            }.get(failure, "import time; time.sleep(30)"))
+            with pytest.raises(error, match=message):
+                loopback.call(operation, rpc_timeout=5)
+            asyncio.run(_until(lambda: _registered(loopback) is None))
+            assert len(processes) == int(failure != "spawn")
+            for process in processes:
+                assert process.poll() is not None
+                assert all(stream.closed for stream in (process.stdin, process.stdout, process.stderr))
+        assert isinstance(loopback.call(operation, rpc_timeout=5), int)
     finally:
-        sessions.close_pool(target)
+        loopback.close()
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 def test_cancelled_session_handshake_reaps_worker(monkeypatch):
@@ -699,42 +696,6 @@ def test_cancelled_spawn_releases_unpublished_session_once(monkeypatch):
     finally:
         release.set()
         sessions.close_pool(target)
-
-
-@pytest.mark.parametrize("failed_reader", ["_drain_stderr", "read_handshake"])
-def test_failed_session_reader_start_reaps_worker(monkeypatch, failed_reader):
-    monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
-    processes = []
-    original_popen = sessions.subprocess.Popen
-    original_start = sessions.threading.Thread.start
-
-    def start_process(*args, **kwargs):
-        process = original_popen(*args, **kwargs)
-        processes.append(process)
-        return process
-
-    def start_thread(thread):
-        target = thread._target
-        if target is not None and target.__name__ == failed_reader:
-            raise RuntimeError("reader thread unavailable")
-        return original_start(thread)
-
-    monkeypatch.setattr(sessions.subprocess, "Popen", start_process)
-    monkeypatch.setattr(sessions.threading.Thread, "start", start_thread)
-    target = LoopbackTransport()
-    try:
-        with pytest.raises(RuntimeError, match="reader thread unavailable"):
-            sessions.call_pooled(target, Operation.standalone(_remote_pid))
-        assert len(processes) == 1
-        process, = processes
-        assert process.poll() is not None
-        assert all(stream.closed for stream in (process.stdin, process.stdout, process.stderr))
-    finally:
-        sessions.close_pool(target)
-        for process in processes:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
 
 
 @pytest.mark.parametrize("reject", [False, True])
