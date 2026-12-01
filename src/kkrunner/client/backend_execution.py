@@ -34,7 +34,7 @@ def _validate_status_replies(identities, replies):
 
 
 def query_native_status(backend, target, identities):
-    """Query through the synchronous transport, except for shared Slurm polling."""
+    """Return decoded native facts, using shared polling for Slurm."""
     if not identities:
         return []
     if backend.name == "slurm":
@@ -43,8 +43,8 @@ def query_native_status(backend, target, identities):
     try:
         replies = target.call(Operation.for_backend(backend, "status"), identities)
     except (OSError, SubprocessError) as exc:
-        return _unavailable_status_replies(identities, exc)
-    return _validate_status_replies(identities, replies)
+        replies = _unavailable_status_replies(identities, exc)
+    return [decode_job_status(reply) for reply in _validate_status_replies(identities, replies)]
 
 
 def receipt_identity(execution, operation):

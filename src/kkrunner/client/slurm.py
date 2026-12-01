@@ -58,14 +58,15 @@ class _Waiters:
             while self.pending:
                 ids = list(dict.fromkeys(item[0] for item in self.pending.values()))
                 # Deferring individual jobs would not save the shared squeue query.
-                was_queued = all(observed.get(identity) == RunState.QUEUED for identity in ids)
+                was_queued = all(identity in observed and observed[identity].state == RunState.QUEUED
+                                 for identity in ids)
                 if all(unknown is not None and identity in observed
                        for identity, unknown, _ in self.pending.values()):
                     elapsed = monotonic() - last_query
                     delay = _POLL_INTERVAL
                     if elapsed >= delay:
                         all_active = all(
-                            observed[identity] != RunState.UNKNOWN and recent is not None and recent()
+                            observed[identity].state != RunState.UNKNOWN and recent is not None and recent()
                             for identity, _, recent in self.pending.values()
                         )
                         delay = max_delay if all_active else queued_delay if was_queued else delay
@@ -78,7 +79,7 @@ class _Waiters:
                     except (OSError, SubprocessError) as exc:
                         replies = _unavailable_status_replies(ids, exc)
                     replies = dict(zip(ids, _validate_status_replies(ids, replies)))
-                    observed = {key: decode_job_status(reply).state for key, reply in replies.items()}
+                    observed = {key: decode_job_status(reply) for key, reply in replies.items()}
                 except Exception as exc:
                     # Invalid replies fail the whole observation; transport
                     # errors have already become UNKNOWN in the shared query.
@@ -92,19 +93,19 @@ class _Waiters:
                 last_query = monotonic()
                 queued_delay = (
                     min(queued_delay * 2, max_delay)
-                    if was_queued and all(state == RunState.QUEUED for state in observed.values())
+                    if was_queued and all(status.state == RunState.QUEUED for status in observed.values())
                     else _POLL_INTERVAL
                 )
                 for future, (identity, unknown, recent) in list(self.pending.items()):
                     if identity not in observed:
                         continue
-                    state = observed[identity]
+                    state = observed[identity].state
                     if unknown is not None:
                         unknown = unknown + 1 if state == RunState.UNKNOWN else 0
                     if unknown is None or state.is_terminal or unknown >= 2:
                         self.pending.pop(future)
                         if not future.done():
-                            future.set_result(replies[identity])
+                            future.set_result(observed[identity] if unknown is None else replies[identity])
                     else:
                         self.pending[future] = (identity, unknown, recent)
                 observed = {identity: observed[identity] for identity, _, _ in self.pending.values()
@@ -113,10 +114,13 @@ class _Waiters:
         except BaseException as exc:
             # A failing polling task must not stop the shared event loop.
             stopped = isinstance(exc, asyncio.CancelledError)
-            for future in self.pending:
+            if stopped:
+                reply = status_reply(RunState.UNKNOWN, error="Slurm observation worker stopped")
+                status = decode_job_status(reply)
+            for future, (_, unknown, _) in self.pending.items():
                 if not future.done():
                     if stopped:
-                        future.set_result(status_reply(RunState.UNKNOWN, error="Slurm observation worker stopped"))
+                        future.set_result(status if unknown is None else reply)
                     else:
                         future.set_exception(exc)
             if stopped:
@@ -159,7 +163,7 @@ async def _observe_slurm(target, identities, unknown, recent_output=None):
 
 
 async def status_slurm(target, identities):
-    """Request fresh facts, joining an outstanding poll where possible."""
+    """Request decoded native facts, joining an outstanding poll where possible."""
     return await _observe_slurm(target, identities, None)
 
 

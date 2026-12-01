@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.backends.contracts import decode_job_status
 from kkrunner.client.backend_execution import (
     cancel_native, query_native_status,
     receipt_identity, require_submission_recovery,
@@ -187,8 +186,7 @@ class ExecutionClient:
                 raise ValueError("Run lacks a backend identity")
         identities = [execution.backend_id for execution in executions]
         unique = list(dict.fromkeys(identities))
-        replies = query_native_status(self.backend.implementation, self.target, unique)
-        observed = dict(zip(unique, map(decode_job_status, replies)))
+        observed = dict(zip(unique, query_native_status(self.backend.implementation, self.target, unique)))
         return tuple(observed[identity] for identity in identities)
 
     def cancel(self, execution):
