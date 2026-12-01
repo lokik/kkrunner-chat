@@ -74,7 +74,12 @@ Prepare a Run
 
 :class:`~kkrunner.ExecutionSpec` describes a command and its files.
 :class:`~kkrunner.Run` coordinates a backend job; ``run()`` submits and waits,
-while ``submit()`` followed by ``wait()`` separates those steps.
+while ``submit()`` followed by ``wait()`` separates those steps. A Run handles
+one accepted observation. Once it settles (even with an error or interrupted
+observation), its result and exception belong to that attempt. Repeating
+``run()`` or ``wait()`` is rejected; attach a fresh tracked observer or use
+the explicit historical file operations. A rejected ownership claim does not
+consume the observer. Refresh updates recorded facts, not its returned result.
 
 .. testcode::
 
