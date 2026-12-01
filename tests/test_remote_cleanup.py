@@ -346,10 +346,10 @@ def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
     ),
     )
     manifest = FileManifest.from_plan(spec.file_plan)
-    kinds = {entry.local_path: entry.kind for entry in manifest.outputs}
+    kinds = {entry.local_path: entry.kind for entry in manifest.outputs.entries}
     assert kinds[str(tmp_path / "tau")] == "tree"
     assert kinds[str(tmp_path / "filename.dir")] == "file"
-    assert FileManifest.from_dict({"outputs": {"entries": [{"remote_path": "/tmp/literal"}]}}).outputs[0].kind == "file"
+    assert FileManifest.from_dict({"outputs": {"entries": [{"remote_path": "/tmp/literal"}]}}).outputs.entries[0].kind == "file"
     with pytest.raises(ValueError, match="kind"):
         FileSpec("invalid", kind="other")
 

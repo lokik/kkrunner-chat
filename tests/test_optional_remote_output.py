@@ -28,7 +28,7 @@ def _runner(tmp_path):
 def test_optional_missing_remote_output_is_skipped(tmp_path):
     runner, local = _runner(tmp_path)
     collect_fixture(runner, ExecutionStatus(RunState.FAILED, return_code=1))
-    assert runner.files.outputs[0].availability_state == "skipped"
+    assert runner.files.outputs.entries[0].availability_state == "skipped"
     assert not (tmp_path / "local-optional.out").exists()
 
 
@@ -36,4 +36,4 @@ def test_required_missing_remote_output_is_failed(tmp_path):
     runner, local = _runner(tmp_path)
     with pytest.raises(FileNotFoundError, match="was not created"):
         collect_fixture(runner, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert runner.files.outputs[0].availability_state == "failed"
+    assert runner.files.outputs.entries[0].availability_state == "failed"

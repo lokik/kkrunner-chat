@@ -66,7 +66,7 @@ def target_request(spec, directory, files, *, selected_entries):
         "error_file": None if files.outputs.stderr is None else path(files.outputs.stderr),
         "protected_files": list(protected),
         "protected_patterns": list(patterns),
-        "output_declarations": [[path(entry), entry.kind] for entry in files.outputs],
+        "output_declarations": [[path(entry), entry.kind] for entry in files.outputs.entries],
     }
     # Validate before contacting a target, without decoding the request again.
     json.dumps(request, allow_nan=False)

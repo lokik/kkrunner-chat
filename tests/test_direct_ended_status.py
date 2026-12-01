@@ -208,7 +208,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     assert finished.return_code is None
     assert (local / "out.log").read_text() == "remote output\\n"
     assert (local / "result.dat").read_text() == "partial result"
-    assert finished.files.outputs[1].availability_state == "skipped"
+    assert finished.files.outputs.entries[1].availability_state == "skipped"
 
 
 @pytest.mark.parametrize("backend", ("direct", "kkrunner", "psij"))

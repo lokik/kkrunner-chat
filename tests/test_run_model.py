@@ -70,8 +70,8 @@ def test_manifest_versions_and_availability_roundtrip():
     assert restored == manifest
     assert restored.input_file == "/local/in"
     assert restored.output_file == "/local/stdout"
-    assert restored.input_files == ("/local/in",)
-    assert restored.output_files == ("/local/stdout", "/local/stderr", "/local/data")
+    assert tuple(entry.local_path for entry in restored.inputs) == ("/local/in",)
+    assert tuple(entry.local_path for entry in restored.outputs.collected()) == ("/local/stdout", "/local/stderr", "/local/data")
     assert all(entry.version is None for entry in restored.inputs)
     assert not restored.outputs.versions_by_path()
     with pytest.raises(ValueError, match="availability"):
@@ -86,9 +86,9 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
         "/local/one": ("available", None),
         "/local/two": ("failed", "connection lost"),
     }))
-    assert manifest.outputs[0].availability_state == "available"
-    assert manifest.outputs[1].availability_state == "failed"
-    assert manifest.outputs.first_failed_file is manifest.outputs[1]
+    assert manifest.outputs.entries[0].availability_state == "available"
+    assert manifest.outputs.entries[1].availability_state == "failed"
+    assert manifest.outputs.first_failed_file is manifest.outputs.entries[1]
     assert manifest.outputs.availability_state == "failed"
     manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/cache": ("skipped", None)}))
     assert [entry.availability_state for _, entries in manifest.outputs.result_groups() for entry in entries] == ["available", "failed", "skipped"]
@@ -102,9 +102,9 @@ def test_individual_wildcard_matches_are_recorded_separately():
         FileEntry("/local/one.dat", "/remote/one.dat", "available"),
         FileEntry("/local/two.dat", "/remote/two.dat", "failed", "I/O error"),
     )))
-    assert len(manifest.outputs) == 3
-    assert manifest.outputs[1].availability_state == "available"
-    assert manifest.outputs[2].availability_state == "failed"
+    assert len(manifest.outputs.entries) == 3
+    assert manifest.outputs.entries[1].availability_state == "available"
+    assert manifest.outputs.entries[2].availability_state == "failed"
     assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
@@ -121,17 +121,17 @@ def test_merged_stdout_stderr_publishes_both_role_entries():
 def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
     manifest = FileManifest(outputs=OutputDeclarations((FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),)))
     manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
-        *manifest.outputs, FileEntry("/local/one.dat", "/remote/one.dat", "pending"),
+        *manifest.outputs.entries, FileEntry("/local/one.dat", "/remote/one.dat", "pending"),
     )))
-    assert manifest.outputs[0].availability_state == "pending"
-    assert manifest.outputs[1].kind == "file"
+    assert manifest.outputs.entries[0].availability_state == "pending"
+    assert manifest.outputs.entries[1].kind == "file"
     manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/one.dat": ("available", None)}))
-    assert manifest.outputs[0].availability_state == "pending"
+    assert manifest.outputs.entries[0].availability_state == "pending"
     manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
-        *manifest.outputs, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
+        *manifest.outputs.entries, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
     )))
     manifest = manifest.with_outputs(manifest.outputs.settle_pending_files("transfer failed"))
-    assert [entry.availability_state for entry in manifest.outputs] == ["available", "failed"]
+    assert [entry.availability_state for entry in manifest.outputs.entries] == ["available", "failed"]
     diagnostic, = manifest.outputs.failed_declarations
     assert diagnostic.kind == "pattern" and diagnostic.availability_state == "failed"
     assert manifest.with_outputs(manifest.outputs.retry_failed_files()).outputs.failed_declarations == (diagnostic,)
@@ -147,7 +147,7 @@ def test_successful_pattern_is_replaced_before_collection():
         manifest, (("output", declaration, (("/remote/one.dat", "file"), ("/remote/two.dat", "file"))),),
         remote_to_local=lambda path: path.replace("/remote/", "/local/", 1),
     )
-    assert [entry.local_path for entry in manifest.outputs] == ["/local/one.dat", "/local/two.dat"]
+    assert [entry.local_path for entry in manifest.outputs.entries] == ["/local/one.dat", "/local/two.dat"]
     assert manifest.outputs.availability_state == "pending"
     manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={
         "/local/one.dat": ("available", None), "/local/two.dat": ("available", None),
@@ -204,15 +204,10 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
     ),
     )
     files = FileManifest.from_plan(spec.file_plan)
-    assert files.input_files == (str(tmp_path / "input.inp"), str(tmp_path / "other.inp"))
+    assert tuple(entry.local_path for entry in files.inputs) == (str(tmp_path / "input.inp"), str(tmp_path / "other.inp"))
     assert files.outputs.stdout.local_path == str(tmp_path / "stdout.out")
     assert files.outputs.stderr.local_path == str(tmp_path / "stderr.err")
-    assert tuple((x.local_path for x in files.outputs)) == (str(tmp_path / "result.dat"),)
-    assert files.output_files == (
-        str(tmp_path / "stdout.out"),
-        str(tmp_path / "stderr.err"),
-        str(tmp_path / "result.dat"),
-    )
+    assert tuple((x.local_path for x in files.outputs.entries)) == (str(tmp_path / "result.dat"),)
     assert len(files.outputs.caches) == 1
     assert FileManifest.from_dict(asdict(files)) == files
 
@@ -222,8 +217,7 @@ def test_legacy_duplicate_stderr_declaration_is_updated_together():
     files = FileManifest( outputs=OutputDeclarations((FileEntry(path, availability_state="pending"),), stderr=FileEntry(path, availability_state="pending")))
     updated = files.with_outputs(files.outputs.publish_results(availability={path: ("available", None)}))
     assert updated.outputs.stderr.availability_state == "available"
-    assert updated.outputs[0].availability_state == "available"
-    assert updated.output_files == (path,)
+    assert updated.outputs.entries[0].availability_state == "available"
 
 
 def test_public_availability_enum_is_the_manifest_enum():
@@ -390,7 +384,7 @@ def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(
     assert tuple(entry.local_path for entry in manifest.inputs) == (
         str(tmp_path / "input.dat"), str(tmp_path / "aux.dat"),
     )
-    assert tuple(entry.local_path for entry in manifest.outputs) == (str(tmp_path / "result"),)
+    assert tuple(entry.local_path for entry in manifest.outputs.entries) == (str(tmp_path / "result"),)
 
 
 @pytest.mark.parametrize("primary_is_taskfile", [True, False])
@@ -548,7 +542,8 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
     pattern = FileSpec("result[1].dat", kind="pattern", optional=True)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{role: (literal, pattern)}))
     files = FileManifest.from_plan(spec.file_plan)
-    entries = getattr(files, group)
+    entries = {"inputs": files.inputs, "outputs": files.outputs.entries,
+               "caches": files.outputs.caches}[group]
     assert [entry.kind for entry in entries] == ["file", "pattern"]
     assert entries[0].local_path == entries[1].local_path
     assert FileManifest.from_dict(asdict(files)) == files
@@ -636,7 +631,7 @@ def test_result_declarations_share_collision_namespace_without_conflating_globs(
                     cache_files=(FileSpec(cache, kind="pattern"),))
     files = FileManifest.from_plan(plan)
     assert files.outputs.stdout.local_path == str(stream)
-    assert [(entry.local_path, entry.kind, entry.collect) for entry in files.outputs] == [
+    assert [(entry.local_path, entry.kind, entry.collect) for entry in files.outputs.entries] == [
         (str(stream), "pattern", True), (str(cache), "file", False),
     ]
     assert [(entry.local_path, entry.kind) for entry in files.outputs.caches] == [(str(cache), "pattern")]

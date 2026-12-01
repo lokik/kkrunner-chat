@@ -50,11 +50,10 @@ def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     files = FileManifest.from_plan(spec.file_plan)
     unused = str(tmp_path / "unused.dos")
     result = str(tmp_path / "result.dat")
-    assert files.outputs[0].local_path == unused
-    assert files.outputs[0].collect is False
-    assert files.outputs[0].availability_state is None
-    assert unused not in files.output_files
-    assert result in files.output_files
+    assert files.outputs.entries[0].local_path == unused
+    assert files.outputs.entries[0].collect is False
+    assert files.outputs.entries[0].availability_state is None
+    assert tuple(entry.local_path for entry in files.outputs.collected()) == (result,)
     assert matching_file(files, unused) is None
     assert matching_file(files, result) is not None
 
@@ -81,13 +80,13 @@ def test_uncollected_file_is_never_required_or_captured(tmp_path):
     unused.write_text("not a result")
     # A missing ordinary optional output must not be treated as required.
     files = discover_local_files(files, require_outputs=True)
-    assert files.outputs[0].availability_state is None
-    assert files.outputs[1].availability_state == "skipped"
+    assert files.outputs.entries[0].availability_state is None
+    assert files.outputs.entries[1].availability_state == "skipped"
     captured = capture_result_files(files)
     assert captured.outputs.captured_at is not None
     assert all(version.path != unused for version in captured.outputs.versions_by_path().values())
     assert not captured.outputs.versions_by_path()
-    assert captured.outputs[0].availability_state is None
+    assert captured.outputs.entries[0].availability_state is None
 
 
 def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
@@ -105,7 +104,7 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     mapping = FileMapping(tmp_path, remote_root)
     files = replace(files, mapping=mapping, outputs=replace(files.outputs, entries=tuple(
         replace(entry, remote_path=str(remote_root / Path(entry.local_path).name))
-        for entry in files.outputs
+        for entry in files.outputs.entries
     )))
     session = file_fixture(
         LoopbackFileTransfer(),
@@ -113,7 +112,7 @@ def test_uncollected_outputs_not_downloaded_even_after_reattach(tmp_path):
     final = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert not (tmp_path / "unused.dos").exists()
     assert (tmp_path / "result.dat").read_text() == "result.dat"
-    assert final.outputs[0].availability_state is None
+    assert final.outputs.entries[0].availability_state is None
 
 
 def test_collect_false_rejected_for_inputs_caches_and_primary_stream(tmp_path):
@@ -160,7 +159,7 @@ def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp
     files = capture_result_files(files)
     assert files.outputs.first_failed_file is None
     assert not files.outputs.versions_by_path()
-    assert len(files.outputs) == 1
+    assert len(files.outputs.entries) == 1
     assert files.outputs.availability_state == "skipped"
 
 
@@ -238,7 +237,7 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     assert matching_file(run.files, local / "input.dat") is None
     assert matching_file(run.files, local / "protected" / "inside.dat") is None
     assert matching_file(run.files, local / "cache.dat") is not None
-    assert not any(entry.is_pattern() for entry in run.files.outputs)
+    assert not any(entry.is_pattern() for entry in run.files.outputs.entries)
 
 
 def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):

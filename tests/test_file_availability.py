@@ -61,11 +61,11 @@ def test_discovers_outputs_and_caches_with_independent_pattern_children(tmp_path
         outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "out-*.dat"), kind="pattern", availability_state="pending"),), caches=(FileEntry(local_path=str(tmp_path / "cache-*.pot"), kind="pattern", availability_state="pending"),)),
     )
     found = discover_local_files(manifest)
-    assert len(found.outputs) == len(found.outputs.caches) == 1
-    assert found.outputs[0].local_path == str(tmp_path / "out-a.dat")
+    assert len(found.outputs.entries) == len(found.outputs.caches) == 1
+    assert found.outputs.entries[0].local_path == str(tmp_path / "out-a.dat")
     assert found.outputs.caches[0].local_path == str(tmp_path / "cache-a.pot")
-    assert found.outputs[0].availability_state == found.outputs.caches[0].availability_state == "available"
-    assert found.outputs[0].kind == found.outputs.caches[0].kind == "file"
+    assert found.outputs.entries[0].availability_state == found.outputs.caches[0].availability_state == "available"
+    assert found.outputs.entries[0].kind == found.outputs.caches[0].kind == "file"
     assert discover_local_files(found) == found
 
 
@@ -97,7 +97,7 @@ def test_missing_optional_files_are_skipped_without_creating_them(tmp_path):
     missing = tmp_path / "missing.out"
     files = FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(missing), optional=True, availability_state="pending"),)))
     found = discover_local_files(files)
-    assert found.outputs[0].availability_state == "skipped"
+    assert found.outputs.entries[0].availability_state == "skipped"
     assert not missing.exists()
 
 
@@ -115,7 +115,7 @@ def test_local_supervisor_discovery_does_not_override_stream_publication(tmp_pat
     ))
     assert found.outputs.stdout.availability_state == "failed"
     assert found.outputs.stdout.availability_message == "not published"
-    assert found.outputs[0].availability_state == "skipped"
+    assert found.outputs.entries[0].availability_state == "skipped"
 
 
 def test_clear_outputs_preserves_inputs_and_cache(tmp_path):
@@ -157,7 +157,7 @@ def test_local_wildcard_discovery_uses_same_glob_semantics_as_transport(tmp_path
     assert expand_local_candidates(declaration) == (str(shown / "file.dat"),)
     manifest = FileManifest(outputs=OutputDeclarations((FileEntry(declaration, kind="pattern", availability_state="pending"),)))
     discovered = discover_local_files(manifest)
-    assert [entry.local_path for entry in discovered.outputs] == [str(shown / "file.dat")]
+    assert [entry.local_path for entry in discovered.outputs.entries] == [str(shown / "file.dat")]
 
 
 def test_cleanup_unlinks_symlink_without_deleting_its_target(tmp_path):
@@ -314,9 +314,9 @@ def test_output_glob_does_not_republish_failed_stdout(tmp_path):
     )
     found = discover_local_files(files)
     assert found.outputs.stdout == files.outputs.stdout
-    assert found.outputs[0].availability_state == "available"
+    assert found.outputs.entries[0].availability_state == "available"
     assert any(entry.local_path == str(result) and entry.availability_state == "available"
-               for entry in found.outputs)
+               for entry in found.outputs.entries)
 
 
 def test_captured_pattern_members_are_literal_names(tmp_path):
@@ -525,7 +525,7 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     assert excluded(link)
     assert not excluded(result)
     found = discover_local_files(files)
-    assert {entry.local_path for entry in found.outputs if entry.kind == "file"} == {str(result)}
+    assert {entry.local_path for entry in found.outputs.entries if entry.kind == "file"} == {str(result)}
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
 
     # A required output glob matching only protected cache files is skipped,
@@ -630,13 +630,13 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
         protected, cache_first, cache_second, failed, exact, protected, *outputs,
     ])
     assert found.outputs.stdout == manifest.outputs.stdout
-    assert [entry.local_path for entry in found.outputs] == [exact, *outputs]
-    assert all(entry.availability_state == "available" for entry in found.outputs)
-    assert all(entry.kind == "file" for entry in found.outputs[1:])
+    assert [entry.local_path for entry in found.outputs.entries] == [exact, *outputs]
+    assert all(entry.availability_state == "available" for entry in found.outputs.entries)
+    assert all(entry.kind == "file" for entry in found.outputs.entries[1:])
     assert [entry.local_path for entry in found.outputs.caches] == caches
     assert all(entry.availability_state == "available" for entry in found.outputs.caches)
     assert all(entry.kind == "file" for entry in found.outputs.caches)
-    assert {entry.local_path for entry in found.outputs[1:]} == set(outputs)
+    assert {entry.local_path for entry in found.outputs.entries[1:]} == set(outputs)
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == set(caches)
     assert discover_local_files(found) == found
 
@@ -702,8 +702,8 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
     monkeypatch.setattr(paths, "local_path_identities", unexpected)
     found = discover_local_files(manifest)
     assert not output_exclusion(manifest)(candidate)
-    assert found.outputs[0].availability_state == "available"
-    assert found.outputs[0].local_path == str(candidate)
+    assert found.outputs.entries[0].availability_state == "available"
+    assert found.outputs.entries[0].local_path == str(candidate)
 
 @pytest.mark.parametrize("required, excluded, expected", [
     (True, False, "failed"),
@@ -752,7 +752,7 @@ def test_collection_reports_first_failed_file(tmp_path, monkeypatch, message, tr
         remote_directory="/remote" if transfers else None,
     ).update_native(ExecutionStatus(RunState.FINISHED))
 
-    assert files.outputs.first_failed_file is files.outputs[0]
+    assert files.outputs.first_failed_file is files.outputs.entries[0]
     assert files.outputs.availability_message == message
     fields = collection_fields(record, file_state=RunFileState.COLLECTING)
     assert fields["files"] is files
@@ -794,9 +794,9 @@ def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations
     patterns = ("first*.dat", "out-[x].dat", "out-[[]x].dat")
     manifest = FileManifest(outputs=OutputDeclarations(tuple(FileEntry(tmp_path / name, kind="pattern") for name in patterns)))
     found = discover_local_files(manifest)
-    assert all(entry.availability_state == "available" for entry in found.outputs)
-    assert not any(entry.is_pattern() for entry in found.outputs)
-    assert {entry.local_path for entry in found.outputs} == {
+    assert all(entry.availability_state == "available" for entry in found.outputs.entries)
+    assert not any(entry.is_pattern() for entry in found.outputs.entries)
+    assert {entry.local_path for entry in found.outputs.entries} == {
         str(tmp_path / name) for name in ("first-one.dat", "out-x.dat", "out-[x].dat")
     }
 
@@ -844,7 +844,7 @@ def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_pa
     entry = getattr(files.outputs, role)
     assert entry == FileEntry(path, availability_state="pending", write=True)
     assert not entry.is_pattern()
-    assert not files.outputs
+    assert not files.outputs.entries
 
 
 def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path):
@@ -866,10 +866,9 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
         ("output", (duplicate,)), ("cache", ()),
     )
     skipped_files = files.with_outputs(files.outputs.settle_pending_files())
-    assert skipped_files.outputs[1:] == (remote, skipped)
+    assert skipped_files.outputs.entries[1:] == (remote, skipped)
     assert skipped_files.outputs.caches[1] is remote_cache
     assert {remote, remote_cache} <= set(files.namespace_entries())
-    assert files.output_files == (stream.local_path,)
     assert matching_file(files, stream.local_path) is stream
     assert matching_file(files, skipped.local_path) is None
     assert skipped in files.namespace_entries()
@@ -885,13 +884,13 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
                          outputs=OutputDeclarations((FileEntry(output), FileEntry(ignored, collect=False)), caches=(FileEntry(cache),), stdout=FileEntry(stream, availability_state="pending")),)
     discovered = discover_local_files(files)
     assert discovered.outputs.stdout.availability_state == "available"
-    assert discovered.outputs[0].availability_state == "available"
-    assert discovered.outputs[1].availability_state is None
+    assert discovered.outputs.entries[0].availability_state == "available"
+    assert discovered.outputs.entries[1].availability_state is None
     assert discovered.outputs.caches[0].availability_state == "available"
     assert discover_local_files(discovered) is discovered
     captured = snapshot_result_files(discovered, sync=False)
     assert {version.path for version in captured.outputs.versions_by_path().values()} == {stream, output}
-    assert captured.outputs[1] == files.outputs[1]
+    assert captured.outputs.entries[1] == files.outputs.entries[1]
 
 
 def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch):
@@ -924,7 +923,7 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
     calls.clear()
     found = discover_local_files(files)
     assert calls == [str(stream), str(member)]
-    assert found.outputs[0].availability_state == "failed"
+    assert found.outputs.entries[0].availability_state == "failed"
 
 
 def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifacts(tmp_path):
@@ -950,7 +949,7 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     assert tuple(item.remote_baseline for item in mapped.outputs.caches) == ((10, 20), (30, 40))
     skipped = mapped.with_outputs(mapped.outputs.settle_pending_files())
     assert skipped.inputs is mapped.inputs
-    assert skipped.outputs[1] == mapped.outputs[1]
+    assert skipped.outputs.entries[1] == mapped.outputs.entries[1]
     assert all(item.availability_state == "skipped" for _, entries in skipped.outputs.result_groups() for item in entries)
     assert skipped.mapping == mapped.mapping
     assert skipped.with_outputs(skipped.outputs.settle_pending_files()) is skipped
@@ -968,8 +967,8 @@ def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path)
         FileEntry(directory, kind="directory", availability_state="pending"),
     )))
     found = discover_local_files(files)
-    assert [entry.local_path for entry in found.outputs] == [str(literal), str(directory)]
-    assert [entry.availability_state for entry in found.outputs] == ["available", "available"]
+    assert [entry.local_path for entry in found.outputs.entries] == [str(literal), str(directory)]
+    assert [entry.availability_state for entry in found.outputs.entries] == ["available", "available"]
     assert discover_local_files(found) == found
 
 
@@ -1029,7 +1028,7 @@ def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path)
     assert failed.is_pattern()
     assert failed.local_path == str(literal)
     assert found.outputs.failed_declarations == (failed,)
-    member, = found.outputs
+    member, = found.outputs.entries
     assert member.local_path == str(literal)
     assert member.availability_state == "available"
     assert found.outputs.first_failed_file is failed
@@ -1044,7 +1043,7 @@ def test_resolved_directory_root_is_a_concrete_member(tmp_path):
     (root / "first").write_text("first")
     files = FileManifest(outputs=OutputDeclarations((FileEntry(root, kind="tree"),)))
     resolved = discover_local_files(files)
-    directory, = (entry for entry in resolved.outputs if entry.kind == "directory")
+    directory, = (entry for entry in resolved.outputs.entries if entry.kind == "directory")
     assert directory.local_path == str(root)
     # Even if the root needs to be checked again, it cannot select new files.
     (root / "later").write_text("later")
@@ -1103,13 +1102,13 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
     found = local_manifest(files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert found.outputs.stdout.availability_state == "available"
     if matched:
-        output, = found.outputs
+        output, = found.outputs.entries
         assert not found.outputs.failed_declarations
         assert output.local_path == str(member)
         assert output.kind == "file"
         assert found.outputs.availability_state == "available"
     else:
-        assert not found.outputs
+        assert not found.outputs.entries
         output, = found.outputs.failed_declarations
         assert output.kind == "pattern"
         assert output.availability_state == "failed"
@@ -1145,7 +1144,7 @@ def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, 
     assert diagnostic.local_path == str(path)
     assert diagnostic.availability_state == "failed"
     assert failed.outputs.first_failed_file is diagnostic
-    assert not failed.outputs
+    assert not failed.outputs.entries
     assert not tuple(failed.namespace_entries())
     assert failed.with_outputs(failed.outputs.retry_failed_files()) is failed
     assert FileManifest.from_dict(asdict(failed)) == failed
@@ -1168,9 +1167,9 @@ def test_output_files_reject_unresolved_collectable_declarations(tmp_path):
     first.write_text("first")
     frozen = discover_local_files(files)
     assert isinstance(frozen.outputs, OutputFiles)
-    assert uncollected in frozen.outputs
+    assert uncollected in frozen.outputs.entries
     assert frozen.outputs.captured_at is None
-    assert {entry.local_path for entry in frozen.outputs if entry.collect} == {str(first)}
+    assert {entry.local_path for entry in frozen.outputs.entries if entry.collect} == {str(first)}
     (tmp_path / "later.dat").write_text("later")
     assert discover_local_files(frozen) is frozen
     assert isinstance(frozen.with_outputs(frozen.outputs.settle_pending_files()).outputs, OutputFiles)
@@ -1264,7 +1263,7 @@ def test_published_local_streams_share_result_discovery(tmp_path, monkeypatch):
     assert requests == [[(str(stream), "file"), (str(other), "file")]]
     assert result.outputs.stdout == result.outputs.stderr
     assert result.outputs.stdout.availability_state == "available"
-    assert result.outputs[0].availability_state == "available"
+    assert result.outputs.entries[0].availability_state == "available"
     assert availability.local_manifest(result, status) is result
     assert len(requests) == 1
 
@@ -1309,7 +1308,7 @@ def test_result_expansions_keep_root_positions_and_append_new_members(tmp_path):
         FileEntry(tmp_path / "part-?", kind="pattern"),
     )))
     result = discover_local_files(files)
-    assert [(entry.local_path, entry.kind, entry.optional) for entry in result.outputs] == [
+    assert [(entry.local_path, entry.kind, entry.optional) for entry in result.outputs.entries] == [
         (str(root), "directory", False),
         (str(exact), "file", False),
         (str(match), "file", False),
@@ -1331,7 +1330,7 @@ def test_required_remote_pattern_promotes_only_its_selected_source(tmp_path, sam
         files, [("output", pattern, [(source, "file")])],
         remote_to_local=lambda _: path,
     )
-    selected, = result.outputs
+    selected, = result.outputs.entries
     assert selected.remote_path == explicit.remote_path
     assert selected.optional is not same_source
 
@@ -1355,9 +1354,9 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
         (literal, published, declaration, ignored, remote_failed), (root, remote_root),
         failed_declarations=(previous,)))
     failed = files.with_outputs(files.outputs.settle_pending_files("discovery error"))
-    assert failed.outputs[0].availability_message == "discovery error"
-    assert failed.outputs[1] is published
-    assert failed.outputs[2] is ignored
+    assert failed.outputs.entries[0].availability_message == "discovery error"
+    assert failed.outputs.entries[1] is published
+    assert failed.outputs.entries[2] is ignored
     assert len(failed.outputs.entries) == 3
     assert failed.outputs.caches[0] == FileEntry(remote_path=root.remote_path, kind="directory",
                                         remote_baseline=root.remote_baseline)
@@ -1369,7 +1368,7 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
     assert cache == replace(root, availability_state="failed",
                                      availability_message="discovery error")
     assert failed.with_outputs(failed.outputs.settle_pending_files("different error")) is failed
-    assert files.outputs[0] is literal
+    assert files.outputs.entries[0] is literal
     assert files.outputs.failed_declarations == (previous,)
 
 
@@ -1381,14 +1380,14 @@ def test_settle_pending_files_distinguishes_skip_from_empty_error(tmp_path, mess
     files = FileManifest(outputs=OutputDeclarations((pending, published, pattern)))
     settled = files.with_outputs(files.outputs.settle_pending_files(message))
     expected = "skipped" if message is None else "failed"
-    assert settled.outputs[0].availability_state == expected
-    assert settled.outputs[0].availability_message == message
-    assert settled.outputs[1] is published
+    assert settled.outputs.entries[0].availability_state == expected
+    assert settled.outputs.entries[0].availability_message == message
+    assert settled.outputs.entries[1] is published
     if message is None:
-        assert settled.outputs[2].availability_state == "skipped"
+        assert settled.outputs.entries[2].availability_state == "skipped"
         assert not settled.outputs.failed_declarations
     else:
-        assert len(settled.outputs) == 2
+        assert len(settled.outputs.entries) == 2
         diagnostic, = settled.outputs.failed_declarations
         assert diagnostic.availability_state == "failed"
         assert diagnostic.availability_message == message

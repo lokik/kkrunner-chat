@@ -288,15 +288,6 @@ class OutputDeclarations:
         return {entry.local_path: entry.version for entry in self.collected()
                 if entry.version is not None}
 
-    def __iter__(self):
-        return iter(self.entries)
-
-    def __len__(self):
-        return len(self.entries)
-
-    def __getitem__(self, index):
-        return self.entries[index]
-
     def freeze(self):
         """Freeze concrete membership without observing the filesystem again."""
         if isinstance(self, OutputFiles):
@@ -681,16 +672,3 @@ class FileManifest:
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
         return chain(self.inputs, self.outputs.entries, self.outputs.caches, self.outputs.stream_entries)
-
-    @property
-    def input_files(self):
-        return tuple(dict.fromkeys(entry.local_path for entry in self.inputs if entry.local_path is not None))
-
-    @property
-    def output_files(self):
-        return tuple(dict.fromkeys(
-            entry.local_path
-            for entry in self.outputs.collected()
-            if entry.local_path is not None
-        ))
-

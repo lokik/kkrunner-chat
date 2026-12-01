@@ -95,7 +95,7 @@ def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path, transf
     )
     runner = _processed_run(executor, spec)
     runner.run()
-    entries = {entry.local_path: entry for entry in runner.files.outputs}
+    entries = {entry.local_path: entry for entry in runner.files.outputs.entries}
     assert exact.read_text() == "exact"
     assert overlap.read_text() == "a"
     for name, expected in (("part-b.dat", "b"), ("part-c.dat", "c")):
@@ -274,7 +274,7 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
         skipped = policy == FileSyncPolicy.MISSING and filename == "part-a.dat"
         assert (workdir / filename).read_text() == ("stale local copy" if skipped else expected)
         assert sum((source == remote_root / "calculation" / filename for source, _ in transfer_log.downloads)) == (0 if skipped else 1)
-    entries = {item.local_path: item for item in runner.files.outputs}
+    entries = {item.local_path: item for item in runner.files.outputs.entries}
     assert set(entries) == {str(workdir / "part-a.dat"), str(workdir / "part-b.dat")}
     assert all(entry.kind == "file" for entry in entries.values())
     first, second = (entries[str(workdir / name)] for name in ("part-a.dat", "part-b.dat"))
@@ -297,7 +297,7 @@ def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
     runner = _processed_run(executor, spec)
     result = runner.run()
     assert result.return_code == 0
-    entries = {entry.local_path: entry for entry in runner.files.outputs}
+    entries = {entry.local_path: entry for entry in runner.files.outputs.entries}
     assert entries[str(optional_file)].availability_state == "skipped"
 
 
@@ -391,7 +391,7 @@ def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_p
     assert runner.run().return_code == 0
     assert not (workdir / "result-a.dat").exists()
     assert transfer_log.downloads == []
-    states = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
+    states = {entry.local_path: entry.availability_state for entry in runner.files.outputs.entries}
     assert str(pattern) not in states
     assert states[str(workdir / "result-a.dat")] == "skipped"
 
@@ -444,7 +444,7 @@ def test_mapped_wildcard_retires_original_declaration(tmp_path, kind):
     )
     run = _processed_run(executor, spec)
     assert run.run().return_code == 0
-    entries = run.files.outputs if kind == "output" else run.files.outputs.caches
+    entries = run.files.outputs.entries if kind == "output" else run.files.outputs.caches
     declared = {entry.local_path: entry for entry in entries if entry.local_path is not None}
     assert str(pattern) not in declared
     assert str(workdir / "part-*.dat") not in declared
@@ -645,7 +645,7 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
     assert first.read_text() == ("x" if preserved else "a")
     second_preserved = local_copy in ("both-present", "during-recheck") and policy == FileSyncPolicy.MISSING
     assert second.read_text() == ("x" if second_preserved else "b")
-    entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs}
+    entries = {entry.local_path: entry.availability_state for entry in runner.files.outputs.entries}
     assert entries[str(first)] == ("skipped" if preserved else "available")
     assert entries[str(second)] == ("skipped" if second_preserved else "available")
 
@@ -683,16 +683,16 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
             discover_fixture(session, status)
         assert calls == [(pattern,)]
         assert session.files.outputs.first_failed_file is not None
-        assert not session.files.outputs
+        assert not session.files.outputs.entries
         assert all(entry.kind == "pattern" for entry in session.files.outputs.failed_declarations)
         return
     discover_fixture(session, status)
     member = str(local / "part-one.dat")
     assert calls == [(pattern,)]
-    concrete = [entry for entry in session.files.outputs if entry.kind == "file"]
+    concrete = [entry for entry in session.files.outputs.entries if entry.kind == "file"]
     assert [entry.local_path for entry in concrete] == [member]
     assert not concrete[0].optional
-    assert not any(entry.is_pattern() for entry in session.files.outputs)
+    assert not any(entry.is_pattern() for entry in session.files.outputs.entries)
     assert session.files.outputs.first_failed_file is None
 
 
@@ -811,7 +811,7 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
         collect_fixture(session, status, sync=False)
     discover_fixture(session, status)
     assert all(entry.kind in ("file", "directory")
-               for entry in session.files.outputs)
+               for entry in session.files.outputs.entries)
     (parent / "part-later.dat").write_text("later")
     captured = collect_fixture(session, status, sync=False)
     destination = local / "tree" if tree else local
