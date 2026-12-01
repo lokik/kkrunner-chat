@@ -1417,14 +1417,18 @@ def test_captured_directory_input_uses_common_directory_observation(tmp_path, mo
     child.mkdir(parents=True)
     source = child / "data"
     source.write_text("original")
+    unrelated = tmp_path / "input-sibling"
+    unrelated.mkdir()
     files = FileManifest(
         input_path=root,
         inputs=InputFiles((
             FileEntry(root, kind="directory", availability_state="available"),
             FileEntry(child, kind="directory", availability_state="available"),
             FileEntry(source, version=FileVersion.capture(source)),
+            FileEntry(unrelated, kind="directory", availability_state="available"),
         )),
     )
+    unrelated.rmdir()
     if change == "root_missing":
         root.rename(tmp_path / "moved")
     elif change == "member_symlink":
