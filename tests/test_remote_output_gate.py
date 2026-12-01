@@ -82,7 +82,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     remote = tmp_path / "authoritative.out"
     remote.write_bytes(b"streamed\n")
     destination.write_bytes(b"old local output")
-    spec = ExecutionSpec.from_declarations(argv=(),output_file=destination, directory=tmp_path)
+    spec = ExecutionSpec.from_declarations(argv=("unused",),output_file=destination, directory=tmp_path)
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(str(destination), str(remote), availability_state="pending"),), stdout_index=0),
         mapping=FileMapping(str(tmp_path), str(tmp_path)))
@@ -167,7 +167,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     for path in (local / "out", local / "result.dat", remote / "out", remote / "result.dat"):
         path.write_text("not produced by this run")
     spec = ExecutionSpec.from_declarations(
-        argv=(),directory=local, output_file="out", output_files=("result.dat",))
+        argv=("unused",),directory=local, output_file="out", output_files=("result.dat",))
     client = execution_configuration(target=LocalTarget() if storage == "local" else _Transport())
     mapping = FileMapping(
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",

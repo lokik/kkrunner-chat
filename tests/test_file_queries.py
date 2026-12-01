@@ -514,7 +514,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     # Patterns need local candidates for input staging even under NEVER.
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
-    _, staged_files = file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(files.record, spec=spec)
     caches = dict(staged_files.outputs.cache_baselines)
     assert calls == [
         (tuple((str(remote / name), kind) for name, kind in
@@ -566,7 +566,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
         output_sync="never",
     )
     staging_directory, session = mapped_file_session(client, spec)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     calls.clear()
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -621,7 +621,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         output_sync="missing",
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=Observed()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     if replace_remote_tree:
         # A wrong-type remote directory declaration is now rejected during discovery.

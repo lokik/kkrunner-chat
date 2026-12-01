@@ -1,4 +1,3 @@
-from tests._helpers import stage_request
 """Direct SSH execution without an agent; local transport exercises the wire worker."""
 
 from ._helpers import input_versions
@@ -318,7 +317,7 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
         mapping=FileMapping(local_root=local, remote_root=remote),
     )
     staging_directory, session = mapped_file_session(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec)
-    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
     assert {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches} == {
@@ -366,7 +365,7 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
         mapping=FileMapping(local_root=local, remote_root=remote),
     )
     staging_directory, session = mapped_file_session(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec)
-    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     assert not missing.exists()
     assert str(missing) in request["protected_files"]
     assert not request["protected_patterns"]

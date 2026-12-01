@@ -1,4 +1,3 @@
-from tests._helpers import stage_request
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
 from kkrunner.runs.records import RunRecord
@@ -81,7 +80,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert spec.files.input_sync == spec.files.output_sync == "never"
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
     declared_files = session.files
-    request, staged_files = stage_request(session.target, declared_files, staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
     assert str(remote / "in") in request["protected_files"]
@@ -225,7 +224,7 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
-        file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+        file_session_module.prepare_submission(session.record, spec=spec)
 
 
 def test_shared_missing_required_output_is_not_skipped(tmp_path):
@@ -236,7 +235,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
         mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     with pytest.raises(FileNotFoundError, match="Required output file is missing"):
         discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -362,7 +361,7 @@ def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, 
         mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True) if shared else None,
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount() if shared else LocalTarget()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (original,)
     assert input_version(staged_files, original).is_current(original)
     assert synced == [str(original)]

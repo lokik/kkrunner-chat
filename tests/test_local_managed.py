@@ -1,10 +1,11 @@
+import kkrunner.client.file_session as file_session_module
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission as recover_native_submission, acknowledge_native
 
-from tests._helpers import native_run, drive_native, stage_request
+from tests._helpers import native_run, drive_native
 
 import asyncio
 
@@ -71,10 +72,8 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
     client = execution_configuration(backend, backend_options=backend_options)
     run = native_run(client=client, spec=spec, submission_key=submission_key, detached=True)
     record = run.record
-    request, staged = stage_request(
-        record.execution.target, record.files, record.execution.directory, spec=spec,
-        backend=record.execution.backend, detached=record.detached,
-        submission_key=record.execution.submission_key,
+    request, staged = file_session_module.prepare_submission(
+        record, spec=spec,
     )
     run._record = record.update_files(files=staged, file_state=RunFileState.PREPROCESSING)
     return run, request

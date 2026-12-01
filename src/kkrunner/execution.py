@@ -131,6 +131,8 @@ def validate_command(argv):
     """Validate a normalized command sequence without copying it."""
     if not isinstance(argv, (list, tuple)) or any(not isinstance(arg, str) for arg in argv):
         raise TypeError("Execution commands must be lists or tuples of strings")
+    if not argv or not argv[0]:
+        raise ValueError("Execution commands must not be empty")
 
 
 @portable

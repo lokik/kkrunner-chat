@@ -1,4 +1,4 @@
-from tests._helpers import stage_request
+import kkrunner.client.file_session as file_session_module
 from tests._helpers import ordinary_outputs
 from tests._helpers import execution_configuration
 
@@ -7,7 +7,7 @@ from kkrunner.backends.config import BackendConfig
 """Backend selection and file staging have one target-only wire request."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from kkrunner import ExecutionSpec
 from kkrunner.execution import MpiSpec
@@ -48,9 +48,10 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path, 
         input_files=(input_file, potential),
     )
     staging_directory, part_files = mapped_file_session(client, spec)
-    request, manifest = stage_request(part_files.target, part_files.files, staging_directory,
-                                      spec=spec, backend=client.backend, detached=True,
-                                      submission_key=submission_key)
+    record = part_files.record
+    record = replace(record, detached=True,
+                     execution=replace(record.execution, submission_key=submission_key))
+    request, manifest = file_session_module.prepare_submission(record, spec=spec)
     remote_directory = remote_root / "calculation"
     assert request["backend_options"] == {"executor_name": "slurm", "url": None}
     assert request["submission_key"] == submission_key
@@ -94,8 +95,8 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
         mapping=FileMapping(local_root=root, remote_root=remote_root),
     )
     staging_directory, part_files = mapped_file_session(client, spec)
-    complete, manifest = stage_request(part_files.target, part_files.files, staging_directory,
-                                       spec=spec, backend=client.backend, detached=False)
+    complete, manifest = file_session_module.prepare_submission(
+        replace(part_files.record, detached=False), spec=spec)
     remote_dir = remote_root / "work"
     assert complete["output_declarations"] == [[str(remote_dir / "plot-*.dat"), "pattern"]]
     assert complete["protected_files"] == [str(remote_dir / "restart.dat")]

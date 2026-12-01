@@ -100,7 +100,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         )
 
         directory, staging = mapped_file_session(execution_configuration(DirectBackend), spec)
-        _, before = file_session_module.prepare_submission(staging.target, staging.files, directory, spec=spec, allow_live_streams=True)
+        _, before = file_session_module.prepare_submission(staging.record, spec=spec)
         part_files = attached_file_fixture(staging.target, before)
         assert source.read_text() == "launch input"
         assert input_version(before, source).digest == file_digest(source)

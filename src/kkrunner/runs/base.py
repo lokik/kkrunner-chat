@@ -148,7 +148,7 @@ class ExecutionSpec:
                 if value is not None and (entry is None or entry.local_path is None):
                     raise ValueError(message)
 
-    def to_request(self, directory, files, *, selected, backend_options, submission_key, detached):
+    def to_request(self, record, *, selected):
         """Project the prepared namespace to the target operation's wire values.
 
         The selection is the staging map keyed by concrete target pathname.
@@ -157,6 +157,8 @@ class ExecutionSpec:
         from kkrunner.files.availability import protected_entries
         from kkrunner.files.paths import file_path, quote_pattern_root, reference_projector
 
+        execution, files = record.execution, record.files
+        directory = execution.directory
         remote = directory.remote is not None
         project = reference_projector(directory, files, remote=remote)
 
@@ -181,9 +183,9 @@ class ExecutionSpec:
         stdin = files.stdin
         stdout, stderr = files.outputs.stdout, files.outputs.stderr
         return {
-            "backend_options": dict(backend_options),
-            "submission_key": submission_key,
-            "detached": detached,
+            "backend_options": dict(execution.backend.options),
+            "submission_key": execution.submission_key,
+            "detached": record.detached,
             "argv": arguments(self.argv),
             "mpi_argv": None if self.mpi_argv is None else arguments(self.mpi_argv),
             "mpi_uses_stdin": self.mpi_uses_stdin,

@@ -1,4 +1,3 @@
-from tests._helpers import stage_request
 from tests._helpers import selected_outputs
 from tests._helpers import named_outputs, ordinary_outputs
 from ._helpers import input_version, input_versions
@@ -487,7 +486,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
         declared_output_files=("*.dat",),
     )
     staging_directory, session = mapped_file_session(client, spec)
-    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
     assert not stale.exists()
@@ -724,13 +723,13 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     )
     staging_directory, session = mapped_file_session(executor, spec)
     if present:
-        _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+        _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
         member = local / "part-one.dat"
         assert input_version(staged_files, member) is not None
         assert (remote_root / "calculation" / member.name).read_text() == "input"
     else:
         with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
-            file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+            file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert calls == [((str(local / "part-*.dat"), "pattern"),
                       (str(local / "part-o*.dat"), "pattern"))]
 
@@ -775,7 +774,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
         mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=target), spec)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False, digest_inputs=False)
     files = staged_files
     member, = files.inputs
     assert member.local_path == str(source)

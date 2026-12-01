@@ -102,7 +102,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
     output = _TrackedOutput(str(path))
     spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path, output_file=output)
     staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     path.write_text("result")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -137,8 +137,8 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     submitted = []
 
     if remote:
-        def prepare(endpoint, manifest, directory, **kwargs):
-            return {"directory": directory.target}, manifest
+        def prepare(record, **kwargs):
+            return {"directory": record.execution.directory.target}, record.files
 
         monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
 
