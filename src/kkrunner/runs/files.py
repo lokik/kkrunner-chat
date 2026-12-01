@@ -80,7 +80,6 @@ def _historical_files(files, *, include_outputs=True):
         paths.update((entry.local_path, (entry.remote_path, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
-    result_paths = set()
     outputs = (entry for entry in files.outputs.collected()
                if entry.kind == "file" and entry.local_path is not None)
     if captured and include_outputs:
@@ -88,7 +87,6 @@ def _historical_files(files, *, include_outputs=True):
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
     for entry in outputs:
         path = entry.local_path
-        result_paths.add(path)
         if entry.version is not None:
             # Even excluded outputs can provide the final identity of an input.
             versions[path] = entry.version
@@ -108,10 +106,10 @@ def _historical_files(files, *, include_outputs=True):
             if declared and not stat.S_ISREG(info.st_mode):
                 missing[path] = remote
 
-    if missing:
-        result_paths.intersection_update(missing)
-        result_paths.update(entry.local_path for entry in files.outputs.caches
-                            if entry.collect and entry.kind == "file" and entry.local_path in missing)
+    result_paths = {
+        entry.local_path for _, entries in files.outputs.result_groups()
+        for entry in entries if entry.kind == "file" and entry.local_path in missing
+    } if missing else set()
     return missing, versions, result_paths
 
 
