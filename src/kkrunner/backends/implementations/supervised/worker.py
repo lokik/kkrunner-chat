@@ -16,7 +16,7 @@ from kkrunner.backends.implementations.supervised.mailbox import publish_state, 
 from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
-from kkrunner.backends.support.messages import process_exit_reply, status_reply
+from kkrunner.backends.support.messages import status_reply
 from kkrunner.backends.support.process import collect_piped_process, start_piped_process, stop_process_group
 
 _SPEC_ENV = "KKRunner_REMOTE_PROCESS_SPEC"
@@ -42,7 +42,6 @@ async def _run(spec, remote_id):
     detached = spec["detached"]
     outcome = None
     file_error = None
-    output_error = None
     process = None
     initial_socket = None
     receipt_id = spec["receipt_id"]
@@ -91,15 +90,11 @@ async def _run(spec, remote_id):
                         await stop_process_group(process.pid, exited)
                     raise
         def report_output_error(exc):
-            nonlocal output_error
-            if output_error is None:
-                output_error = exc
-                streams.request_stop()
+            nonlocal file_error
+            file_error = f"Failed to write process output: {exc}"
 
-        def native_exit(code, cancelled):
-            facts = process_exit_reply(code, cancelled=cancelled and output_error is None)
+        def native_exit(facts):
             publish_state(receipt_id, dict(facts, output_pending=True))
-            return facts
 
         outcome = await collect_piped_process(
             process, exited, streams.stop_requested, streams.publish,
@@ -114,8 +109,6 @@ async def _run(spec, remote_id):
     finally:
         if initial_socket is not None:
             initial_socket.close()
-        if output_error is not None:
-            file_error = f"Failed to write process output: {output_error}"
         try:
             streams.sync()
         except OSError as exc:
