@@ -27,6 +27,22 @@ def _socket_path():
         yield lambda: str(Path(tempfile.mkdtemp(dir=directory)) / "socket")
 
 
+@pytest.fixture
+def opened_spools(monkeypatch):
+    from kkrunner.backends.implementations.supervised import streams as module
+
+    opened = []
+    original = module.open_new_output
+
+    def track(*args, **kwargs):
+        spool = original(*args, **kwargs)
+        opened.append(spool)
+        return spool
+
+    monkeypatch.setattr(module, "open_new_output", track)
+    return opened
+
+
 def _registered(streams):
     return [connection for connection in streams._connections
             if connection.offsets is not None]
@@ -474,8 +490,9 @@ def test_none_streams_live_only_without_spool_files(tmp_path, _socket_path):
         await streams.start(_socket_path())
         try:
             out, err = io.BytesIO(), io.BytesIO()
+            offsets = {"out": 0, "err": 0}
             task = asyncio.create_task(
-                follow_socket(streams.socket_path, {"out": 0, "err": 0}, out, err, paths=select_stream_paths({"out": None, "err": None}, include_unnamed=True))
+                follow_socket(streams.socket_path, offsets, out, err, paths=select_stream_paths({"out": None, "err": None}, include_unnamed=True))
             )
             await asyncio.sleep(0.05)
             await streams.publish("out", b"observed")
@@ -486,8 +503,7 @@ def test_none_streams_live_only_without_spool_files(tmp_path, _socket_path):
             assert out.getvalue() == b"observed"
             assert err.getvalue() == b"warning"
             assert list(tmp_path.iterdir()) == []
-            assert all(channel.spool is None for channel in streams.channels.values())
-            assert {kind: channel.size for kind, channel in streams.channels.items()} == {"out": 8, "err": 7}
+            assert offsets == {"out": 8, "err": 7}
         finally:
             await streams.finish()
 
@@ -594,10 +610,8 @@ class _FakeFollowerTransport:
     def __init__(self, buffered=0):
         self.buffered = buffered
         self.aborted = False
-        self.buffer_checks = 0
 
     def get_write_buffer_size(self):
-        self.buffer_checks += 1
         return self.buffered
 
     def abort(self):
@@ -617,18 +631,26 @@ class _FakeFollowerWriter:
         self.transport.buffered += len(data)
 
 
-def test_live_only_channel_is_delivered_during_named_channel_replay():
-
+def test_live_only_channel_is_delivered_during_named_channel_replay(tmp_path, _socket_path):
     async def run():
-        streams = _streams("saved-stdout", None)
-        await streams.publish("out", b"previous stdout")
-        writer = _FakeFollowerWriter()
-        follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections[follower] = None
-        await streams.publish("err", b"live stderr")
-        assert writer.frames == [encode_frame("err", b"live stderr", offset=0)]
-        assert follower.offsets == {"out": 0, "err": len(b"live stderr")}
-        assert not writer.transport.aborted
+        path = tmp_path / "out"
+        streams = _streams(path, None)
+        await streams.start(_socket_path())
+        try:
+            await streams.publish("out", b"previous stdout")
+            out, err = io.BytesIO(), io.BytesIO()
+            task = asyncio.create_task(follow_socket(
+                streams.socket_path, {"out": 0, "err": 0}, out, err,
+                paths={"out": path, "err": None},
+            ))
+            await asyncio.wait_for(_wait_registered(streams), 2)
+            await streams.publish("err", b"live stderr")
+            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
+            assert (await asyncio.wait_for(task, 2))["state"] == "finished"
+            assert out.getvalue() == b"previous stdout"
+            assert err.getvalue() == b"live stderr"
+        finally:
+            await streams.finish()
 
     asyncio.run(run())
 
@@ -642,20 +664,24 @@ def test_live_only_publish_backpressure_before_and_after_write(already_full):
         wire = encode_frame("out", data, offset=0)
         buffered = _HIGH if already_full else _HIGH - len(wire) + 1
         writer = _FakeFollowerWriter(buffered=buffered)
-        follower = _Connection(writer, {"out": 0, "err": 0})
+        follower = _Connection(writer, {})
         streams._connections[follower] = None
         await streams.publish("out", data)
         assert writer.frames == ([] if already_full else [wire])
-        assert follower.offsets["out"] == (0 if already_full else len(data))
         assert writer.transport.aborted
-        assert writer.transport.buffer_checks == (1 if already_full else 2)
 
     asyncio.run(check())
 
 
 @pytest.mark.parametrize("offset", [0, 3])
 @pytest.mark.parametrize("buffered", [0, _HIGH])
-def test_named_publish_only_notifies_follower(tmp_path, _socket_path, offset, buffered):
+def test_named_publish_only_notifies_follower(tmp_path, monkeypatch, _socket_path, offset, buffered):
+    from kkrunner.backends.implementations.supervised import streams as module
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Named publication must not encode a live frame")
+
+    monkeypatch.setattr(module, "encode_frame", unexpected)
 
     async def check():
         path = tmp_path / "out"
@@ -664,7 +690,7 @@ def test_named_publish_only_notifies_follower(tmp_path, _socket_path, offset, bu
         try:
             await streams.publish("out", b"old")
             writer = _FakeFollowerWriter(buffered=buffered)
-            follower = _Connection(writer, {"out": offset, "err": 0})
+            follower = _Connection(writer, {"out": offset})
             streams._connections[follower] = None
             try:
                 await streams.publish("out", b"new")
@@ -673,7 +699,6 @@ def test_named_publish_only_notifies_follower(tmp_path, _socket_path, offset, bu
                 assert follower.offsets["out"] == offset
                 assert follower.wake.is_set()
                 assert not writer.transport.aborted
-                assert writer.transport.buffer_checks == 0
             finally:
                 del streams._connections[follower]
         finally:
@@ -748,22 +773,22 @@ def test_supervisor_streams_never_remove_caller_owned_directory(_socket_path):
     asyncio.run(check())
 
 
-def test_finish_closes_other_spool_when_first_close_fails(tmp_path, _socket_path):
+def test_finish_closes_other_spool_when_first_close_fails(tmp_path, monkeypatch, _socket_path, opened_spools):
     async def check():
         streams = _streams(tmp_path / "out", tmp_path / "err")
         await streams.start(_socket_path())
-        first = streams.channels["out"].spool
-        second = streams.channels["err"].spool
+        first, second = opened_spools
+        close = first.close
 
-        class FailingClose:
-            def close(self):
-                first.close()
-                raise OSError("close failed")
+        def fail_close():
+            close()
+            raise OSError("close failed")
 
-        streams.channels["out"].spool = FailingClose()
         try:
-            with pytest.raises(OSError, match="close failed"):
-                await streams.finish()
+            with monkeypatch.context() as patch:
+                patch.setattr(first, "close", fail_close)
+                with pytest.raises(OSError, match="close failed"):
+                    await streams.finish()
             assert first.closed and second.closed
         finally:
             first.close()
@@ -772,7 +797,7 @@ def test_finish_closes_other_spool_when_first_close_fails(tmp_path, _socket_path
     asyncio.run(check())
 
 
-def test_finish_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path):
+def test_finish_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path, opened_spools):
 
     async def check():
         out = tmp_path / "out"
@@ -784,16 +809,15 @@ def test_finish_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path
                 await streams.start(_socket_path())
         finally:
             await streams.finish()
-        assert streams.channels["out"].spool.closed
-        assert streams.channels["err"].spool is None
-        assert streams._server is None
+        first, = opened_spools
+        assert first.closed
         assert Path(streams.socket_path).parent.is_dir()
         assert not Path(streams.socket_path).exists()
 
     asyncio.run(check())
 
 
-def test_finish_closes_streams_after_socket_bind_error(tmp_path, monkeypatch, _socket_path):
+def test_finish_closes_streams_after_socket_bind_error(tmp_path, monkeypatch, _socket_path, opened_spools):
 
     async def fail_bind(*args, **kwargs):
         raise OSError("cannot bind supervisor socket")
@@ -807,16 +831,15 @@ def test_finish_closes_streams_after_socket_bind_error(tmp_path, monkeypatch, _s
                 await streams.start(_socket_path())
         finally:
             await streams.finish()
-        assert all(channel.spool.closed for channel in streams.channels.values())
-        assert streams._server is None
-        assert not (tmp_path / "out").is_dir()
+        assert len(opened_spools) == 2
+        assert all(spool.closed for spool in opened_spools)
         assert Path(streams.socket_path).parent.is_dir()
         assert not Path(streams.socket_path).exists()
 
     asyncio.run(check())
 
 
-def test_finish_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch, _socket_path):
+def test_finish_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch, _socket_path, opened_spools):
     from kkrunner.backends.implementations.supervised import streams as module
 
     def fail_chmod(path, mode):
@@ -831,8 +854,8 @@ def test_finish_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch, _socke
                 await streams.start(_socket_path())
         finally:
             await streams.finish()
-        assert streams.channels["out"].spool.closed
-        assert streams._server is not None
+        spool, = opened_spools
+        assert spool.closed
         assert not streams._server.is_serving()
         assert Path(streams.socket_path).parent.is_dir()
         assert not Path(streams.socket_path).exists()
@@ -1104,7 +1127,9 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
 
 
 @pytest.mark.parametrize("same_directory", [True, False])
-def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories(tmp_path, monkeypatch, same_directory, _socket_path):
+def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories(
+    tmp_path, monkeypatch, same_directory, _socket_path, opened_spools,
+):
     import os
     from kkrunner.backends.implementations.supervised import streams as module
 
@@ -1120,14 +1145,12 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
             await streams.publish("err", b"warning")
             assert output.read_bytes() == b"first"
             assert error.read_bytes() == b"warning"
-            assert {kind: channel.size for kind, channel in streams.channels.items()} == {"out": 5, "err": 7}
             with monkeypatch.context() as patch:
                 patch.setattr(os, "fsync", lambda fd: events.append(("file", fd)))
                 patch.setattr(module, "fsync_directory", lambda path: events.append(("directory", path)))
                 streams.sync()
             assert events == [
-                ("file", streams.channels["out"].spool.fileno()),
-                ("file", streams.channels["err"].spool.fileno()),
+                *(("file", spool.fileno()) for spool in opened_spools),
                 ("directory", output.parent),
                 *([] if same_directory else [("directory", error.parent)]),
             ]
@@ -1316,33 +1339,26 @@ def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monk
     asyncio.run(run())
 
 
-def test_initial_named_output_is_read_from_original_spool(tmp_path, monkeypatch, _socket_path):
-    import os
+def test_initial_named_output_is_read_from_original_spool(tmp_path, _socket_path):
     import socket
 
     from kkrunner.backends.implementations.supervised.streams import receive
 
-    reads = []
-    original = os.pread
-
-    def read(fd, size, offset):
-        reads.append((fd, offset))
-        return original(fd, size, offset)
-
-    monkeypatch.setattr(os, "pread", read)
-
     async def check():
-        streams = _streams(tmp_path / "out", None)
+        output = tmp_path / "out"
+        original = tmp_path / "original"
+        streams = _streams(output, None)
         await streams.start(_socket_path())
         client, supervisor = socket.socketpair()
         await streams.attach_initial(supervisor, owner=False)
         reader, writer = await asyncio.open_unix_connection(sock=client)
         try:
-            # Even a current observer reads the bytes from the original file.
-            fd = streams.channels["out"].spool.fileno()
             await streams.publish("out", b"first")
             frames = receive(reader)
             assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 0, b"first")
+            # An already-open producer and observer retain their original file.
+            output.rename(original)
+            output.write_bytes(b"replacement")
             await streams.publish("out", b"second")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 5, b"second")
@@ -1350,8 +1366,8 @@ def test_initial_named_output_is_read_from_original_spool(tmp_path, monkeypatch,
                 "terminal", 0, {"state": "finished", "return_code": 0, "output_drained": True},
             )
             await frames.aclose()
-            assert (tmp_path / "out").read_bytes() == b"firstsecond"
-            assert reads == [(fd, 0), (fd, 5)]
+            assert original.read_bytes() == b"firstsecond"
+            assert output.read_bytes() == b"replacement"
         finally:
             writer.close()
             await writer.wait_closed()
@@ -1368,11 +1384,10 @@ def test_attached_backpressure_waits_after_distributing_to_other_followers():
         class Owner(_FakeFollowerWriter):
             async def drain(self):
                 assert other.frames == [encode_frame("out", b"chunk", offset=0)]
-                assert other_follower.offsets["out"] == len(b"chunk")
 
         owner = Owner(buffered=_HIGH)
-        owner_follower = _Connection(owner, {"out": 0, "err": 0}, owner=True)
-        other_follower = _Connection(other, {"out": 0, "err": 0})
+        owner_follower = _Connection(owner, {}, owner=True)
+        other_follower = _Connection(other, {})
         # Force owner-first traversal in this isolated publication test.
         streams._connections = dict.fromkeys((owner_follower, other_follower))
         await streams.publish("out", b"chunk")
@@ -1406,21 +1421,6 @@ def test_supervisor_follow_rejects_invalid_cursor_before_connecting(monkeypatch,
     asyncio.run(check())
 
 
-def test_supervisor_resolves_live_cursor_without_mutating_request():
-    async def check():
-        streams = _streams()
-        await streams.publish("out", b"earlier")
-        requested = {"out": None, "err": 0}
-        writer = _FakeFollowerWriter()
-        writer.transport.set_write_buffer_limits = lambda **kwargs: None
-        follower = _Connection(writer)
-        streams._register_follower(follower, requested, output=True)
-        assert requested == {"out": None, "err": 0}
-        assert follower.offsets == {"out": 7, "err": 0}
-
-    asyncio.run(check())
-
-
 def test_supervisor_stop_request_is_directly_waitable_and_idempotent():
     async def check():
         streams = _streams()
@@ -1431,7 +1431,7 @@ def test_supervisor_stop_request_is_directly_waitable_and_idempotent():
         done, pending = await asyncio.wait([signal], timeout=0)
         assert done == {signal}
         assert not pending
-        assert signal.result() is None
+        assert signal.result() is True
 
     asyncio.run(check())
 
@@ -1513,36 +1513,13 @@ def test_failed_live_only_follower_write_does_not_interrupt_other_followers(deta
 
         broken = Broken()
         healthy = _FakeFollowerWriter()
-        failed = _Connection(broken, {"out": 0, "err": 0})
-        good = _Connection(healthy, {"out": 0, "err": 0}, owner=not detached)
+        failed = _Connection(broken, {})
+        good = _Connection(healthy, {}, owner=not detached)
         streams._connections = dict.fromkeys((failed, good))
         await streams.publish("out", b"chunk")
         assert broken.transport.aborted
-        assert failed.offsets["out"] == 0
         assert healthy.frames == [encode_frame("out", b"chunk", offset=0)]
-        assert good.offsets["out"] == len(b"chunk")
         assert not streams.stop_requested.done()
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize("buffered", [0, _HIGH])
-def test_named_follower_does_not_encode_unused_live_frame(monkeypatch, buffered):
-    from kkrunner.backends.implementations.supervised import streams as module
-
-    async def check():
-        streams = _streams("saved-stdout", None)
-        writer = _FakeFollowerWriter(buffered=buffered)
-        follower = _Connection(writer, {"out": 0, "err": 0})
-        streams._connections[follower] = None
-
-        def unexpected(*args):
-            pytest.fail("No observer can accept a live frame")
-
-        monkeypatch.setattr(module, "encode_frame", unexpected)
-        await streams.publish("out", b"chunk")
-        assert follower.offsets["out"] == 0
-        assert follower.wake.is_set()
 
     asyncio.run(check())
 
