@@ -186,7 +186,6 @@ class DirectBackend(Backend):
 
         async def execute():
             nonlocal identity
-            cancelled = False
             child = stopping = exited = None
             owns_pipes = False
             tasks = []
@@ -221,11 +220,6 @@ class DirectBackend(Backend):
                     if stopping is None:
                         stopping = asyncio.create_task(stop_process_group(child.pid, exited))
 
-                def cancel():
-                    nonlocal cancelled
-                    cancelled = True
-                    stop()
-
                 async def read_control(stop_requested):
                     nonlocal output
                     # Only attached Direct owns native pipes and lifetime.
@@ -245,7 +239,7 @@ class DirectBackend(Backend):
                     code = await wait_detached_process(child)
                     if stopping is not None:
                         await asyncio.shield(stopping)
-                    return code
+                    return process_exit_reply(code, cancelled=stopping is not None)
 
                 async def emit(kind, data):
                     target = outputs.get(kind)
@@ -316,31 +310,26 @@ class DirectBackend(Backend):
                         notification = started(outcome(status_reply("running")))
                         if inspect.isawaitable(notification):
                             await notification
-                    input_task = control_task = None
-                    if forwarded_input is not None:
-                        input_task = asyncio.create_task(feed_input())
-                        tasks.append(input_task)
                     if detached:
-                        code, output_drained, observation_error = await observe_file_subscription(
+                        facts, output_drained, observation_error = await observe_file_subscription(
                             wait_native(),
                             {"out": request.get("output_file"), "err": request.get("error_file")},
                             {"out": stdout, "err": stderr}, {"out": 0, "err": 0}, control,
-                            output=output, poll_interval=0.2, cancel=cancel,
+                            output=output, poll_interval=0.2, cancel=stop,
                         )
-                        facts = process_exit_reply(code, cancelled=cancelled)
                         facts["output_drained"] = output_drained
                         if observation_error is not None:
                             facts["output_error"] = observation_error
                     else:
+                        if forwarded_input is not None:
+                            tasks.append(asyncio.create_task(feed_input()))
                         stop_requested = asyncio.get_running_loop().create_future()
-                        control_task = asyncio.create_task(read_control(stop_requested))
-                        tasks.append(control_task)
+                        tasks.append(asyncio.create_task(read_control(stop_requested)))
                         owns_pipes = True
                         facts = await collect_piped_process(child, exited, stop_requested, emit)
-                        if control_task.done():
-                            control_task.result()
-                    if input_task is not None and input_task.done():
-                        input_task.result()
+                        for task in reversed(tasks):
+                            if task.done():
+                                task.result()
                     return facts
                 except BaseException:
                     if child is not None and not detached and not owns_pipes:
