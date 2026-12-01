@@ -289,22 +289,21 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
     caches = manifest.caches
     capture_caches = bool(caches) and FileSyncPolicy(manifest.output_sync) != FileSyncPolicy.NEVER
     if capture_caches:
-        exact, patterns = [], []
         remote_root = manifest.mapping.remote_root
-        trees = set()
-        for entry in manifest.caches:
-            (patterns if entry.is_pattern() else exact).append(entry.remote_path)
-            if entry.kind == "tree":
-                trees.add(PurePosixPath(entry.remote_path))
-
-        tree_members = {}
+        cache_sources = dict.fromkeys(entry.remote_path for entry in caches if entry.is_pattern())
+        cache_sources.update(
+            (rooted_literal_pattern(entry.remote_path, remote_root), None)
+            for entry in caches if not entry.is_pattern()
+        )
+        trees = {PurePosixPath(entry.remote_path) for entry in caches if entry.kind == "tree"}
+        tree_directories = set()
         if trees:
             for target, entry in plan.items():
                 path = PurePosixPath(target)
                 if path in trees or not trees.isdisjoint(path.parents):
-                    tree_members[target] = entry.kind
-        cache_sources = dict.fromkeys((*patterns, *(rooted_literal_pattern(path, remote_root)
-                                      for path in (*exact, *tree_members))))
+                    cache_sources[rooted_literal_pattern(target, remote_root)] = None
+                    if entry.kind == "directory":
+                        tree_directories.add(target)
         observations = checked_files(endpoint.call(
             Operation.standalone(query_files), list(cache_sources), root=remote_root,
             additional_sources=[rooted_literal_pattern(path, remote_root) for path in observation_paths],
@@ -333,7 +332,7 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
             continue
         if kind == "file":
             signatures[path] = tuple(item["fingerprint"])
-        elif kind == "directory" and tree_members.get(path) == "directory":
+        elif kind == "directory" and path in tree_directories:
             signatures[path] = ("directory",)
     if capture_caches:
         from kkrunner.files.availability import bind_cache_baselines

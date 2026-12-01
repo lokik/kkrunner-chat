@@ -2151,7 +2151,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
             if operation.resolve() is queries.query_files:
-                calls.append(kwargs)
+                calls.append((tuple(args[0]), kwargs))
             return super().call(operation, *args, **kwargs)
 
     spec = ExecutionSpec(
@@ -2167,8 +2167,10 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert len(calls) == 1
-    assert set(calls[0]["additional_sources"]) == {str(remote / name) for name in names[:2]}
-    assert calls[0]["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
+    sources, options = calls[0]
+    assert sources == tuple(str(remote / name) for name in ("part-*.dat", names[2], names[3]))
+    assert set(options["additional_sources"]) == {str(remote / name) for name in names[:2]}
+    assert options["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
     # The explicit cache path, wildcard and input request share one observation.
     assert sorted(hashes) == sorted(names[:2])
     assert {version.path.name: version.digest for version in staged_files.input_versions} == {
