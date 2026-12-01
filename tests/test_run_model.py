@@ -126,7 +126,7 @@ def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
     assert [entry.availability_state for entry in manifest.outputs.entries] == ["available", "failed"]
     diagnostic, = manifest.outputs.failed_declarations
     assert diagnostic.kind == "pattern" and diagnostic.availability_state == "failed"
-    assert manifest.with_outputs(manifest.outputs.retry_failed_files()).outputs.failed_declarations == (diagnostic,)
+    assert manifest.with_outputs(manifest.outputs.publish_results(retry_failed=True)).outputs.failed_declarations == (diagnostic,)
     assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
