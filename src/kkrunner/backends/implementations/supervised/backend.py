@@ -255,7 +255,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         "stdin": execution["stdin"],
         "channels": channels,
         "detached": request["detached"],
-        "submission_key": submission_key if request["detached"] else None,
+        "submission_key": submission_key,
     }
     if initial_follower is not None:
         worker_spec["initial_follower_fd"] = initial_follower.fileno()

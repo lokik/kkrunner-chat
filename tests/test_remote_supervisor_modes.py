@@ -1138,3 +1138,74 @@ def test_interrupted_output_drain_does_not_publish_terminal_receipt(tmp_path, mo
             os.close(rd)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_supervised_process_lifetime_after_client_sigkill(tmp_path, monkeypatch, detached):
+    """Kill a real client without Python cleanup; the inherited socket owns lifetime."""
+    import signal
+    import subprocess
+    import time
+    from kkrunner.backends.implementations.supervised import backend, mailbox
+    from kkrunner.remote.handles import decode_handle
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    command = (
+        "import time; from pathlib import Path\n"
+        "Path('started').touch()\n"
+        "deadline = time.monotonic() + 30\n"
+        "while not Path('release').exists() and time.monotonic() < deadline: time.sleep(.01)\n"
+        "Path('completed').touch()"
+    )
+    launcher = """
+import asyncio, io, json, sys
+from kkrunner.backends.implementations.supervised.backend import SupervisedBackend
+
+asyncio.run(SupervisedBackend.stream(
+    json.loads(sys.argv[1]), stdout=io.BytesIO(), stderr=io.BytesIO(),
+    started=lambda facts: None, output=False,
+))
+"""
+    request = dict(argv=[sys.executable, "-c", command], directory=str(tmp_path),
+                   detached=detached, submission_key="client-kill", output_file="stdout")
+    client = subprocess.Popen([sys.executable, "-c", launcher, json.dumps(request)])
+    identity = None
+
+    def until(check):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            value = check()
+            if value:
+                return value
+            time.sleep(.02)
+        pytest.fail("Timed out waiting for supervisor")
+
+    def terminal():
+        facts = mailbox.read_state(handle["receipt_id"])
+        if facts is not None and facts["state"] in ("finished", "cancelled", "failed") and not facts.get("output_pending"):
+            return facts
+
+    try:
+        ticket = until(lambda: mailbox.recover_submission("client-kill"))
+        identity = ticket["remote_id"]
+        handle = decode_handle(identity, expected_kind="kkrunner")
+        started = tmp_path / "started"
+        until(started.exists)
+        assert client.poll() is None
+        client.kill()
+        assert client.wait(timeout=5) == -signal.SIGKILL
+        if detached:
+            assert backend.SupervisedBackend.status([identity])[0]["state"] == "running"
+            (tmp_path / "release").touch()
+        facts = until(terminal)
+        assert facts["state"] == ("finished" if detached else "cancelled")
+        assert (tmp_path / "completed").exists() == detached
+        assert facts["error"] is None
+        assert (facts["return_code"] == 0) == detached
+    finally:
+        if client.poll() is None:
+            client.kill()
+            client.wait(timeout=5)
+        (tmp_path / "release").touch()
+        if identity is not None:
+            backend.SupervisedBackend.cancel(identity)

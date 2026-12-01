@@ -62,10 +62,9 @@ async def _run(spec, remote_id):
         try:
             _send_submission(response, running, remote_id)
         except (BrokenPipeError, ConnectionResetError):
-            if not detached:
-                raise
-            # A detached calculation does not depend on the launcher
-            # receiving its acknowledgement.
+            # The inherited connection alone owns attached lifetime.
+            # Losing the one-shot reply is not a producer failure.
+            pass
         if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]

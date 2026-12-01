@@ -109,17 +109,16 @@ class SupervisorStreams:
                 follower.wake.set()
                 continue
             try:
-                if not follower.owner and writer.transport.get_write_buffer_size() >= _HIGH:
+                if follower.owner or writer.transport.get_write_buffer_size() < _HIGH:
+                    if wire is None:
+                        wire = encode_frame(kind, data, offset=offset)
+                    writer.write(wire)
+                    if writer.transport.get_write_buffer_size() < _HIGH:
+                        continue
+                if follower.owner:
+                    drain_writer = writer
+                else:
                     writer.transport.abort()
-                    continue
-                if wire is None:
-                    wire = encode_frame(kind, data, offset=offset)
-                writer.write(wire)
-                if writer.transport.get_write_buffer_size() >= _HIGH:
-                    if follower.owner:
-                        drain_writer = writer
-                    else:
-                        writer.transport.abort()
             except OSError:
                 writer.transport.abort()
         if drain_writer is not None:
