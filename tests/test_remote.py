@@ -153,14 +153,14 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     staging_directory, part_files = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
     part_files = attached_file_fixture(part_files.target, staged_files)
-    version = part_files.files.input_version(local / "input.txt")
+    version = part_files.files.inputs.version(local / "input.txt")
     assert version.digest == file_digest(target_input)
     assert not version.is_current()
 
     target_input.write_bytes(b"changed after launch")
     target_cache.write_bytes(b"new cache")
     manifest = discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=None))
-    assert manifest.input_version(local / "input.txt") == version
+    assert manifest.inputs.version(local / "input.txt") == version
     assert manifest.caches[0].local_path == str(local / "cache.dat")
     assert target_cache.read_bytes() == b"new cache"
 
@@ -817,16 +817,16 @@ def test_remote_directory_input_policy(tmp_path, policy, remote_value, expected,
         _expose_shared_input(remote_root, "input.txt", b"hello")
     runner = _processed_run(executor, spec)
     assert runner.run(validate_inputs=lambda _: None).return_code == 0
-    assert runner.files.input_version(local) is None
-    version = runner.files.input_version(local / "value")
+    assert runner.files.inputs.version(local) is None
+    version = runner.files.inputs.version(local / "value")
     assert version.digest == file_digest(remote / "value")
-    primary = runner.files.input_version(local.parent / "input.txt")
+    primary = runner.files.inputs.version(local.parent / "input.txt")
     assert primary.digest is not None
     assert ((local / "value", remote / "value") in transfer_log.uploads) == upload
     assert (remote / "value").read_text() == expected
     if remote_value == "old":
         assert (remote / "obsolete").read_text() == "obsolete"
-        assert runner.files.input_version(local / "obsolete").digest == file_digest(remote / "obsolete")
+        assert runner.files.inputs.version(local / "obsolete").digest == file_digest(remote / "obsolete")
     assert (remote / "empty").is_dir() == (policy != "never")
 
 
@@ -932,7 +932,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         assert set(map(Path, sources)) == {remote / name for name in names}
         assert uploads == ()
     for name in names:
-        version = staged_files.input_version(local / name)
+        version = staged_files.inputs.version(local / name)
         expected = "new " if name in expected_uploads else ("older " if name == names[1] else "old ")
         assert (remote / name).read_text() == expected + name
         assert version.digest == file_digest(remote / name)
@@ -986,7 +986,7 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
     assert target.read_text() == "same"
     assert hashes == ([source] if change == "equal-size" else [])
     assert observations == [{str(target): len("different size")}, True]
-    assert staged_files.input_version(source).digest == file_digest(target)
+    assert staged_files.inputs.version(source).digest == file_digest(target)
 
 
 @pytest.mark.parametrize("rewrite", [False, True])
@@ -1044,10 +1044,10 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
         return
     files = discover_and_collect(session, status)
     assert not hashes
-    assert {version.path.name for version in files.output_versions} == {
+    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
         "exact.dat", "part-1.dat", "part-2.dat",
     }
-    for version in files.output_versions:
+    for version in files.outputs.versions_by_path().values():
         assert version.path.read_text() == "new " + version.path.name
         assert version.digest == file_digest(version.path)
 
@@ -1099,8 +1099,8 @@ def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, mo
         return
     files = discover_and_collect(session, status)
     assert sorted(hashes) == sorted(names)
-    assert {version.path.name for version in files.output_versions} == set(names)
-    for version in files.output_versions:
+    assert {version.path.name for version in files.outputs.versions_by_path().values()} == set(names)
+    for version in files.outputs.versions_by_path().values():
         assert version.digest == digest(version.path)
         assert version.is_current()
 
@@ -1141,11 +1141,11 @@ def test_different_size_outputs_skip_local_comparison_hash(tmp_path, monkeypatch
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     if policy == FileSyncPolicy.CHANGED:
         assert hashes == []
-        assert {version.path.name for version in files.output_versions} == set(names)
-        assert all(version.is_current() for version in files.output_versions)
+        assert {version.path.name for version in files.outputs.versions_by_path().values()} == set(names)
+        assert all(version.is_current() for version in files.outputs.versions_by_path().values())
     else:
         assert hashes == []
-        assert files.output_versions == ()
+        assert tuple(files.outputs.versions_by_path().values()) == ()
         assert all((local / name).read_text() == "old" for name in names)
 
 
@@ -1185,7 +1185,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert (local / "result-one.dat").read_text() == "result"
     assert (local / "cache-one.dat").read_text() == "cache"
-    assert {version.path.name for version in files.output_versions} == {"result-one.dat"}
+    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {"result-one.dat"}
     assert any(cache.local_path == str(local / "cache-one.dat")
                and cache.availability_state == "available" for cache in files.caches)
 
@@ -1257,7 +1257,7 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
     staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert calls == [((str(remote / "first"), "tree"), (str(remote / "second"), "tree"))]
-    assert {version.path: version.digest for version in staged_files.input_versions} == {
+    assert {version.path: version.digest for version in staged_files.inputs.versions} == {
         local / name / "data": file_digest(remote / name / "data")
         for name in ("first", "second")
     }
@@ -1296,7 +1296,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     )
     staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert not staged_files.input_versions
+    assert not staged_files.inputs.versions
     assert len(calls) == 1
     if policy == FileSyncPolicy.NEVER:
         assert not queries
@@ -1354,7 +1354,7 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     else:
         assert set(sources) == input_members
         assert options["digest"] is True
-    assert {version.path: version.digest for version in staged_files.input_versions} == {
+    assert {version.path: version.digest for version in staged_files.inputs.versions} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
     assert {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
@@ -1428,7 +1428,7 @@ def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert len(calls) == 1
     assert calls[0][1]["digest"] == {str(remote / "input[1].dat"): None}
-    assert staged_files.input_version(local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
+    assert staged_files.inputs.version(local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
     assert {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
               if entry.remote_baseline is not None} == {
         str(remote / "cache-one.dat"): tuple(file_fingerprint(remote / "cache-one.dat")),
@@ -1553,7 +1553,7 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
     expected_uploads = names if policy == FileSyncPolicy.CHANGED else ()
     assert sorted(destination.name for _, destination in transfer_log.uploads) == sorted(expected_uploads)
     assert set(request["protected_files"]) == {str(remote / name) for name in names}
-    assert {version.path.name for version in staged_files.input_versions} == set(names[:2])
+    assert {version.path.name for version in staged_files.inputs.versions} == set(names[:2])
     comparisons = [item for item in target.queries if item[1] is None]
     assert len(comparisons) == 1
     assert set(comparisons[0][0]) == {str(remote / name) for name in names}
@@ -1592,8 +1592,8 @@ def test_overlapping_input_directory_and_explicit_file_have_one_version(tmp_path
     )
     staging_directory, session = mapped_file_session(_executor(target), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert len(staged_files.input_versions) == 1
-    assert staged_files.input_version(local / "tree" / "child.dat").digest == file_digest(
+    assert len(staged_files.inputs.versions) == 1
+    assert staged_files.inputs.version(local / "tree" / "child.dat").digest == file_digest(
         remote / "tree" / "child.dat"
     )
     assert transfer_log.uploads == ([(local / "tree" / "child.dat", remote / "tree" / "child.dat")]
@@ -1626,7 +1626,7 @@ def test_uploaded_directory_member_digest_reused_for_input_capture(tmp_path):
     )
     staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert staged_files.input_version(local / "tree" / "data").digest == file_digest(remote / "tree" / "data")
+    assert staged_files.inputs.version(local / "tree" / "data").digest == file_digest(remote / "tree" / "data")
 
 
 def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
@@ -1655,7 +1655,7 @@ def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
     )
     staging_directory, session = mapped_file_session(_executor(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert {version.path: version.digest for version in staged_files.input_versions} == {
+    assert {version.path: version.digest for version in staged_files.inputs.versions} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
     assert {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
@@ -1686,7 +1686,7 @@ def test_directory_and_explicit_input_share_one_upload(tmp_path, transfer_log):
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert (remote / "tree" / "child.dat").read_text() == "new"
     assert transfer_log.uploads == [(local / "tree" / "child.dat", remote / "tree" / "child.dat")]
-    assert {version.path.name for version in staged_files.input_versions} == {"child.dat"}
+    assert {version.path.name for version in staged_files.inputs.versions} == {"child.dat"}
 
 
 def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
@@ -1762,11 +1762,11 @@ def test_directory_and_explicit_input_do_not_invalidate_file_receipts(tmp_path):
     staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert not queries
-    assert staged_files.input_version(local / "tree" / "child.dat").digest == file_digest(
+    assert staged_files.inputs.version(local / "tree" / "child.dat").digest == file_digest(
         remote / "tree" / "child.dat"
     )
-    assert staged_files.input_version(local / "outside.dat").digest == file_digest(remote / "outside.dat")
-    assert staged_files.input_version(local / "tree") is None
+    assert staged_files.inputs.version(local / "outside.dat").digest == file_digest(remote / "outside.dat")
+    assert staged_files.inputs.version(local / "tree") is None
 
 
 @pytest.mark.parametrize("inside", [False, True])
@@ -1949,13 +1949,13 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
     outcome = run.run()
     assert outcome.return_code == 0
     assert outcome.input_file == str(local / primary)
-    assert run.files.input_version(local / primary).digest == original(remote / primary)
-    assert run.files.input_version(local / remote_only) is None
+    assert run.files.inputs.version(local / primary).digest == original(remote / primary)
+    assert run.files.inputs.version(local / remote_only) is None
     if policy in (FileSyncPolicy.CHANGED, FileSyncPolicy.ALWAYS):
         assert (remote / auxiliary).read_text() == "new"
     else:
         assert (remote / auxiliary).read_text() == "old"
-    assert run.files.input_version(local / auxiliary) is None
+    assert run.files.inputs.version(local / auxiliary) is None
     assert sorted(hashed) == sorted({
         FileSyncPolicy.ALWAYS: [],
         FileSyncPolicy.CHANGED: [primary, auxiliary],
@@ -1991,7 +1991,7 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     expected = {local / "tree" / name for name in (".hidden", "changed")}
     if not remote_run:
         expected.add(local / "tree" / "extra")
-    assert {version.path for version in result.output_versions} == expected
+    assert {version.path for version in result.outputs.versions_by_path().values()} == expected
     assert (local / "tree" / "empty").is_dir()
     assert (local / "tree" / "extra").read_bytes() == b"preserve"
     if remote_run:
@@ -2036,8 +2036,8 @@ def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeyp
     staging_directory, session = mapped_file_session(_executor(_OperationLoopbackTransport()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=full_identity)
     assert sorted(calls) == (["aux", "main"] if full_identity else ["main"])
-    assert staged_files.input_version(local / "main" / "data").digest == original(remote / "main" / "data")
-    auxiliary = staged_files.input_version(local / "aux" / "data")
+    assert staged_files.inputs.version(local / "main" / "data").digest == original(remote / "main" / "data")
+    auxiliary = staged_files.inputs.version(local / "aux" / "data")
     if full_identity:
         assert auxiliary.digest == original(remote / "aux" / "data")
     else:
@@ -2097,7 +2097,7 @@ def test_missing_input_policy_observes_local_source_only_for_upload(tmp_path, mo
     expected = "remote" if remote_exists else "local"
     content = destination / "data" if kind == "directory" else destination
     assert content.read_text() == expected
-    assert staged_files.input_version(member).digest == file_digest(content)
+    assert staged_files.inputs.version(member).digest == file_digest(content)
 
 
 def test_missing_directory_input_fills_missing_members_in_existing_tree(tmp_path, transfer_log):
@@ -2124,7 +2124,7 @@ def test_missing_directory_input_fills_missing_members_in_existing_tree(tmp_path
     assert transfer_log.uploads == [(local / "tree" / "missing", remote / "tree" / "missing")]
     assert (remote / "tree" / "common").read_text() == "remote"
     assert (remote / "tree" / "remote-only").read_text() == "keep"
-    assert {version.path.name for version in staged_files.input_versions} == {
+    assert {version.path.name for version in staged_files.inputs.versions} == {
         "common", "missing", "remote-only",
     }
 
@@ -2173,7 +2173,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     assert options["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
     # The explicit cache path, wildcard and input request share one observation.
     assert sorted(hashes) == sorted(names[:2])
-    assert {version.path.name: version.digest for version in staged_files.input_versions} == {
+    assert {version.path.name: version.digest for version in staged_files.inputs.versions} == {
         name: original(remote / name) for name in names[:2]
     }
     baselines = {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
@@ -2232,8 +2232,8 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
     )
     assert [options["digest"] for direction, _, options in transfer_log.batches if direction == "get"] == [digest]
     assert len(hashes) == (len(names) if digest else 0)
-    assert {version.path.name for version in files.output_versions} == set(names)
-    for version in files.output_versions:
+    assert {version.path.name for version in files.outputs.versions_by_path().values()} == set(names)
+    for version in files.outputs.versions_by_path().values():
         assert (version.digest is not None) == digest
         assert version.is_current()
         assert version.path.read_text() == version.path.name
@@ -2260,7 +2260,7 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
     staging_directory, session = mapped_file_session(_executor(), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
-    assert {version.path for version in staged_files.input_versions} == {local / "kept.dat"}
+    assert {version.path for version in staged_files.inputs.versions} == {local / "kept.dat"}
     assert isinstance(staged_files.inputs, InputFiles)
     assert {entry.local_path for entry in staged_files.inputs.entries} == {str(local / "kept.dat")}
     assert all(entry.optional for entry in staged_files.inputs.entries)

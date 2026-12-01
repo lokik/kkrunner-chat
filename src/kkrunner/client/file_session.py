@@ -113,11 +113,25 @@ def map_submission(target, files, directory, mapping):
         return directory, files
     if directory.remote is not None or files.mapping is not None:
         raise ValueError("Submission mapping is already committed")
+    if isinstance(files.inputs, InputFiles) or isinstance(files.outputs, OutputFiles) or files.failed_declarations:
+        raise ValueError("Submission mapping requires unmaterialized declarations")
     mapping = mapping.resolve(target)
-    if not file_transport.requires_file_transfer(target, shared_filesystem=mapping.shared_filesystem):
-        files = replace(files, input_sync=FileSyncPolicy.NEVER.value, output_sync=FileSyncPolicy.NEVER.value)
-    files, directory = mapping.map_footprint(files, directory)
-    return directory, files
+    mapped_path = cache(mapping.map_local)
+
+    def mapped(entry):
+        if entry is None or entry.local_path is None:
+            return entry
+        path = mapped_path(entry.local_path)
+        return entry if path == entry.remote_path else replace(entry, remote_path=path)
+
+    policy = {} if target.supports_file_transfer else dict(input_sync="never", output_sync="never")
+    outputs = files.outputs
+    files = replace(files, mapping=mapping, inputs=tuple(map(mapped, files.inputs)),
+                    outputs=replace(outputs, entries=tuple(map(mapped, outputs.entries)),
+                                    caches=tuple(map(mapped, outputs.caches)),
+                                    stdout=mapped(outputs.stdout), stderr=mapped(outputs.stderr)),
+                    **policy)
+    return replace(directory, remote=mapped_path(directory.local)), files
 
 
 def _validated_manifest(files):
@@ -629,7 +643,7 @@ def discover_results(target, files, status):
             manifest = files
             from kkrunner.files.availability import record_result_patterns, result_discovery_plan
 
-            _, patterns, requests = result_discovery_plan(manifest, remote=True)
+            _, patterns, requests = result_discovery_plan(manifest.outputs, remote=True)
             if requests:
                 root = manifest.mapping.remote_root
                 discovered = dict(zip(requests, target.call(

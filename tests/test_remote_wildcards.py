@@ -158,7 +158,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
         tuple((remote / name, local / name) for name in names)
     ]
     assert all((local / name).read_text() == name for name in names)
-    assert {str(version.path) for version in result.output_versions} == {
+    assert {str(version.path) for version in result.outputs.versions_by_path().values()} == {
         str(local / name) for name in names
     }
 
@@ -429,7 +429,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     assert stale.read_text() == "unrelated old local data"
     assert (local / "result-new.dat").read_text() == "current result"
     assert not (local / "result-late.dat").exists()
-    assert tuple(version.path.name for version in files.output_versions) == ("result-new.dat",)
+    assert tuple(version.path.name for version in files.outputs.versions_by_path().values()) == ("result-new.dat",)
 
 
 @pytest.mark.parametrize("kind", ["output", "cache"])
@@ -488,7 +488,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
     assert not stale.exists()
-    assert staged_files.input_version(original).is_current()
+    assert staged_files.inputs.version(original).is_current()
 
 
 
@@ -505,8 +505,8 @@ def test_literal_cache_member_does_not_exclude_another_output(tmp_path):
     assert run.run().return_code == 0
     assert (workdir / "cache1.dat").read_text() == "result"
     assert (workdir / "cache[1].dat").read_text() == "cache"
-    assert "cache1.dat" in {version.path.name for version in run.files.output_versions}
-    assert "cache[1].dat" not in {version.path.name for version in run.files.output_versions}
+    assert "cache1.dat" in {version.path.name for version in run.files.outputs.versions_by_path().values()}
+    assert "cache[1].dat" not in {version.path.name for version in run.files.outputs.versions_by_path().values()}
 
 
 
@@ -535,7 +535,7 @@ def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, rol
     assert stream.local_path == str(source), run.files
     assert stream.availability_state == "available", run.files
     assert run.files.captured_at is not None, run.files
-    assert tuple(version.path for version in run.files.output_versions) == (source,), run.files
+    assert tuple(version.path for version in run.files.outputs.versions_by_path().values()) == (source,), run.files
 
 
 def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
@@ -731,7 +731,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     if present:
         _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
         member = local / "part-one.dat"
-        assert staged_files.input_version(member) is not None
+        assert staged_files.inputs.version(member) is not None
         assert (remote_root / "calculation" / member.name).read_text() == "input"
     else:
         with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
@@ -789,7 +789,7 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     assert member.kind == "file"
     assert member.availability_state == "available"
     assert not member.is_pattern()
-    assert all(version.digest is None for version in files.input_versions)
+    assert all(version.digest is None for version in files.inputs.versions)
     if remote:
         assert member.remote_path == str(tmp_path / "remote" / source.name)
 
@@ -823,4 +823,4 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     destination = local / "tree" if tree else local
     assert (destination / "part-first.dat").read_text() == "first"
     assert not (destination / "part-later.dat").exists()
-    assert {version.path for version in captured.output_versions} == {destination / "part-first.dat"}
+    assert {version.path for version in captured.outputs.versions_by_path().values()} == {destination / "part-first.dat"}

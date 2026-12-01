@@ -72,7 +72,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     remote_only = FileEntry(remote_path=target / "cache")
     files = FileManifest( outputs=OutputDeclarations((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
 
-    exact, expansions, requests = result_discovery_plan(files, remote=remote)
+    exact, expansions, requests = result_discovery_plan(files.outputs, remote=remote)
     assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])
     assert [(role, entry) for role, entry, _ in expansions] == [
         ("output", pattern), ("output", alias), ("output", tree), ("cache", pattern),

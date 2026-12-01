@@ -217,34 +217,6 @@ class FileMapping:
             posixpath.normpath(self.remote_root), *relative.parts,
         )
 
-    def map_footprint(self, manifest, directory):
-        """Interpret the working directory and declarations in the same namespace."""
-        mapped_paths = {}
-
-        def mapped_path(path):
-            path = os.fspath(path)
-            if path not in mapped_paths:
-                mapped_paths[path] = self.map_local(path)
-            return mapped_paths[path]
-
-        def mapped(entry):
-            if entry is None or entry.local_path is None:
-                return entry
-            path = mapped_path(entry.local_path)
-            return entry if path == entry.remote_path else replace(entry, remote_path=path)
-
-        inputs = tuple(map(mapped, manifest.inputs))
-        if isinstance(manifest.inputs, InputFiles):
-            inputs = replace(manifest.inputs, entries=inputs)
-        files = replace(
-            manifest, mapping=self, inputs=inputs,
-            outputs=replace(manifest.outputs, entries=tuple(map(mapped, manifest.outputs.entries)),
-                            caches=tuple(map(mapped, manifest.outputs.caches)),
-                            stdout=mapped(manifest.stdout), stderr=mapped(manifest.stderr)),
-            failed_declarations=tuple(map(mapped, manifest.failed_declarations)),
-        )
-        return files, replace(directory, remote=mapped_path(directory.local))
-
     def map_remote(self, path):
         """Map an absolute target name back, preserving its local spelling."""
         path = posixpath.normpath(os.fspath(path))
@@ -801,26 +773,12 @@ class FileManifest:
         return tuple(dict.fromkeys(entry.local_path for entry in self.inputs if entry.local_path is not None))
 
     @property
-    def input_versions(self):
-        """Read-only view of the captured identities owned by the input entries."""
-        return self.inputs.versions if isinstance(self.inputs, InputFiles) else ()
-
-    def input_version(self, path):
-        """Return the first pre-launch version matching a normalized local pathname."""
-        return self.inputs.version(path) if isinstance(self.inputs, InputFiles) else None
-
-    @property
     def output_files(self):
         return tuple(dict.fromkeys(
             entry.local_path
             for entry in self.outputs.collected()
             if entry.local_path is not None
         ))
-
-    @property
-    def output_versions(self):
-        """Read-only view of the captured identities owned by collected outputs."""
-        return tuple(sorted(self.outputs.versions_by_path().values(), key=lambda version: version.path))
 
     @property
     def state(self):

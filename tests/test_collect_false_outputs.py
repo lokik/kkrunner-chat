@@ -86,8 +86,8 @@ def test_uncollected_file_is_never_required_or_captured(tmp_path):
     assert files.outputs[1].availability_state == "skipped"
     captured = capture_result_files(files)
     assert captured.captured_at is not None
-    assert all(version.path != unused for version in captured.output_versions)
-    assert not captured.output_versions
+    assert all(version.path != unused for version in captured.outputs.versions_by_path().values())
+    assert not captured.outputs.versions_by_path()
     assert captured.outputs[0].availability_state is None
 
 
@@ -146,7 +146,7 @@ def test_output_glob_does_not_collect_excluded_files(tmp_path, excluded, kind):
         file_plan=FilePlan(directory=tmp_path, output_files=(FileSpec(excluded, kind=kind, collect=False), "*.dat")),
     )
     files = capture_result_files(FileManifest.from_plan(spec.file_plan))
-    assert {version.path for version in files.output_versions} == {result}
+    assert {version.path for version in files.outputs.versions_by_path().values()} == {result}
     assert ignored not in {Path(entry.local_path) for entry in files.result_files}
     assert matching_file(files, ignored) is None
     assert matching_file(files, result) is not None
@@ -160,7 +160,7 @@ def test_output_glob_only_matching_excluded_files_is_not_an_artifact_failure(tmp
     ).file_plan)
     files = capture_result_files(files)
     assert not files.failed_files
-    assert not files.output_versions
+    assert not files.outputs.versions_by_path()
     assert len(files.outputs) == 1
     assert files.availability_state == "skipped"
 
@@ -234,7 +234,7 @@ def test_output_globs_do_not_claim_inputs_or_caches(tmp_path, remote):
     client = _executor() if remote else ExecutionClient()
     run = client.create_run(spec, tracked=False)
     assert run.run().return_code == 0
-    assert {version.path for version in run.files.output_versions} == {local / "result.dat"}
+    assert {version.path for version in run.files.outputs.versions_by_path().values()} == {local / "result.dat"}
     assert (local / "cache.dat").read_text() == "new cache"
     assert matching_file(run.files, local / "input.dat") is None
     assert matching_file(run.files, local / "protected" / "inside.dat") is None
@@ -260,7 +260,7 @@ def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
         output_files=("*.dat",),
     ),
     ).file_plan))
-    assert {version.path for version in files.output_versions} == {result}
+    assert {version.path for version in files.outputs.versions_by_path().values()} == {result}
     assert matching_file(files, tmp_path / "input-alias.dat") is None
     assert matching_file(files, tmp_path / "cache-alias.dat") is None
     assert any(entry.local_path == str(cache) for entry in files.caches)

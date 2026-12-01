@@ -261,10 +261,10 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
         file_failure_phase=FailurePhase.POSTPROCESSING,
         files=capture_result_files(prepared.files),
     )
-    assert failed.files.output_versions
-    assert failed.files.input_versions == record.files.input_versions
-    assert all(item.state() is FileState.CURRENT for item in failed.files.output_versions)
-    assert any(item.state() is not FileState.CURRENT for item in failed.files.input_versions)
+    assert failed.files.outputs.versions_by_path()
+    assert failed.files.inputs.versions == record.files.inputs.versions
+    assert all(item.state() is FileState.CURRENT for item in failed.files.outputs.versions_by_path().values())
+    assert any(item.state() is not FileState.CURRENT for item in failed.files.inputs.versions)
     seen = []
 
     def parse(outcome):
@@ -368,7 +368,7 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
         file_failure_phase=FailurePhase.POSTPROCESSING,
         files=capture_result_files(record.files),
     )
-    assert failed.files.output_versions[0].path == output
+    assert tuple(failed.files.outputs.versions_by_path().values())[0].path == output
 
     # A new producer using the original remote workspace but a different
     # local workspace can coexist unless that workspace is shared storage.

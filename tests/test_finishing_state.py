@@ -258,7 +258,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
     refreshed, = manager.refresh((updated,))
     assert refreshed.state == state
     assert refreshed.files.captured_at is not None
-    assert len(refreshed.files.output_versions) == 1
+    assert len(refreshed.files.outputs.versions_by_path()) == 1
     expected = RunFileState.DONE if state == RunState.CANCELLED else RunFileState.READY
     assert refreshed.file_state == expected
     assert refreshed in manager.store.runs(active=not expected.is_terminal)

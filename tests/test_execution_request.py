@@ -25,8 +25,12 @@ def mapped_request(spec, *, selected_entries=()):
 
     directory = WorkingDirectory(spec.file_plan.directory)
     mapping = FileMapping(Path(directory.local).resolve(), "/remote/job")
-    files, directory = mapping.map_footprint(
-        FileManifest.from_plan(spec.file_plan, directory=directory.local), directory,
+    from kkrunner.client.file_session import map_submission
+    from kkrunner.targets import SshTarget
+
+    directory, files = map_submission(
+        SshTarget("cluster"), FileManifest.from_plan(spec.file_plan, directory=directory.local),
+        directory, mapping,
     )
     return target_request(spec, directory, files, selected_entries=selected_entries)
 
@@ -795,7 +799,7 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert not entry.optional
     assert entry.write
     assert entry.availability_state == "available"
-    version, = staged_files.input_versions
+    version, = staged_files.inputs.versions
     assert entry.version is version
     assert version.path == path
     assert version.fingerprint is not None

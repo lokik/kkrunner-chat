@@ -184,7 +184,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
         assert events[1] == ("capture", "committed")
     else:
         assert not any(event[0] == "sync" for event in events)
-    assert len(finalized.files.output_versions) == 1
+    assert len(finalized.files.outputs.versions_by_path()) == 1
 
 
 def test_durable_write_propagates_file_fsync_errors(tmp_path, monkeypatch):
@@ -288,8 +288,8 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     assert run.run().return_code == 0
     assert output.read_text() == "output\n"
     assert synced == ([source, output] if tracked == "disk" else [])
-    assert len(run.files.input_versions) == 1
-    assert len(run.files.output_versions) == 1
+    assert len(run.files.inputs.versions) == 1
+    assert len(run.files.outputs.versions_by_path()) == 1
 
 
 @pytest.mark.parametrize("missing_ok", [False, True])
