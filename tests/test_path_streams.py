@@ -207,8 +207,8 @@ def test_shared_workspace_disables_all_file_transfers(tmp_path, monkeypatch):
 @pytest.mark.parametrize("backend,detached,subscription", [
     (SupervisedBackend, False, "never"),
     (SupervisedBackend, False, "during"),
-    (SupervisedBackend, True, "convenience"),
-    (DirectBackend, True, "convenience"),
+    (SupervisedBackend, True, "submitted"),
+    (DirectBackend, True, "submitted"),
     (SupervisedBackend, True, "during"),
     (DirectBackend, True, "never"),
     (DirectBackend, True, "before"),
@@ -272,22 +272,18 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     client = ExecutionClient(backend, target=target)
     from concurrent.futures import ThreadPoolExecutor
 
-    if subscription == "convenience":
-        run = client.submit(
-            spec.argv, directory=local, output_file="stdout.txt",
-            mapping=spec.file_plan.mapping, input_sync=spec.file_plan.input_sync, output_sync=spec.file_plan.output_sync, tracked=False, detached=detached,
-        )
+    run = client.create_run(
+        spec, tracked=False, detached=detached,
+        output_listener=listener if subscription == "before" else None,
+    )
+    if subscription == "submitted":
+        run.submit()
         drive = run.wait
+    elif subscription == "accepted":
+        def drive():
+            return run.run(on_submitted=lambda current: current.add_output_listener(listener))
     else:
-        run = client.create_run(
-            spec, tracked=False, detached=detached,
-            output_listener=listener if subscription == "before" else None,
-        )
-        if subscription == "accepted":
-            def drive():
-                return run.run(on_submitted=lambda current: current.add_output_listener(listener))
-        else:
-            drive = run.run
+        drive = run.run
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         observation = pool.submit(drive)
@@ -307,7 +303,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
         finally:
             (target_root / "release").touch()
         outcome = observation.result(timeout=10)
-    if backend is DirectBackend and subscription == "convenience":
+    if backend is DirectBackend and subscription == "submitted":
         # Independent Direct submission discards the live invocation, even
         # locally. Reattachment observes liveness, not a native exit receipt.
         assert outcome.return_code is None
