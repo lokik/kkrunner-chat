@@ -1,5 +1,7 @@
 """Target/backend persistence and reconstruction without application adapters."""
 
+from kkrunner.files import FileManifest, FileMapping
+
 from tests._helpers import execution_configuration
 from kkrunner.runs.records import RunRecord
 
@@ -28,7 +30,8 @@ def test_run_store_roundtrips_transport_and_backend_independently(tmp_path):
     transport = SshTarget("cluster", options=("-v",), compression="zstd")
     backend = BackendConfig("psij", {"executor_name": "slurm"})
     record = RunRecord.new(store=manager.store,
-        directory=tmp_path, target=transport, backend=backend,
+        directory=tmp_path, target=transport, backend=backend, remote_directory="/work",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
         metadata={"example": {"task": "DOS", "dataset": "case"}},
         processing_required=True,
     )
@@ -59,6 +62,7 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
     manager = RunManager(store)
     record = RunRecord.new(store=manager.store,
         directory=tmp_path, target=transport, backend=backend, remote_directory="/remote/job",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/remote/job")),
         metadata={"example": {"task": "DOS"}}, processing_required=True,
     )
     store.save(record)
@@ -96,10 +100,11 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
     lock.release()
 
 
-def test_reconstructs_equivalent_ssh_execution_metadata():
+def test_reconstructs_equivalent_ssh_execution_metadata(tmp_path):
     transport = SshTarget("cluster", options=("-p", "2222"), compression="zstd")
     backend = BackendConfig("psij", {"executor_name": "slurm", "url": "local://slurm"})
-    record = RunRecord.new(directory=".", target=transport, backend=backend)
+    record = RunRecord.new(directory=tmp_path, target=transport, backend=backend, remote_directory="/work",
+                           files=FileManifest(mapping=FileMapping(tmp_path, "/work")))
     first = record.execution
     second = RunRecord.from_dict(record.to_dict()).execution
     assert first.target == second.target
@@ -111,9 +116,10 @@ def test_reconstructs_equivalent_ssh_execution_metadata():
     assert dict(first.backend.options) == {"executor_name": "slurm", "url": "local://slurm"}
 
 
-def test_default_psij_configuration_survives_record_reconstruction():
+def test_default_psij_configuration_survives_record_reconstruction(tmp_path):
     live = execution_configuration(PsijBackend, target=SshTarget("cluster"))
-    record = RunRecord.new(directory=".", target=live.target, backend=live.backend)
+    record = RunRecord.new(directory=tmp_path, target=live.target, backend=live.backend, remote_directory="/work",
+                           files=FileManifest(mapping=FileMapping(tmp_path, "/work")))
     restored = RunRecord.from_dict(record.to_dict()).execution
     assert live.backend.name == "psij"
     assert live.backend == BackendConfig("psij", {"executor_name": "slurm"})

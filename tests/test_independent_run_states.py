@@ -1,3 +1,4 @@
+from kkrunner.files import FileManifest, FileMapping
 from tests._helpers import reserve_submitting
 from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run, cancel_execution
@@ -1089,6 +1090,7 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
     manager = RunManager(store)
     record = reserve_submitting(manager, RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/work",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/work")),
     ))
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert record.file_state == RunFileState.DISCOVERING

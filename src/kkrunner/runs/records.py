@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -113,6 +114,18 @@ class RunRecord:
             if phase is not None and not isinstance(phase, FailurePhase):
                 raise TypeError("RunRecord requires typed failure phases")
 
+    def validate_file_namespace(self):
+        """Validate the stored namespace structurally, without filesystem I/O."""
+        target = self.execution.target
+        if target.is_local or not target.available:
+            return
+        mapping = self.files.mapping
+        if (mapping is None or not os.path.isabs(mapping.local_root or "")
+                or not posixpath.isabs(mapping.remote_root or "")
+                or not posixpath.isabs(self.execution.directory.remote or "")
+                or posixpath.normpath(mapping.remote_root) != mapping.remote_root
+                or posixpath.normpath(self.execution.directory.remote) != self.execution.directory.remote):
+            raise ValueError("Remote reservation requires a committed file mapping and working directory")
 
     @classmethod
     def from_dict(cls, data, *, store=None):
@@ -137,7 +150,9 @@ class RunRecord:
         for name in ("failure_phase", "file_failure_phase"):
             if data.get(name) is not None:
                 data[name] = FailurePhase(data[name])
-        return cls(**data, store=store)
+        record = cls(**data, store=store)
+        record.validate_file_namespace()
+        return record
 
     @classmethod
     def new(
@@ -605,6 +620,7 @@ class RunStore:
 
     def save(self, record: RunRecord):
         """Create a new record; existing records can change only through update()."""
+        record.validate_file_namespace()
         data = record.to_dict()
         self._ensure_layout()
         with FileLock(self._run_lock_path(record.id)):

@@ -201,7 +201,7 @@ def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
             "job",
             backend=_executor(backend=PsijBackend).backend,
         ),
-        files=FileManifest(),
+        files=FileManifest(mapping=FileMapping(tmp_path, "/remote/calculation")),
         metadata={"example": {"task": "SCF"}},
         processing_required=True,
     )

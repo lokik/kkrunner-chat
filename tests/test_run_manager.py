@@ -1,3 +1,5 @@
+from kkrunner.files import FileManifest
+from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
@@ -610,6 +612,8 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
     use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=target, backend=client.backend,
+        remote_directory="/work" if remote else None,
+        files=FileManifest(mapping=FileMapping(tmp_path, "/work") if remote else None),
     ))
     record = save_snapshot(record, state=RunState.QUEUED,
                            execution=record.execution.submitted("native"))

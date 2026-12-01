@@ -1,5 +1,7 @@
 """Backend execution status and recovery remain separate from client file transfer."""
 
+from kkrunner.files import FileMapping
+
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission
 
@@ -26,7 +28,7 @@ def _run(native_id, *, backend="psij", submission_key=None):
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(transport, WorkingDirectory("/local/case", "/work/case"), native_id,
                                     submission_key=submission_key, backend=BackendConfig(backend)),
-        files=FileManifest(),
+        files=FileManifest(mapping=FileMapping("/local/case", "/work/case")),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     )

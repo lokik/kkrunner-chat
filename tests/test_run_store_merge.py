@@ -1,3 +1,4 @@
+from kkrunner.files import FileManifest, FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from kkrunner.files import OutputFiles
@@ -198,7 +199,8 @@ def test_stale_status_cannot_replace_reserved_working_directory(tmp_path, repeat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=SshTarget("cluster"),
-                                remote_directory="/home/user/work"))
+                                remote_directory="/home/user/work",
+                                files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work"))))
     stale = save_snapshot(record, state=RunState.SUBMITTING,
                                execution=record.execution.submitted("native"))
     recovered = save_snapshot(stale, state=RunState.RUNNING)
@@ -219,6 +221,7 @@ def test_submission_acceptance_binds_identity_without_replacing_configuration(tm
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote/work",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/remote/work")),
     ))
     submitting = save_snapshot(record, state=RunState.SUBMITTING)
     status = ExecutionStatus(RunState.RUNNING)
@@ -781,6 +784,7 @@ def test_first_native_acceptance_preserves_current_working_directory(tmp_path, m
     manager = RunManager(store)
     record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=SshTarget("cluster"), remote_directory="/home/user/work",
+        files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work")),
     ))
     current = save_snapshot(record, state=RunState.SUBMITTING)
     stale = replace(current, execution=replace(
@@ -804,7 +808,9 @@ def test_record_transactions_keep_the_callers_target(tmp_path, memory):
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     target = SshTarget("cluster")
-    initial = store.save(RunRecord.new(store=store, directory=tmp_path, target=target))
+    initial = store.save(RunRecord.new(store=store, directory=tmp_path, target=target,
+                                      remote_directory="/work",
+                                      files=FileManifest(mapping=FileMapping(tmp_path, "/work"))))
     caller = SshTarget("cluster")
     marker = object()
     caller.runtime_cache["marker"] = marker

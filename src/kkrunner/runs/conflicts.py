@@ -36,17 +36,19 @@ class FileReservation:
         root = plan.mapping.local_root
         if root is not None:
             root = os.path.abspath(os.path.expanduser(root))
-        local, _ = _accesses(FileManifest.from_plan(plan), local_root=root)
-        return cls(local=local)
+        files = FileManifest.from_plan(plan)
+        project = reference_projector(None, files, remote=False, local_root=root)
+        writable = (entry for entry in chain(files.inputs, files.outputs.entries, files.outputs.caches)
+                    if entry.write)
+        return cls(local=(frozenset(map(project, files.inputs)),
+                          frozenset(map(project, chain(files.outputs.stream_entries, writable)))))
 
     @classmethod
     def from_record(cls, record, *, other_namespace=None):
+        if record.file_state.is_terminal:
+            return cls(key=record.key)
         namespace = filesystem_namespace(record)
         directory = record.execution.directory
-        transport = record.execution.target
-        if transport.available and not transport.is_local and (
-                directory.remote is None or record.files.mapping is None):
-            raise ValueError("Remote reservation requires a committed file mapping and working directory")
         include_target = directory.remote is not None and (
             other_namespace is None or _same_namespace(namespace, other_namespace)
         )
@@ -61,14 +63,14 @@ def reservation_references(entries, directory=None, *, remote=False, manifest=No
     return frozenset(ref for entry in entries if (ref := project(entry)) is not None)
 
 
-def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=False, local_root=None):
+def _accesses(files, directory, *, phase, include_target):
     """Classify each role once, then project its accesses into both namespaces.
 
     New reservations and historical reactivation are checked atomically.
     Ordinary staging/discovery replaces declarations by members within their
     lexical scope; later phases may release but must not acquire new accesses.
     """
-    separate = directory is not None and directory.remote is not None and not files.shared_filesystem
+    separate = directory.remote is not None and not files.shared_filesystem
     outputs = files.outputs
     read, write, both, none = (True, False), (False, True), (True, True), (False, False)
     processing = phase in (RunFileState.READY, RunFileState.POSTPROCESSING)
@@ -108,7 +110,7 @@ def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=F
 
     local = (set(), set())
     target = (set(), set()) if include_target else None
-    project_local = reference_projector(directory, files, remote=False, local_root=local_root)
+    project_local = reference_projector(directory, files, remote=False)
     project_target = reference_projector(directory, files, remote=True) if include_target else None
 
     def add(sets, project, entry, read, write):

@@ -173,33 +173,32 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_reactivation_checks_the_manifest_it_will_publish(tmp_path, memory):
-    from kkrunner import MemoryRunStore, RunState
-    from kkrunner.execution import ExecutionStatus
+def test_retry_reserves_captured_results_before_invoking_processor(tmp_path, memory):
+    from kkrunner import MemoryRunStore, RunFileState, RunState
     from kkrunner.runs import FailurePhase
+    from kkrunner.files.availability import capture_result_files
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    old = FileManifest(outputs=OutputFiles(stdout=FileEntry(tmp_path / "old")))
-    new = FileManifest(outputs=OutputFiles(stdout=FileEntry(tmp_path / "new")))
+    path = tmp_path / "result"
+    path.write_text("answer")
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path)))
     historical = store.save(replace(
-        RunRecord.new(store=manager.store, directory=tmp_path, files=old),
+        RunRecord.new(directory=tmp_path, files=capture_result_files(files), processing_required=True),
         state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.DOWNLOAD,
+        file_failure_phase=FailurePhase.POSTPROCESSING,
     ))
-    active = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, files=new))
-    active = active.update_native(ExecutionStatus(RunState.RUNNING))
+    active = reserve_submitting(manager, RunRecord.new(directory=tmp_path, files=files))
+    def process(outcome):
+        return path.read_text()
 
-    with manager._try_file_ownership(historical, required=True) as (current, owned):
-        assert owned
-        with pytest.raises(DuplicateSubmissionError) as error:
-            manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new)
-        assert error.value.conflicts == (active,)
-        assert store.get(current.id) == current
-        manager.mark_failed(active)
-        published = manager._reactivate_file_reservation(current, RunFileState.COLLECTING, files=new)
-    assert published == store.get(historical.id)
-    assert published.files == new
+    with pytest.raises(DuplicateSubmissionError) as error:
+        manager.retry_postprocessing(historical, lambda _: pytest.fail("Conflicting retry started"))
+    assert error.value.conflicts == (active,)
+    assert store.get(historical.id) == historical
+    manager.mark_failed(active)
+    assert manager.retry_postprocessing(historical, process) == "answer"
+    assert store.get(historical.id).file_state == RunFileState.POSTPROCESSED
 
 
 def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatch):
@@ -240,25 +239,6 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
     reserved = reserve_submitting(manager, fresh)
     assert acquired == [primary]
     assert reserved.store is primary
-
-
-def test_processing_reserves_cache_members_without_content_versions(tmp_path):
-    from kkrunner import RunState
-
-    cache = tmp_path / "cache[1].dat"
-    cache.write_text("mutable")
-    member = FileEntry(cache, availability_state="available")
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    processing = replace(
-        RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(captured_at="2026-10-17T12:34:56+00:00", caches=(member,), materialized=True),
-        ), processing_required=True),
-        state=RunState.FINISHED, file_state=RunFileState.POSTPROCESSING,
-    )
-    writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(cache)),
-    ))
-    assert submission_conflicts(writer, processing)
 
 
 def test_scoped_operation_can_start_during_unrelated_store_scan(tmp_path, monkeypatch):

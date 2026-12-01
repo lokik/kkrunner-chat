@@ -20,7 +20,7 @@ import pytest
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FileMapping
+from kkrunner.files import FileManifest, FileMapping
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
@@ -45,10 +45,12 @@ class LoopbackSshTransport(SshTarget):
     (PsijBackend, {"executor_name": "slurm", "url": "remote://pbs"}),
 ])
 @pytest.mark.parametrize("location", ("local", "ssh"))
-def test_backend_and_location_round_trip_independently(backend, options, location):
+def test_backend_and_location_round_trip_independently(tmp_path, backend, options, location):
     target = LocalTarget() if location == "local" else SshTarget("example")
     config = BackendConfig(backend.name, options)
-    record = RunRecord.new(directory=".", target=target, backend=config)
+    record = RunRecord.new(directory=tmp_path, target=target, backend=config,
+                           remote_directory=None if target.is_local else "/work",
+                           files=FileManifest(mapping=None if target.is_local else FileMapping(tmp_path, "/work")))
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict()))).execution
     assert restored.backend == config
     assert restored.backend.implementation is backend
