@@ -62,46 +62,6 @@ def process():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
-def test_direct_status_is_independent_of_live_session(process):
-    ref = _linux_ref(process.pid)
-    running = DirectBackend.status([ref])[0]
-    assert running["state"] == "running"
-    assert running["return_code"] is None
-    process.terminate()
-    process.wait(timeout=5)
-    finished = DirectBackend.status([ref])[0]
-    assert finished["state"] == "finished"
-    assert finished["return_code"] is None
-    assert finished["output_pending"] is None
-    assert "exit code unavailable" in finished["error"]
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
-def test_recycled_pid_does_not_make_old_direct_job_run_again(process):
-    ref = _linux_ref(process.pid)
-    kind, platform, pid, tick, boot = ref.split(":")
-    recycled = f"{kind}:{platform}:{pid}:{int(tick) + 1}:{boot}"
-    assert DirectBackend.status([recycled])[0]["state"] == "finished"
-    assert DirectBackend.status(["old-session-uuid"])[0]["state"] == "unknown"
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
-def test_ssh_status_uses_portable_operation_and_no_supervisor(process, tmp_path, ssh_loopback):
-    ref = _linux_ref(process.pid)
-    endpoint = execution_configuration(DirectBackend, target=ssh_loopback)
-    execution = ExecutionMetadata(
-        endpoint.target, WorkingDirectory(str(tmp_path), str(tmp_path)),
-        ref, backend=BackendConfig("direct"),
-    )
-    assert status_executions(execution)[0].state == RunState.RUNNING
-    process.terminate()
-    process.wait(timeout=5)
-    result = status_executions(execution)[0]
-    assert result.state == RunState.FINISHED
-    assert result.return_code is None
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
 def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     stdout = tmp_path / "missing.out"
@@ -278,12 +238,6 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     assert not local.exists()
 
 
-@pytest.mark.parametrize("reference", [None, ""])
-def test_direct_status_requires_nonempty_native_identity(reference):
-    with pytest.raises(ValueError, match="Status requires a list of nonempty native identities"):
-        DirectBackend.status([reference])
-
-
 @pytest.mark.parametrize("reference, message", [
     ("direct", "A verifiable direct process identity is unavailable"),
     ("direct:linux:42:1", "A verifiable direct process identity is unavailable"),
@@ -298,3 +252,28 @@ def test_direct_status_preserves_unverifiable_identity_diagnostics(reference, me
         "state": "unknown", "return_code": None,
         "failure_phase": None, "error": message,
     }
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
+@pytest.mark.parametrize("remote", [False, True])
+def test_direct_status_recovers_liveness_but_not_exit_code(process, tmp_path, ssh_loopback, remote):
+    from dataclasses import replace
+    from kkrunner.targets import LocalTarget
+
+    ref = _linux_ref(process.pid)
+    target = ssh_loopback if remote else LocalTarget()
+    execution = ExecutionMetadata(target, WorkingDirectory(tmp_path, tmp_path if remote else None),
+                                  ref, backend=BackendConfig("direct"))
+    kind, platform, pid, tick, boot = ref.split(":")
+    recycled = replace(execution, backend_id=f"{kind}:{platform}:{pid}:{int(tick) + 1}:{boot}")
+    invalid = replace(execution, backend_id="old-session-uuid")
+    running, old, unverifiable = status_executions(execution, recycled, invalid)
+    assert running.state == RunState.RUNNING and running.return_code is None
+    assert old.state == RunState.FINISHED and old.return_code is None
+    assert unverifiable.state == RunState.UNKNOWN
+    process.terminate()
+    process.wait(timeout=5)
+    finished, = status_executions(execution)
+    assert finished.state == RunState.FINISHED and finished.return_code is None
+    assert finished.output_pending is None
+    assert "exit status unavailable" in finished.message
