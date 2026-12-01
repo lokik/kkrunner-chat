@@ -90,6 +90,51 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     assert replacement.state == RunState.FINISHED
 
 
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
+def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeypatch, committed, error_type):
+    from kkrunner import Run
+
+    store = RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    failure = error_type("reservation interrupted")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A failed reservation cannot preprocess, stage or submit")
+
+    run = Run.create(
+        ExecutionSpec(("unused",), file_plan=FilePlan(directory=tmp_path, output_file="out")),
+        backend="kkrunner", tracked=manager, preprocess=unexpected,
+    )
+    save = store.save
+
+    def interrupted(record):
+        if committed:
+            save(record)
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "save", interrupted)
+        patch.setattr(file_session_module, "prepare_submission", unexpected)
+        patch.setattr(run, "_submit_native", unexpected)
+        with pytest.raises(error_type) as caught:
+            run.submit()
+    assert caught.value is failure
+    assert run.state is RunState.NEW
+    assert run.file_state is RunFileState.FAILED
+    assert run.file_failure_phase is FailurePhase.PREPROCESSING
+    assert run.backend_id is None
+    if committed:
+        assert store.get(run.id) == run.record
+        assert run.record.store is store
+        assert not store.runs(active=True)
+    else:
+        assert not store.runs()
+        assert run.record.store is None
+    with store.observation_lock(run.record):
+        pass
+
+
 def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(directory=tmp_path)
