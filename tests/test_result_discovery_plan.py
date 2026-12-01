@@ -62,7 +62,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
 @pytest.mark.parametrize("remote", [False, True])
 def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote):
     local, target = tmp_path / "local", tmp_path / "remote"
-    stream = FileEntry(local / "out", target / "out")
+    stream = FileEntry(local / "out", target / "out", availability_state="available")
     pattern = FileEntry(local / "part*", target / "part*", kind="pattern")
     alias = FileEntry(local / "alias" / "part*", target / "part*", kind="pattern", optional=True)
     literal = FileEntry(local / "part*", target / "part*", kind="file")
@@ -72,7 +72,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     remote_only = FileEntry(remote_path=target / "cache")
     files = FileManifest( outputs=OutputDeclarations((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
 
-    exact, expansions, requests = result_discovery_plan(files, remote=remote, include_streams=False)
+    exact, expansions, requests = result_discovery_plan(files, remote=remote)
     assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])
     assert [(role, entry) for role, entry, _ in expansions] == [
         ("output", pattern), ("output", alias), ("output", tree), ("cache", pattern),

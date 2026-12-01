@@ -107,8 +107,14 @@ def test_local_supervisor_discovery_does_not_override_stream_publication(tmp_pat
     files = FileManifest(
         outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "other.out"), optional=True, availability_state="pending"),), stdout=FileEntry(local_path=str(output), availability_state="pending")),
     )
-    found = discover_local_files(files, include_streams=False)
-    assert found.stdout.availability_state == "pending"
+    from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+    from kkrunner.files.availability import local_manifest
+
+    found = local_manifest(files, ExecutionStatus(
+        RunState.FAILED, failure_phase=FailurePhase.OUTPUT, message="not published",
+    ))
+    assert found.stdout.availability_state == "failed"
+    assert found.stdout.availability_message == "not published"
     assert found.outputs[0].availability_state == "skipped"
 
 
@@ -306,7 +312,7 @@ def test_output_glob_does_not_republish_failed_stdout(tmp_path):
         outputs=OutputDeclarations((FileEntry(str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),), stdout=FileEntry(str(output), availability_state="failed",
                          availability_message="not published")),
     )
-    found = discover_local_files(files, include_streams=False)
+    found = discover_local_files(files)
     assert found.stdout == files.stdout
     assert found.outputs[0].availability_state == "available"
     assert any(entry.local_path == str(result) and entry.availability_state == "available"
@@ -639,7 +645,7 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
         return original(path)
 
     monkeypatch.setattr(paths, "local_path_identities", observe)
-    found = discover_local_files(manifest, include_streams=False)
+    found = discover_local_files(manifest)
     # Each declaration is resolved once, even with overlapping output globs.
     # The protected exact file is also observed once as an output candidate.
     assert sorted(checked) == sorted([
@@ -654,7 +660,7 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     assert all(entry.kind == "file" for entry in found.caches)
     assert {entry.local_path for entry in found.outputs[1:]} == set(outputs)
     assert {entry.local_path for entry in found.caches if entry.kind == "file"} == set(caches)
-    assert discover_local_files(found, include_streams=False) == found
+    assert discover_local_files(found) == found
 
 
 @pytest.mark.parametrize("exists", [False, True])
@@ -882,9 +888,6 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups()) == (
         ("output", (stream, stream, duplicate)), ("cache", (cache,)),
     )
-    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(include_streams=False)) == (
-        ("output", (duplicate,)), ("cache", (cache,)),
-    )
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
         ("output", (duplicate,)), ("cache", ()),
     )
@@ -907,13 +910,13 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
         path.write_text(path.name)
     files = FileManifest(
                          outputs=OutputDeclarations((FileEntry(output), FileEntry(ignored, collect=False)), caches=(FileEntry(cache),), stdout=FileEntry(stream, availability_state="pending")),)
-    discovered = discover_local_files(files, include_streams=False)
-    assert discovered.stdout.availability_state == "pending"
+    discovered = discover_local_files(files)
+    assert discovered.stdout.availability_state == "available"
     assert discovered.outputs[0].availability_state == "available"
     assert discovered.outputs[1].availability_state is None
     assert discovered.caches[0].availability_state == "available"
-    resolved = discover_local_files(discovered)
-    captured = snapshot_result_files(resolved, sync=False)
+    assert discover_local_files(discovered) is discovered
+    captured = snapshot_result_files(discovered, sync=False)
     assert {version.path for version in captured.output_versions} == {stream, output}
     assert captured.outputs[1] == files.outputs[1]
 

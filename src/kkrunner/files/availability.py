@@ -283,7 +283,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                    failed_declarations=(*files.failed_declarations, *diagnostics))
 
 
-def result_discovery_plan(files, *, remote=False, include_streams=True):
+def result_discovery_plan(files, *, remote=False):
     """Select typed declarations once; deduplicate requests, not their roles.
 
     Remote discovery freezes only expansions; concrete remote files are
@@ -291,7 +291,7 @@ def result_discovery_plan(files, *, remote=False, include_streams=True):
     pending literal files and directories.
     """
     exact, expansions = [], []
-    for role, entries in files.outputs.result_groups(include_streams=include_streams, remote=remote):
+    for role, entries in files.outputs.result_groups(remote=remote):
         for entry in entries:
             expanded = entry.kind in ("pattern", "tree")
             if remote:
@@ -307,9 +307,9 @@ def result_discovery_plan(files, *, remote=False, include_streams=True):
     return exact, expansions, requests
 
 
-def discover_local_files(files, *, include_streams=True, require_outputs=True):
+def discover_local_files(files, *, require_outputs=True):
     """Resolve pending local declarations and retain individual wildcard matches."""
-    exact, patterns, requests = result_discovery_plan(files, include_streams=include_streams)
+    exact, patterns, requests = result_discovery_plan(files)
     if not requests:
         return files.freeze_outputs()
     discovered = dict(zip(requests, discover_members(requests)))
@@ -346,7 +346,7 @@ def local_manifest(files, status):
         files.publish_results(availability={
             path: decision for path in files.stream_paths() if path is not None
         }),
-        include_streams=False, require_outputs=required,
+        require_outputs=required,
     )
 
 
