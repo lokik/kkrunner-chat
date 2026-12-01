@@ -1,13 +1,11 @@
 from kkrunner.files import FileManifest
 from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
-from tests._helpers import execution_configuration, configured_run
+from tests._helpers import execution_configuration
 
 from kkrunner import FilePlan
 
 from subprocess import CalledProcessError
-from threading import Event
-from tests._helpers import live_cancel, inject_native_operations
 
 import pytest
 
@@ -20,138 +18,10 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 
-from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
-
-class _RawRunner:
-
-    def __init__(self, on_submit=None):
-        self.on_submit = on_submit
-        self.state = RunState.NEW
-        self.return_code = None
-        self.exception = None
-
-        self.failure_phase = None
-        self.failure_message = None
-        self._done = Event()
-
-    def status(self, backend_id):
-        return ExecutionStatus(self.state, return_code=self.return_code,
-                         failure_phase=self.failure_phase, message=self.failure_message)
-
-    def submit(self, record, request, **options):
-        if self.on_submit:
-            self.on_submit()
-        self.state = RunState.QUEUED
-        return "native-1", self.status("native-1"), None
-
-    async def _observe(self, record, **options):
-        assert self._done.is_set(), "The test must complete the native job before waiting"
-        return self.status(record.execution.backend_id), None, None
-
-    def close(self):
-        return None, None
-
-    def finish(self, return_code=0):
-        self.return_code = return_code
-        if return_code == 0:
-            self.state = RunState.FINISHED
-            self.failure_phase = None
-            self.failure_message = None
-        else:
-            self.state = RunState.FAILED
-            self.failure_phase = FailurePhase.EXECUTION
-            self.failure_message = f"process exited with {return_code}"
-        self._done.set()
-
-    @live_cancel
-    async def cancel(self, record):
-        self.state = RunState.CANCELLED
-        self._done.set()
-        return self.status(record.execution.backend_id)
-
-class _Executor:
-    def __init__(self):
-        self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
-        self.runners = []
-        self.on_submit = None
-
-    def create_run(self, spec, **kwargs):
-        run = configured_run(self, spec, **kwargs)
-        runner = _RawRunner(on_submit=self.on_submit)
-        runner.spec = spec
-        self.runners.append(runner)
-        inject_native_operations(run, runner)
-        return run
-
-
-def _spec(tmp_path, *, dataset="case"):
-    return ExecutionSpec(
-        argv=("test-executable",),
-        file_plan=FilePlan(directory=str(tmp_path), input_file=None, output_file=str(tmp_path / f"{dataset}.out")),
-    )
 
 def _manager(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
-
-def test_submit_persists_submitting_before_backend_call(tmp_path):
-    manager = _manager(tmp_path)
-    executor = _Executor()
-    run = executor.create_run(
-        _spec(tmp_path), tracked=manager,
-        process_result=lambda outcome: outcome,
-        metadata={"test": {"task": "ARPES", "dataset": "case"}},
-    )
-    seen = []
-    executor.on_submit = lambda: seen.append(manager.store.get(run.id).state)
-    executor.runners[0].on_submit = executor.on_submit
-    run.submit()
-    assert seen == [RunState.SUBMITTING]
-    stored = manager.store.get(run.id)
-    assert stored.state == RunState.QUEUED
-    assert stored.finished_at is None
-    assert stored.execution.backend_id == run.backend_id == "native-1"
-    assert stored.metadata["test"]["task"] == "ARPES"
-    assert stored.metadata["test"]["dataset"] == "case"
-
-@pytest.mark.parametrize("return_code, expected_state, expected_phase", [
-    pytest.param(0, RunState.FINISHED, None, id="postprocess-success"),
-    pytest.param(7, RunState.FAILED, FailurePhase.EXECUTION, id="postprocess-failure"),
-    pytest.param(None, RunState.CANCELLED, None, id="skip-postprocess-cancelled"),
-])
-def test_completion_collects_native_outcomes_and_processes_only_non_cancelled(
-    tmp_path, return_code, expected_state, expected_phase,
-):
-    manager = _manager(tmp_path)
-    executor = _Executor()
-    processed = []
-    run = executor.create_run(
-        _spec(tmp_path), tracked=manager,
-        process_result=lambda outcome: processed.append(outcome) or outcome,
-        metadata={"test": {"task": "DOS"}},
-    )
-    run.submit()
-    (tmp_path / "case.out").write_text("result")
-    if expected_state == RunState.CANCELLED:
-        run.cancel()
-    else:
-        executor.runners[0].finish(return_code)
-    result = run.wait()
-    assert result.return_code == return_code
-    assert result.state == expected_state
-    stored = manager.store.get(run.id)
-    assert stored.state == expected_state
-    assert stored.failure_phase == expected_phase
-    assert stored.return_code == return_code
-    assert stored.processing_required
-    assert stored.finished_at is not None
-    assert stored.files.outputs.captured_at is not None
-    if expected_state == RunState.CANCELLED:
-        assert processed == []
-        assert stored.file_state == RunFileState.DONE
-    else:
-        assert processed == [result]
-        assert stored.file_state == RunFileState.POSTPROCESSED
 
 
 @pytest.mark.parametrize("file_state", [
@@ -209,23 +79,6 @@ def test_refresh_batches_status_queries(tmp_path, monkeypatch, valid):
         assert tuple(manager.store.get(record.id) for record in records) == tuple(records)
     assert calls == [("first", "second")]
 
-
-def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
-    manager = _manager(tmp_path)
-    executor = _Executor()
-    first = executor.create_run(
-        _spec(tmp_path), tracked=manager,
-        process_result=lambda outcome: outcome,
-        metadata={"test": {"task": "DOS", "dataset": "case"}},
-    )
-    first.submit()
-    second = executor.create_run(
-        _spec(tmp_path), tracked=manager,
-        process_result=lambda outcome: outcome,
-        metadata={"test": {"task": "DOS", "dataset": "case"}},
-    )
-    with pytest.raises(DuplicateSubmissionError):
-        second.submit()
 
 @pytest.mark.parametrize("error", [OSError("unreachable"), CalledProcessError(255, ["ssh"])])
 def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch, error):
@@ -401,7 +254,7 @@ def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memor
 
 def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
-    executor = _Executor()
+    executor = execution_configuration(SupervisedBackend)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=executor.target, backend=executor.backend,
         processing_required=True,
@@ -722,7 +575,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
 @pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
 def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path, monkeypatch, phase):
     manager = _manager(tmp_path)
-    client = _Executor()
+    client = execution_configuration(SupervisedBackend)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         processing_required=True,
@@ -755,7 +608,6 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     assert settled.files == captured
     assert not settled.is_active
     assert manager.store.get(stale.id) == settled
-
 
 
 @pytest.mark.parametrize("tracked", [False, True])

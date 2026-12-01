@@ -57,10 +57,14 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind):
     delivered = []
     notified_records = []
+    captured = []
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     error = ValueError("parser failed")
 
     def process(outcome):
+        current = manager.store.get(run.id) if tracked else run.record
+        assert current.files.outputs.captured_at is not None
+        captured.append(current.files)
         if kind == "error":
             raise error
         return "parsed" if kind == "parsed" else None
@@ -95,6 +99,8 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     assert delivered == [result]
     assert record.state == kkrunner.RunState.FINISHED
     assert record.return_code == 0
+    if kind != "raw":
+        assert captured == [record.files]
     if kind == "error":
         from kkrunner.runs import FailurePhase
         assert record.file_state == kkrunner.RunFileState.FAILED
@@ -352,6 +358,8 @@ def test_independent_submit_does_not_observe_until_wait(tmp_path, monkeypatch):
     assert observations == []
     assert run.wait().return_code == 0
     assert observations == [run.backend_id]
+    assert run.file_state == kkrunner.RunFileState.DONE
+    assert run.record.store is None
 
 
 def test_attached_direct_submit_requires_caller_driven_run(tmp_path):

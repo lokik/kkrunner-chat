@@ -49,23 +49,32 @@ def test_cancelled_execution_keeps_its_file_reservation(tmp_path, durable):
 @pytest.mark.parametrize("code", [0, 7])
 def test_processor_receives_native_outcome(tmp_path, tracked, code):
     manager = RunManager(MemoryRunStore()) if tracked else False
-    states = []
-    run = configured_run(execution_configuration(DirectBackend), 
+    outcomes = []
+
+    def process(outcome):
+        assert (tmp_path / "out").read_text() == "result\n"
+        outcomes.append(outcome)
+        return outcome
+
+    run = configured_run(execution_configuration(DirectBackend),
         ExecutionSpec(
-            (sys.executable, "-c", f"raise SystemExit({code})"),
-            file_plan=FilePlan(directory=tmp_path),
+            (sys.executable, "-c", f"print('result'); raise SystemExit({code})"),
+            file_plan=FilePlan(directory=tmp_path, output_file="out"),
         ),
-        tracked=manager, process_result=lambda outcome: states.append((outcome.state, outcome.return_code)),
+        tracked=manager, process_result=process,
     )
-    run.run()
+    result = run.run()
     expected = RunState.FINISHED if code == 0 else RunState.FAILED
-    assert states == [(expected, code)]
-    assert run.state is expected
-    assert run.file_state is RunFileState.POSTPROCESSED
+    assert outcomes == [result]
+    record = run.record
+    assert (result.state, result.return_code) == (expected, code)
+    assert (record.state, record.return_code) == (expected, code)
+    assert record.failure_phase == (None if code == 0 else FailurePhase.EXECUTION)
+    assert record.file_state is RunFileState.POSTPROCESSED
+    assert record.processing_required and record.finished_at is not None
+    assert record.files.outputs.captured_at is not None
     if tracked:
-        record = manager.store.get(run.id)
-        assert record.state is expected
-        assert record.file_state is RunFileState.POSTPROCESSED
+        assert manager.store.get(run.id) == record
 
 
 @pytest.mark.parametrize("tracked", [False, True])
@@ -145,6 +154,8 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
     assert final.state is RunState.CANCELLED
     assert final.file_state is RunFileState.DONE
     assert final.return_code is not None
+    assert final.finished_at is not None
+    assert final.files.outputs.captured_at is not None
     assert processed == []
     assert second.store.runs(active=True) == ()
 
@@ -1095,7 +1106,6 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
         assert manager.store.get(before.id) == after
 
 
-
 @pytest.mark.parametrize("durable", [False, True])
 @pytest.mark.parametrize("live", [False, True])
 def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monkeypatch, durable, live):
@@ -1160,7 +1170,6 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
     assert saved.file_message == "classified collection diagnostic"
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
-
 
 
 @pytest.mark.parametrize("tracking", ["none", "memory", "disk"])
