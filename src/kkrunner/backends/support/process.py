@@ -187,6 +187,8 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
 
     The caller owns the control channel and supplies its stop request.
     Report native exit before draining descendants' remaining output.
+    Return the exit callback's result (or the return code without a callback)
+    only after the pipes have been drained.
     Without an output-error handler, a failed pipe or sink fails execution;
     a supervisor can instead record the error and drain surviving pipes.
     """
@@ -221,8 +223,8 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
             if exited in done:
                 exited.result()
-                if on_exit is not None:
-                    on_exit(process.returncode, stopped_before_exit)
+                result = (process.returncode if on_exit is None
+                          else on_exit(process.returncode, stopped_before_exit))
             for task in pumps:
                 if task in done:
                     task.result()
@@ -233,7 +235,7 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
                 pending.add(stopping)
             if stopping in done:
                 stopping.result()
-        return process.returncode
+        return result
     except BaseException:
         # Keep draining during termination. Native exit is independent of
         # pipe EOF, even if a failed reader left a full pipe behind.
