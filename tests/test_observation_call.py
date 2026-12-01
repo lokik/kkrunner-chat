@@ -161,7 +161,7 @@ def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fai
                 raise RuntimeError("invocation failed")
             return outcome
 
-        call._start(invoke())
+        call._task = asyncio.create_task(invoke())
         # Exercise the race where both facts are available before submission().
         await asyncio.wait((call._task,))
 
@@ -198,7 +198,7 @@ def test_cancelled_submission_wait_does_not_cancel_acceptance_or_invocation():
             call._started(acceptance)
             return outcome
 
-        call._start(invoke())
+        call._task = asyncio.create_task(invoke())
         submission = asyncio.create_task(call.submission())
         await asyncio.sleep(0)
         submission.cancel()
@@ -291,7 +291,7 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
         call._process = SimpleNamespace(stdin=SimpleNamespace(
             is_closing=eof.is_set, close=eof.set,
         ))
-        call._start(invoke())
+        call._task = asyncio.create_task(invoke())
         await entered.wait()
         if not graceful:
             original = asyncio.wait
