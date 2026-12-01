@@ -326,3 +326,64 @@ def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):
     assert status.state == RunState.UNKNOWN
     assert status.return_code is None
     assert status.file_error == "Supervisor exited without an available output receipt"
+
+
+@pytest.mark.parametrize(
+    "state, phase, stream_state",
+    [
+        (RunState.RUNNING, None, None),
+        (RunState.UNKNOWN, None, None),
+        (RunState.FINISHED, None, "available"),
+        (RunState.CANCELLED, None, "available"),
+        (RunState.FAILED, FailurePhase.EXECUTION, "available"),
+        (RunState.FAILED, FailurePhase.LAUNCH, "skipped"),
+        (RunState.FAILED, FailurePhase.OUTPUT, "failed"),
+    ],
+)
+def test_local_status_preserves_native_facts_and_projects_stream_availability(
+    monkeypatch, tmp_path, state, phase, stream_state,
+):
+    from kkrunner.backends import SupervisedBackend
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.backends.implementations.supervised import backend as process_operations
+    from kkrunner.files import FileEntry, FileManifest, OutputFiles
+    from kkrunner.targets import LocalTarget
+    from kkrunner.runs import ExecutionMetadata, WorkingDirectory, RunRecord
+    from kkrunner import RunFileState
+    from kkrunner.runs.processing import finish_files
+    from dataclasses import replace
+    output = tmp_path / "run.out"
+    output.write_bytes(b"partial output")
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output), availability_state="pending"),), stdout_index=0))
+    facts = {
+        "state": state.value,
+        "return_code": 0 if state == RunState.FINISHED else 7,
+        "error": "backend message",
+        "failure_phase": None if phase is None else phase.value,
+    }
+    backend_id = "opaque-backend-reference"
+    monkeypatch.setattr(
+        process_operations,
+        "_status_for_identity",
+        lambda identity: facts if identity == backend_id else pytest.fail("Unexpected backend identity"),
+    )
+    endpoint = execution_configuration(SupervisedBackend)
+    queried = status_executions(
+        ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, backend=BackendConfig("kkrunner")),
+    )[0]
+    record = RunRecord.new(directory=tmp_path, target=endpoint.target, backend=endpoint.backend, files=files)
+    record = replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                     execution=record.execution.submitted(backend_id))
+    current = record.update_native(queried)
+    if state.is_terminal:
+        current, _ = finish_files(current)
+    assert queried.state == state
+    assert queried.return_code == facts["return_code"]
+    assert queried.message == "backend message"
+    assert queried.failure_phase == phase
+    if stream_state is None:
+        assert current.file_state == RunFileState.WAITING
+        assert current.files.outputs.stdout.availability_state == "pending"
+    else:
+        assert current.files.outputs.stdout.availability_state == stream_state
+        assert files.outputs.stdout.availability_state == "pending"

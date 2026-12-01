@@ -276,4 +276,4 @@ def test_direct_status_recovers_liveness_but_not_exit_code(process, tmp_path, ss
     finished, = status_executions(execution)
     assert finished.state == RunState.FINISHED and finished.return_code is None
     assert finished.output_pending is None
-    assert "exit status unavailable" in finished.message
+    assert "exit code unavailable" in finished.message
