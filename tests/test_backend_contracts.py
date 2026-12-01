@@ -222,7 +222,7 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 
 
 @pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
-@pytest.mark.parametrize("failure", ["transport", "invalid", "cardinality", "missing_state", "bad_state"])
+@pytest.mark.parametrize("failure", ["transport", "unsupported", "invalid", "cardinality", "missing_state", "bad_state"])
 def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
 
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -241,6 +241,9 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
         assert identities == [identity]
         if failure == "transport":
             raise OSError("disconnected")
+        if failure == "unsupported":
+            from kkrunner.backends.contracts import UnsupportedCapability
+            raise UnsupportedCapability("status unavailable")
         if failure == "invalid":
             raise ValueError("invalid native identity")
         if failure == "missing_state":
@@ -261,11 +264,12 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
                      spec=ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)), backend_id=identity,
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
-    if failure == "transport":
+    if failure in ("transport", "unsupported"):
         first, second = status_executions(execution, execution)
         assert first is second
         assert first.state == RunState.UNKNOWN
-        assert first.message == "Cannot query execution status: disconnected"
+        assert first.message == ("Cannot query execution status: disconnected"
+                                 if failure == "transport" else "status unavailable")
         assert run.refresh() == RunState.UNKNOWN
         assert run.record.state == first.state
         assert run.record.message == first.message

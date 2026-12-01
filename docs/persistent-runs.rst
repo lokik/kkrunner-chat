@@ -158,10 +158,11 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   Explicit ``manager.refresh(records)`` accepts store-bound records returned by
   a store or tracked run. Use the owning store to load serialized snapshots
   before refreshing; the manager does not infer a storage namespace.
-* ``manager.complete(record, status)`` accepts an already confirmed terminal
-  ``ExecutionStatus`` and uses the same output collection as refresh, without querying
-  the backend. It respects pending publication and exclusive file ownership;
-  it does not run application postprocessing.
+* ``run.refresh()`` observes native facts and settles confirmed local or shared
+  files for both tracked and untracked runs. Like the default manager refresh,
+  it defers separate remote downloads and never invokes the application processor.
+  Serialize it with ``run()``, ``submit()``, ``wait()`` and ``close()`` on the same handle.
+  Use ``manager.collect_files(id)`` or ``run.wait()`` for explicit collection.
 * ``manager.attach(id, process_result=...)`` resumes a nonterminal run.
 * ``manager.collect_files(id)`` completes confirmed output collection or
   explicitly retries a failed download under one file ownership lock.

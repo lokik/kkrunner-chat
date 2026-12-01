@@ -123,7 +123,7 @@ class RunManager:
             if status is None and recovered.native_observation_pending:
                 # The identity is durable; the normal refresh batch can observe it.
                 return recovered, False
-            if self._completion_pending(recovered):
+            if recovered.file_completion_pending:
                 recovered = self._finish_observed_files(recovered, ownership, retrieve_ended=retrieve_ended)
             return recovered, True
 
@@ -281,15 +281,6 @@ class RunManager:
             if owner is not None:
                 owner.release()
 
-    @staticmethod
-    def _completion_pending(record):
-        return record.state.is_terminal and (
-            record.file_state.is_finalizing or (
-                record.state == RunState.CANCELLED
-                and record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-            )
-        )
-
     def _apply_file_observation(self, record, *, collect=False,
                                 retrieve_ended=False, read_busy=False):
         """Apply confirmed file facts under one ownership scope.
@@ -297,13 +288,13 @@ class RunManager:
         Cancellation only publishes known facts. Refresh may additionally
         collect files and acknowledge their receipt after releasing ownership.
         """
-        if not self._completion_pending(record):
+        if not record.file_completion_pending:
             return record
         with ExitStack() as ownership:
             latest, owned = ownership.enter_context(self._try_file_ownership(record, read_busy=read_busy))
             if owned is None:
                 return record if latest is None else latest
-            if not self._completion_pending(latest):
+            if not latest.file_completion_pending:
                 return latest
             return self._finish_observed_files(
                 latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
@@ -351,7 +342,7 @@ class RunManager:
         """
         with ExitStack() as ownership:
             current, _ = ownership.enter_context(self._try_file_ownership(run, required=True))
-            if not current.file_state.is_finalizing and self._completion_pending(current):
+            if not current.file_state.is_finalizing and current.file_completion_pending:
                 return self._finish_observed_files(current, ownership)
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
@@ -404,42 +395,45 @@ class RunManager:
         keys, current = self._refresh_records(records, on_error)
         groups = {}
         for key, record in tuple(current.items()):
-            if record.file_state == RunFileState.PREPROCESSING:
-                try:
-                    record = self.recover_preprocessing(record)
-                except FileNotFoundError:
-                    current.pop(key, None)
-                    continue
-                current[key] = record
+            fresh = records is None
+            while True:
                 if record.file_state == RunFileState.PREPROCESSING:
-                    continue
-            if record.is_active and record.execution.available and record.submission_recovery_pending:
-                record, handled = self._recover_submitting(record, retrieve_ended=retrieve_ended)
-                current[key] = record
-                if handled:
-                    continue
-            if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                    or self._completion_pending(record)):
-                # The producer's publication is already confirmed. Only the
-                # filesystem target is needed, not a backend or job identity.
-                current[key] = self._apply_file_observation(
-                    record, collect=True, retrieve_ended=retrieve_ended, read_busy=True,
-                )
-                continue
-            if (not record.native_observation_pending or not record.execution.available
-                    or record.execution.backend_id is None):
-                continue
-            config = (record.execution.target, record.execution.backend.name)
-            groups.setdefault(config, []).append(key)
+                    try:
+                        record = self.recover_preprocessing(record)
+                    except FileNotFoundError:
+                        current.pop(key, None)
+                        break
+                    current[key] = record
+                    fresh = True
+                    if record.file_state == RunFileState.PREPROCESSING:
+                        break
+                if record.is_active and record.execution.available and record.submission_recovery_pending:
+                    record, handled = self._recover_submitting(record, retrieve_ended=retrieve_ended)
+                    current[key] = record
+                    fresh = True
+                    if handled:
+                        break
+                if record.file_completion_pending:
+                    current[key] = self._apply_file_observation(
+                        record, collect=True, retrieve_ended=retrieve_ended, read_busy=True,
+                    )
+                    break
+                if record.native_status_queryable:
+                    config = (record.execution.target, record.execution.backend.name)
+                    groups.setdefault(config, []).append(key)
+                    break
+                if fresh:
+                    break
+                # A caller's snapshot with no actionable facts may be stale.
+                # Reclassify the resolved record once, without an extra read
+                # for native queries or ownership-scoped recovery.
+                record = current[key] = resolve_record(record, record.store)
+                fresh = True
 
         for group in groups.values():
-            try:
-                statuses = backend_execution.status_executions(
-                    *(current[key].execution for key in group)
-                )
-            except UnsupportedCapability as exc:
-                status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
-                statuses = (status,) * len(group)
+            statuses = backend_execution.status_executions(
+                *(current[key].execution for key in group)
+            )
             for key, status in zip(group, statuses):
                 current[key] = self._apply_file_observation(
                     current[key].update_native(status), collect=True,
@@ -463,21 +457,6 @@ class RunManager:
             if key in current:
                 validate_record_identity(current[key], record)
             current[key] = record
-        # Resolve caller-supplied snapshots that cannot be refreshed through
-        # a known native identity. This includes application processing and
-        # completed records that may have been reopened by an explicit retry.
-        # Confirmed publication and recoverable submissions resolve history
-        # in their ownership scopes instead.
-        for key, record in current.items():
-            if self._completion_pending(record):
-                continue  # Resolve once, when attempting file ownership.
-            if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                    or (record.state.is_terminal and not record.is_active)
-                    or (record.state != RunState.NEW and record.is_active
-                        and (not record.execution.available or (
-                            record.execution.backend_id is None
-                            and not record.submission_recovery_pending)))):
-                current[key] = resolve_record(record, record.store)
         return keys, current
 
     def mark_failed(self, run, *, message=None):

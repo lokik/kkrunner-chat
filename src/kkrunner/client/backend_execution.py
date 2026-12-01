@@ -12,7 +12,7 @@ from kkrunner.backends.contracts import (
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
-from kkrunner.execution import FailurePhase, MpiNotFoundWarning, RunState
+from kkrunner.execution import ExecutionStatus, FailurePhase, MpiNotFoundWarning, RunState
 
 
 def _unavailable_status_reply(exc):
@@ -41,15 +41,18 @@ def status_executions(*executions):
         identities.append(execution.backend_id)
     unique = list(dict.fromkeys(identities))
     backend, target = first.backend.implementation, first.target
-    if backend.name == "slurm":
-        from kkrunner.client.slurm import status_slurm
-        statuses = run_on_client_loop_sync(status_slurm, target, unique)
-    else:
-        try:
+    try:
+        if backend.name == "slurm":
+            from kkrunner.client.slurm import status_slurm
+            statuses = run_on_client_loop_sync(status_slurm, target, unique)
+        else:
             replies = target.call(Operation.for_backend(backend, "status"), unique)
-        except (OSError, SubprocessError) as exc:
-            return (decode_job_status(_unavailable_status_reply(exc)),) * len(executions)
-        statuses = map(decode_job_status, _validate_status_replies(unique, replies))
+            statuses = map(decode_job_status, _validate_status_replies(unique, replies))
+    except UnsupportedCapability as exc:
+        status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
+        return (status,) * len(executions)
+    except (OSError, SubprocessError) as exc:
+        return (decode_job_status(_unavailable_status_reply(exc)),) * len(executions)
     observed = dict(zip(unique, statuses))
     return tuple(observed[identity] for identity in identities)
 

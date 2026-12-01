@@ -248,6 +248,21 @@ class RunRecord:
         """Whether native exit or producer publication is still unconfirmed."""
         return not self.state.is_terminal or self.file_state in (RunFileState.NEW, RunFileState.WAITING)
 
+    @property
+    def native_status_queryable(self):
+        return (self.native_observation_pending and self.execution.available
+                and self.execution.backend_id is not None
+                and self.file_state not in (RunFileState.PREPROCESSING, RunFileState.READY, RunFileState.POSTPROCESSING))
+
+    @property
+    def file_completion_pending(self):
+        return self.state.is_terminal and (
+            self.file_state.is_finalizing or (
+                self.state == RunState.CANCELLED
+                and self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+            )
+        )
+
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
                      file_message=None):
         """Publish the complete file snapshot produced under exclusive file ownership.
