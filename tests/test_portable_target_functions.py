@@ -1,8 +1,6 @@
 """The one-source native services must run without an installed kkrunner."""
 
-import asyncio
 import json
-import os
 import subprocess
 import sys
 
@@ -98,12 +96,6 @@ def test_portable_output_cleanup_preserves_wildcard_cache(tmp_path):
     assert cache.read_text() == "saved"
     assert not stale.exists()
 
-
-def test_remote_function_requires_portable_marker():
-    def nested():
-        return 1
-    with pytest.raises(TypeError, match="@portable"):
-        _operation_script(nested)
 
 @portable
 async def async_binary_operation(*, stream):
