@@ -6,7 +6,7 @@ from tempfile import TemporaryFile
 
 from kkrunner.targets import LocalTarget
 from kkrunner.files.transport import get_files as download_files, put_files as upload_files
-from kkrunner.files.transfer import relative_file_pairs, transfer_path
+from kkrunner.files.transfer import relative_file_map, transfer_path
 from kkrunner.files.transport import query_target_files
 
 
@@ -58,9 +58,9 @@ class LoopbackFileTransfer(LocalTarget):
     def _transfer_files(self, files, source_directory, destination_directory, transfer, *, published=None):
         source_root = Path(source_directory).expanduser().resolve()
         destination_root = Path(destination_directory).expanduser().resolve()
-        pairs = relative_file_pairs(files, source_root, destination_root)
+        pairs = relative_file_map(files, source_root, destination_root)
         result = {}
-        for source, destination in pairs:
+        for destination, source in pairs.items():
             source = transfer_path(source_root, source, source=True)
             destination = transfer_path(destination_root, destination, source=False)
             version = transfer(source, destination)

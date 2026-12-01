@@ -64,14 +64,14 @@ def _batch_download(download):
     """Explicit per-file failure/locking spies, not the default transport."""
     from pathlib import Path
     from subprocess import SubprocessError
-    from kkrunner.files.transfer import relative_file_pairs, transfer_path
+    from kkrunner.files.transfer import relative_file_map, transfer_path
 
     def get_files(self, files, source_directory, destination_directory, *,
                         results=None, digest=True, conditions=None, best_effort=False):
         source_root = Path(source_directory).resolve()
         destination_root = Path(destination_directory).resolve()
         result = {} if results is None else results
-        for source, name in relative_file_pairs(files, source_root, destination_root):
+        for name, source in relative_file_map(files, source_root, destination_root).items():
             source = transfer_path(source_root, source, source=True)
             destination = transfer_path(destination_root, name, source=False)
             options = {}

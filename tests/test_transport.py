@@ -719,7 +719,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     def transfer(operation, *args, stream_from=None, stream_to=None, **kwargs):
         assert stream_to is None
         calls.append(operation)
-        assert stream_from.keywords["files"] == tuple((name, name) for name in names) + (renamed,)
+        assert stream_from.keywords["files"] == {**dict(zip(names, names)), renamed[1]: renamed[0]}
         assert kwargs["names"] == (*names, renamed[1])
         command = transport._stream_command(operation, input_stream=True)
         assert all(names[0] not in argument for argument in command)
@@ -941,7 +941,7 @@ def test_gzip_archive_crc_failure_does_not_publish(tmp_path):
     from kkrunner.targets.rpc import operation_payload
 
     command = transport._stream_command(Operation.standalone(send_archive), input_stream=False)
-    payload = operation_payload((str(source), "gz"), {"files": ["file"]}).encode() + b"\n"
+    payload = operation_payload((str(source), "gz"), {"files": {"file": "file"}}).encode() + b"\n"
     data = bytearray(subprocess.run(command, input=payload, capture_output=True, check=True).stdout)
     data[-8] ^= 1  # gzip CRC, not TAR payload
     with pytest.raises(gzip.BadGzipFile):
@@ -977,7 +977,7 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
 
     monkeypatch.setattr(tarfile.TarFile, "addfile", rewrite)
     with pytest.raises(RuntimeError, match="File changed while transferring"):
-        send_archive(source, stream=io.BytesIO(), files=("data",))
+        send_archive(source, stream=io.BytesIO(), files={"data": "data"})
 
 
 @pytest.mark.parametrize("transport_failure", [False, True])
@@ -1003,7 +1003,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     def observe(self, producer, local, *, upload, payload=None):
         assert not upload
         pairs = json.loads(payload)["kwargs"]["files"]
-        assert {Path(pair if isinstance(pair, str) else pair[0]).name for pair in pairs} == {bad.name, good.name}
+        assert {Path(source).name for source in pairs.values()} == {bad.name, good.name}
         batches.append(pairs)
         if transport_failure:
             producer = (sys.executable, "-c",
@@ -1093,20 +1093,20 @@ def test_exact_batch_upload_can_follow_in_root_symlink(tmp_path):
     assert (remote / "alias").read_bytes() == b"contents"
     assert not (remote / "alias").is_symlink()
 
-def test_relative_file_pairs_mixed_root_path_types():
+def test_relative_file_map_mixed_root_path_types():
     from pathlib import PurePosixPath, PureWindowsPath
-    from kkrunner.files.transfer import relative_file_pairs
+    from kkrunner.files.transfer import relative_file_map
 
     source = PureWindowsPath("C:/calculation")
     target = PurePosixPath("/remote/job")
-    pairs = relative_file_pairs(
+    pairs = relative_file_map(
         [source / "same.dat", ("same.dat", target / "same.dat"),
          (source / "nested" / "data.dat", target / "renamed.dat")],
         source, target, source_path=PureWindowsPath, destination_path=PurePosixPath,
     )
-    assert pairs == (("same.dat", "same.dat"), ("nested/data.dat", "renamed.dat"))
+    assert list(pairs.items()) == [("same.dat", "same.dat"), ("renamed.dat", "nested/data.dat")]
     with pytest.raises(ValueError):
-        relative_file_pairs([(source / "same.dat", "/outside/data.dat")],
+        relative_file_map([(source / "same.dat", "/outside/data.dat")],
                             source, target, source_path=PureWindowsPath, destination_path=PurePosixPath)
 
 
@@ -1177,7 +1177,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
 
         class RewritingTarget(Target):
             def _exchange_stream(self, producer, local, *, upload, payload=None):
-                (_, name), = json.loads(payload)["kwargs"]["files"]
+                name, = json.loads(payload)["kwargs"]["files"]
                 assert name == destination.name
                 receipt = super()._exchange_stream(producer, local, upload=upload, payload=payload)
                 staged, = tmp_path.glob(".result.*.tmp")
@@ -1264,9 +1264,24 @@ def test_archive_receiver_rejects_unexpected_or_missing_members(tmp_path, names,
     from kkrunner.targets.rpc import operation_payload
 
     producer = transport._stream_command(Operation.standalone(send_archive), input_stream=False)
-    payload = operation_payload((str(source), ""), {"files": names}).encode() + b"\n"
+    payload = operation_payload((str(source), ""), {"files": {name: name for name in names}}).encode() + b"\n"
     archive = subprocess.run(producer, input=payload, capture_output=True, check=True).stdout
     from io import BytesIO
+
+    if len(set(names)) != len(names):
+        # The sender takes a unique destination map. Forge the duplicate
+        # member at the archive boundary to exercise receiver validation.
+        import tarfile
+
+        malformed = BytesIO()
+        with (tarfile.open(fileobj=BytesIO(archive), mode="r:") as original,
+              tarfile.open(fileobj=malformed, mode="w:", format=tarfile.PAX_FORMAT) as writer):
+            for member in original:
+                data = original.extractfile(member).read()
+                writer.addfile(member, BytesIO(data))
+                if member.name == "result":
+                    writer.addfile(member, BytesIO(data))
+        archive = malformed.getvalue()
 
     existing = destination / "result"
     existing.write_bytes(b"old")
@@ -1351,7 +1366,7 @@ def test_archive_receive_and_publish_are_separate_operations(tmp_path):
     destination.mkdir()
     (source / "file").write_bytes(b"payload")
     archive = BytesIO()
-    send_archive(source, files=(("file", "result"),), stream=archive)
+    send_archive(source, files={"result": "file"}, stream=archive)
     archive.seek(0)
     result = destination / "result"
     result.write_bytes(b"old")
@@ -1439,7 +1454,7 @@ def test_ssh_download_maps_one_source_to_multiple_destinations(tmp_path):
 
     class Target(_LoopbackSshTransport):
         def call_stream(self, operation, *args, stream_to=None, **kwargs):
-            assert kwargs["files"] == (("file", "first"), ("file", "nested/second"))
+            assert list(kwargs["files"].items()) == [("first", "file"), ("nested/second", "file")]
             return super().call_stream(operation, *args, stream_to=stream_to, **kwargs)
 
     versions = file_transport.get_files(Target(compression=None),
@@ -1571,7 +1586,7 @@ def test_archive_receiver_does_not_hash_unselected_uploads(tmp_path, monkeypatch
     destination.mkdir()
     (source / "file").write_bytes(b"payload")
     archive = BytesIO()
-    send_archive(source, files=(("file", "first"), ("file", "second")), stream=archive)
+    send_archive(source, files={"first": "file", "second": "file"}, stream=archive)
     archive.seek(0)
     original = hashlib.sha256
     hashes = []
@@ -1646,7 +1661,7 @@ def test_archive_publication_conditions_apply_to_individual_members(tmp_path, fa
     if failure == "exists":
         blocked.write_bytes(b"keep")
     archive = BytesIO()
-    send_archive(source, stream=archive, files=["blocked", "accepted"])
+    send_archive(source, stream=archive, files={"blocked": "blocked", "accepted": "accepted"})
     archive.seek(0)
     receipts = receive_archive(destination, stream=archive, names=["blocked", "accepted"])
     conditions = {
@@ -1679,7 +1694,7 @@ def test_archive_reports_member_failures_without_blocking_other_publications(tmp
     (destination / "collision").write_bytes(b"keep")
     names = ["valid", "missing", "changed", "collision"]
     archive = BytesIO()
-    send_archive(source, compression, stream=archive, files=names, allow_member_errors=True)
+    send_archive(source, compression, stream=archive, files={name: name for name in names}, allow_member_errors=True)
     archive.seek(0)
     receipts = receive_archive(destination, compression, stream=archive, names=names, best_effort=True)
     assert isinstance(receipts["missing"], str)
@@ -1710,7 +1725,7 @@ def test_archive_member_failures_are_not_reported_from_invalid_archive(tmp_path)
     destination.mkdir()
     (source / "valid").write_bytes(b"valid")
     archive = BytesIO()
-    send_archive(source, stream=archive, files=["valid", "missing"], allow_member_errors=True)
+    send_archive(source, stream=archive, files={"valid": "valid", "missing": "missing"}, allow_member_errors=True)
     with pytest.raises(ValueError):
         receive_archive(destination, stream=BytesIO(archive.getvalue() + b"x"),
                         names=["valid", "missing"], best_effort=True)
@@ -1797,7 +1812,7 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
     archive = BytesIO()
     names = ["blocked/bad", "good"]
     send_archive(source, compression, stream=archive,
-                 files=[("bad", names[0]), ("good", names[1])])
+                 files={names[0]: "bad", names[1]: "good"})
     archive.seek(0)
     if not best_effort:
         with pytest.raises(OSError):
@@ -1826,7 +1841,7 @@ def test_local_staging_failure_does_not_hide_invalid_archive(tmp_path):
     (destination / "blocked").write_text("keep")
     archive = BytesIO()
     send_archive(source, stream=archive,
-                 files=[("bad", "blocked/bad"), ("good", "good")])
+                 files={"blocked/bad": "bad", "good": "good"})
     with pytest.raises(ValueError):
         receive_archive(destination, stream=BytesIO(archive.getvalue() + b"x"),
                         names=["blocked/bad", "good"], best_effort=True)
@@ -1842,7 +1857,7 @@ def test_archive_read_error_is_not_a_member_staging_failure(tmp_path):
     destination.mkdir()
     (source / "file").write_bytes(b"x" * (2 * 1024 * 1024))
     archive = BytesIO()
-    send_archive(source, stream=archive, files=["file"])
+    send_archive(source, stream=archive, files={"file": "file"})
 
     class BrokenStream(BytesIO):
         def read(self, size=-1):
@@ -1877,7 +1892,7 @@ def test_file_read_rejects_fifo_substituted_after_stat(tmp_path, monkeypatch, op
     monkeypatch.setattr(os, "open", replace_before_open)
     with pytest.raises(ValueError, match="not a regular file"):
         if operation == "archive":
-            send_archive(tmp_path, stream=BytesIO(), files=["source"])
+            send_archive(tmp_path, stream=BytesIO(), files={"source": "source"})
         else:
             stream_snapshot(path, stream=BytesIO())
 
@@ -1942,7 +1957,7 @@ def test_archive_sender_reuses_opened_file_metadata(tmp_path, monkeypatch):
 
     monkeypatch.setattr(tarfile.TarFile, "gettarinfo", unexpected)
     archive = BytesIO()
-    send_archive(source, stream=archive, files=[("file", name)])
+    send_archive(source, stream=archive, files={name: "file"})
     archive.seek(0)
     with tarfile.open(fileobj=archive, mode="r:") as contents:
         member = contents.next()

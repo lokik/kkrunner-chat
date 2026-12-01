@@ -11,7 +11,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.files.queries import _sources, checked_files, query_files
 from kkrunner.files.snapshots import local_snapshot, snapshot_destination, stream_snapshot
 from kkrunner.files.transfer import (
-    archive_compressions, relative_file_pairs, relative_transfer_name, send_archive, receive_archive,
+    archive_compressions, relative_file_map, relative_transfer_name, send_archive, receive_archive,
     publish_archive, discard_archive, receive_and_publish_archive,
 )
 from kkrunner.files.fingerprints import FileFingerprint
@@ -53,13 +53,13 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
     source_root, destination_root = (local, remote) if upload else (remote, local)
     source_path, destination_path = (Path, PurePosixPath) if upload else (PurePosixPath, Path)
-    pairs = relative_file_pairs(
+    members = relative_file_map(
         files, source_root, destination_root,
         source_path=source_path, destination_path=destination_path,
     )
-    names = tuple(name for _, name in pairs)
-    expected = set(names)
-    hashed = (expected if digest else set()) if isinstance(digest, bool) else {
+    names = tuple(members)
+    expected = members.keys()
+    hashed = (set(expected) if digest else set()) if isinstance(digest, bool) else {
         relative_transfer_name(path, destination_root, destination_path)
         for path in _sources(digest)
     }
@@ -73,7 +73,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         if condition[1] is not None:
             hashed.add(name)
         publication[name] = condition
-    if not pairs:
+    if not members:
         return {} if results is None else results
     selection = True if hashed == expected else sorted(hashed)
     compression = archive_compression(target)
@@ -81,7 +81,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         digests = target.call_stream(
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
             names=names, digest=selection,
-            stream_from=partial(send_archive, source_root, compression=compression, files=pairs),
+            stream_from=partial(send_archive, source_root, compression=compression, files=members),
         )
         if not isinstance(digests, dict) or digests.keys() != expected:
             raise OSError("Incomplete file transfer receipt")
@@ -92,8 +92,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
                     raise OSError("Invalid file transfer digest")
             elif value is not None:
                 raise OSError("Unexpected file transfer digest")
-        return {os.fspath(destination_root.joinpath(*PurePosixPath(target).parts)): digests[target]
-                for _, target in pairs}
+        return {os.fspath(destination_root / name): digests[name] for name in names}
 
     if results is None:
         results = {}
@@ -108,7 +107,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     try:
         target.call_stream(
             Operation.standalone(send_archive), os.fspath(source_root), compression,
-            files=pairs, allow_member_errors=best_effort, stream_to=receive,
+            files=members, allow_member_errors=best_effort, stream_to=receive,
         )
     except BaseException:
         discard_archive(receipts)
