@@ -656,27 +656,26 @@ class Run:
         identity, status = backend_execution.confirm_submission(facts)
         return identity, status, interrupted
 
-    def _wait_native(self, backend_id, on_output, *, detached, follow_options,
-                output_requested=None, stop_requested=None):
-        """Observe on the shared loop and retain its reply, error and interruption."""
-        if stop_requested is not None and stop_requested():
+    def _wait_native(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
+        """Own observation registration and wait for its actual completion."""
+        stop = self._observation_stopped if self._can_stop_observation() else None
+        if stop is not None and stop.is_set():
             return None, None, None
-        return wait_on_client_loop(
-            self._observe_live, backend_id, on_output, detached=detached,
-            follow_options=follow_options, output_requested=output_requested,
-            stop_requested=stop_requested,
-        )
 
-    async def _observe_live(self, backend_id, on_output, *, stop_requested, **options):
-        self._observer = asyncio.current_task()
-        try:
-            # Register before testing the stop flag so a concurrent stop
-            # either prevents observation or interrupts the registered task.
-            if stop_requested is not None and stop_requested():
-                return None
-            return await self._observe_native(backend_id, on_output, **options)
-        finally:
-            self._observer = None
+        async def observe():
+            self._observer = asyncio.current_task()
+            try:
+                # Register first: a concurrent stop either prevents observation
+                # or interrupts the registered task.
+                if stop is None or not stop.is_set():
+                    return await self._observe_native(
+                        backend_id, on_output, detached=detached,
+                        follow_options=follow_options, output_requested=output_requested,
+                    )
+            finally:
+                self._observer = None
+
+        return wait_on_client_loop(observe)
 
     async def _observe_native(self, backend_id, on_output, *, detached, follow_options, output_requested=None):
         """Return native facts and a separate, operation-local delivery error."""
@@ -784,7 +783,6 @@ class Run:
                 before.execution.backend_id, self._observed_output,
                 detached=before.detached, follow_options=follow_options,
                 output_requested=self._output_subscription,
-                stop_requested=self._observation_stopped.is_set if self._can_stop_observation() else None,
             )
             if error is not None:
                 raise error

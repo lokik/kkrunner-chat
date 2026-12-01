@@ -58,7 +58,10 @@ class Target:
             operation, identity, on_output, submitting=False, observe_only=True,
             output=enabled, **options,
         )
-        return await call.observe(subscription, completion)
+        try:
+            return await call.wait(subscription, completion=completion)
+        finally:
+            await call.close()
 
     def run(self, argv, *, cwd=None, input=None, check=True):
         raise NotImplementedError

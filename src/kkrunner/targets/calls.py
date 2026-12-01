@@ -113,10 +113,3 @@ class Call:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-
-    async def observe(self, subscription, completion=None):
-        """Own one observation's wait and release its invocation resources."""
-        try:
-            return await self.wait(subscription, completion=completion)
-        finally:
-            await self.close()
