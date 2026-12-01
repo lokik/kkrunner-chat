@@ -56,72 +56,6 @@ def collection_fields(record, *, files=None, collection_error=None):
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-def collect_result_files(record, *, publish=None, retrieve_ended=True):
-    """Collect under file ownership; return the confirmed checkpoint and final fields.
-
-    Only actual filesystem operations are classified as file failures.
-    Checkpoint writes and interrupts propagate to the completion boundary.
-    """
-    from subprocess import SubprocessError
-
-    from kkrunner.client.file_session import validate_collection, discover_results, collect_results
-
-    if not record.state.is_terminal or record.file_state == RunFileState.WAITING:
-        raise ValueError("File collection requires confirmed terminal output")
-    files = record.files
-    target = record.execution.target
-    fields = collection_fields(record)
-    if not fields["file_state"].is_finalizing or (
-        not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
-    ):
-        return record, fields, None
-
-    try:
-        validate_collection(target, files)
-    except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-        return record, collection_fields(record, collection_error=exc), exc
-
-    if record.file_state == RunFileState.DISCOVERING:
-        stream_decision = None
-        if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
-            stream_decision = "failed", record.message or "Output publication failed"
-        elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
-            stream_decision = "skipped", None
-        try:
-            files, error = discover_results(
-                target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
-                local_stream_decision=stream_decision,
-            )
-        except Exception as exc:
-            error = exc
-        if error is not None:
-            if not isinstance(error, Exception):
-                raise error
-            return record, collection_fields(record, files=files, collection_error=error), error
-        record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
-        files = record.files
-        # A concurrent native refinement can confirm that no producer ran.
-        # Do not transfer in that case, even after membership was committed.
-        if record.failure_phase in NO_EXECUTION_FAILURES:
-            return record, collection_fields(record), None
-
-    try:
-        files, error = collect_results(
-            target, files, sync=record.durable,
-            digest_regular_files=record.requires_file_digests,
-        )
-    except BaseException as exc:
-        error = exc
-    if error is not None and not isinstance(error, Exception):
-        (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
-        raise error
-
-    fields = collection_fields(record, files=files, collection_error=error)
-    if fields["file_state"].is_finalizing:
-        raise RuntimeError("Successful file collection did not capture its files")
-    return record, fields, error
-
-
 class ProcessingPending(RuntimeError):
     """Execution finished, but this observer does not own result processing."""
 
@@ -228,28 +162,79 @@ def failed_file_fields(record, exc, *, phase=None):
 def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True):
     """Settle confirmed file collection, independently of application processing.
 
-    Return (confirmed record, error). READY is a confirmed collection boundary.
-    Interrupted or unconfirmed writes raise, retaining their recoverable checkpoint.
+    Return (confirmed record, error). Interrupted or unconfirmed writes raise,
+    retaining their recoverable checkpoint.
     """
+    from subprocess import SubprocessError
+    from kkrunner.client.file_session import validate_collection, discover_results, collect_results
+
     if not record.state.is_terminal:
         raise ValueError("Completion requires a confirmed terminal execution state")
-
     if not record.is_active:
         return record, None
     if close_error is not None:
         if record.file_state.is_finalizing:
             fields = collection_fields(record, collection_error=close_error)
             if fields["file_failure_phase"] == FailurePhase.OUTPUT:
-                close_error = OSError(fields["file_message"])  # The confirmed producer error wins.
+                close_error = OSError(fields["file_message"])
         else:
             fields = failed_file_fields(record, close_error)
         return publish_file_fields(record, fields, publish=publish), close_error
     if record.file_state == RunFileState.WAITING:
         return record, None
+
+    error = None
     if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
-        record, fields, error = collect_result_files(
-            record, publish=publish, retrieve_ended=retrieve_ended,
-        )
+        files, target = record.files, record.execution.target
+        fields = collection_fields(record)
+        if fields["file_state"].is_finalizing and (
+            retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
+        ):
+            try:
+                validate_collection(target, files)
+            except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
+                fields = collection_fields(record, collection_error=exc)
+                return publish_file_fields(record, fields, publish=publish), exc
+
+            if record.file_state == RunFileState.DISCOVERING:
+                stream_decision = None
+                if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
+                    stream_decision = "failed", record.message or "Output publication failed"
+                elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
+                    stream_decision = "skipped", None
+                try:
+                    files, error = discover_results(
+                        target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
+                        local_stream_decision=stream_decision,
+                    )
+                except Exception as exc:
+                    error = exc
+                if error is not None:
+                    if not isinstance(error, Exception):
+                        raise error
+                    fields = collection_fields(record, files=files, collection_error=error)
+                    return publish_file_fields(record, fields, publish=publish), error
+                record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+                files = record.files
+
+            # A newly confirmed no-producer outcome must not start transfer.
+            if record.failure_phase in NO_EXECUTION_FAILURES:
+                fields = collection_fields(record)
+            else:
+                try:
+                    files, error = collect_results(
+                        target, files, sync=record.durable,
+                        digest_regular_files=record.requires_file_digests,
+                    )
+                except BaseException as exc:
+                    error = exc
+                if error is not None and not isinstance(error, Exception):
+                    (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+                    raise error
+                fields = collection_fields(record, files=files, collection_error=error)
+                if fields["file_state"].is_finalizing:
+                    raise RuntimeError("Successful file collection did not capture its files")
+
         record = publish_file_fields(record, fields, publish=publish)
         if error is None and record.file_state == RunFileState.FAILED:
             error = OSError(record.file_message or "Run file processing failed")

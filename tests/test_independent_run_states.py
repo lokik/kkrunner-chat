@@ -939,7 +939,7 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
-    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.runs.processing import finish_files
     from kkrunner.runs.records import RunRecord
 
     path = tmp_path / "out"
@@ -959,15 +959,16 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("The committed producer decision needs no filesystem collection")
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    _, fields, error = collect_result_files(record)
-    assert error is None
+    confirmed, error = finish_files(record)
     if decision == "publication_error":
-        assert fields["file_state"] == RunFileState.FAILED
-        assert fields["file_failure_phase"] == FailurePhase.OUTPUT
-        assert fields["files"].outputs.stdout.availability_state == "failed"
+        assert str(error) == confirmed.file_message == "publisher lost"
+        assert confirmed.file_state == RunFileState.FAILED
+        assert confirmed.file_failure_phase == FailurePhase.OUTPUT
+        assert confirmed.files.outputs.stdout.availability_state == "failed"
     else:
-        assert fields["file_state"] == RunFileState.DONE
-        assert fields["files"].outputs.stdout.availability_state == "skipped"
+        assert error is None
+        assert confirmed.file_state == RunFileState.DONE
+        assert confirmed.files.outputs.stdout.availability_state == "skipped"
 
 
 @pytest.mark.parametrize("producer_error", ["publisher lost", "", None])
@@ -1056,14 +1057,19 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
     )
     failure = OSError("raw transfer exception")
 
-    def collect(record, **kwargs):
-        return record, dict(
-            files=record.files, file_state=RunFileState.FAILED,
-            file_failure_phase=FailurePhase.FILES,
-            file_message="classified collection diagnostic",
-        ), failure
+    classify = processing_module.collection_fields
 
-    monkeypatch.setattr(processing_module, "collect_result_files", collect)
+    def collect(target, files, **kwargs):
+        return files, failure
+
+    def classify_failure(record, **kwargs):
+        fields = classify(record, **kwargs)
+        if kwargs.get("collection_error") is failure:
+            fields["file_message"] = "classified collection diagnostic"
+        return fields
+
+    monkeypatch.setattr(file_session_module, "collect_results", collect)
+    monkeypatch.setattr(processing_module, "collection_fields", classify_failure)
     with pytest.raises(OSError) as exc:
         run.run()
     assert exc.value is failure
@@ -1177,7 +1183,7 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
 
 def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, monkeypatch):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.runs.processing import finish_files
 
     path = tmp_path / "out"
     files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="pending")))
@@ -1196,7 +1202,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
         return record.update_files(**fields)
 
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
-        collect_result_files(record, publish=publish)
+        finish_files(record, publish=publish)
     assert saved == [dict(files=progress, file_state=RunFileState.COLLECTING)]
 
 
@@ -1244,17 +1250,17 @@ def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monke
 
 
 def test_collection_rejects_nonterminal_record(tmp_path):
-    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.runs.processing import finish_files
 
     record = RunRecord.new(directory=tmp_path)
-    with pytest.raises(ValueError, match="confirmed terminal output"):
-        collect_result_files(record)
+    with pytest.raises(ValueError, match="confirmed terminal execution state"):
+        finish_files(record)
 
 
 @pytest.mark.parametrize("mode", ["local", "shared", "remote"])
 def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monkeypatch, mode):
     from kkrunner.files.manifest import FileManifest, FileMapping
-    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.runs.processing import finish_files
     from kkrunner.targets import LocalTarget, SshTarget
 
     target = LocalTarget() if mode == "local" else SshTarget("cluster")
@@ -1278,17 +1284,16 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
 
     monkeypatch.setattr(file_session_module, "validate_collection", restore)
     monkeypatch.setattr(file_session_module, "discover_results", discover)
-    _, fields, error = collect_result_files(
-        record, retrieve_ended=False,
-    )
+    confirmed, error = finish_files(record, retrieve_ended=False)
     expected = []
     if mode == "remote":
         assert error is None
-        assert fields["file_state"] is RunFileState.DISCOVERING
+        assert confirmed is record
+        assert confirmed.file_state is RunFileState.DISCOVERING
     else:
         expected.extend(("restore", "discover"))
         assert isinstance(error, OSError)
-        assert fields["file_failure_phase"] is FailurePhase.DISCOVERY
+        assert confirmed.file_failure_phase is FailurePhase.DISCOVERY
     assert events == expected
 
 

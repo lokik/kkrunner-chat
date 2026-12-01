@@ -239,19 +239,17 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     from dataclasses import replace
     from kkrunner import RunFileState
     from kkrunner.runs import RunRecord
-    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.runs.processing import finish_files
 
     record = replace(RunRecord.new(directory=directory, target=client.target,
                                    files=session.files),
                      state=RunState.FAILED, return_code=127, failure_phase=phase,
                      file_state=RunFileState.COLLECTING)
-    with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
-        collect_fixture(session, record.observed_status())
     monkeypatch.setattr(file_session, "validate_collection", unexpected_transfer)
-    _, fields, error = collect_result_files(record)
+    confirmed, error = finish_files(record)
     assert error is None
-    assert fields["file_state"] is RunFileState.DONE
-    final = fields["files"]
+    assert confirmed.file_state is RunFileState.DONE
+    final = confirmed.files
     assert final.outputs.captured_at is None
     assert not final.outputs.versions_by_path()
     assert not final.outputs.caches
