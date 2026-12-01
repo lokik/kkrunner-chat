@@ -417,8 +417,9 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     run.submit()
     other = manager.attach(run.record, process_result=parser)
     try:
-        with pytest.raises(RuntimeError, match="A live client owns this run"):
-            run.wait()
+        with manager.store.observation_lock(run.record):
+            with pytest.raises(RuntimeError, match="A live client owns this run"):
+                run.wait()
         other.wait()
     finally:
         other.close()
@@ -433,8 +434,7 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
 
     monkeypatch.setattr(run, "_observe_native", unexpected)
     monkeypatch.setattr(run, "_configure_observation", unexpected_configuration)
-    from kkrunner.runs import processing
-    monkeypatch.setattr(processing, "collect_result_files", unexpected_configuration)
+    monkeypatch.setattr(run_module, "finish_files", unexpected_configuration)
     if processed:
         with pytest.raises(ProcessingPending, match="Another observer processed"):
             run.wait()

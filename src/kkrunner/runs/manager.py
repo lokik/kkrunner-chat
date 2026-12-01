@@ -268,15 +268,12 @@ class RunManager:
             yield
 
     @contextmanager
-    def _try_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None,
-                            transfer=False):
-        """Read under file ownership; a successful attach transfers the lock."""
+    def _try_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None):
+        """Read under file ownership for the duration of this operation."""
         store, owner = claim_file_ownership(record, self.store, required=required, busy_error=busy_error)
         try:
             latest = resolve_record(record, store) if owner is not None or read_busy else None
             yield latest, owner
-            if transfer:
-                owner = None
         finally:
             if owner is not None:
                 owner.release()
@@ -492,23 +489,22 @@ class RunManager:
         self, run, *, process_result=None,
         callback=None, output_listener=None,
     ):
-        """Claim saved execution for observation; only wait or refresh contacts the backend."""
+        """Open a saved execution; wait() acquires file ownership when it starts."""
         from kkrunner.runs.run import Run
-        with self._try_file_ownership(run, required=True, transfer=True) as (record, owner):
-            if not record.is_active:
-                raise RuntimeError("Run files are already finalized; use explicit retry")
-            if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
-                raise ProcessingPending("Use retry_postprocessing() for already collected files")
-            if record.file_state.is_finalizing:
-                raise ProcessingPending("Use collect_files() for already published outputs")
-            if record.execution.backend_id is None:
-                raise RuntimeError(f"Run {record.id} has no backend reference")
-            if not record.execution.available:
-                raise ValueError("Unsupported backend or transport; only local history is available")
-            # Successful construction transfers ownership to Run until wait() or close().
-            return Run(
-                manager=self, record=record,
-                process_result=process_result, callback=callback,
-                observation_lock=owner, output_listener=output_listener,
-            )
+        record = resolve_record(run, self.store)
+        if not record.is_active:
+            raise RuntimeError("Run files are already finalized; use explicit retry")
+        if record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING):
+            raise ProcessingPending("Use retry_postprocessing() for already collected files")
+        if record.file_state.is_finalizing:
+            raise ProcessingPending("Use collect_files() for already published outputs")
+        if record.execution.backend_id is None:
+            raise RuntimeError(f"Run {record.id} has no backend reference")
+        if not record.execution.available:
+            raise ValueError("Unsupported backend or transport; only local history is available")
+        return Run(
+            manager=self, record=record,
+            process_result=process_result, callback=callback,
+            output_listener=output_listener,
+        )
 

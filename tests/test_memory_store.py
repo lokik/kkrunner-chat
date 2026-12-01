@@ -363,10 +363,15 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
         assert record.state == RunState.UNKNOWN and record.detached
         attached = a.attach(record)
         lock = memory.observation_lock(record)
-        assert not lock.acquire(blocking=False)
-        with pytest.raises(RuntimeError, match="A live client owns this run"):
-            b.attach(record)
-        assert b.refresh((record,))[0] == memory.get(record.id)
+        assert lock.acquire(blocking=False)
+        try:
+            peer = b.attach(record)
+            with pytest.raises(RuntimeError, match="A live client owns this run"):
+                peer.wait()
+            assert b.refresh((record,))[0] == memory.get(record.id)
+        finally:
+            lock.release()
+            peer.close()
         gate.touch()
         attached.wait()
         assert memory.get(dated_id("same")).state == RunState.FINISHED
@@ -386,10 +391,12 @@ def test_attach_does_not_create_client_until_observation_is_claimed(store, tmp_p
                                execution=record.execution.submitted("native"))
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("No observer can be opened"))
     with store.observation_lock(stale):
+        attached = manager.attach(stale)
         with pytest.raises(RuntimeError, match="A live client owns this run"):
-            manager.attach(stale)
+            attached.wait()
 
     save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+    assert attached.wait().return_code == 0
     with pytest.raises(RuntimeError, match="already finalized"):
         manager.attach(stale)
     owner = store.observation_lock(stale)
@@ -398,7 +405,7 @@ def test_attach_does_not_create_client_until_observation_is_claimed(store, tmp_p
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, memory):
+def test_failed_wait_lookup_releases_observation_claim(tmp_path, monkeypatch, memory):
     from kkrunner.backends import DirectBackend
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
@@ -408,17 +415,23 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
                                 backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native"))
-    def fail(*executions):
-        assert executions == (record.execution,)
+    attached = manager.attach(record)
+
+    def fail(run_id):
+        assert run_id == record.id
         lock = store.observation_lock(record)
         assert not lock.acquire(blocking=False)
-        raise OSError("cannot open streams")
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", fail)
-    with pytest.raises(OSError, match="cannot open streams"):
-        manager.attach(record)
+        raise OSError("cannot load current record")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get", fail)
+        with pytest.raises(OSError, match="cannot load current record"):
+            attached.wait()
     lock = store.observation_lock(record)
     assert lock.acquire(blocking=False)
     lock.release()
+    save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+    assert attached.wait().return_code == 0
 
 
 def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(tmp_path, monkeypatch):
@@ -443,7 +456,7 @@ def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
     from kkrunner.runs import run as run_module
-    monkeypatch.setattr(run_module, "collect_result_files", unexpected)
+    monkeypatch.setattr(run_module, "finish_files", unexpected)
     monkeypatch.setattr(run_module, "_close_distinct", unexpected)
     run = manager.attach(record)
     monkeypatch.setattr(type(run), "_configure_observation", fail)
