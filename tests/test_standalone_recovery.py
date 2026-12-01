@@ -175,7 +175,7 @@ def test_modified_artifacts_are_not_reprocessed(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = pending(manager, tmp_path)
     Path(record.files.output_file).write_text("different")
-    with pytest.raises(ValueError, match="unchanged historical artifacts"):
+    with pytest.raises(ValueError, match="unchanged captured artifacts"):
         manager.retry_postprocessing(record.id, lambda outcome: pytest.fail("unverified callback"))
     assert manager.store.get(record.id).file_state == RunFileState.POSTPROCESSING
 
@@ -249,7 +249,7 @@ def test_tracked_execution_survives_observer_process_death(tmp_path, monkeypatch
     script = """
 import os, sys
 from pathlib import Path
-from kkrunner import ExecutionSpec, RunStore
+from kkrunner import ExecutionSpec, FilePlan, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.client import ExecutionClient
 from kkrunner.runs.manager import RunManager
@@ -329,7 +329,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     assert completed.state == RunState.FINISHED
     assert completed.files.captured_at is not None
     output.write_text("changed")
-    assert not manager.output_file_is_current(completed)
+    assert not completed.files.stdout.version.is_current()
 
 
 @pytest.mark.parametrize(
@@ -348,7 +348,7 @@ def test_current_schema_rejects_invalid_field_types(tmp_path, field, value):
     record = pending(manager, tmp_path)
     path = manager.store._path(record)
     data = json.loads(path.read_text())
-    assert data["schema_version"] == record.schema_version
+    assert data["schema_version"] == record.to_dict()["schema_version"]
     data[field] = value
     path.write_text(json.dumps(data))
     with pytest.raises(CorruptRunRecord) as error:
@@ -373,15 +373,17 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     ssh_stub.write_text('#!/bin/sh\nshift\nexec /bin/sh -c "$1"\n')
     ssh_stub.chmod(0o755)
     transport = SshTarget(host="loopback", ssh=str(ssh_stub), python_command=(sys.executable,))
-    original_get_file = SshTarget.get_file
+    from kkrunner.files import transport as file_transport
+
+    original_get_files = file_transport.get_files
     fail_download = True
 
-    async def get_file(self, source, destination, **kwargs):
-        if fail_download and str(source).endswith("answer.txt"):
+    def get_files(target, files, *args, **kwargs):
+        if fail_download and any(str(source).endswith("answer.txt") for source, _ in files):
             raise OSError("interrupted download")
-        return await original_get_file(self, source, destination, **kwargs)
+        return original_get_files(target, files, *args, **kwargs)
 
-    monkeypatch.setattr(SshTarget, "get_file", get_file)
+    monkeypatch.setattr(file_transport, "get_files", get_files)
     executor = ExecutionClient(SupervisedBackend, target=transport)
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = executor.create_run(
@@ -402,10 +404,11 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     assert failed.file_failure_phase == FailurePhase.DOWNLOAD
     assert failed.return_code == 0
     fail_download = False
-    async def unexpected_job(*args, **kwargs):
-        pytest.fail("File collection must not construct a Job")
+    def unexpected_job(*args, **kwargs):
+        pytest.fail("File collection must not construct a native execution binding")
 
-    monkeypatch.setattr(ExecutionClient, "open_run_parts_async", unexpected_job)
+    from kkrunner.client.backend_execution import ExecutionBinding
+    monkeypatch.setattr(ExecutionBinding, "__init__", unexpected_job)
     completed = manager.collect_files(failed)
     assert completed.return_code == 0
     assert completed.file_state == RunFileState.DONE
