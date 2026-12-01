@@ -319,34 +319,40 @@ class DirectBackend(Backend):
                             stderr=outputs.get("err", subprocess.DEVNULL),
                             start_new_session=True,
                         )
-                        async def stop_and_reap():
-                            nonlocal facts
-                            await stop_process_group(child.pid)
-                            if facts is None:
-                                code = await wait_detached_process(child)
-                                if facts is None:
-                                    facts = process_exit_reply(code, cancelled=True)
+                        async def stop_group():
+                            try:
+                                await stop_process_group(child.pid)
+                            except (Exception, asyncio.CancelledError) as error:
+                                if child.returncode is None:
+                                    native.cancel()
+                                return error
 
                         def stop():
                             nonlocal stopping
-                            if stopping is None:
-                                stopping = asyncio.create_task(stop_and_reap())
+                            if stopping is None and not native.done():
+                                stopping = asyncio.create_task(stop_group())
 
                         async def wait_native():
                             nonlocal facts
-                            code = await wait_detached_process(child)
-                            if facts is None:
-                                facts = process_exit_reply(code, cancelled=stopping is not None)
-                            if stopping is not None:
-                                await asyncio.shield(stopping)
+                            try:
+                                await wait_detached_process(child)
+                            finally:
+                                error = await stopping if stopping is not None else None
+                                if child.returncode is not None:
+                                    facts = process_exit_reply(child.returncode, cancelled=stopping is not None and error is None)
+                                if error is not None:
+                                    raise error
                             return facts
 
                         await accept()
+                        native = asyncio.create_task(wait_native())
+                        tasks.append(native)
                         facts = await controlled_named_files(
-                            wait_native(), stdout, stderr,
+                            asyncio.shield(native), stdout, stderr,
                             stdout_path=paths["out"], stderr_path=paths["err"],
                             control=control, output=output, cancel=stop,
                         )
+                        tasks.clear()  # A completed reply already settled both tasks.
                     else:
                         stop_requested = asyncio.get_running_loop().create_future()
                         child, exited = await start_piped_process(
@@ -360,7 +366,7 @@ class DirectBackend(Backend):
                                 task.result()
                 finally:
                     if stopping is not None:
-                        retirement = stopping
+                        retirement = native
                     elif tasks:
                         for task in tasks:
                             task.cancel()
