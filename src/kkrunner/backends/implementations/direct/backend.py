@@ -184,8 +184,14 @@ class DirectBackend(Backend):
                 facts["mpi_warning"] = mpi_warning
             return facts
 
-        async def execute():
-            nonlocal identity
+        try:
+            # Resolve the selected command on its execution host before touching outputs.
+            prepared = prepare_mpi(request)
+            request = prepared["request"]
+            mpi_warning = prepared["warning"]
+            if not prepared["use_stdin"]:
+                stdin = None
+            prepare_target_outputs(request)
             child = stopping = exited = None
             owns_pipes = False
             tasks = []
@@ -203,12 +209,12 @@ class DirectBackend(Backend):
                             raise ValueError("Detached stdin requires a file descriptor")
                         forwarded_input, input_stream = input_stream, asyncio.subprocess.PIPE
                 outputs = dict(files or {})
-                paths = (("out", request.get("output_file")), ("err", request.get("error_file")))
+                paths = {"out": request.get("output_file"), "err": request.get("error_file")}
                 # An explicit borrowed handle already materializes its named
                 # path. Reuse it for the other role rather than replacing its inode.
-                opened = {path: outputs[kind] for kind, path in paths
+                opened = {path: outputs[kind] for kind, path in paths.items()
                           if path is not None and kind in outputs}
-                for kind, path in paths:
+                for kind, path in paths.items():
                     if kind not in outputs and path is not None:
                         if path not in opened:
                             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -313,7 +319,7 @@ class DirectBackend(Backend):
                     if detached:
                         facts, output_drained, observation_error = await observe_file_subscription(
                             wait_native(),
-                            {"out": request.get("output_file"), "err": request.get("error_file")},
+                            paths,
                             {"out": stdout, "err": stderr}, {"out": 0, "err": 0}, control,
                             output=output, poll_interval=0.2, cancel=stop,
                         )
@@ -330,7 +336,6 @@ class DirectBackend(Backend):
                         for task in reversed(tasks):
                             if task.done():
                                 task.result()
-                    return facts
                 except BaseException:
                     if child is not None and not detached and not owns_pipes:
                         stop()
@@ -353,15 +358,7 @@ class DirectBackend(Backend):
                             await finish_owned_task(retirement)
                             raise
 
-        try:
-            # Resolve the selected command on its execution host before touching outputs.
-            prepared = prepare_mpi(request)
-            request = prepared["request"]
-            mpi_warning = prepared["warning"]
-            if not prepared["use_stdin"]:
-                stdin = None
-            prepare_target_outputs(request)
-            return outcome(await execute())
+            return outcome(facts)
         except Exception as exc:
             if identity is not None and detached:
                 return outcome(status_reply("unknown", error=str(exc)))
