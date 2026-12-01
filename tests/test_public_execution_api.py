@@ -33,9 +33,18 @@ def test_reusable_client_and_named_streams(tmp_path, capsys):
     assert (tmp_path / "out").read_text() == "42\n"
     assert capsys.readouterr().out == ""
     run = client.create_run([sys.executable, "-c", "pass"])
-    assert run.client is client
-    assert run.record.store is None
-    assert run.run().return_code == 0
+    try:
+        assert run.client is client
+        assert run.record.store is None
+        with pytest.raises(RuntimeError, match="Run has not been submitted"):
+            run.wait()
+        assert run.state == kkrunner.RunState.NEW
+        outcome = run.run()
+        assert outcome.return_code == 0
+        assert outcome.state == kkrunner.RunState.FINISHED
+        assert run.result is outcome
+    finally:
+        run.close()
 
 
 @pytest.mark.parametrize("create", [

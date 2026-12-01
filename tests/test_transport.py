@@ -535,17 +535,6 @@ def test_ssh_batch_incomplete_archive_does_not_publish(tmp_path):
     assert list(remote.iterdir()) == [remote / "first"]
 
 
-def test_ssh_client_compression_roundtrips_from_transport():
-    from kkrunner.client import ExecutionClient
-    from kkrunner.backends import DirectBackend
-
-    for compression in (None, "auto", "gz", "bz2", "xz", "zstd"):
-        client = ExecutionClient(DirectBackend, target=SshTarget("cluster", compression=compression))
-        assert client.target.compression == compression
-        restored = ExecutionClient.from_config(client.target.to_dict(), client.backend)
-        assert restored.target == client.target
-        assert restored.target.compression == compression
-
 @pytest.mark.parametrize("factory", (LocalTarget, _LoopbackSshTransport))
 @pytest.mark.parametrize("check", (False, True))
 @pytest.mark.parametrize("send_input", (False, True))
@@ -644,18 +633,6 @@ def test_agent_ssh_uses_raw_portable_file_operations(tmp_path):
     verify()
     assert destination.read_text() == "abc"
     assert destination.stat().st_mtime_ns == mtime_ns
-
-
-def test_ssh_client_retains_target_python_configuration():
-    from kkrunner.client import ExecutionClient
-    from kkrunner.backends import DirectBackend
-
-    client = ExecutionClient(
-        DirectBackend, target=SshTarget("cluster", python_command=("python3.12",)),
-    )
-    assert client.target.python_command == ("python3.12",)
-    restored = ExecutionClient.from_config(client.target.to_dict(), client.backend)
-    assert restored.target == client.target
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -890,15 +867,6 @@ def test_locally_unavailable_compression_needs_no_remote_probe(monkeypatch):
 
     with pytest.raises(ValueError, match="xz.*not supported"):
         module.archive_compression(Target(compression="xz"))
-
-
-@pytest.mark.parametrize("old", [False, True])
-def test_obsolete_persisted_compression_is_rejected(old):
-    from kkrunner.targets import target_from_dict
-
-    with pytest.raises(TypeError, match="zstd"):
-        target_from_dict({"kind": "ssh", "host": "cluster", "zstd": old})
-
 
 
 @pytest.mark.parametrize("compression", ["", "gz", "bz2", "xz", "zst"])

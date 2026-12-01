@@ -101,29 +101,24 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
     return job, execution, request
 
 
-def test_public_run_latches_cancel_before_submit(tmp_path):
-    job, execution, _ = _controlled_job(prepare=False)
-    run = job
-    run.cancel()
-    assert run.state is RunState.CANCELLED
-    assert run.file_state is RunFileState.DONE
-    assert run.backend_id is None
-    for start in (run.run, run.submit):
-        with pytest.raises(asyncio.CancelledError):
-            start()
-    assert not execution.entered.is_set()
-
-
-def test_prelaunch_cancellation_preserves_application_input(tmp_path):
+@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
+def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend):
     path = tmp_path / "input"
     path.write_text("data")
-    run = ExecutionClient().create_run(
+    run = ExecutionClient(backend).create_run(
         ExecutionSpec(("true",), file_plan=FilePlan(
             directory=tmp_path, input_file=path, output_files=("missing.out", "*.result"),
         )),
         process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"),
     )
+    def unexpected(*args, **kwargs):
+        pytest.fail("A cancelled unsubmitted run must not contact the backend")
+
+    monkeypatch.setattr(run._binding, "submit", unexpected)
+    monkeypatch.setattr(run._binding, "cancel", unexpected)
     assert run.cancel() is None
+    assert run.backend_id is None
+    assert run.return_code is None
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.DONE
     assert not run.record.is_active
@@ -132,9 +127,10 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path):
     assert run.files.captured_at is None
     assert all(entry.availability_state == "skipped" for entry in run.files.outputs.entries)
     assert run.cancel() is None
-    with pytest.raises(asyncio.CancelledError):
-        run.run()
-    assert run.record is cancelled
+    for start in (run.run, run.submit):
+        with pytest.raises(asyncio.CancelledError):
+            start()
+    assert run.record == cancelled
     run.close()
     assert path.read_text() == "data"
 

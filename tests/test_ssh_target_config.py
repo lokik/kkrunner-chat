@@ -2,13 +2,18 @@
 
 import pytest
 
+from kkrunner import DirectBackend, ExecutionClient
 from kkrunner.targets import SshTarget, target_from_dict
 
 
 @pytest.mark.parametrize("compression", [None, "auto", "gz", "bz2", "xz", "zstd"])
 def test_ssh_compression_configuration_roundtrip(compression):
-    target = SshTarget("cluster", compression=compression)
-    assert target_from_dict(target.to_dict()) == target
+    target = SshTarget("cluster", compression=compression, python_command=("python3.12",))
+    client = ExecutionClient(DirectBackend, target=target)
+    restored = ExecutionClient.from_config(client.target.to_dict(), client.backend)
+    assert restored.target == target
+    assert restored.target.compression == compression
+    assert restored.target.python_command == ("python3.12",)
 
 
 @pytest.mark.parametrize("zstd", [True, False])
