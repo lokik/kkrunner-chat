@@ -1,21 +1,17 @@
 """Only the current SSH compression configuration is supported."""
 
-from tests._helpers import restored_configuration, execution_configuration
-
 import pytest
 
-from kkrunner import DirectBackend
 from kkrunner.targets import SshTarget, target_from_dict
 
 
 @pytest.mark.parametrize("compression", [None, "auto", "gz", "bz2", "xz", "zstd"])
 def test_ssh_compression_configuration_roundtrip(compression):
     target = SshTarget("cluster", compression=compression, python_command=("python3.12",))
-    client = execution_configuration(DirectBackend, target=target)
-    restored = restored_configuration(client.target.to_dict(), client.backend)
-    assert restored.target == target
-    assert restored.target.compression == compression
-    assert restored.target.python_command == ("python3.12",)
+    restored = target_from_dict(target.to_dict())
+    assert restored == target
+    assert restored.compression == compression
+    assert restored.python_command == ("python3.12",)
 
 
 @pytest.mark.parametrize("zstd", [True, False])
