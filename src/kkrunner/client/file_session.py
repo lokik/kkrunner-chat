@@ -480,8 +480,10 @@ def _published_locally(entry):
     )
 
 
-def _observe_results(target, entries, *, policy, kind, mark):
-    """Select concrete members once and observe the regular-file candidates."""
+def _collect_result_group(target, mapping, entries, *, policy, kind, required,
+                          mark, versions, digest_regular_files):
+    """Select, observe and publish one role's materialized results."""
+    output = kind == "output"
     regular, directories = {}, {}
     for entry in entries:
         if entry.availability_state == "skipped" or _published_locally(entry):
@@ -504,20 +506,37 @@ def _observe_results(target, entries, *, policy, kind, mark):
                 mark(local, "skipped")
                 del regular[path]
 
-    compare = (kind == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
+    if not regular and not directories:
+        return
+    compare = output or policy == FileSyncPolicy.NEVER
     observed, local_info = _observe_file_pairs(
-        target, regular, local_observe=_local_stat if compare else None,
+        target, regular,
+        local_observe=_local_stat if compare and policy != FileSyncPolicy.ALWAYS else None,
     )
-    return regular.values(), directories.values(), observed, local_info
+    if required and output:
+        failures = []
+        for entry in regular.values():
+            item = observed.get(entry.remote_path)
+            if (not entry.optional and item is not None
+                    and (item["status"] != "ok" or item["type"] != "file")):
+                message = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
+                mark(entry.local_path, "failed", message)
+                failures.append(message)
+        if failures:
+            raise FileNotFoundError(failures[0])
 
-
-def _collect_regular_files(target, mapping, candidates, observed, local_info, *, policy,
-                                 kind, mark, versions, digest_regular_files=True):
-    """Synchronize observed regular files without interpreting declarations."""
-    compare = kind == "output" or policy == FileSyncPolicy.NEVER
+    root = Path(mapping.local_root)
+    synchronize = policy != FileSyncPolicy.NEVER
+    existing = {}
+    if directories:
+        create = synchronize
+        if synchronize and not output:
+            create = [path for path, entry in directories.items()
+                      if entry.remote_baseline != ("directory",)]
+        existing = ensure_directories(directories, root=root, create=create)
 
     downloads = {}
-    for entry in candidates:
+    for entry in regular.values():
         local, remote = entry.local_path, entry.remote_path
         item = observed.get(remote)
         if item is None:
@@ -538,20 +557,26 @@ def _collect_regular_files(target, mapping, candidates, observed, local_info, *,
             downloads[local] = remote
         else:
             mark(local, "available" if available else "skipped",
-                 version=version if kind == "output" else None)
+                 version=version)
 
-    if not downloads:
-        return
-    transfers, errors = plan_result_downloads(
-        mapping, downloads, versions if kind == "output" else {}, overwrite=True,
-    )
-    if errors:
-        raise next(iter(errors.values()))
-    download_result_files(
-        target, transfers, source_directory=mapping.remote_root,
-        destination_directory=Path(mapping.local_root), overwrite=True,
-        mark=mark, digest=kind == "output" and digest_regular_files,
-    )
+    if downloads:
+        transfers, errors = plan_result_downloads(
+            mapping, downloads, versions if output else {}, overwrite=True,
+        )
+        if errors:
+            raise next(iter(errors.values()))
+        download_result_files(
+            target, transfers, source_directory=mapping.remote_root,
+            destination_directory=root, overwrite=True,
+            mark=mark, digest=output and digest_regular_files,
+        )
+
+    # A selected child can create a previously absent directory implicitly.
+    missing = [path for path, present in existing.items() if not present]
+    if synchronize and missing:
+        existing.update(ensure_directories(missing, root=root, create=False))
+    for path, present in existing.items():
+        mark(path, "available" if present else "skipped")
 
 
 def _collect_remote_results(target, manifest, required, *, policy, digest_regular_files=True):
@@ -575,42 +600,11 @@ def _collect_remote_results(target, manifest, required, *, policy, digest_regula
     error = None
     try:
         for kind, entries in manifest.outputs.result_groups(remote=True):
-            regular, directories, observed, local_info = _observe_results(
-                target, entries, policy=policy, kind=kind, mark=mark,
-            )
-            if required and kind == "output":
-                failures = []
-                for entry in regular:
-                    item = observed.get(entry.remote_path)
-                    if (not entry.optional and item is not None
-                            and (item["status"] != "ok" or item["type"] != "file")):
-                        error = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
-                        mark(entry.local_path, "failed", error)
-                        failures.append(error)
-                if failures:
-                    raise FileNotFoundError(failures[0])
-
-            paths = [member.local_path for member in directories]
-            existing = {}
-            transfers = policy != FileSyncPolicy.NEVER
-            if paths:
-                create = transfers
-                if transfers and kind == "cache":
-                    create = [member.local_path for member in directories
-                              if member.remote_baseline != ("directory",)]
-                existing = ensure_directories(paths, root=Path(manifest.mapping.local_root), create=create)
-            _collect_regular_files(
-                target, manifest.mapping, regular, observed, local_info, policy=policy, kind=kind,
-                mark=partial(mark, capture=kind == "output"),
+            _collect_result_group(
+                target, manifest.mapping, entries, policy=policy, kind=kind,
+                required=required, mark=partial(mark, capture=kind == "output"),
                 versions=versions, digest_regular_files=digest_regular_files,
             )
-            # Only absent directories may have been created implicitly by
-            # a selected child or by publishing a regular file.
-            missing = [path for path, present in existing.items() if not present]
-            if transfers and missing:
-                existing.update(ensure_directories(missing, root=Path(manifest.mapping.local_root), create=False))
-            for path, present in existing.items():
-                mark(path, "available" if present else "skipped")
     except BaseException as exc:
         error = exc
     return manifest.publish_results(availability=availability, versions=versions), error
