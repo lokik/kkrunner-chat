@@ -1,6 +1,6 @@
 from kkrunner.runs import observation as run_observation
 from tests._helpers import named_outputs
-from kkrunner.files import FileManifest, FileMapping
+from kkrunner.files import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from kkrunner.files import OutputFiles
