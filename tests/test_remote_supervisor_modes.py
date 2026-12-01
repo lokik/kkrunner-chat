@@ -943,7 +943,8 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
 
 
 @pytest.mark.parametrize("detached", [False, True])
-def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, detached, _spec):
+@pytest.mark.parametrize("write_failure", [False, True])
+def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, detached, write_failure, _spec):
     async def check():
         captured = []
         _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome))
@@ -954,7 +955,17 @@ def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, d
         ])
         spec["channels"] = {"out": None, "err": None}
         connection = _initial_connection(spec)
-        connection.close()
+        if write_failure:
+            write = asyncio.StreamWriter.write
+
+            def fail_header(writer, data):
+                if data == STREAM_MAGIC:
+                    raise BrokenPipeError("lost initial observer")
+                return write(writer, data)
+
+            monkeypatch.setattr(asyncio.StreamWriter, "write", fail_header)
+        else:
+            connection.close()
         task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
             with os.fdopen(rd, "rb") as pipe:
@@ -963,6 +974,7 @@ def test_initial_observer_lost_before_supervisor_starts(tmp_path, monkeypatch, d
             assert (tmp_path / "completed").exists() is detached
             assert captured[0]["state"] == ("finished" if detached else "cancelled")
         finally:
+            connection.close()
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
