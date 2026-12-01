@@ -739,6 +739,7 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
 
 @pytest.mark.parametrize("decision, available", [
     ("publication_error", True), ("launch_failure", True), ("captured", True),
+    ("launch_publication_error", True),
     ("publication_error", False), ("launch_failure", False), ("captured", False),
     ("pending", False),
 ])
@@ -762,9 +763,11 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         record = replace(record, files=files)
     if manager is not None:
         record = manager.store.save(record)
+    producer_failed = decision in ("publication_error", "launch_publication_error")
     status = (
-        ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
-        if decision == "launch_failure" else
+        ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH,
+                        file_error="publisher lost" if producer_failed else None)
+        if decision.startswith("launch_") else
         ExecutionStatus(RunState.FINISHED, return_code=0,
                         file_error="publisher lost" if decision == "publication_error" else None)
     )
@@ -775,7 +778,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     if route == "direct":
         confirmed, error = finish_files(record)
-        if decision == "publication_error":
+        if producer_failed:
             assert str(error) == "publisher lost"
         else:
             assert error is None
@@ -794,7 +797,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         assert confirmed == record
         assert confirmed.file_state == RunFileState.DISCOVERING
         return
-    if decision == "publication_error":
+    if producer_failed:
         assert confirmed.file_message == "publisher lost"
         assert confirmed.file_state == RunFileState.FAILED
         assert confirmed.file_failure_phase == FailurePhase.OUTPUT

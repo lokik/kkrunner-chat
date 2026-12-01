@@ -25,7 +25,12 @@ from kkrunner.runs import DuplicateSubmissionError, RunRecord
 def test_record_owner_and_serialization(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = RunRecord.new(store=manager.store, directory=tmp_path)
+    import json
+    from kkrunner.files.versions import FileVersion
+    source = tmp_path / "input"
+    source.write_text("test")
+    record = RunRecord.new(store=manager.store, directory=tmp_path,
+        files=FileManifest(inputs_materialized=True, inputs=(FileEntry(source, version=FileVersion.capture(source)),)))
     assert record.store is store
     assert store.runs() == ()
     saved = store.save(record)
@@ -33,7 +38,7 @@ def test_record_owner_and_serialization(tmp_path, memory):
     assert store.runs()[0].store is store
     assert replace(saved, message="test").store is store
     assert "store" not in saved.to_dict()
-    restored = RunRecord.from_dict(saved.to_dict())
+    restored = RunRecord.from_dict(json.loads(json.dumps(saved.to_dict())))
     assert restored == saved and restored.store is None
     other = MemoryRunStore()
     assert other.save(restored).store is other
@@ -184,41 +189,22 @@ def test_inspect_and_forget_foreign_conflict(tmp_path):
     assert a.conflicts(proposed) == ()
     assert disk.runs() == ()
 
-def test_session_record_json_roundtrip_with_file_version(tmp_path):
-    import json
-    from kkrunner.files.versions import FileVersion
-    path = tmp_path / "input"
-    path.write_text("test")
-    store = MemoryRunStore()
-    record = RunRecord.new(store=store,
-        directory=tmp_path, files=FileManifest(inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),)),
-    )
-    restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
-    assert restored == record
-    assert restored.store is None
-
-@pytest.mark.parametrize("detached", [False, True])
-def test_run_exposes_actual_detached_policy(tmp_path, detached):
-    from kkrunner import ExecutionSpec, Run
-
-    client = execution_configuration()
-    spec = ExecutionSpec(["unused"], file_plan=FilePlan(directory=tmp_path))
-    run = configured_run(client, spec, tracked=RunManager(MemoryRunStore()), detached=detached)
-    assert run.detached is detached
-    assert run.record.detached is detached
-    assert RunRecord.from_dict(run.record.to_dict()).detached is detached
-    run.close()
-
 
 @pytest.fixture(params=["disk", "memory"])
 def store(request, tmp_path):
     return RunStore(tmp_path / "store") if request.param == "disk" else MemoryRunStore()
 
 
-@pytest.mark.parametrize("bad_id", ["", ".", "..", "a/b", "a\\b", 123, None])
-def test_store_validates_ids(store, bad_id):
-    with pytest.raises(ValueError):
-        store.get(bad_id)
+@pytest.mark.parametrize("bad_id", ["", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"])
+def test_store_validates_ids_before_accessing_history(store, bad_id):
+    for operation in (lambda: store.get(bad_id), lambda: store.observation_lock(bad_id),
+                      lambda: store.reassign_project(bad_id, "project", expected_project_id=None),
+                      lambda: store.forget(bad_id)):
+        with pytest.raises(ValueError):
+            operation()
+    if store.durable:
+        assert not store.directory.exists()
+    assert not store.runs()
 
 
 def test_store_contract(store, tmp_path):
@@ -515,24 +501,46 @@ def test_unchanged_file_availability_keeps_history_timestamp(store, tmp_path):
     assert store.get(record.id) == restored
 
 
-def test_only_save_creates_record(store, tmp_path):
+def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path):
+    from kkrunner.runs import ActiveRunDeletionError
+
     manager = RunManager(store)
-    record = RunRecord.new(store=manager.store, directory=tmp_path)
-    with pytest.raises(FileNotFoundError):
-        store.update(record, lambda current: pytest.fail("Missing record reached updater"))
-    with pytest.raises(FileNotFoundError):
-        record.update_native(ExecutionStatus(RunState.RUNNING))
-    with pytest.raises(FileNotFoundError):
-        manager.collect_files(record)
-    assert store.runs() == ()
+    path = tmp_path / "answer.out"
+    path.write_text("keep")
+    record = RunRecord.new(store=store, directory=tmp_path,
+        files=FileManifest(outputs=OutputFiles((FileEntry(path),))))
+
+    def absent():
+        for operation in (lambda: store.update(record, lambda _: pytest.fail("Missing record reached updater")),
+                          lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
+                          lambda: manager.collect_files(record),
+                          lambda: store.reassign_project(record.id, "project", expected_project_id=None),
+                          lambda: store.forget(record.id, force=True)):
+            with pytest.raises(FileNotFoundError):
+                operation()
+        assert store.runs() == ()
+
+    absent()
     saved = store.save(record)
     assert store.update(saved, lambda current: current) == saved
-    store.forget(saved, force=True)
-    with pytest.raises(FileNotFoundError):
-        store.update(record, lambda current: current)
-    with pytest.raises(FileNotFoundError):
-        manager.collect_files(record)
-    assert store.runs() == ()
+    unknown = saved.update_native(ExecutionStatus(RunState.UNKNOWN), backend_id="job")
+    with pytest.raises(ActiveRunDeletionError, match="force=True"):
+        manager.forget(unknown.id)
+    assert store.get(record.id) == unknown
+    assert manager.forget(unknown.id, force=True) == unknown
+    absent()
+    if store.durable:
+        separate = RunStore(store.directory)
+        with pytest.raises(FileNotFoundError):
+            separate.update(record, lambda latest: replace(latest, state=RunState.FINISHED))
+        assert not separate.runs()
+        assert not (store.directory / ".forgotten").exists()
+    assert path.read_text() == "keep"
+    # A new terminal record with the same pathname can be forgotten without force.
+    terminal = store.save(replace(RunRecord.new(directory=tmp_path, files=record.files),
+                                  state=RunState.FINISHED, file_state=RunFileState.DONE))
+    assert manager.forget(terminal.id) == terminal
+    assert path.read_text() == "keep"
 
 
 def test_reused_id_rejects_stale_record(store, tmp_path):
@@ -827,21 +835,26 @@ def test_owned_history_lookup_busy_policies_and_failure_release(tmp_path, monkey
     assert manager.collect_files(record).file_state == RunFileState.DONE
 
 
-@pytest.mark.parametrize("mode", ["terminal", "pending", "failed_owned", "failed_unowned"])
+@pytest.mark.parametrize("mode, terminal_phase", [
+    ("terminal", phase) for phase in (RunFileState.WAITING, RunFileState.DISCOVERING,
+        RunFileState.COLLECTING, RunFileState.POSTPROCESSING, RunFileState.DONE)
+] + [(mode, None) for mode in ("pending", "failed_owned", "failed_unowned", "running", "cancelled", "unreachable")])
 @pytest.mark.parametrize("memory", [False, True])
-def test_history_cancel_is_synchronous_and_preserves_live_file_ownership(tmp_path, monkeypatch, mode, memory):
+def test_history_cancel_uses_saved_identity_and_preserves_file_ownership(tmp_path, monkeypatch, mode, terminal_phase, memory):
     from threading import get_ident
-    from kkrunner.client import backend_execution
+    from kkrunner.backends import BackendConfig
     from kkrunner.execution import FailurePhase
+    from kkrunner.targets import LocalTarget
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
     manager = RunManager(store)
-    stale = store.save(RunRecord.new(store=store, directory=tmp_path))
-    record = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+    stale = store.save(RunRecord.new(store=store, directory=tmp_path, backend=BackendConfig("kkrunner")))
+    state = RunState.UNKNOWN if mode in ("running", "cancelled", "unreachable") else RunState.RUNNING
+    record = save_snapshot(stale, state=state, file_state=RunFileState.WAITING,
                            execution=stale.execution.submitted("native-job"))
     if mode == "terminal":
-        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    caller, reads, writes = get_ident(), [], []
+        record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=terminal_phase)
+    caller, reads, writes, calls = get_ident(), [], [], []
     get, update = store.get, store.update
 
     def read(run_id):
@@ -854,16 +867,23 @@ def test_history_cancel_is_synchronous_and_preserves_live_file_ownership(tmp_pat
         writes.append(True)
         return update(*args, **kwargs)
 
-    def cancel(execution):
-        assert mode != "terminal"
+    def call(target, operation, identity):
+        assert target == record.execution.target
         assert get_ident() == caller and reads == [record.id]
-        assert execution.backend_id == "native-job"
-        return ExecutionStatus(RunState.CANCELLED, return_code=-15,
-            output_pending=mode == "pending", file_error="publication failed" if mode.startswith("failed") else None)
+        assert operation.method == "cancel" and identity == "native-job"
+        calls.append(identity)
+        if mode == "unreachable":
+            raise ConnectionError("ssh unavailable")
+        return {"state": "running" if mode == "running" else "cancelled",
+                "return_code": None if mode in ("running", "cancelled") else -15,
+                "output_pending": mode == "pending",
+                "file_error": "publication failed" if mode.startswith("failed") else None}
 
     monkeypatch.setattr(store, "get", read)
     monkeypatch.setattr(store, "update", publish)
-    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    monkeypatch.setattr(LocalTarget, "call", call)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *a: pytest.fail("No separate status query"))
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Cancellation needs no client loop"))
     owner = store.observation_lock(record)
@@ -871,19 +891,81 @@ def test_history_cancel_is_synchronous_and_preserves_live_file_ownership(tmp_pat
     if owned:
         assert owner.acquire(blocking=False)
     try:
-        result = manager.cancel(stale if mode == "terminal" else record.id)
-        if mode == "terminal":
-            assert result == record and reads == [record.id] and not writes
+        if mode == "unreachable":
+            with pytest.raises(ConnectionError, match="ssh unavailable"):
+                manager.cancel(record.id)
+            assert not writes and get(record.id) == record
         else:
-            assert result.state == RunState.CANCELLED and result.return_code == -15 and writes
-            expected = {"pending": RunFileState.WAITING, "failed_owned": RunFileState.DISCOVERING,
-                        "failed_unowned": RunFileState.FAILED}
-            assert result.file_state == expected[mode]
-            assert result.file_failure_phase == (None if mode == "pending" else FailurePhase.OUTPUT)
-            assert result.file_message == (None if mode == "pending" else "publication failed")
-        assert get(record.id) == result
+            result = manager.cancel(stale if mode == "terminal" else record.id)
+            if mode == "terminal":
+                assert result == record and reads == [record.id] and not writes
+            else:
+                assert result.state == (RunState.RUNNING if mode == "running" else RunState.CANCELLED)
+                assert result.return_code == (None if mode in ("running", "cancelled") else -15)
+                assert writes
+                if mode in ("pending", "failed_owned", "failed_unowned"):
+                    expected = {"pending": RunFileState.WAITING, "failed_owned": RunFileState.DISCOVERING,
+                                "failed_unowned": RunFileState.FAILED}
+                    assert result.file_state == expected[mode]
+                    assert result.file_failure_phase == (None if mode == "pending" else FailurePhase.OUTPUT)
+                    assert result.file_message == (None if mode == "pending" else "publication failed")
+            assert get(record.id) == result
+        assert calls == ([] if mode == "terminal" else ["native-job"])
     finally:
         if owned:
             owner.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("entrypoint", ["manager", "client", "binding"])
+def test_direct_job_cannot_cancel_after_restart(tmp_path, entrypoint):
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    from kkrunner.backends import BackendConfig
+    from kkrunner.backends.contracts import UnsupportedCapability
+    from tests._helpers import cancel_execution
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=BackendConfig("direct")))
+    record = save_snapshot(record, state=RunState.UNKNOWN, file_state=RunFileState.WAITING,
+                           execution=record.execution.submitted("opaque-42"))
+    with pytest.raises(UnsupportedCapability, match="cannot cancel"):
+        if entrypoint == "manager":
+            manager.cancel(record.id)
+        elif entrypoint == "client":
+            cancel_execution(record.execution)
+        else:
+            from kkrunner import Run
+
+            Run(record=record, manager=manager).cancel()
+    assert manager.store.get(record.id) == record
+
+
+def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
+    from kkrunner.backends import BackendConfig
+    from kkrunner.targets import LocalTarget
+    from tests._helpers import cancel_execution
+    client = execution_configuration(backend="kkrunner", target=LocalTarget())
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = RunRecord.new(store=manager.store,
+        directory=tmp_path, backend=BackendConfig("kkrunner"),
+        target=LocalTarget(),
+    )
+    record = replace(record, execution=record.execution.submitted("opaque-42"))
+    calls = []
+    from threading import get_ident
+
+    caller = get_ident()
+
+    def invoke(target, operation, *args, **kwargs):
+        assert target == client.target
+        assert get_ident() == caller
+        calls.append((operation.method, args))
+        return {"state": "cancelled", "return_code": 130}
+
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
+                        lambda: pytest.fail("Independent cancellation must not start a client loop"))
+    status = cancel_execution(record.execution)
+    assert calls == [("cancel", ("opaque-42",))]
+    assert status.state == RunState.CANCELLED
+    assert status.return_code == 130

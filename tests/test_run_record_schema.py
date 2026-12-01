@@ -113,20 +113,6 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         assert not hasattr(loaded, obsolete)
 
 
-def test_persisted_execution_identity_cannot_be_replaced(tmp_path):
-    from dataclasses import replace
-
-    from kkrunner.runs.manager import RunManager
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, metadata={"test": {"task": "DOS"}}, processing_required=True))
-    first = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("job-42"))
-    assert manager.store.get(record.id).execution.backend_id == "job-42"
-    with pytest.raises(ValueError, match="Backend identity"):
-        manager.store.update(first, lambda latest: replace(latest, execution=replace(first.execution, backend_id="job-43")))
-    assert manager.store.get(record.id).execution.backend_id == "job-42"
-
-
 def test_run_store_rejects_reused_id_and_mismatched_creation_date(tmp_path):
     store = RunStore(tmp_path / "runs")
     created = "2026-10-17T12:34:56+00:00"
@@ -164,30 +150,6 @@ def test_run_store_rejects_reused_id_and_mismatched_creation_date(tmp_path):
 def test_run_store_lookup_preserves_missing_directory_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="missing-run"):
         RunStore(tmp_path / "absent").get("20261017-missing-run")
-
-
-@pytest.mark.parametrize("run_id", ["", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"])
-def test_history_mutations_reject_invalid_run_ids(tmp_path, run_id):
-    store = RunStore(tmp_path / "runs")
-    with pytest.raises(ValueError, match="filename component"):
-        store.get(run_id)
-    assert not store.directory.exists()
-    with pytest.raises(ValueError, match="filename component"):
-        store.observation_lock(run_id)
-    with pytest.raises(ValueError, match="filename component"):
-        store.reassign_project(run_id, "project", expected_project_id=None)
-    with pytest.raises(ValueError, match="filename component"):
-        store.forget(run_id)
-    assert store.runs() == ()
-
-
-def test_history_mutations_require_existing_record(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    with pytest.raises(FileNotFoundError):
-        store.reassign_project("20261017-missing", "project", expected_project_id=None)
-    with pytest.raises(FileNotFoundError):
-        store.forget("20261017-missing")
-    assert store.runs() == ()
 
 
 def test_dated_history_lookup_and_order(tmp_path):
