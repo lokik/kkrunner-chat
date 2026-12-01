@@ -4,22 +4,39 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Optional, Sequence, TYPE_CHECKING
 
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
 from kkrunner.execution import FailurePhase, MpiSpec, RunState
 from kkrunner.files.plan import FilePlan, _sequence
 
+if TYPE_CHECKING:
+    from kkrunner.files.manifest import FileManifest
+
 
 @dataclass(frozen=True)
 class ExecutionOutcome:
-    """Confirmed execution facts and captured named paths at return time."""
+    """Confirmed native facts and the existing file snapshot at return time.
 
-    output_file: Any = None
-    input_file: Any = None
-    error_file: Any = None
+    The named input is selected once using its current identity. Stream paths
+    are derived from captured versions, not from requested declarations.
+    A nonterminal observation carries no file snapshot.
+    """
+
+    files: Optional[FileManifest] = None
+    input_file: Optional[str] = None
     return_code: Optional[int] = None
     state: RunState = RunState.UNKNOWN
+
+    @property
+    def output_file(self):
+        entry = self.files.outputs.stdout if self.files is not None else None
+        return entry.local_path if entry is not None and entry.version is not None else None
+
+    @property
+    def error_file(self):
+        entry = self.files.outputs.stderr if self.files is not None else None
+        return entry.local_path if entry is not None and entry.version is not None else None
 
 
 @dataclass(frozen=True)

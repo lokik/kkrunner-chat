@@ -445,6 +445,7 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         assert claimed.file_state == RunFileState.POSTPROCESSING
         assert claimed.files == ready.files
         assert claimed.project_id == "new-project"
+        assert outcome.files == claimed.files
         assert outcome.output_file == str(output)
         return output.read_text()
 
