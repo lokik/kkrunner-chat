@@ -13,7 +13,7 @@ from kkrunner.support.decorators import depends_on, portable
 
 @portable
 def output_notifications(paths):
-    """Provide an optional inotify event; own only the directory watches."""
+    """Provide a reusable waitable inotify notification, or None for polling."""
     import asyncio
     import ctypes
     import os
@@ -43,8 +43,14 @@ def output_notifications(paths):
         if fd < 0:
             yield None
             return
-        changed = asyncio.Event()
+        changed = loop.create_future()
         registered = False
+
+        def notification(*, consumed=False):
+            nonlocal changed
+            if consumed and changed.done():
+                changed = loop.create_future()
+            return changed
 
         def notify():
             try:
@@ -52,7 +58,8 @@ def output_notifications(paths):
                     pass
             except BlockingIOError:
                 pass
-            changed.set()
+            if not changed.done():
+                changed.set_result(None)
 
         try:
             try:
@@ -70,7 +77,7 @@ def output_notifications(paths):
             if not registered:
                 os.close(fd)
                 fd = None
-            yield changed if registered else None
+            yield notification if registered else None
         finally:
             if fd is not None:
                 try:
@@ -87,23 +94,15 @@ async def wait_for_output_change(poll_interval, *, wakeup=None, stop=None, chang
     """Wait for a new notification without cancelling borrowed futures."""
     import asyncio
 
-    pending = [future for future in (wakeup, stop) if future is not None]
-    file_change = None
-    if changed is not None:
-        file_change = asyncio.create_task(changed.wait())
-        pending.append(file_change)
-    if not pending:
-        await asyncio.sleep(poll_interval)
-        return
-    try:
+    file_change = changed() if changed is not None else None
+    pending = [future for future in (wakeup, stop, file_change) if future is not None]
+    if pending:
         await asyncio.wait(pending, timeout=poll_interval,
                            return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        if file_change is not None:
-            file_change.cancel()
-            await asyncio.gather(file_change, return_exceptions=True)
+    else:
+        await asyncio.sleep(poll_interval)
     if changed is not None:
-        changed.clear()
+        changed(consumed=True)
 
 
 @portable
