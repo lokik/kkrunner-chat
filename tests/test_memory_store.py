@@ -400,8 +400,7 @@ def test_attach_does_not_create_client_until_observation_is_claimed(store, tmp_p
 
     save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
     assert attached.wait().return_code == 0
-    with pytest.raises(RuntimeError, match="already finalized"):
-        manager.attach(stale)
+    assert manager.attach(stale).wait().return_code == 0
     owner = store.observation_lock(stale)
     assert owner.acquire(blocking=False)
     owner.release()

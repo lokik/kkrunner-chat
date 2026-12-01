@@ -599,12 +599,53 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("state", [RunState.FINISHED, RunState.FAILED, RunState.CANCELLED])
-def test_attach_rejects_durable_terminal_record_before_backend_access(tmp_path, state):
+@pytest.mark.parametrize("direct", [False, True])
+def test_wait_uses_completed_history_without_native_identity(tmp_path, monkeypatch, state, direct):
+    from kkrunner import Run
+
     manager = RunManager(RunStore(tmp_path / "runs"))
     stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    manager.collect_files(stale.update_native(ExecutionStatus(state, return_code=0)))
-    with pytest.raises(RuntimeError, match="already finalized"):
-        manager.attach(stale)
+    completed = manager.collect_files(stale.update_native(ExecutionStatus(state, return_code=0)))
+    assert completed.file_state == RunFileState.DONE
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Confirmed local files need no native observation")
+
+    monkeypatch.setattr(Run, "_execute_native", unexpected)
+    run = Run(record=stale) if direct else manager.attach(stale)
+    result = run.run() if direct else run.wait()
+    assert result.state == state
+    assert run.record == completed == manager.store.get(stale.id)
+
+
+@pytest.mark.parametrize("ready", [False, True])
+@pytest.mark.parametrize("direct", [False, True])
+def test_wait_finishes_confirmed_files_and_ready_processing_without_backend(tmp_path, monkeypatch, ready, direct):
+    from kkrunner import Run
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(RunRecord.new(
+        store=manager.store, directory=tmp_path, processing_required=True,
+    ))
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    if ready:
+        record = manager.collect_files(record)
+        assert record.file_state == RunFileState.READY
+    processed = []
+
+    def process(outcome):
+        processed.append(outcome)
+        return "parsed"
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Confirmed output needs no native observation")
+
+    monkeypatch.setattr(Run, "_execute_native", unexpected)
+    run = Run(record=record, process_result=process) if direct else manager.attach(record, process_result=process)
+    assert run.wait() == "parsed"
+    assert len(processed) == 1
+    assert run.file_state == RunFileState.POSTPROCESSED
+    assert run.record == manager.store.get(record.id)
 
 
 @pytest.mark.parametrize("route", ["retry", "claim"])

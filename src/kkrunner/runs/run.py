@@ -290,6 +290,8 @@ class Run:
                 if file_error is None:
                     if confirmed.file_state == RunFileState.WAITING:
                         pending = ProcessingPending("Backend output is still being published")
+                    elif confirmed.file_state.is_finalizing:
+                        pending = ProcessingPending("File collection requires an available target")
                     elif confirmed.file_state == RunFileState.POSTPROCESSING:
                         pending = ProcessingPending("Interrupted processing requires explicit retry")
                     elif confirmed.file_state == RunFileState.READY:
@@ -552,21 +554,29 @@ class Run:
         return self.result
 
     def wait(self):
-        """Observe an already submitted execution once."""
+        """Observe or finish an existing execution without submitting it."""
         if self._settled:
             raise RuntimeError("Run observation already completed; use a fresh handle")
-        if self.backend_id is None:
-            raise RuntimeError("Run has not been submitted")
         # A rejected claim has not started an observation and must not consume
         # this handle's resources. Only the owner may proceed.
         if self._record.store is not None:
             self._claim_observation()
+        record = self._record
+        try:
+            if record.native_observation_pending:
+                if record.execution.backend_id is None:
+                    raise RuntimeError("Run has not been submitted")
+                if record.is_active and not record.execution.available:
+                    raise ValueError("Unsupported backend or transport; only local history is available")
+        except BaseException:
+            self._release_observation()
+            raise
         self._finish()
         return self._result_or_raise()
 
     def run(self, *, validate_inputs=None, on_submitted=None):
         """Execute and wait in the calling thread."""
-        if self._settled or self.backend_id is not None:
+        if self._settled or self._spec is None or self.backend_id is not None:
             return self.wait()
         self._submit_impl(validate_inputs, on_submitted=on_submitted)
         return self._result_or_raise()
