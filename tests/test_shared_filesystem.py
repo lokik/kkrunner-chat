@@ -180,7 +180,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
     staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
-    with pytest.raises(FileNotFoundError, match="Published output file is missing"):
+    with pytest.raises(FileNotFoundError, match="Required output file is missing"):
         discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
 
 
