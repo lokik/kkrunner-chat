@@ -487,22 +487,24 @@ def test_json_operation_contract_is_independent_of_session_reuse(loopback, pool_
         target.close()
 
 
-def test_worker_reports_failed_installation_before_invocation():
+@pytest.mark.parametrize("name, source, error", [
+    ("invalid", "raise AssertionError()", "Invalid portable function identity"),
+    ("_kkrunner_broken", "def broken(", "SyntaxError"),
+    ("_kkrunner_missing", "pass", "KeyError"),
+])
+def test_worker_retires_failed_installation_before_invocation(name, source, error):
     import json
     import subprocess
     from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
-    request = {"definitions": [["invalid", "raise AssertionError()"]],
-               "function": "invalid", "args": [], "kwargs": {}}
+    request = {"definitions": [[name, source]], "function": name, "args": [], "kwargs": {}}
     completed = subprocess.run(
         (sys.executable, "-I", "-S", "-c", WORKER_SOURCE),
-        input=json.dumps(request) + "\n", text=True, capture_output=True, check=True,
+        input=json.dumps(request) + "\n", text=True, capture_output=True,
     )
-    greeting, line = completed.stdout.splitlines()
-    assert greeting == "KKRUNNER_SESSION_1"
-    reply = json.loads(line)
-    assert reply["loaded"] is False
-    assert reply["error"]["type"] == "ValueError"
+    assert completed.returncode != 0
+    assert completed.stdout.splitlines() == ["KKRUNNER_SESSION_1"]
+    assert error in completed.stderr
 
 
 @pytest.mark.parametrize("kind, number", [(ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)])

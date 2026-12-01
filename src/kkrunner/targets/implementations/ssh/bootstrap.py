@@ -16,29 +16,25 @@ def _json_reply(raw, function=None, *, namespace=None):
     import sys
     from contextlib import redirect_stdout
 
-    reply = {"version": 1}
-    if namespace is not None:
-        reply["loaded"] = False
-    try:
-        payload = json.loads(raw)
-        with redirect_stdout(sys.stderr):
-            if namespace is not None:
-                for name, source in payload["definitions"]:
-                    if not name.startswith("_kkrunner_"):
-                        raise ValueError("Invalid portable function identity")
-                    exec(source, namespace, namespace)
-                reply["loaded"] = True
-                function = namespace[payload["function"]]
-            reply["result"] = invoke_sync(function, *payload["args"], **payload["kwargs"])
-            return json.dumps(reply, allow_nan=False, separators=(",", ":"))
-    except Exception as exc:
-        reply.pop("result", None)
-        reply["error"] = {
-            "type": type(exc).__name__, "message": str(exc),
-            "submission_started": getattr(exc, "submission_started", None),
-            "errno": getattr(exc, "errno", None),
-        }
-        return json.dumps(reply, allow_nan=False, separators=(",", ":"))
+    payload = json.loads(raw)
+    with redirect_stdout(sys.stderr):
+        # A partial installation invalidates the interpreter, not the operation.
+        if namespace is not None:
+            for name, source in payload["definitions"]:
+                if not name.startswith("_kkrunner_"):
+                    raise ValueError("Invalid portable function identity")
+                exec(source, namespace, namespace)
+            function = namespace[payload["function"]]
+        try:
+            result = invoke_sync(function, *payload["args"], **payload["kwargs"])
+            return json.dumps({"version": 1, "result": result}, allow_nan=False, separators=(",", ":"))
+        except Exception as exc:
+            error = {
+                "type": type(exc).__name__, "message": str(exc),
+                "submission_started": getattr(exc, "submission_started", None),
+                "errno": getattr(exc, "errno", None),
+            }
+            return json.dumps({"version": 1, "error": error}, separators=(",", ":"))
 
 
 @portable
