@@ -158,11 +158,11 @@ def verify_processing_files(record):
         raise ValueError("Postprocessing requires unchanged captured artifacts")
 
 
-def begin_processing(record):
-    """Enter postprocessing when the caller already owns the files."""
+def begin_processing(record, publish):
+    """Validate and claim processing under the caller's existing file ownership."""
     check_processing(record)
     verify_processing_files(record)
-    return record.update_files(file_state=RunFileState.POSTPROCESSING)
+    return publish(file_state=RunFileState.POSTPROCESSING)
 
 
 def captured_outcome(files, status):
