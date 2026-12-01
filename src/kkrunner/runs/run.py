@@ -21,7 +21,6 @@ from kkrunner.client.output import OutputObservers
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
 from kkrunner.files.streams import _close_distinct
-from kkrunner.files.transport import requires_file_transfer
 from kkrunner.runs.base import (
     ExecutionOutcome,
     SubmissionNotStarted,
@@ -563,10 +562,7 @@ class Run:
                 else:
                     # Only existing file failures need a collection phase.
                     # Unmapped declarations have no such failures.
-                    transfers = requires_file_transfer(
-                        record.execution.target, shared_filesystem=files.shared_filesystem,
-                    )
-                    fields = skipped_collection_fields(files, transfers_files=transfers)
+                    fields = skipped_collection_fields(record.execution.target, files)
                 self._set_file_state(**fields)
             # Otherwise retain the files needed by a possibly live producer.
         finally:
