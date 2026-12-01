@@ -132,7 +132,11 @@ state becomes ``done`` directly and the processor is not invoked. A later
 native refinement is independent of an already claimed attempt: it updates the
 record without restarting the processor or rewriting its returned snapshot.
 ``postprocessed`` describes the completed application attempt, not the native
-exit classification.
+exit classification. If a processing claim is interrupted, the stored state
+remains authoritative: an unpublished claim leaves the previous state intact,
+while a published claim retains its reservation in ``postprocessing``.
+The caller can explicitly retry either case without running the native job
+again. No compensating record update is attempted.
 
 Unknown backend names and transport kinds remain readable execution metadata.
 Their local files and captured versions can be browsed, but target operations
