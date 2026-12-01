@@ -141,8 +141,9 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(tmp_path, monke
     session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = dict.fromkeys(entries) if request_digests else {}
-    missing = file_session_module._stage_regular_inputs(session.target, session.files, entries, remote, digests)
-    assert not missing
+    original_entries = entries.copy()
+    file_session_module._stage_regular_inputs(session.target, session.files, entries, digests)
+    assert entries == original_entries
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
                      (list(entries), True)]
     assert digests == {item["path"]: item["digest"] for item in query_files(list(entries), digest=True)}
@@ -166,13 +167,15 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
     monkeypatch.setattr(transport, "put_files", unexpected_upload)
     session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
+    plan = {str(remote): entry}
     if required:
         with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
-            file_session_module._stage_regular_inputs(session.target, session.files, {str(remote): entry}, tmp_path, {})
+            file_session_module._stage_regular_inputs(session.target, session.files, plan, {})
+        assert plan == {str(remote): entry}
     else:
         digests = {str(remote): None}
-        missing = file_session_module._stage_regular_inputs(session.target, session.files, {str(remote): entry}, tmp_path, digests)
-        assert missing == [str(remote)]
+        file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
+        assert not plan
         assert not digests
 
 
@@ -209,10 +212,9 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
     digests = {str(remote): None}
-    missing = file_session_module._stage_regular_inputs(session.target, session.files,
-        {str(remote): entry}, tmp_path, digests,
-    )
-    assert not missing
+    plan = {str(remote): entry}
+    file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
+    assert plan == {str(remote): entry}
     assert len(reads) == 2
     assert remote.read_text() == "different"
     assert digests == {str(remote): original(remote)}
@@ -244,7 +246,8 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(local, remote), input_sync="always"))
     digests = dict.fromkeys(group)
-    missing = file_session_module._stage_regular_inputs(session.target, session.files, group, remote, digests)
+    original_group = group.copy()
+    file_session_module._stage_regular_inputs(session.target, session.files, group, digests)
     retained = str(remote / "retained")
     absent = str(remote / "missing")
     destinations = [str(remote / name) for name in ("one", "two")]
@@ -253,7 +256,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
         ("upload", [(str(local / name), str(remote / name)) for name in ("one", "two")],
          destinations),
     ]
-    assert missing == [absent]
+    assert group == {path: entry for path, entry in original_group.items() if path != absent}
     assert digests == {retained: query_files([retained], digest=True)[0]["digest"],
                        **dict.fromkeys(destinations, "new-digest")}
 
@@ -280,13 +283,14 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     session = file_fixture(SshTarget("cluster"),
                           FileManifest(mapping=FileMapping(tmp_path, tmp_path), input_sync=policy))
     digests = {path: None}
-    missing = file_session_module._stage_regular_inputs(session.target, session.files, {path: entry}, tmp_path, digests)
+    plan = {path: entry}
+    file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
     if remote_kind == "empty":
-        assert missing == []
+        assert plan == {path: entry}
         assert digests == {path: query_files([path], digest=True)[0]["digest"]}
     else:
-        assert missing == [path]
-        assert digests == {}
+        assert not plan
+        assert not digests
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
