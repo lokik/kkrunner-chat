@@ -135,37 +135,6 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
         status_executions(first, ExecutionMetadata(client.target, first.directory, backend=client.backend))
     assert len(calls) == 1
 
-@pytest.mark.parametrize("failure", ["transport", "cardinality"])
-def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
-
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    from kkrunner.targets import LocalTarget
-
-    from tests.test_slurm import handle
-
-    client = execution_configuration("slurm")
-    identity = handle("1")
-    record = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
-                               backend_id=identity, backend=client.backend)
-
-    async def call(self, operation, identities):
-        assert operation.method == "status"
-        assert identities == [identity]
-        if failure == "transport":
-            raise OSError("unavailable")
-        return []
-
-    monkeypatch.setattr(LocalTarget, "call_async", call)
-    if failure == "cardinality":
-        with pytest.raises(ValueError, match="cardinality"):
-            status_executions(record, record)
-    else:
-        first, second = status_executions(record, record)
-        assert first is second
-        assert first.state is RunState.UNKNOWN
-        assert first.message == "Cannot query execution status: unavailable"
-
-
 @pytest.mark.parametrize("kind", ["psij", "kkrunner"])
 def test_managed_batch_preserves_independent_observation_failures(monkeypatch, kind):
     from subprocess import CalledProcessError
@@ -267,7 +236,8 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
     execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
                                   backend_id=identity, backend=client.backend)
 
-    def status(identities):
+    def status(target, operation, identities):
+        assert operation.method == "status"
         assert identities == [identity]
         if failure == "transport":
             raise OSError("disconnected")
@@ -279,7 +249,12 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
             return [{"state": "not-a-state"}]
         return []
 
-    monkeypatch.setattr(client.backend.implementation, "status", staticmethod(status))
+    if kind == "slurm":
+        async def call_async(target, operation, identities):
+            return status(target, operation, identities)
+        monkeypatch.setattr(type(client.target), "call_async", call_async)
+    else:
+        monkeypatch.setattr(type(client.target), "call", status)
     from kkrunner import ExecutionSpec
 
     run = native_run(client=client,
@@ -299,7 +274,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
             "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
         }[failure]
         with pytest.raises(ValueError, match=message):
-            status_executions(execution)
+            status_executions(execution, execution)
         with pytest.raises(ValueError, match=message):
             run.refresh()
 
