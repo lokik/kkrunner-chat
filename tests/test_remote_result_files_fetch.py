@@ -2023,7 +2023,7 @@ def test_history_restores_only_recorded_members(tmp_path, history):
         mapping=FileMapping(local, remote),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(
+    record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=SshTarget("loopback"), files=files,
     ))
     record = save_snapshot(
@@ -2127,7 +2127,7 @@ def test_history_does_not_expand_unfrozen_input_or_output_patterns(tmp_path, mon
         mapping=FileMapping(local, remote),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(manager.new_record(directory=local, remote_directory=remote,
+    record = manager.store.save(RunRecord.new(store=manager.store,directory=local, remote_directory=remote,
                                                     target=SshTarget("loopback"), files=files))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                            execution=record.execution.submitted("historical"))
