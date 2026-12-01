@@ -385,7 +385,7 @@ class OutputFiles:
         if self.captured_at is None:
             return FileState.CURRENT
         directories = (entry.local_path for entry in self.collected()
-                       if entry.kind == "directory" and entry.availability_state in ("available", "failed")
+                       if entry.kind == "directory" and entry.availability_state in ("available", "pending", "failed")
                        and entry.local_path is not None)
         state = FileState.CURRENT
         for observed in chain(map(directory_state, directories),
