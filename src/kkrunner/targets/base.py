@@ -59,33 +59,28 @@ class Target:
             operation, identity, on_output, submitting=False, observe_only=True,
             output=enabled, **options,
         )
+        from kkrunner.backends.contracts import decode_job_status
+        import logging
+
+        facts = error = None
         try:
             facts = await call.wait(subscription, completion=completion)
         except BaseException as exc:
-            try:
-                retired = await call.close()
-            except (Exception, asyncio.CancelledError):
-                import logging
-                logging.getLogger(__name__).warning("Observation cleanup failed", exc_info=True)
-            else:
-                if isinstance(exc, (Exception, asyncio.CancelledError)) and retired is not None:
-                    from kkrunner.backends.contracts import decode_job_status
-                    if decode_job_status(retired).state.is_terminal:
-                        if not isinstance(exc, asyncio.CancelledError):
-                            import logging
-                            logging.getLogger(__name__).warning("Observation failed before native receipt: %s", exc)
-                        return retired
-            raise
-        try:
-            await call.close()
-        except (Exception, asyncio.CancelledError):
-            # A confirmed terminal receipt is independent of transport cleanup.
-            from kkrunner.backends.contracts import decode_job_status
+            error = exc
 
-            if not decode_job_status(facts).state.is_terminal:
+        try:
+            retired = await call.close()
+            if isinstance(error, (Exception, asyncio.CancelledError)) and retired is not None:
+                if decode_job_status(retired).state.is_terminal:
+                    if not isinstance(error, asyncio.CancelledError):
+                        logging.getLogger(__name__).warning("Observation failed before native receipt: %s", error)
+                    return retired
+        except (Exception, asyncio.CancelledError):
+            if error is None and not decode_job_status(facts).state.is_terminal:
                 raise
-            import logging
-            logging.getLogger(__name__).warning("Observation cleanup interrupted after native receipt", exc_info=True)
+            logging.getLogger(__name__).warning("Observation cleanup failed", exc_info=True)
+        if error is not None:
+            raise error
         return facts
 
     def run(self, argv, *, cwd=None, input=None, check=True):

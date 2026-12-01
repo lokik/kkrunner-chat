@@ -510,3 +510,35 @@ def test_interrupted_follow_keeps_only_confirmed_exit(terminal):
                 await asyncio.wait_for(task, 2)
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("retirement", ["invalid", "unknown", "failure", "terminal"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_follow_retires_once_without_replacing_primary_failure(retirement, interrupted):
+    from types import SimpleNamespace
+    from kkrunner.targets import Target
+
+    async def exercise():
+        error = asyncio.CancelledError() if interrupted else OSError("observation failed")
+        terminal = {"state": "failed", "return_code": 7}
+        reply = {
+            "invalid": {"state": "not-a-state"},
+            "unknown": {"state": "unknown"},
+            "terminal": terminal,
+        }.get(retirement)
+        call = SimpleNamespace(
+            wait=AsyncMock(side_effect=error),
+            close=AsyncMock(return_value=reply, side_effect=OSError("cleanup failed")
+                            if retirement == "failure" else None),
+        )
+        target = Target()
+        target.open_call = AsyncMock(return_value=call)
+        if retirement == "terminal":
+            assert await target.follow(None, "saved", lambda *_: None) is terminal
+        else:
+            with pytest.raises(type(error)) as caught:
+                await target.follow(None, "saved", lambda *_: None)
+            assert caught.value is error
+        call.close.assert_awaited_once_with()
+
+    asyncio.run(exercise())
