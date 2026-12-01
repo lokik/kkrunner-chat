@@ -83,14 +83,9 @@ def _submit(loop, function, args, kwargs):
             return None, exc
 
     def publish(finished):
-        if finished.cancelled():
-            completion.set_exception(asyncio.CancelledError())
-            return
-        value, error = finished.result()
-        if error is None:
-            completion.set_result(value)
-        else:
-            completion.set_exception(error)
+        completion.set_result(
+            (None, asyncio.CancelledError()) if finished.cancelled() else finished.result()
+        )
 
     def start():
         nonlocal task
@@ -99,7 +94,7 @@ def _submit(loop, function, args, kwargs):
             task = loop.create_task(coroutine)
         except BaseException as exc:
             coroutine.close()
-            completion.set_exception(exc)
+            completion.set_result((None, exc))
         else:
             task.add_done_callback(publish)
 
@@ -126,26 +121,26 @@ def wait_on_client_loop(function, /, *args, cancel_on_interrupt=True, **kwargs):
     require_sync_caller()
     future, cancel = _submit(_client_loop(), function, args, kwargs)
     interrupted = None
-    try:
-        future.exception()
-    except KeyboardInterrupt as exc:
-        interrupted = exc
-        if not future.done() and cancel_on_interrupt:
-            cancel()
-        # The operation owns its resources until it has actually stopped.
-        # Its exception is a native result, not an interruption of the caller.
-        while not future.done():
-            try:
-                future.exception()
-            except KeyboardInterrupt:
-                pass
-    return future, interrupted
+    # The Future carries native exceptions as values. Only an interruption
+    # of this waiting caller can interrupt result(), and it must still drain
+    # the actual operation before returning.
+    while True:
+        try:
+            value, error = future.result()
+            return value, error, interrupted
+        except KeyboardInterrupt as exc:
+            if interrupted is None:
+                interrupted = exc
+                if cancel_on_interrupt and not future.done():
+                    cancel()
 
 
 def run_on_client_loop_sync(function, /, *args, **kwargs):
     """Wait for an operation on the client loop without constructing a caller loop."""
-    future, interrupted = wait_on_client_loop(function, *args, **kwargs)
+    value, error, interrupted = wait_on_client_loop(function, *args, **kwargs)
     if interrupted is not None:
         raise interrupted
-    return future.result()
+    if error is not None:
+        raise error
+    return value
 
