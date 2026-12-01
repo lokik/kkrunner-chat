@@ -53,11 +53,11 @@ def follow_record(record, on_output, *, from_start=False):
                         continue
                     path = paths[kind] = entry.local_path
                     version = entry.version
-                    current = FileVersion.capture(version)
+                    current = FileVersion.capture(version, digest=version.digest is not None)
                     if current != version or current.fingerprint is None:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
                     try:
-                        sources[kind], info = open_regular_file(path)
+                        sources[kind], info = open_regular_file(path, observed_mode=current.fingerprint.mode)
                     except (OSError, ValueError) as exc:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}") from exc
                     if FileFingerprint.from_stat(info) != current.fingerprint:

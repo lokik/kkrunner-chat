@@ -301,8 +301,9 @@ def test_status_without_native_observation_uses_saved_facts(monkeypatch, tmp_pat
     assert facts["file_state"] == "waiting"
 
 
-@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only", "replace-during-replay", "replace-before-open", "same-content"])
+@pytest.mark.parametrize("streams", ["none", "shared", "separate", "uncaptured", "stale", "stderr-only", "replace-during-replay", "replace-before-open", "same-content", "metadata-only", "metadata-only-stale"])
 def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatch, streams):
+    import os
     from kkrunner import RunState, RunFileState
     from kkrunner.runs.observation import follow_record
     from kkrunner.support import client_loop
@@ -320,9 +321,11 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
 
     other_entry = FileEntry(other, version=FileVersion.capture(other))
     out_entry = FileEntry(out, version=FileVersion.capture(out))
-    err_entry = FileEntry(err, version=None if streams == "uncaptured" else FileVersion.capture(err))
+    err_entry = FileEntry(err, version=None if streams == "uncaptured" else FileVersion.capture(
+        err, digest=not streams.startswith("metadata-only"),
+    ))
     other.write_bytes(b"overwritten non-stream result")
-    if streams == "stale":
+    if streams in ("stale", "metadata-only-stale"):
         err.write_bytes(b"overwritten stderr")
     if streams == "same-content":
         replacement = tmp_path / "replacement"
@@ -333,12 +336,12 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
 
         original = observation.open_regular_file
 
-        def open_replaced(path):
+        def open_replaced(path, **kwargs):
             if path == str(err):
                 replacement = tmp_path / "replacement"
                 replacement.write_bytes(b"newerr")
                 replacement.replace(err)
-            return original(path)
+            return original(path, **kwargs)
 
         monkeypatch.setattr(observation, "open_regular_file", open_replaced)
     record = SimpleNamespace(
@@ -360,9 +363,25 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
             replacement.write_bytes(b"other execution")
             replacement.replace(err)
 
+    stats, opens = [], []
+    original_stat, original_open = os.stat, os.open
+
+    def observe_stat(path, *args, **kwargs):
+        if path in (out, err, str(out), str(err)):
+            stats.append(os.fspath(path))
+        return original_stat(path, *args, **kwargs)
+
+    def observe_open(path, *args, **kwargs):
+        if path in (out, err, str(out), str(err)):
+            opens.append(os.fspath(path))
+        return original_open(path, *args, **kwargs)
+
     def replay():
-        return follow_record(record, receive, from_start=True)
-    if streams in ("stale", "replace-before-open"):
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "stat", observe_stat)
+            patch.setattr(os, "open", observe_open)
+            return follow_record(record, receive, from_start=True)
+    if streams in ("stale", "replace-before-open", "metadata-only-stale"):
         with pytest.raises(ValueError, match="Captured output has changed"):
             replay()
         assert seen == []
@@ -374,9 +393,15 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
             "shared": [(b"stdout", "out")],
             "separate": [(b"stdout", "out"), (b"stderr", "err")],
             "same-content": [(b"stdout", "out"), (b"stderr", "err")],
+            "metadata-only": [(b"stdout", "out"), (b"stderr", "err")],
             "replace-during-replay": [(b"stdout", "out"), (b"stderr", "err")],
             "uncaptured": [(b"stdout", "out")],
         }[streams]
+    if streams in ("separate", "metadata-only", "metadata-only-stale"):
+        assert stats == [str(out), str(err)]
+        assert opens == ([str(out)] if streams == "metadata-only-stale" else [str(out), str(err)])
+    elif streams == "same-content":
+        assert stats == opens == [str(out), str(err), str(err)]
 
 
 def test_direct_handle_selection_does_not_load_managed_handle_decoder():
