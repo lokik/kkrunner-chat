@@ -615,7 +615,9 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
             )
     except BaseException as exc:
         error = exc
-    return manifest.with_outputs(manifest.outputs.publish_results(updates)), error
+    pending = (("skipped", None) if error is None else
+               ("failed", str(error)) if isinstance(error, Exception) else None)
+    return manifest.with_outputs(manifest.outputs.publish_results(updates, pending=pending)), error
 
 
 def discover_results(target, files, *, require_outputs, local_stream_decision=None):
@@ -649,7 +651,7 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
                 stdout=optional(outputs.stdout), stderr=optional(outputs.stderr),
             ))
     except Exception as exc:
-        return files.with_outputs(files.outputs.settle_pending_files(str(exc))), exc
+        return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc
     return files, None
 
 
@@ -667,10 +669,7 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True):
                 digest_regular_files=digest_regular_files,
             )
             if error is not None:
-                if isinstance(error, Exception):
-                    files = files.with_outputs(files.outputs.settle_pending_files(str(error)))
                 return files, error
-            files = files.with_outputs(files.outputs.settle_pending_files())
         if failure := files.outputs.first_failed_file:
             error = FileNotFoundError if local else OSError
             raise error(failure.availability_message or "File collection failed")
@@ -681,6 +680,6 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True):
         )
         return files, None
     except Exception as exc:
-        return files.with_outputs(files.outputs.settle_pending_files(str(exc))), exc
+        return files.with_outputs(files.outputs.publish_results(pending=("failed", str(exc)))), exc
     except BaseException as exc:
         return files, exc

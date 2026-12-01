@@ -306,15 +306,6 @@ class OutputFiles:
         failed = self.first_failed_file
         return None if failed is None else failed.availability_message
 
-    def settle_pending_files(self, message=None):
-        """Skip unresolved files, or fail them with the supplied error message."""
-        state = "skipped" if message is None else "failed"
-        return self._map_results(
-            lambda item, role: replace(item, availability_state=state, availability_message=message)
-            if item.availability_state in (None, "pending") else item,
-            retire_failed=message is not None,
-        )
-
     def retry_failed_files(self):
         """Reopen failed transfers without retracting published files."""
         return self._map_results(
@@ -366,25 +357,24 @@ class OutputFiles:
                        failed_declarations=(*self.failed_declarations, *diagnostics)
                        if diagnostics else self.failed_declarations)
 
-    def publish_results(self, updates, *, captured_at=None):
-        """Apply one set of changed facts per local path to its concrete members.
+    def publish_results(self, updates=None, *, captured_at=None, pending=None):
+        """Apply changed local facts and optionally settle the remaining pending members.
 
-        Absent facts preserve the individual member's existing value. Final
-        capture clears unselected output identities and retires cache baselines.
-        Aliases retain their declaration properties; cache members never acquire
-        an output version.
+        Absent facts preserve the individual member's existing value. The
+        optional (state, message) settlement applies after explicit updates.
+        Final capture clears unselected output identities and retires cache
+        baselines. Cache members never acquire an output version.
         """
         if captured_at is not None and not self.materialized:
             raise ValueError("Final capture requires materialized outputs and versions")
-        if not updates and captured_at is None:
+        if not updates and captured_at is None and pending is None:
             return self
+        updates = updates or {}
         unmatched = {path for path, facts in updates.items() if "version" in facts}
 
         def publish(entry, role):
-            if entry.kind in ("pattern", "tree"):
-                return entry
             path = entry.local_path
-            facts = updates.get(path, {})
+            facts = {} if entry.kind in ("pattern", "tree") else updates.get(path, {})
             state, message = facts.get("availability", (entry.availability_state, entry.availability_message))
             version = entry.version
             if role == "output" and entry.kind == "file":
@@ -394,11 +384,14 @@ class OutputFiles:
                         unmatched.discard(path)
                 elif captured_at is not None:
                     version = None
+            if pending is not None and state in (None, "pending"):
+                state, message = pending
             if (state, message) == (entry.availability_state, entry.availability_message) and version is entry.version:
                 return entry
             return replace(entry, availability_state=state, availability_message=message, version=version)
 
-        outputs = self._map_results(publish, captured_at=captured_at)
+        outputs = self._map_results(publish, captured_at=captured_at,
+                                    retire_failed=pending is not None and pending[0] == "failed")
         if unmatched:
             raise ValueError("An output version requires a concrete collected file")
         return outputs

@@ -957,7 +957,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     manager = RunManager(RunStore(tmp_path / "runs")) if route != "direct" else None
     record = RunRecord.new(directory=tmp_path, files=files, target=target)
     if decision == "captured":
-        files = snapshot_result_files(files.with_outputs(files.outputs.settle_pending_files().freeze()))
+        files = snapshot_result_files(files.with_outputs(files.outputs.publish_results(pending=("skipped", None)).freeze()))
         record = replace(record, files=files)
     if manager is not None:
         record = manager.store.save(record)

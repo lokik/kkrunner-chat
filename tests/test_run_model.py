@@ -123,7 +123,7 @@ def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
     manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs.entries, FileEntry("/local/two.dat", "/remote/two.dat", "failed", "transfer failed"),
     )))
-    manifest = manifest.with_outputs(manifest.outputs.settle_pending_files("transfer failed"))
+    manifest = manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "transfer failed")))
     assert [entry.availability_state for entry in manifest.outputs.entries] == ["available", "failed"]
     diagnostic, = manifest.outputs.failed_declarations
     assert diagnostic.kind == "pattern" and diagnostic.availability_state == "failed"

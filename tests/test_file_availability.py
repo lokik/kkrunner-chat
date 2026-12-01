@@ -546,8 +546,8 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     files = FileManifest(
                          outputs=OutputFiles((output,), caches=(cache,), stdout=stream, stderr=stream,
                                                     cache_baselines=((cache.remote_path, (10, 20)),)).freeze())
-    assert files.with_outputs(files.outputs.settle_pending_files()) is files
-    assert files.with_outputs(files.outputs.settle_pending_files("irrelevant")) is files
+    assert files.with_outputs(files.outputs.publish_results(pending=("skipped", None))) is files
+    assert files.with_outputs(files.outputs.publish_results(pending=("failed", "irrelevant"))) is files
     assert files.with_outputs(files.outputs.retry_failed_files()) is files
     assert files.with_outputs(files.outputs.publish_results({stream.local_path: {"availability": ("available", None)}})) is files
 
@@ -829,7 +829,7 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
         ("output", (duplicate,)), ("cache", ()),
     )
-    skipped_files = files.with_outputs(files.outputs.settle_pending_files())
+    skipped_files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
     assert skipped_files.outputs.entries[1:] == (remote, skipped)
     assert skipped_files.outputs.caches[1] is remote_cache
     assert {remote, remote_cache} <= set(files.namespace_entries())
@@ -912,12 +912,12 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
         for item in files.namespace_entries()
     )
     assert mapped.outputs.cache_baselines is files.outputs.cache_baselines
-    skipped = mapped.with_outputs(mapped.outputs.settle_pending_files())
+    skipped = mapped.with_outputs(mapped.outputs.publish_results(pending=("skipped", None)))
     assert skipped.inputs is mapped.inputs
     assert skipped.outputs.entries[1] == mapped.outputs.entries[1]
     assert all(item.availability_state == "skipped" for _, entries in skipped.outputs.result_groups() for item in entries)
     assert skipped.mapping == mapped.mapping
-    assert skipped.with_outputs(skipped.outputs.settle_pending_files()) is skipped
+    assert skipped.with_outputs(skipped.outputs.publish_results(pending=("skipped", None))) is skipped
 
 
 def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path):
@@ -1130,7 +1130,7 @@ def test_output_files_reject_unresolved_collectable_declarations(tmp_path):
     assert {entry.local_path for entry in frozen.outputs.entries if entry.collect} == {str(first)}
     (tmp_path / "later.dat").write_text("later")
     assert discover_result_files(frozen) is frozen
-    assert frozen.outputs.settle_pending_files().materialized
+    assert frozen.outputs.publish_results(pending=("skipped", None)).materialized
 
 
 
@@ -1166,7 +1166,7 @@ def test_output_boundary_rejects_unexpanded_caches(tmp_path):
 def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
     root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree")
     failed = FileManifest(outputs=OutputFiles(caches=(root,),
-        cache_baselines=((root.remote_path, ("directory",)),)).settle_pending_files("discovery failed"))
+        cache_baselines=((root.remote_path, ("directory",)),)).publish_results(pending=("failed", "discovery failed")))
     assert len(failed.outputs.failed_declarations) == 1
     assert failed.outputs.caches == (FileEntry(remote_path="/remote/cache", kind="directory"),)
     assert failed.outputs.cache_baselines == ((root.remote_path, ("directory",)),)
@@ -1298,7 +1298,7 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
         (literal, published, declaration, ignored, remote_failed), (root, remote_root),
         failed_declarations=(previous,), cache_baselines=((root.remote_path, ("directory",)),
                                                           (remote_root.remote_path, (1, 2)))))
-    failed = files.with_outputs(files.outputs.settle_pending_files("discovery error"))
+    failed = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery error")))
     assert failed.outputs.entries[0].availability_message == "discovery error"
     assert failed.outputs.entries[1] is published
     assert failed.outputs.entries[2] is ignored
@@ -1311,27 +1311,32 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
                                           availability_message="discovery error")
     assert cache == replace(root, availability_state="failed",
                                      availability_message="discovery error")
-    assert failed.with_outputs(failed.outputs.settle_pending_files("different error")) is failed
+    assert failed.with_outputs(failed.outputs.publish_results(pending=("failed", "different error"))) is failed
     assert files.outputs.entries[0] is literal
     assert files.outputs.failed_declarations == (previous,)
 
 
 @pytest.mark.parametrize("message", [None, "", "error"])
-def test_settle_pending_files_distinguishes_skip_from_empty_error(tmp_path, message):
+def test_result_settlement_distinguishes_skip_from_empty_error(tmp_path, message):
     pending = FileEntry(tmp_path / "out")
     published = FileEntry(tmp_path / "published", availability_state="available")
+    confirmed = FileEntry(tmp_path / "confirmed", availability_state="pending")
     pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
-    files = FileManifest(outputs=OutputFiles((pending, published, pattern)))
-    settled = files.with_outputs(files.outputs.settle_pending_files(message))
+    files = FileManifest(outputs=OutputFiles((pending, published, confirmed, pattern)))
     expected = "skipped" if message is None else "failed"
+    settled = files.with_outputs(files.outputs.publish_results(
+        {confirmed.local_path: {"availability": ("available", None)}},
+        pending=(expected, message),
+    ))
     assert settled.outputs.entries[0].availability_state == expected
     assert settled.outputs.entries[0].availability_message == message
     assert settled.outputs.entries[1] is published
+    assert settled.outputs.entries[2].availability_state == "available"
     if message is None:
-        assert settled.outputs.entries[2].availability_state == "skipped"
+        assert settled.outputs.entries[3].availability_state == "skipped"
         assert not settled.outputs.failed_declarations
     else:
-        assert len(settled.outputs.entries) == 2
+        assert len(settled.outputs.entries) == 3
         diagnostic, = settled.outputs.failed_declarations
         assert diagnostic.availability_state == "failed"
         assert diagnostic.availability_message == message
