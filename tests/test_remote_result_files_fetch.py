@@ -112,7 +112,7 @@ def _freeze_historical_outputs(record):
 
 def _download_discovered(run, paths):
     mapping = run.files.mapping
-    transfers, errors = plan_result_downloads(mapping, paths, {})
+    transfers, errors = plan_result_downloads(mapping, paths)
     assert not errors
     publications = {}
 
@@ -270,7 +270,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
         processing_required=True,
     )
     with pytest.raises(ValueError, match="outside mapped root"):
-        plan_result_downloads(run.files.mapping, {local_path: str(remote_path) if explicit_remote else None}, {})
+        plan_result_downloads(run.files.mapping, {local_path: str(remote_path) if explicit_remote else None})
     assert existing.read_text() == "preserved"
     assert sorted(path.name for path in outside.iterdir()) == ["result.dat"]
 
@@ -665,7 +665,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
         ),
     )
     target = client.target
-    transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)}, {})
+    transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)})
     assert not errors
     source, _, _ = transfers[str(destination)]
     source_directory = record.files.mapping.remote_root
@@ -817,7 +817,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
 
     from kkrunner.files.versions import file_digest
 
-    transfers, errors = plan_result_downloads(run.files.mapping, {destination: None}, {})
+    transfers, errors = plan_result_downloads(run.files.mapping, {destination: None})
     assert not errors
     source, _, _ = transfers[str(destination)]
     source_directory = run.files.mapping.remote_root
@@ -1345,7 +1345,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
         mapping=FileMapping(local, remote),
     ), require_outputs=False)
     # Historical availability can fail after a successful provenance capture.
-    files = files.with_outputs(files.outputs.publish_results(availability={str(local / "stdout"): ("failed", "original failure")}))
+    files = files.with_outputs(files.outputs.publish_results({str(local / "stdout"): {"availability": ("failed", "original failure")}}))
     target = SshTarget("loopback")
     client = execution_configuration(target=target)
     record = RunManager(RunStore(tmp_path / "runs")).new_record(
@@ -1938,12 +1938,12 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path, monkeypatch):
     from kkrunner.runs import files as run_files
     original = run_files.plan_result_downloads
 
-    def resolve(mapping, paths, versions):
+    def resolve(mapping, paths, version_at):
         # Mapping performs local filesystem validation, not async target I/O.
         with pytest.raises(RuntimeError, match="no running event loop"):
             asyncio.get_running_loop()
         calls.append(dict(paths))
-        return original(mapping, paths, versions)
+        return original(mapping, paths, version_at)
 
     monkeypatch.setattr(run_files, "plan_result_downloads", resolve)
     restored = manager.retrieve_result_files(record)
@@ -2028,7 +2028,7 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
     monkeypatch.setattr(FileMapping, "resolve", unexpected_query)
     paths = {local / name: str(remote / name) for name in names}
-    transfers, errors = plan_result_downloads(record.files.mapping, paths, {})
+    transfers, errors = plan_result_downloads(record.files.mapping, paths)
     assert not errors
     # Even absent remote files are resolved; transfer owns existence checks.
     assert tuple(transfers) == tuple(map(str, paths))
@@ -2313,7 +2313,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     monkeypatch.setattr(file_transport, "get_files", _batch_download(LoopbackFileTransfer.get_file))
-    transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)}, {})
+    transfers, errors = plan_result_downloads(record.files.mapping, {destination: str(remote / destination.name)})
     assert not errors
     remote_path, _, _ = transfers[str(destination)]
     root = record.files.mapping.remote_root
@@ -2354,9 +2354,9 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     if published:
         first.write_text(first.name)
         versions = {str(first): FileVersion.capture(first, require_digest=True)}
-        session.files = frozen.with_outputs(frozen.outputs.publish_results(availability={
-            str(first): ("available", None),
-        }, versions=versions))
+        session.files = frozen.with_outputs(frozen.outputs.publish_results({
+            str(first): {"availability": ("available", None), "version": versions[str(first)]},
+        }))
     else:
         (remote / first.name).unlink()
     (remote / second.name).unlink()
@@ -2582,7 +2582,7 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
 
     selected, _, _ = _historical_files(record.files)
     assert selected == {str(path): literal.remote_path}
-    transfers, errors = plan_result_downloads(record.files.mapping, selected, {})
+    transfers, errors = plan_result_downloads(record.files.mapping, selected)
     assert not errors
     assert transfers[str(path)][0] == literal.remote_path
 

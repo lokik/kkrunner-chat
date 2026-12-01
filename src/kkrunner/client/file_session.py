@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import stat
-from collections import ChainMap
 from dataclasses import replace
 from functools import cache, partial
 from pathlib import Path, PurePosixPath
@@ -487,7 +486,7 @@ def _published_locally(entry):
 
 
 def _collect_result_group(target, mapping, entries, *, policy, kind,
-                          mark, versions, baselines, digest_regular_files):
+                          mark, version_at, baselines, digest_regular_files):
     """Select, observe and publish one role's materialized results."""
     output = kind == "output"
     regular, directories = {}, {}
@@ -567,7 +566,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
 
     if downloads:
         transfers, errors = plan_result_downloads(
-            mapping, downloads, versions if output else {}, overwrite=True,
+            mapping, downloads, version_at if output else None, overwrite=True,
         )
         if errors:
             raise next(iter(errors.values()))
@@ -587,20 +586,24 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
 
 def _collect_remote_results(target, manifest, *, policy, digest_regular_files=True):
     """Observe and transfer concrete results once per role."""
-    published = {}
-    versions = ChainMap(published, manifest.outputs.versions_by_path())
-    availability = {}
+    updates = {}
+    previous_versions = manifest.outputs.versions_by_path()
+
+    def version_at(path):
+        return updates.get(path, {}).get("version", previous_versions.get(path))
 
     def mark(local, state, message=None, *, version=None, capture=True):
         if version is not None and capture:
-            previous = versions.get(local)
+            previous = version_at(local)
             if previous is not None:
                 unchanged = (previous.digest == version.digest if previous.digest is not None
                              else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
                 if not unchanged:
                     raise FileVersionCaptureError(f"Published output changed before capture: {local}")
-            published[local] = version if os.fspath(version.path) == local else replace(version, path=local)
-        availability[local] = state, message
+            updates.setdefault(local, {})["version"] = (
+                version if os.fspath(version.path) == local else replace(version, path=local)
+            )
+        updates.setdefault(local, {})["availability"] = state, message
 
     error = None
     try:
@@ -608,12 +611,12 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
             _collect_result_group(
                 target, manifest.mapping, entries, policy=policy, kind=kind,
                 mark=partial(mark, capture=kind == "output"),
-                versions=versions, baselines=dict(manifest.outputs.cache_baselines) if kind == "cache" else {},
+                version_at=version_at, baselines=dict(manifest.outputs.cache_baselines) if kind == "cache" else {},
                 digest_regular_files=digest_regular_files,
             )
     except BaseException as exc:
         error = exc
-    return manifest.with_outputs(manifest.outputs.publish_results(availability=availability, versions=published)), error
+    return manifest.with_outputs(manifest.outputs.publish_results(updates)), error
 
 
 def discover_results(target, files, *, require_outputs, local_stream_decision=None):
@@ -626,8 +629,8 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
     required = require_outputs and (not remote or FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER)
     try:
         if not remote and local_stream_decision is not None:
-            files = files.with_outputs(files.outputs.publish_results(availability={
-                entry.local_path: local_stream_decision for entry in files.outputs.stream_entries
+            files = files.with_outputs(files.outputs.publish_results({
+                entry.local_path: {"availability": local_stream_decision} for entry in files.outputs.stream_entries
                 if entry.local_path is not None
             }))
         files = discover_result_files(files, remote_target=target if remote else None,

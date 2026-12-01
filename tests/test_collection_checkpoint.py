@@ -50,9 +50,7 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     acknowledged = []
 
     def interrupted(target, files, **kwargs):
-        progress = files.with_outputs(files.outputs.publish_results(
-            availability={str(output): ("failed", "partial transfer diagnostic")},
-        ))
+        progress = files.with_outputs(files.outputs.publish_results({str(output): {"availability": ("failed", "partial transfer diagnostic")}}))
         return progress, asyncio.CancelledError("collection interrupted")
 
     def publish(record, **fields):

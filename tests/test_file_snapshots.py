@@ -573,7 +573,7 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatc
     assert snapshot_file(run, "result.dat") == b"recorded"
     path = str(local / "result.dat")
     from kkrunner.client.file_access import plan_result_downloads
-    transfers, errors = plan_result_downloads(run.files.mapping, {path: entry.remote_path}, {})
+    transfers, errors = plan_result_downloads(run.files.mapping, {path: entry.remote_path})
     assert not errors
     assert transfers == {path: (str(recorded), None, [path])}
 
@@ -591,7 +591,7 @@ def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypa
         snapshot_file(record, "result.dat")
     from kkrunner.client.file_access import plan_result_downloads
     with pytest.raises(ValueError, match="requires a committed file mapping"):
-        plan_result_downloads(record.files.mapping, {local / "result.dat": None}, {})
+        plan_result_downloads(record.files.mapping, {local / "result.dat": None})
 
 
 @pytest.mark.parametrize("role", ("output", "cache"))
