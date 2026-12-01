@@ -25,7 +25,12 @@ def test_record_persists_immutable_json_metadata(tmp_path):
         "items": [{"value": 42}, ["text", True, None, 1.5]],
     }
     manager.store.save(record)
+    with pytest.raises(ValueError, match="identity or metadata"):
+        manager.store.update(record, lambda current: replace(current, metadata={"other": {}}))
+    with pytest.raises(ValueError):
+        manager.store.save(replace(record, metadata={"other": {}}))
     loaded = manager.store.get(record.id)
+    assert loaded == record
     for metadata in (updated.metadata, loaded.metadata):
         assert metadata["items"][1] == ("text", True, None, 1.5)
         assert json.loads(json.dumps(metadata)) == expected
@@ -33,6 +38,8 @@ def test_record_persists_immutable_json_metadata(tmp_path):
             metadata["items"][0]["value"] = 1
     with pytest.raises(ValueError, match="Out of range"):
         replace(updated, metadata={"task": float("nan")})
+    with pytest.raises(TypeError):
+        RunRecord.new(directory=tmp_path, metadata={"example": object()})
 
 
 @pytest.mark.parametrize("value, exception, message", [

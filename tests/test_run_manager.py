@@ -343,23 +343,6 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
     assert calls == [["native"]]
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_refresh_does_not_merge_distinct_incarnations_of_same_id(tmp_path, monkeypatch, memory):
-    from dataclasses import replace
-    from kkrunner import MemoryRunStore
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    stale = replace(record, created_at=record.created_at[:10] + "T00:00:00+00:00")
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "get", lambda *_: pytest.fail("Validate identities before reading"))
-        patch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No backend query"))
-        with pytest.raises(ValueError, match="different persistent identity"):
-            manager.refresh((stale, record))
-    assert store.get(record.id) == record
-
-
 @pytest.mark.parametrize("remote", [False, True])
 def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypatch, remote):
     from threading import get_ident

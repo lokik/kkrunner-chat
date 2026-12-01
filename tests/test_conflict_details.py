@@ -262,30 +262,29 @@ def test_conflict_scan_refreshes_aliases_between_scans(tmp_path):
     assert error.value.conflicts == (second,)
 
 
-def test_conflict_scan_matches_target_host_aliases(tmp_path):
+@pytest.mark.parametrize("filesystem", ["host", "shared", "separate"])
+def test_conflict_scan_matches_target_filesystem_identity(tmp_path, filesystem):
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-
-    def record(name, host):
-        local = tmp_path / name
-        return RunRecord.new(store=manager.store,
-            directory=local, remote_directory="/work", target=SshTarget(host),
-            files=FileManifest(
-                outputs=OutputFiles(declarations=(FileEntry(str(local / "result"), "/work/result"),), stdout_index=0),
-                mapping=FileMapping(str(local), "/work")),
-        )
-
-    candidate = record("candidate", "cluster")
-    first = record("first", "cluster")
-    second = record("second", "other")
-    third = record("third", "user@CLUSTER")
     from kkrunner.runs.conflicts import conflicting_runs
 
-    assert [other for other, _ in conflicting_runs(
-        candidate, (first, second, third),
-    )] == [first, third]
+    def record(name, host, filesystem_id):
+        local = tmp_path / name
+        return RunRecord.new(directory=local, remote_directory="/work", target=SshTarget(host),
+            files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local / "result", "/work/result"),),
+                                                   stdout_index=0),
+                               mapping=FileMapping(local, "/work", filesystem_id=filesystem_id)))
+
+    key = None if filesystem == "host" else "shared"
+    candidate = record("candidate", "cluster", key)
+    first = record("first", "cluster", key)
+    second = record("second", "other", key if filesystem == "shared" else "other" if key else None)
+    third = record("third", "user@CLUSTER", "other" if filesystem == "separate" else key)
+    expected = [first, second, third] if filesystem == "shared" else [first] if filesystem == "separate" else [first, third]
+    assert [other for other, _ in conflicting_runs(candidate, (first, second, third))] == expected
+    for other in (first, second, third):
+        assert submission_conflicts(candidate, other) is (other in expected)
+        assert submission_conflicts(other, candidate) is (other in expected)
 
 
 def test_local_reservations_do_not_load_ssh(tmp_path):

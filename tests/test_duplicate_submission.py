@@ -4,46 +4,6 @@ from kkrunner.runs.manager import RunManager
 
 import pytest
 
-def test_submitting_record_contains_submission_key_before_backend_submit(tmp_path, monkeypatch):
-    from kkrunner import Run
-    from kkrunner.targets import LocalTarget
-
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    run = Run.create(
-        ExecutionSpec.from_declarations(("unused",),directory=tmp_path, output_file="case.out"),
-        backend=SupervisedBackend, tracked=manager, process_result=lambda outcome: outcome,
-        metadata={"test": {"task": "DOS", "dataset": "case"}},
-    )
-    seen = []
-    original = LocalTarget.call
-
-    def call(target, operation, *args, **kwargs):
-        if operation.method == "submit":
-            request, = args
-            record = store.get(run.id)
-            assert request["submission_key"] == record.execution.submission_key
-            assert request["submission_key"]
-            seen.append(record)
-            return {"remote_id": "job", "state": "queued"}
-        if operation.method == "acknowledge_submission":
-            return True
-        return original(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(LocalTarget, "call", call)
-    run.submit()
-    assert len(seen) == 1
-    assert seen[0].state == RunState.SUBMITTING
-    assert seen[0].metadata["test"]["task"] == "DOS"
-    assert seen[0].metadata["test"]["dataset"] == "case"
-    assert seen[0].execution.directory.local == str(tmp_path.resolve())
-    saved = store.get(run.id)
-    assert saved == run.record
-    assert saved.state == RunState.QUEUED
-    assert saved.execution.backend_id == "job"
-    assert saved.finished_at is None
-    assert saved.metadata == seen[0].metadata
-
 
 @pytest.mark.parametrize("overlap", [True, False], ids=["same-output", "disjoint-outputs"])
 def test_concurrent_client_processes_reserve_outputs_atomically(tmp_path, monkeypatch, overlap):

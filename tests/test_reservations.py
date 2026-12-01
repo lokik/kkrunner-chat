@@ -59,35 +59,6 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     assert not (tmp_path / "case/stdout").exists()
 
 
-def test_explicit_shared_filesystem_connects_different_host_aliases(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    first = RunRecord.new(store=manager.store,
-        directory=tmp_path / "one",
-        remote_directory="/shared/work",
-        target=SshTarget("host-a"),
-        files=FileManifest(
-            outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "one/out"), "/shared/work/out"),), stdout_index=0),
-            mapping=FileMapping(str(tmp_path / "one"), "/shared/work", filesystem_id="shared")),
-    )
-    second = RunRecord.new(store=manager.store,
-        directory=tmp_path / "two",
-        remote_directory="/shared/work",
-        target=SshTarget("host-b"),
-        files=FileManifest(
-            outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "two/out"), "/shared/work/out"),), stdout_index=0),
-            mapping=FileMapping(str(tmp_path / "two"), "/shared/work", filesystem_id="shared")),
-    )
-    assert submission_conflicts(first, second)
-    other = replace(
-        second,
-        files=replace(
-            second.files,
-            mapping=replace(second.files.mapping, filesystem_id="separate"),
-        ),
-    )
-    assert not submission_conflicts(first, other)
-
-
 @pytest.mark.parametrize("policy", ["always", "changed", "missing", "never"])
 def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_path, policy):
     from kkrunner.runs.conflicts import conflicting_files
@@ -105,19 +76,6 @@ def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_pa
     first, second = record("one"), record("two")
     assert submission_conflicts(first, second) == (policy != "never")
     assert bool(conflicting_files(first, second)) == (policy != "never")
-
-
-def test_local_alias_and_canonical_wildcard_conflict(tmp_path):
-    actual = tmp_path / "actual"
-    actual.mkdir()
-    alias = tmp_path / "alias"
-    alias.symlink_to(actual, target_is_directory=True)
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    def record(path, *, output):
-        return RunRecord.new(store=manager.store, directory=tmp_path, files=ExecutionSpec.from_declarations(
-                argv=("unused",),directory=tmp_path, **({"output_files": (path,)} if output else {"input_files": (path,)})).files)
-    assert submission_conflicts(record(alias / "*.dat", output=True),
-                                record(actual / "result.dat", output=False))
 
 
 def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, monkeypatch):

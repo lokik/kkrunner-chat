@@ -1,3 +1,4 @@
+from kkrunner.execution import FailurePhase
 from tests._helpers import selected_outputs
 from kkrunner.runs import observation as run_observation
 from tests._helpers import named_outputs
@@ -184,18 +185,28 @@ def test_record_decodes_native_and_file_failure_phases_at_history_boundary(tmp_p
     assert restored.file_state is RunFileState.FAILED
 
 
-def test_completion_uses_confirmed_success_to_require_outputs(tmp_path):
+@pytest.mark.parametrize("present", [False, True])
+@pytest.mark.parametrize("late_phase", [FailurePhase.EXECUTION, FailurePhase.LAUNCH])
+def test_completion_uses_confirmed_success_to_require_outputs(tmp_path, present, late_phase):
     from kkrunner.files import FileEntry, FileManifest
+
+    output = tmp_path / "out"
+    if present:
+        output.write_text("confirmed output")
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "missing")),)))))
-    collecting = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                    file_state=RunFileState.DISCOVERING)
-    saved = manager.collect_files(collecting.update_native(ExecutionStatus(RunState.FAILED, return_code=7)))
-    assert saved.state == RunState.FINISHED
-    assert saved.return_code == 0
-    assert saved.file_state == RunFileState.FAILED
-    assert saved.files.outputs.captured_at is None
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))))
+    collecting = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    late = collecting.update_native(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=late_phase))
+    assert late.state == RunState.FINISHED and late.return_code == 0
+    assert late.failure_phase is None and late.files == collecting.files
+    saved = manager.collect_files(late)
+    assert saved.state == RunState.FINISHED and saved.return_code == 0
+    assert saved.file_state == (RunFileState.DONE if present else RunFileState.FAILED)
+    if present:
+        assert saved.files.outputs.stdout.version.is_current(output)
+    else:
+        assert saved.files.outputs.captured_at is None
 
 
 def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path, monkeypatch):
@@ -503,6 +514,12 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     assert _update_file_availabilities(completed, updates) == failed
     assert len(stamps) == 1
     assert store.get(record.id) == failed
+    restored = _update_file_availabilities(failed, {str(output): ("available", None)})
+    assert restored.files.outputs.stdout.availability_state == "available"
+    assert restored.files.outputs.stdout.availability_message is None
+    assert restored.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
+    assert restored.finished_at == completed.finished_at
+    assert store.get(record.id) == restored
 
 
 @pytest.mark.parametrize("storage", ["local", "memory", "disk"])
