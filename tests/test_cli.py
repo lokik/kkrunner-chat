@@ -274,23 +274,27 @@ def test_invalid_explicit_handle_does_not_select_a_backend():
 
 
 @pytest.mark.parametrize("reason", ["unsubmitted", "unavailable", "unsupported"])
-def test_status_without_native_observation_uses_saved_facts(monkeypatch, reason):
+def test_status_without_native_observation_uses_saved_facts(monkeypatch, tmp_path, reason):
     from kkrunner import RunFileState, RunState
-    from kkrunner.client import ExecutionClient
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.runs import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.observation import status_record
+    from kkrunner.targets import LocalTarget, target_from_dict
+    from kkrunner.client import backend_execution
 
-    execution = SimpleNamespace(
+    execution = ExecutionMetadata(
+        target_from_dict({"kind": "old-transport"}) if reason == "unavailable" else LocalTarget(),
+        WorkingDirectory(str(tmp_path)),
         backend_id=None if reason == "unsubmitted" else "native",
-        available=reason != "unavailable",
-        backend=SimpleNamespace(supports=frozenset()),
+        backend=BackendConfig("old-backend" if reason == "unsupported" else "direct"),
     )
     record = SimpleNamespace(
         state=RunState.QUEUED, file_state=RunFileState.WAITING,
         return_code=None, message=None, failure_phase=None,
         file_failure_phase=None, file_message=None, execution=execution,
     )
-    monkeypatch.setattr(ExecutionClient, "from_config",
-                        lambda *args: pytest.fail("No client should be constructed"))
+    monkeypatch.setattr(backend_execution, "query_native_status",
+                        lambda *args: pytest.fail("Saved status must not query a native backend"))
     facts = status_record(record)
     assert facts["state"] == "queued"
     assert facts["file_state"] == "waiting"
@@ -475,7 +479,7 @@ def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
     from kkrunner_cli.client import main
 
     identity = encode_handle({"kind": "slurm", "native_id": "123",
-                              "cluster": None, "name": "test"})
+                              "cluster": None, "name": "kkrunner:" + "a" * 32})
     seen = []
 
     async def status(target, identities):
