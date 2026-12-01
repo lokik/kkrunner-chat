@@ -981,19 +981,23 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         assert fields["files"].outputs.stdout.availability_state == "skipped"
 
 
-def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
+@pytest.mark.parametrize("producer_error", ["publisher lost", "", None])
+def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path, producer_error):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs.processing import collect_result_files
+    from kkrunner.runs.processing import finish_files
 
     record = RunRecord.new(
         directory=tmp_path,
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "out", availability_state="pending"))),
-    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="publisher lost"))
+    ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error=producer_error))
+    if producer_error is None:
+        record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
 
-    _, fields, error = collect_result_files(record, close_error=OSError("close failed"))
-    assert str(error) == fields["file_message"] == "publisher lost"
-    assert fields["file_failure_phase"] == FailurePhase.OUTPUT
-    assert fields["files"].outputs.stdout.availability_state == "failed"
+    confirmed, _, error = finish_files(record, close_error=OSError("close failed"))
+    assert str(error) == confirmed.file_message == ("close failed" if producer_error is None else producer_error)
+    assert confirmed.file_failure_phase == (FailurePhase.DISCOVERY if producer_error is None else FailurePhase.OUTPUT)
+    assert confirmed.file_state == RunFileState.FAILED
+    assert confirmed.files.outputs.stdout.availability_state == "failed"
 
 
 def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):

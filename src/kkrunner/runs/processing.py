@@ -29,13 +29,17 @@ def skipped_collection_fields(target, files):
 
 
 def collection_fields(record, *, files=None, collection_error=None):
-    """Classify one committed producer outcome and optional new file progress."""
-    files = record.files if files is None else files
+    """Classify committed producer facts and optional new file progress."""
+    producer_error = record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None
+    if files is None:
+        files = record.files
+        if collection_error is not None and producer_error is None:
+            files = files.with_outputs(files.outputs.settle_pending_files(str(collection_error)))
     target = record.execution.target
     phase = message = None
     state = RunFileState.FAILED
-    if record.file_failure_phase == FailurePhase.OUTPUT and record.file_message is not None:
-        phase, message = FailurePhase.OUTPUT, record.file_message
+    if producer_error is not None:
+        phase, message = FailurePhase.OUTPUT, producer_error
         files = files.with_outputs(files.outputs.settle_pending_files(message))
     elif collection_error is not None:
         phase, message = collection_failure_phase(target, files, record.file_state), str(collection_error)
@@ -52,7 +56,7 @@ def collection_fields(record, *, files=None, collection_error=None):
     return dict(files=files, file_state=state, file_failure_phase=phase, file_message=message)
 
 
-def collect_result_files(record, *, close_error=None, publish=None, retrieve_ended=True):
+def collect_result_files(record, *, publish=None, retrieve_ended=True):
     """Collect under file ownership; return the confirmed checkpoint and final fields.
 
     Only actual filesystem operations are classified as file failures.
@@ -67,12 +71,6 @@ def collect_result_files(record, *, close_error=None, publish=None, retrieve_end
     files = record.files
     target = record.execution.target
     fields = collection_fields(record)
-    if close_error is not None:
-        if fields["file_failure_phase"] == FailurePhase.OUTPUT:
-            return record, fields, OSError(fields["file_message"])
-        return record, collection_fields(
-            record, files=files.with_outputs(files.outputs.settle_pending_files(str(close_error))), collection_error=close_error,
-        ), close_error
     if not fields["file_state"].is_finalizing or (
         not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
     ):
@@ -81,9 +79,7 @@ def collect_result_files(record, *, close_error=None, publish=None, retrieve_end
     try:
         validate_collection(target, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-        return record, collection_fields(
-            record, files=files.with_outputs(files.outputs.settle_pending_files(str(exc))), collection_error=exc,
-        ), exc
+        return record, collection_fields(record, collection_error=exc), exc
 
     if record.file_state == RunFileState.DISCOVERING:
         try:
@@ -266,15 +262,19 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
     try:
         if not record.is_active:
             return record, None, None
-        if close_error is not None and not record.file_state.is_finalizing:
-            fields = failed_file_fields(record, close_error)
+        if close_error is not None:
+            if record.file_state.is_finalizing:
+                fields = collection_fields(record, collection_error=close_error)
+                if fields["file_failure_phase"] == FailurePhase.OUTPUT:
+                    close_error = OSError(fields["file_message"])  # The confirmed producer error wins.
+            else:
+                fields = failed_file_fields(record, close_error)
             return publish_completion(record, fields, close_error, publish=publish)
         if record.file_state == RunFileState.WAITING:
             return record, None, None
         if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
             record, fields, error = collect_result_files(
-                record, close_error=close_error, publish=publish,
-                retrieve_ended=retrieve_ended,
+                record, publish=publish, retrieve_ended=retrieve_ended,
             )
             receipt, result, error = publish_completion(
                 record, fields, error, publish=publish, make_outcome=make_outcome,
