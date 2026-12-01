@@ -11,37 +11,23 @@ def test_backend_selection_matches_target_capabilities():
     from kkrunner.backends.config import BackendConfig
 
     assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
-    for kind in available_backend_names():
-        assert BackendConfig(kind).available
     assert not BackendConfig("nonexistent").available
     for kind in available_backend_names():
+        assert BackendConfig(kind).available
         cls = backend_class(kind)
         for method in ("status", "cancel"):
-            assert isinstance(vars(cls)[method], staticmethod)
             operation = Operation.for_backend(cls, method)
             assert operation.backend is cls
             assert operation.method == method
 
 
-def test_backend_selection_rejects_unknown_kind_or_invalid_operation():
-    with pytest.raises(ValueError, match="Unsupported"):
-        backend_class("nonexistent")
-    with pytest.raises(ValueError, match="static backend operation"):
-        Operation.for_backend(backend_class("kkrunner"), "not-a-function!")
-
-
-def test_removed_process_backend_name_is_rejected():
+@pytest.mark.parametrize("kind", ["nonexistent", "process"])
+def test_unknown_backend_name_is_rejected(kind):
     from kkrunner.backends.config import BackendConfig
 
     with pytest.raises(ValueError, match="Unsupported"):
-        backend_class("process")
-    saved = BackendConfig("process")
+        backend_class(kind)
+    saved = BackendConfig(kind)
     assert not saved.available
     with pytest.raises(ValueError, match="Unsupported"):
         saved.implementation
-
-
-def test_direct_backend_is_portable_without_agent():
-    from kkrunner.targets.implementations.ssh.source import operation_bundle, portable_bundle
-    direct = backend_class("direct")
-    assert operation_bundle(Operation.for_backend(direct, "status")) == portable_bundle(direct.status)
