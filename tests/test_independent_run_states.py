@@ -1300,3 +1300,36 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
         assert isinstance(error, OSError)
         assert fields["file_failure_phase"] is FailurePhase.DISCOVERY
     assert events == expected
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("target_kind", ["local", "remote", "shared"])
+def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, monkeypatch, failed, target_kind):
+    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files.manifest import FileMapping
+    from kkrunner.runs import processing
+    from kkrunner.targets import LocalTarget, SshTarget
+
+    target = LocalTarget() if target_kind == "local" else SshTarget("cluster")
+    mapping = None if target_kind == "local" else FileMapping(
+        str(tmp_path), "/remote", shared_filesystem=target_kind == "shared",
+    )
+    files = FileManifest(mapping=mapping, outputs=OutputDeclarations(
+        stdout=FileEntry(str(tmp_path / "out"), availability_state="failed" if failed else "pending",
+                         availability_message="existing error" if failed else None),
+    ))
+    calls = []
+    requires_transfer = processing.requires_file_transfer
+
+    def observe(target, **kwargs):
+        calls.append(target)
+        return requires_transfer(target, **kwargs)
+
+    monkeypatch.setattr(processing, "requires_file_transfer", observe)
+    fields = processing.skipped_collection_fields(target, files)
+    assert calls == ([target] if failed else [])
+    assert fields["file_state"] == (RunFileState.FAILED if failed else RunFileState.DONE)
+    assert fields["file_failure_phase"] == (
+        (FailurePhase.DOWNLOAD if target_kind == "remote" else FailurePhase.FILES) if failed else None
+    )
+    assert fields["files"].outputs.stdout.availability_state == ("failed" if failed else "skipped")

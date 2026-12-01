@@ -213,14 +213,9 @@ class RunRecord:
                     and latest.execution.backend_id is None and backend_id is None):
                 # No producer or staging owner exists. Settle unused declarations
                 # directly rather than pretending output has been published.
-                from kkrunner.files.transport import requires_file_transfer
                 from kkrunner.runs.processing import skipped_collection_fields
 
-                changes.update(skipped_collection_fields(
-                    latest.files, transfers_files=requires_file_transfer(
-                        latest.execution.target, shared_filesystem=latest.files.shared_filesystem,
-                    ),
-                ))
+                changes.update(skipped_collection_fields(latest.execution.target, latest.files))
                 changes["finished_at"] = _now()
             elif latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
                 # The producer supplied its final decision, not a file plan.

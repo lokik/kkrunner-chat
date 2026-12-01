@@ -9,20 +9,21 @@ from kkrunner.files.transport import requires_file_transfer
 from kkrunner.runs.records import _has_record_changes
 
 
-def collection_failure_phase(transfers_files, file_state=RunFileState.COLLECTING):
+def collection_failure_phase(target, files, file_state=RunFileState.COLLECTING):
     if file_state == RunFileState.DISCOVERING:
         return FailurePhase.DISCOVERY
-    return FailurePhase.DOWNLOAD if transfers_files else FailurePhase.FILES
+    return (FailurePhase.DOWNLOAD if requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
+            else FailurePhase.FILES)
 
 
-def skipped_collection_fields(files, *, transfers_files):
+def skipped_collection_fields(target, files):
     """No producer ran; skip pending outputs but retain existing file failures."""
     files = files.settle_pending_files()
     failed = files.first_failed_file
     return dict(
         files=files,
         file_state=RunFileState.FAILED if failed else RunFileState.DONE,
-        file_failure_phase=collection_failure_phase(transfers_files) if failed else None,
+        file_failure_phase=collection_failure_phase(target, files) if failed else None,
         file_message=(failed.availability_message or "File collection failed") if failed else None,
     )
 
@@ -30,18 +31,18 @@ def skipped_collection_fields(files, *, transfers_files):
 def collection_fields(record, *, files=None, collection_error=None):
     """Classify one committed producer outcome and optional new file progress."""
     files = record.files if files is None else files
-    transfers_files = requires_file_transfer(record.execution.target, shared_filesystem=files.shared_filesystem)
+    target = record.execution.target
     phase = message = None
     state = RunFileState.FAILED
     if record.file_failure_phase == FailurePhase.OUTPUT and record.file_message is not None:
         phase, message = FailurePhase.OUTPUT, record.file_message
         files = files.settle_pending_files(message)
     elif collection_error is not None:
-        phase, message = collection_failure_phase(transfers_files, record.file_state), str(collection_error)
+        phase, message = collection_failure_phase(target, files, record.file_state), str(collection_error)
     elif record.failure_phase in NO_EXECUTION_FAILURES:
-        return skipped_collection_fields(files, transfers_files=transfers_files)
+        return skipped_collection_fields(target, files)
     elif (failed := files.first_failed_file):
-        phase = collection_failure_phase(transfers_files, record.file_state)
+        phase = collection_failure_phase(target, files, record.file_state)
         message = failed.availability_message or "File collection failed"
     elif files.captured_at is None:
         state = record.file_state
@@ -65,7 +66,6 @@ def collect_result_files(record, *, close_error=None, publish=None, retrieve_end
         raise ValueError("File collection requires confirmed terminal output")
     files = record.files
     target = record.execution.target
-    transfers = requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
     fields = collection_fields(record)
     if close_error is not None:
         if fields["file_failure_phase"] == FailurePhase.OUTPUT:
@@ -73,7 +73,9 @@ def collect_result_files(record, *, close_error=None, publish=None, retrieve_end
         return record, collection_fields(
             record, files=files.settle_pending_files(str(close_error)), collection_error=close_error,
         ), close_error
-    if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
+    if not fields["file_state"].is_finalizing or (
+        not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
+    ):
         return record, fields, None
 
     try:
@@ -225,10 +227,7 @@ def failed_file_fields(record, exc, *, files=None, phase=None):
         if record.file_state == RunFileState.POSTPROCESSING:
             phase = FailurePhase.POSTPROCESSING
         else:
-            transfers = requires_file_transfer(
-                record.execution.target, shared_filesystem=record.files.shared_filesystem,
-            )
-            phase = collection_failure_phase(transfers, record.file_state)
+            phase = collection_failure_phase(record.execution.target, record.files, record.file_state)
     fields = dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
                   file_message=str(exc))
     if files is not None:
