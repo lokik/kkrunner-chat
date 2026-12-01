@@ -1,5 +1,8 @@
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
+from tests._helpers import execution_configuration
+from kkrunner.client.backend_execution import status_executions, recover_submission, acknowledge_native
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from tests._helpers import create_native_run_parts, native_run, prepare_native_submission, drive_native
@@ -26,7 +29,7 @@ from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.client import LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.backends.config import BackendConfig
 
@@ -70,7 +73,7 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
 
 def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
     """Prepare one client session without introducing an alternate Run implementation."""
-    client = ExecutionClient(backend, backend_options=backend_options)
+    client = execution_configuration(backend, backend_options=backend_options)
     part_job, part_files = create_native_run_parts(client, spec, submission_key=submission_key)
     request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.execution.directory, spec=spec)
     prepare_native_submission(part_job, request)
@@ -84,7 +87,7 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
 
 
 def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
-    executor = ExecutionClient(SupervisedBackend)
+    executor = execution_configuration(SupervisedBackend)
     runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
@@ -94,24 +97,24 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert runner.state == RunState.FINISHED
     assert not ProcessIdentity.from_dict({"pid": 1, "start_time": 0, "time_basis": "epoch"}).is_running()
     assert (tmp_path / "out.txt").read_text() == "output\n"
-    assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
+    assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     with monkeypatch.context() as patch:
         def unexpected_status(*args, **kwargs):
             pytest.fail("Recovering a submission receipt must not observe the process")
 
         patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
         # Recovery establishes only native identity; the record owns paths.
-        recovered = executor.recover_submission(_record(tmp_path, None).execution)
+        recovered = recover_submission(_record(tmp_path, None).execution)
         assert recovered == {"remote_id": handle}
-    executor.acknowledge_submission(_record(tmp_path, handle).execution)
+    acknowledge_native(_record(tmp_path, handle).execution, "acknowledge_submission")
     assert recover_submission(RUN_ID) is None
-    assert executor.status(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
+    assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
     attached = open_native_run(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
     assert not hasattr(attached, "_file_session")
     assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
-    executor.acknowledge(_record(tmp_path, handle).execution)
+    acknowledge_native(_record(tmp_path, handle).execution, "acknowledge")
     assert runner.state == RunState.FINISHED
     assert runner.return_code == 0
 
@@ -140,7 +143,7 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
 
 
 def test_missing_ticket_keeps_submission_uncertain(tmp_path):
-    assert ExecutionClient(SupervisedBackend).recover_submission(
+    assert recover_submission(
         _record(tmp_path, None).execution
     ) is None
 
@@ -156,7 +159,7 @@ def test_missing_supervisor_outcome_is_unknown(tmp_path, monkeypatch):
         "receipt_id": "a" * 32,
         "socket_path": str(tmp_path / "socket"),
     })
-    assert ExecutionClient(SupervisedBackend).status(_record(tmp_path, handle).execution)[0].state == RunState.UNKNOWN
+    assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.UNKNOWN
 
 
 def test_wildcards_track_concrete_file_availability(tmp_path):
@@ -208,7 +211,7 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
-    attached = open_native_run(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
+    attached = open_native_run(execution_configuration(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
     assert attached.files.outputs.stdout is None
     assert attached.files.outputs.stderr is None
@@ -241,7 +244,7 @@ def test_terminal_without_ticket_is_still_accessible_by_handle(tmp_path):
     drive_native(runner, request=request, submit_only=True)
     drive_native(runner)
     assert SupervisedBackend.acknowledge_submission(RUN_ID)
-    assert ExecutionClient(SupervisedBackend).status(
+    assert status_executions(
         _record(tmp_path, runner.backend_id).execution
     )[0].state == RunState.FINISHED
 
@@ -275,7 +278,7 @@ def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
 
 def _attached_job(tmp_path, *, state="running", return_code=None):
     """Build a managed Run with real backend identity and cached facts."""
-    return native_run(client=ExecutionClient("kkrunner"), backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)
+    return native_run(client=execution_configuration("kkrunner"), backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)
 
 
 def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
@@ -360,7 +363,7 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     spec = _spec(tmp_path)
     spec = replace(spec, file_plan=replace(spec.file_plan, cache_files=(str(existing),),
                                           output_files=(str(extra),)))
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
         create_native_run_parts(client, spec, submission_key=RUN_ID)
     assert existing.read_text() == "restart cache"
@@ -470,7 +473,7 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
         return {"state": "running", "return_code": None}
 
     monkeypatch.setattr(PsijBackend, "follow", staticmethod(follow))
-    client = ExecutionClient(PsijBackend, backend_options={"executor_name": "pbs", "url": "local"})
+    client = execution_configuration(PsijBackend, backend_options={"executor_name": "pbs", "url": "local"})
     identity = encode_handle({"kind": "psij", "executor_name": "pbs", "url": "local", "native_id": "native-id"})
     result = asyncio.run(client.target.follow(
         Operation.for_backend(PsijBackend, "follow"), identity, lambda *_: None,

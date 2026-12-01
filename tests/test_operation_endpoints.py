@@ -1,5 +1,8 @@
 """A backend operation has the same contract in both execution locations."""
 
+from tests._helpers import execution_configuration
+from kkrunner.client.backend_execution import recover_submission
+
 import asyncio
 import json
 import os
@@ -164,17 +167,17 @@ def test_installed_call(endpoint_type):
 def test_unsupported_recovery_is_rejected_before_target_call(endpoint_type, tmp_path, monkeypatch):
     from kkrunner.backends import PsijBackend
     from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
-    client = ExecutionClient(PsijBackend, target=endpoint_type())
+    client = execution_configuration(PsijBackend, target=endpoint_type())
     execution = ExecutionMetadata(
         client.target, WorkingDirectory(str(tmp_path)), backend=client.backend,
         submission_key="run-id",
     )
     monkeypatch.setattr(endpoint_type, "call", lambda *a, **k: pytest.fail("Unexpected RPC"))
     with pytest.raises(UnsupportedCapability, match="no submission recovery"):
-        client.recover_submission(execution)
+        recover_submission(execution)
 
 
 def test_reject_nonportable_operation_before_submission():

@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 import os
@@ -276,7 +278,6 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     import sys
 
     from kkrunner import ExecutionSpec, MemoryRunStore
-    from kkrunner.client import ExecutionClient
 
     source = tmp_path / "input.txt"
     output = tmp_path / "output.txt"
@@ -288,7 +289,7 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
         "memory": RunManager(MemoryRunStore()),
         "disk": RunManager(RunStore(tmp_path / "runs")),
     }[tracked]
-    run = ExecutionClient().create_run(
+    run = configured_run(execution_configuration(), 
         ExecutionSpec(
             (sys.executable, "-c", "print('output')"),
             file_plan=FilePlan(directory=tmp_path, input_files=(source,), output_file=output),

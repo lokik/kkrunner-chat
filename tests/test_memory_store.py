@@ -1,4 +1,6 @@
 """Memory and disk stores share identity rules, not persistence."""
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -124,9 +126,8 @@ def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, fir
     first, second = (b, a) if first_memory else (a, b)
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out"))))
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import ExecutionClient
 
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     old = first.reserve(first.new_record(
         directory=tmp_path, files=files, backend=client.backend,
         target=client.target, submission_key="old-submission",
@@ -195,10 +196,10 @@ def test_session_record_json_roundtrip_with_file_version(tmp_path):
 @pytest.mark.parametrize("detached", [False, True])
 def test_run_exposes_actual_detached_policy(tmp_path, detached):
     from kkrunner import ExecutionSpec, Run
-    from kkrunner.client import ExecutionClient
-    client = ExecutionClient()
+
+    client = execution_configuration()
     spec = ExecutionSpec(["unused"], file_plan=FilePlan(directory=tmp_path))
-    run = client.create_run(spec, tracked=RunManager(MemoryRunStore()), detached=detached)
+    run = configured_run(client, spec, tracked=RunManager(MemoryRunStore()), detached=detached)
     assert run.detached is detached
     assert run.record.detached is detached
     assert RunRecord.from_dict(run.record.to_dict()).detached is detached
@@ -339,7 +340,6 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
     import sys
     from kkrunner import ExecutionSpec, Run
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
 
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a, b = RunManager(disk), RunManager(memory)
@@ -352,7 +352,7 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
         file_plan=FilePlan(directory=str(tmp_path), output_file=str(tmp_path / "out")),
     )
     disk.save(a.new_record(directory=tmp_path, run_id=dated_id("same")))
-    run = ExecutionClient(DirectBackend).create_run(spec, tracked=b,
+    run = configured_run(execution_configuration(DirectBackend), spec, tracked=b,
                      detached=True, run_id=dated_id("same"))
     run.submit()
     try:
@@ -399,10 +399,10 @@ def test_attach_does_not_create_client_until_observation_is_claimed(store, tmp_p
 @pytest.mark.parametrize("memory", [False, True])
 def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, memory):
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
+
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
                                 backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING,
@@ -422,10 +422,10 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
 
 def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(tmp_path, monkeypatch):
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
+
     store = MemoryRunStore()
     manager = RunManager(store)
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
                                 backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING,

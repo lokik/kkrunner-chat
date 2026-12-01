@@ -1,5 +1,7 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
+from tests._helpers import execution_configuration
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
@@ -16,7 +18,7 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, FileSpec
-from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.client import LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.files.manifest import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
@@ -68,7 +70,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     ),
     )
     assert spec.file_plan.input_sync == spec.file_plan.output_sync == "never"
-    staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
@@ -122,7 +124,7 @@ def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypa
             mapping=mapping,
         ),
     )
-    client = ExecutionClient(target=SharedMount() if shared else LocalTarget())
+    client = execution_configuration(target=SharedMount() if shared else LocalTarget())
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     manifest = session.files
     original_discovery = file_session.discover_members
@@ -163,7 +165,7 @@ def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
         mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     ),
     )
-    staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec.file_plan)
     with pytest.raises(SubmissionNotStarted, match="Shared input file does not exist"):
         file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
 
@@ -177,7 +179,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
         mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path, shared_filesystem=True),
     ),
     )
-    staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     with pytest.raises(FileNotFoundError, match="Required output file is missing"):
@@ -191,7 +193,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     from kkrunner.runs import FailurePhase
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    client = ExecutionClient(target=SshTarget("cluster"))
+    client = execution_configuration(target=SshTarget("cluster"))
     from ._helpers import use_test_native
     use_test_native(monkeypatch, client)
     output = tmp_path / "result.out"
@@ -210,7 +212,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     from unittest.mock import Mock
     monkeypatch.setattr(client, "status", Mock(return_value=(
         ExecutionStatus(RunState.FINISHED, return_code=0),
-    )))
+    )), raising=False)
     from kkrunner.client.file_access import snapshot_file
     from kkrunner.files import transport
     def unexpected_transfer(*args, **kwargs):
@@ -218,7 +220,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
     monkeypatch.setattr(transport, "get_files", unexpected_transfer)
     monkeypatch.setattr(transport, "put_files", unexpected_transfer)
-    monkeypatch.setattr(client, "acknowledge", lambda *args: None)
+    monkeypatch.setattr(client, "acknowledge", lambda *args: None, raising=False)
 
     output.write_text("shared result")
     finished = manager.refresh((record,))[0]
@@ -302,7 +304,7 @@ def test_shared_input_versions_use_already_selected_pattern_members(tmp_path, mo
         mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True),
     ),
     )
-    staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
     assert staged_files.inputs.versions[0].is_current()

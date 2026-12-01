@@ -1,5 +1,7 @@
 """Portable file service contracts and real CLI round trips."""
 
+from tests._helpers import execution_configuration
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from ._helpers import attached_file_fixture
@@ -462,7 +464,7 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
 
 def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files import FileMapping
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -483,7 +485,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
                 assert kwargs["digest"] is False
             return super().call(operation, *args, **kwargs)
 
-    client = ExecutionClient(target=Observed())
+    client = execution_configuration(target=Observed())
     spec = ExecutionSpec(
         argv=("unused",),
         file_plan=FilePlan(
@@ -514,7 +516,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
 def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     from pathlib import Path
     from kkrunner import ExecutionSpec, RunState, FileSpec
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files import FileMapping
     from kkrunner.execution import ExecutionStatus
 
@@ -539,7 +541,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
                 calls.append((tuple(args[0]), kwargs["root"], False))
             return super().call(operation, *args, **kwargs)
 
-    client = ExecutionClient(target=Observed())
+    client = execution_configuration(target=Observed())
     spec = ExecutionSpec(
         argv=("unused",),
         file_plan=FilePlan(
@@ -569,7 +571,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
 def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path, replace_remote_tree):
     from kkrunner import ExecutionSpec, RunState, FileSpec
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files import FileMapping
     from kkrunner.execution import ExecutionStatus
 
@@ -607,7 +609,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         output_sync="missing",
     ),
     )
-    staging_directory, session = mapped_file_session(ExecutionClient(target=Observed()), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(target=Observed()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     if replace_remote_tree:
@@ -739,7 +741,7 @@ def test_rooted_query_preserves_first_occurrence_of_exact_and_glob_paths(tmp_pat
 
 def test_remote_input_versions_capture_only_regular_members(tmp_path):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files.manifest import FileEntry, FileMapping
 
     remote = tmp_path / "remote"
@@ -755,7 +757,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
             calls.append((operation.function, args))
             return super().call(operation, *args, **kwargs)
 
-    client = ExecutionClient(target=Observed())
+    client = execution_configuration(target=Observed())
     staging_directory, session = mapped_file_session(client, ExecutionSpec(
         ("unused",), file_plan=FilePlan(directory=tmp_path, mapping=FileMapping(tmp_path, remote),
                                         input_sync="never"),

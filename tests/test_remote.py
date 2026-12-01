@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import InputFiles, OutputDeclarations
 from kkrunner import FilePlan
@@ -17,7 +19,7 @@ from kkrunner import RunFileState
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.backends import SupervisedBackend
-from kkrunner.client import ExecutionClient, SshTarget, LocalTarget
+from kkrunner.client import SshTarget, LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
 from kkrunner.runs.run import Run
@@ -72,12 +74,12 @@ def _processed_run(executor, spec):
                  else Path(outcome.error_file).read_bytes())
         return SimpleNamespace(return_code=outcome.return_code, output=output, error=error)
 
-    return executor.create_run(spec, tracked=False, process_result=process)
+    return configured_run(executor, spec, tracked=False, process_result=process)
 
 
 def _executor(target=None, **kwargs):
     backend = kwargs.pop("backend", SupervisedBackend)
-    return ExecutionClient(backend, target=target or _OperationLoopbackTransport(), **kwargs)
+    return execution_configuration(backend, target=target or _OperationLoopbackTransport(), **kwargs)
 
 
 def _launch(local_root, remote_root, *, input_files=FileSyncPolicy.CHANGED, output_files=FileSyncPolicy.CHANGED):
@@ -641,7 +643,7 @@ def test_remote_none_stream_files_are_live_only(tmp_path):
     ),
     )
     observed = []
-    runner = executor.create_run(spec, tracked=False)
+    runner = configured_run(executor, spec, tracked=False)
     runner.add_output_listener(lambda text, kind: observed.append((kind, text)))
     outcome = runner.run()
     assert runner.state == RunState.FINISHED
@@ -714,7 +716,7 @@ def test_remote_preparation_failure_has_one_classification(tmp_path, preflight):
     ),
     )
     client = _executor()
-    runner = client.create_run(spec, tracked=False)
+    runner = configured_run(client, spec, tracked=False)
     if preflight:
         staging_directory, session = mapped_file_session(client, spec.file_plan)
         with pytest.raises(SubmissionNotStarted, match="Local input file"):
@@ -748,8 +750,8 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
     ),
     )
     target = _OperationLoopbackTransport()
-    executor = ExecutionClient(SupervisedBackend, target=target)
-    runner = executor.create_run(spec, tracked=False)
+    executor = execution_configuration(SupervisedBackend, target=target)
+    runner = configured_run(executor, spec, tracked=False)
     failure = OSError("backend submission uncertain")
     calls = []
 

@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from ._helpers import use_test_native
 
@@ -16,7 +18,7 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient
+
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
@@ -71,15 +73,15 @@ class _RawRunner:
         self._done.set()
         return self.status(backend_id)
 
-class _Executor(ExecutionClient):
+class _Executor:
     def __init__(self):
-        super().__init__(SupervisedBackend)
+        self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
         self.runners = []
         self.status_calls = []
         self.on_submit = None
 
     def create_run(self, spec, **kwargs):
-        run = super().create_run(spec, **kwargs)
+        run = configured_run(self, spec, **kwargs)
         runner = _RawRunner(on_submit=self.on_submit)
         runner.spec = spec
         self.runners.append(runner)
@@ -248,7 +250,7 @@ def test_duplicate_submission_is_blocked_by_persisted_namespace(tmp_path):
 @pytest.mark.parametrize("error", [OSError("unreachable"), CalledProcessError(255, ["ssh"])])
 def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch, error):
     manager = _manager(tmp_path)
-    client = ExecutionClient("psij")
+    client = execution_configuration("psij")
     use_test_native(monkeypatch, client)
     records = []
     for identity in ("first", "unreachable", "last"):
@@ -276,7 +278,7 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
 
 def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
@@ -558,7 +560,7 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
 
     target = SshTarget("cluster") if remote else LocalTarget()
     manager = RunManager(MemoryRunStore())
-    client = ExecutionClient(SupervisedBackend, target=target)
+    client = execution_configuration(SupervisedBackend, target=target)
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=target, backend=client.backend,
@@ -729,8 +731,8 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     def unexpected(*args, **kwargs):
         pytest.fail("Captured cancellation needs no collection, processing or receipt retry")
 
-    monkeypatch.setattr(client, "status", status)
-    monkeypatch.setattr(client, "acknowledge", unexpected)
+    monkeypatch.setattr(client, "status", status, raising=False)
+    monkeypatch.setattr(client, "acknowledge", unexpected, raising=False)
     monkeypatch.setattr("kkrunner.runs.processing.collect_result_files", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
     settled, = manager.refresh((stale,))
@@ -750,7 +752,7 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.run import Run
 
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     manager = _manager(tmp_path) if tracked else None
     record = RunRecord.new(
         directory=tmp_path, target=client.target, backend=client.backend,

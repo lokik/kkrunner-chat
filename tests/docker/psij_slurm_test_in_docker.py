@@ -4,10 +4,10 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from kkrunner import ExecutionSpec, FilePlan, RunFileState, RunState, RunStore
+from kkrunner import Run, ExecutionSpec, FilePlan, RunFileState, RunState, RunStore
 from kkrunner.backends import PsijBackend, SlurmBackend
 from kkrunner.client import slurm as slurm_wait
-from kkrunner.client import ExecutionClient
+
 from kkrunner.runs.manager import RunManager
 
 
@@ -15,7 +15,7 @@ def run_backend(backend):
     with TemporaryDirectory(prefix="kkrunner-slurm-") as work:
         directory = Path(work)
         manager = RunManager(RunStore(directory / "runs"))
-        run = ExecutionClient(backend).create_run(
+        run = Run.create(
             ExecutionSpec(
                 [sys.executable, "-c", "from pathlib import Path; Path('result.txt').write_text('42'); print('done')"],
                 file_plan=FilePlan(
@@ -23,7 +23,7 @@ def run_backend(backend):
                     output_file=directory / "stdout.txt",
                     output_files=(directory / "result.txt",),
                 ),
-            ), tracked=manager,
+            ), backend=backend, tracked=manager,
         )
         outcome = run.run()
         record = manager.store.get(run.id)

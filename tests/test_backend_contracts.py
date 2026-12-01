@@ -1,5 +1,8 @@
 """Backend contract invariants, independent of backend implementation."""
 
+from tests._helpers import execution_configuration, configured_run
+from kkrunner.client.backend_execution import status_executions
+
 from kkrunner import FilePlan
 from tests._helpers import native_run
 
@@ -51,29 +54,28 @@ def test_status_validates_execution_facts_without_client_phases():
 
 def test_direct_reattachment_does_not_imply_submission_recovery():
     from kkrunner.backends import DirectBackend
-    from kkrunner.client import ExecutionClient
 
-    backend = ExecutionClient(DirectBackend).backend
+    backend = execution_configuration(DirectBackend).backend
     assert backend.reattach_unavailable_reason("opaque", stream_paths=("out",)) is None
     assert not hasattr(DirectBackend, "recover")
 
 
 def test_scheduler_rejects_attached_configuration(tmp_path):
     from kkrunner.backends import PsijBackend
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.runs.base import ExecutionSpec
 
-    client = ExecutionClient(PsijBackend)
+    client = execution_configuration(PsijBackend)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path)))
-    assert client.create_run(spec, detached=True).detached
+    assert configured_run(client, spec, detached=True).detached
     with pytest.raises(ValueError, match="fixed by the selected backend"):
-        client.create_run(spec, detached=False)
+        configured_run(client, spec, detached=False)
 
 
 def test_record_provides_backend_identity(tmp_path):
     from kkrunner.backends import PsijBackend
-    from kkrunner.client import ExecutionClient
-    endpoint = ExecutionClient(PsijBackend)
+
+    endpoint = execution_configuration(PsijBackend)
     job = native_run(client=endpoint, backend_id="opaque-id", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
     assert job.backend_id == "opaque-id"
     assert job.record.observed_status().state is RunState.RUNNING
@@ -99,11 +101,11 @@ def test_native_status_reply_roundtrip(state, code, phase, message):
 @pytest.mark.parametrize("backend", ["direct", "kkrunner", "psij", "slurm"])
 def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path, backend):
     from kkrunner.backends.support.messages import status_reply
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.targets import LocalTarget
 
-    client = ExecutionClient(backend)
+    client = execution_configuration(backend)
     if backend == "slurm":
         from tests.test_slurm import handle
         identities = [handle("1"), handle("2")]
@@ -122,26 +124,26 @@ def test_client_status_observes_each_native_identity_once(monkeypatch, tmp_path,
         return [status_reply(RunState.RUNNING), status_reply(RunState.UNKNOWN, error="unavailable")]
 
     monkeypatch.setattr(client.backend.implementation, "status", staticmethod(status))
-    facts = client.status(first, second, first, second)
+    facts = status_executions(first, second, first, second)
     assert [status.state for status in facts] == [
         RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.UNKNOWN,
     ]
     assert facts[0] is facts[2] and facts[1] is facts[3]
     assert calls == [("status", identities)]
-    assert client.status() == ()
+    assert status_executions() == ()
     with pytest.raises(ValueError, match="lacks a backend identity"):
-        client.status(first, ExecutionMetadata(client.target, first.directory, backend=client.backend))
+        status_executions(first, ExecutionMetadata(client.target, first.directory, backend=client.backend))
     assert len(calls) == 1
 
 @pytest.mark.parametrize("failure", ["transport", "cardinality"])
 def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.targets import LocalTarget
 
     from tests.test_slurm import handle
 
-    client = ExecutionClient("slurm")
+    client = execution_configuration("slurm")
     identity = handle("1")
     record = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
                                backend_id=identity, backend=client.backend)
@@ -156,9 +158,9 @@ def test_distinct_status_batch_failure(monkeypatch, tmp_path, failure):
     monkeypatch.setattr(LocalTarget, "call_async", call)
     if failure == "cardinality":
         with pytest.raises(ValueError, match="cardinality"):
-            client.status(record, record)
+            status_executions(record, record)
     else:
-        first, second = client.status(record, record)
+        first, second = status_executions(record, record)
         assert first is second
         assert first.state is RunState.UNKNOWN
         assert first.message == "Cannot query execution status: unavailable"
@@ -253,10 +255,10 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 @pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
 @pytest.mark.parametrize("failure", ["transport", "invalid", "cardinality", "missing_state", "bad_state"])
 def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
-    client = ExecutionClient(kind)
+    client = execution_configuration(kind)
     if kind == "slurm":
         from tests.test_slurm import handle
         identity = handle("1")
@@ -285,7 +287,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
     if failure == "transport":
-        first, second = client.status(execution, execution)
+        first, second = status_executions(execution, execution)
         assert first is second
         assert first.state == RunState.UNKNOWN
         assert first.message == "Cannot query execution status: disconnected"
@@ -297,7 +299,7 @@ def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_
             "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
         }[failure]
         with pytest.raises(ValueError, match=message):
-            client.status(execution)
+            status_executions(execution)
         with pytest.raises(ValueError, match=message):
             run.refresh()
 

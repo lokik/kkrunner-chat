@@ -1,5 +1,7 @@
 """Public result-file terminology and client ownership."""
 
+from tests._helpers import execution_configuration
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from ._helpers import attached_file_fixture
@@ -9,7 +11,7 @@ import asyncio
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.client import LocalTarget, SshTarget
 from kkrunner.files import FileEntry, FileManifest, FileState, OutputFiles, OutputDeclarations
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.targets.implementations.unavailable import UnavailableTarget
@@ -96,7 +98,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         ),
         )
 
-        directory, staging = mapped_file_session(ExecutionClient(DirectBackend), spec.file_plan)
+        directory, staging = mapped_file_session(execution_configuration(DirectBackend), spec.file_plan)
         _, before = file_session_module.prepare_submission(staging.target, staging.files, directory, spec=spec, allow_live_streams=True)
         part_files = attached_file_fixture(staging.target, before)
         assert source.read_text() == "launch input"

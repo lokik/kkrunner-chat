@@ -1,5 +1,7 @@
 """Cancellation races across the Run submission and observation boundaries."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from ._helpers import mapped_file_session
 from kkrunner import FilePlan
 from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel
@@ -14,7 +16,7 @@ import pytest
 from kkrunner import ExecutionSpec, FileSpec, RunFileState, RunState
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import FailurePhase, ExecutionStatus
-from kkrunner.client import ExecutionClient
+
 from kkrunner.runs.run import Run
 
 
@@ -104,7 +106,7 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
 def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend, detached):
     path = tmp_path / "input"
     path.write_text("data")
-    run = ExecutionClient(backend).create_run(
+    run = configured_run(execution_configuration(backend), 
         ExecutionSpec(("true",), file_plan=FilePlan(
             directory=tmp_path, input_file=path, output_files=("missing.out", "*.result"),
         )),
@@ -147,7 +149,7 @@ def test_cancellation_during_preprocessing_leaves_cleanup_to_submission(tmp_path
         assert release.wait(5)
         assert path.read_text() == "data"
 
-    run = ExecutionClient().create_run(
+    run = configured_run(execution_configuration(), 
         ExecutionSpec(
             ("true",),
             file_plan=FilePlan(directory=tmp_path, input_file=FileSpec(path, write=True)),
@@ -434,7 +436,7 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
     execution = _ControlledExecution()
-    client = ExecutionClient()
+    client = execution_configuration()
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
     run = native_run(execution, mapped_file_session(client, spec.file_plan), client=client, spec=spec)
     entered, release = Event(), Event()
@@ -464,7 +466,7 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
 
 def test_cancel_after_committed_boundary_before_native_submit(tmp_path, monkeypatch):
     execution = _ControlledExecution()
-    client = ExecutionClient()
+    client = execution_configuration()
     spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path))
     run = native_run(execution, mapped_file_session(client, spec.file_plan), client=client, spec=spec)
     entered, release = Event(), Event()

@@ -1,5 +1,7 @@
 """Durable completion and retry ownership without application result readers."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner.files import InputFiles, OutputDeclarations
 from kkrunner import FilePlan
 from threading import Event
@@ -14,7 +16,7 @@ from kkrunner import ProcessingPending, RunFileState
 from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.runs import FailurePhase
-from kkrunner.client import ExecutionClient
+
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
@@ -58,9 +60,9 @@ class _RawRunner:
     def close(self):
         return None, None
 
-class _Executor(ExecutionClient):
+class _Executor:
     def __init__(self):
-        super().__init__(SupervisedBackend)
+        self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
 
     def acknowledge_submission(self, record):
         pass
@@ -69,7 +71,7 @@ class _Executor(ExecutionClient):
         pass
 
     def create_run(self, spec, **kwargs):
-        run = super().create_run(spec, **kwargs)
+        run = configured_run(self, spec, **kwargs)
         self.runner = _RawRunner()
         self.runner.spec = spec
         inject_native_operations(run, self.runner)
@@ -470,7 +472,7 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         attempts.append(current.files)
         raise error
 
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, process_result=fail,
     )

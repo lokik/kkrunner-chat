@@ -13,7 +13,7 @@ records have separate stores.
    from pathlib import Path
    from kkrunner import ExecutionSpec, FilePlan, RunStore, RunManager
    from kkrunner.backends import SupervisedBackend
-   from kkrunner.client import ExecutionClient
+   from kkrunner import Run
    from kkrunner.projects import ProjectRepository
 
    workspace = tempfile.TemporaryDirectory()
@@ -21,8 +21,8 @@ records have separate stores.
    projects = ProjectRepository(directory / "projects", run_store=RunStore(directory / "runs"))
    project = projects.create("Example", directory=directory)
    manager = RunManager(project_repository=projects)
-   run = ExecutionClient(SupervisedBackend).create_run(
-       ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=directory)), tracked=manager, project_id=project.id,
+   run = Run.create(
+       ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=directory)), backend=SupervisedBackend, tracked=manager, project_id=project.id,
    )
    print(run.run().return_code)
    print(manager.store.get(run.id).project_id == project.id)

@@ -100,7 +100,6 @@ Clients and targets
 .. autosummary::
    :toctree: _generated
 
-   ExecutionClient
    snapshot_file
    inspect_remote_files
    delete_remote_files

@@ -1,5 +1,7 @@
 """Completion behavior on caller-owned execution handles."""
 
+from tests._helpers import execution_configuration, configured_run
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from concurrent.futures import ThreadPoolExecutor
@@ -10,11 +12,9 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends.contracts import SubmissionNotStarted
-from kkrunner.client import ExecutionClient
-
 
 def test_run_retains_submission_failure(tmp_path, monkeypatch):
-    run = ExecutionClient().create_run(
+    run = configured_run(execution_configuration(), 
         ExecutionSpec(["program"], file_plan=FilePlan(directory=tmp_path)),
     )
     failure = SubmissionNotStarted("submission rejected")
@@ -42,7 +42,7 @@ def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
         raise failure
 
     spec = ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path))
-    run = ExecutionClient().create_run(spec, callback=callback)
+    run = configured_run(execution_configuration(), spec, callback=callback)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(run.run)
@@ -61,7 +61,7 @@ def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
 
 
 def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
-    run = ExecutionClient().create_run(
+    run = configured_run(execution_configuration(), 
         ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path)),
     )
     from kkrunner.runs import run as run_module
@@ -100,7 +100,7 @@ def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, mo
         (sys.executable, "-c", "pass"),
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
-    run = ExecutionClient(DirectBackend).create_run(spec)
+    run = configured_run(execution_configuration(DirectBackend), spec)
     assert operations == []
     assert not hasattr(run, "_file_session")
     assert run.files.outputs.stdout.local_path == str(tmp_path / "out")

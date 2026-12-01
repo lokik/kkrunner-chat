@@ -1,10 +1,12 @@
+from tests._helpers import execution_configuration
+
 from ._helpers import mapped_file_session
 from kkrunner import FilePlan
 
 import pytest
 
 from kkrunner import ExecutionSpec
-from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.client import SshTarget
 from kkrunner.files import FileMapping
 
 
@@ -23,7 +25,7 @@ class _Transport:
     ids=("target-a", "target-b", "implicit-home", "explicit-home"),
 )
 def test_remote_submission_directory_uses_target_namespace(tmp_path, monkeypatch, relative, remote_root, expected):
-    executor = ExecutionClient(target=SshTarget("cluster"))
+    executor = execution_configuration(target=SshTarget("cluster"))
     directory = tmp_path / relative
     directory.mkdir(parents=True)
     options = {} if remote_root is None else {"remote_root": remote_root}
@@ -61,7 +63,7 @@ def test_mapping_and_submission_directory_share_local_path_resolution(tmp_path, 
     directory = local_root / "case"
     directory.mkdir(parents=True)
     (local_root / "case-alias").symlink_to(directory, target_is_directory=True)
-    executor = ExecutionClient(target=SshTarget('cluster'))
+    executor = execution_configuration(target=SshTarget('cluster'))
     launch = FileMapping(local_root=local_root, remote_root="/scratch/project")
     spec = ExecutionSpec(
         argv=("true",),
@@ -81,7 +83,7 @@ def test_mapping_and_submission_directory_reject_symlink_escaping_root(tmp_path)
     outside = tmp_path / "outside"
     outside.mkdir()
     (local_root / "escape").symlink_to(outside, target_is_directory=True)
-    executor = ExecutionClient(target=SshTarget('cluster'))
+    executor = execution_configuration(target=SshTarget('cluster'))
     launch = FileMapping(local_root=local_root, remote_root="/scratch/project")
     spec = ExecutionSpec(
         argv=("true",),

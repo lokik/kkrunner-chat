@@ -1,7 +1,7 @@
 Remote execution
 ==================
 
-``ExecutionClient`` uses its transport to select the execution location. The backend independently
+The target supplied to ``Run.create()`` selects the execution location. The backend independently
 selects direct execution, a KKRunner supervisor, native Slurm or PSI/J. Direct execution
 needs Python on the target. Managed helpers import the installed KKRunner library there; native Slurm needs
 Slurm command-line tools, while PSI/J needs its optional dependency and scheduler.
@@ -12,14 +12,14 @@ No separate agent endpoint or persistent agent service is required.
    from pathlib import Path
    from kkrunner import ExecutionSpec, FilePlan, RunManager, RunStore
    from kkrunner.backends import SupervisedBackend
-   from kkrunner.client import ExecutionClient
+   from kkrunner import Run
    from kkrunner import FileMapping
    from kkrunner.targets import SshTarget
 
    directory = Path("remote-example").absolute()
    directory.mkdir(exist_ok=True)
    manager = RunManager(RunStore(directory / "runs"))
-   client = ExecutionClient(SupervisedBackend, target=SshTarget("user@cluster"))
+   target = SshTarget("user@cluster")
    spec = ExecutionSpec(
        ["python3", "-c", "print(42)"],
        file_plan=FilePlan(
@@ -27,12 +27,12 @@ No separate agent endpoint or persistent agent service is required.
            mapping=FileMapping(local_root=directory, remote_root="/absolute/remote/work"),
        ),
    )
-   run = client.create_run(spec, tracked=manager)
+   run = Run.create(spec, backend=SupervisedBackend, target=target, tracked=manager)
    run.run()
 
-For a one-shot command use ``ExecutionClient(DirectBackend, target=transport)``.
-For a scheduler use ``ExecutionClient("slurm", target=transport)``.
-The client and file session stay the same. Direct execution can reconnect to
+For a one-shot command use ``kkrunner.run(argv, target=target)``.
+For a scheduler use ``Run.create(spec, backend="slurm", target=target)``.
+The target and file preparation stay the same. Direct execution can reconnect to
 saved output by polling files, but cannot recover the original exit status
 once the submitting observer is lost. Declare separate stdout and stderr
 files to recover both output channels.
@@ -41,10 +41,7 @@ Select the target Python environment on the transport:
 
 .. code-block:: python
 
-   client = ExecutionClient(
-       SupervisedBackend,
-       target=SshTarget("user@cluster", python_command=("/opt/kkrunner/bin/python",)),
-   )
+   target = SshTarget("user@cluster", python_command=("/opt/kkrunner/bin/python",))
 
 Select storage identity in the run's file mapping, independently of this
 connection:

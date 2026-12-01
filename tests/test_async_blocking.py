@@ -1,5 +1,7 @@
 """Blocking application work must not hold up unrelated async operations."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 import asyncio
 import sys
@@ -9,8 +11,6 @@ import pytest
 
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
-from kkrunner.client import ExecutionClient
-
 
 @pytest.mark.parametrize("stage", ["preprocess", "validate", "submitted", "process", "complete"])
 def test_slow_callback_does_not_block_another_run(tmp_path, stage):
@@ -21,7 +21,7 @@ def test_slow_callback_does_not_block_another_run(tmp_path, stage):
         assert release.wait(10)
         return args[0] if args else None
 
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     options = {
         "preprocess": {"preprocess": slow},
         "process": {"process_result": slow},
@@ -31,14 +31,14 @@ def test_slow_callback_does_not_block_another_run(tmp_path, stage):
         "validate": {"validate_inputs": slow},
         "submitted": {"on_submitted": slow},
     }.get(stage, {})
-    first = client.create_run(
+    first = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('first')"),
             file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
         ),
         **options,
     )
-    second = client.create_run(
+    second = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('second')"),
             file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
@@ -74,7 +74,7 @@ def test_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
         (sys.executable, "-c", "print('result')"),
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         spec, tracked=manager,
         **({"preprocess": work} if stage == "preprocess" else {"process_result": work}),
     )
@@ -121,7 +121,7 @@ def test_slow_result_capture_preserves_completed_files(tmp_path, monkeypatch):
 
     monkeypatch.setattr(run_module, "captured_outcome", capture)
     manager = RunManager(MemoryRunStore())
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec(
             (sys.executable, "-c", "print('result')"),
             file_plan=FilePlan(directory=tmp_path, output_file="out"),
@@ -165,7 +165,7 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
         pytest.fail("A cancelled reservation must not enter preprocessing")
 
     monkeypatch.setattr(manager.store, "save", save)
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec(
             (sys.executable, "-c", "print('unexpected')"),
             file_plan=FilePlan(directory=tmp_path, output_file="out"),
@@ -203,15 +203,15 @@ def test_slow_terminal_commit_does_not_block_another_run(tmp_path, monkeypatch, 
     from kkrunner import RunStore
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
-    client = ExecutionClient(DirectBackend)
-    first = client.create_run(
+    client = execution_configuration(DirectBackend)
+    first = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('first')"),
             file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
         ),
         tracked=manager,
     )
-    second = client.create_run(
+    second = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('second')"),
             file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
@@ -253,15 +253,15 @@ def test_slow_native_commit_does_not_block_control_or_another_run(tmp_path, monk
     from kkrunner import RunState
 
     manager = RunManager(MemoryRunStore())
-    client = ExecutionClient(DirectBackend)
-    first = client.create_run(
+    client = execution_configuration(DirectBackend)
+    first = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('first')"),
             file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
         ),
         tracked=manager,
     )
-    second = client.create_run(
+    second = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('second')"),
             file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
@@ -303,15 +303,15 @@ def test_queued_cancel_during_submission_commit_does_not_block_other_run(tmp_pat
     from kkrunner import RunState, RunStore
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
-    client = ExecutionClient(DirectBackend)
-    first = client.create_run(
+    client = execution_configuration(DirectBackend)
+    first = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "import time; time.sleep(20)"),
             file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
         ),
         tracked=manager,
     )
-    second = client.create_run(
+    second = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('second')"),
             file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
@@ -362,17 +362,17 @@ def test_slow_local_file_observation_keeps_independent_run_responsive(tmp_path, 
     from kkrunner.files import availability
 
     manager = RunManager(MemoryRunStore())
-    client = ExecutionClient(DirectBackend)
+    client = execution_configuration(DirectBackend)
     source = tmp_path / "input"
     source.write_text("data")
-    first = client.create_run(
+    first = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('first')"),
             file_plan=FilePlan(directory=tmp_path, input_file=source, output_file="first.out"),
         ),
         tracked=manager,
     )
-    second = client.create_run(
+    second = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('second')"),
             file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
@@ -411,8 +411,8 @@ def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
     manager = RunManager(MemoryRunStore())
-    client = ExecutionClient(DirectBackend)
-    run = client.create_run(
+    client = execution_configuration(DirectBackend)
+    run = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c", "print('unexpected')"),
             file_plan=FilePlan(directory=tmp_path, output_file="cancelled.out"),
@@ -470,7 +470,7 @@ def test_wait_history_lookup_does_not_block_shared_loop(tmp_path, monkeypatch):
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
     manager = RunManager(RunStore(tmp_path / "history"))
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec(
             (sys.executable, "-c", "print('done')"),
             file_plan=FilePlan(directory=tmp_path, output_file="out"),

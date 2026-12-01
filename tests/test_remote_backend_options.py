@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration
+
 from kkrunner.targets import Target as TransportTarget
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
@@ -11,7 +13,7 @@ from dataclasses import asdict
 
 from kkrunner import ExecutionSpec
 from kkrunner.execution import MpiSpec
-from kkrunner.client import ExecutionClient
+
 from kkrunner.files import FileMapping
 from kkrunner import Run
 from kkrunner.runs.records import RunRecord
@@ -75,7 +77,7 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
     potential = directory / "start.pot"
     potential.write_text("potential")
 
-    client = ExecutionClient(
+    client = execution_configuration(
         BackendConfig("psij", {"executor_name": "slurm"}),
         target=_LoopbackSshTransport(),
     )
@@ -128,7 +130,7 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
     directory = root / "work"
     directory.mkdir(parents=True)
     remote_root.mkdir()
-    client = ExecutionClient(BackendConfig("psij"), target=_LoopbackSshTransport())
+    client = execution_configuration(BackendConfig("psij"), target=_LoopbackSshTransport())
     spec = ExecutionSpec(
         argv=("program",),
         file_plan=FilePlan(directory=directory, mapping=FileMapping(local_root=root, remote_root=remote_root)),
@@ -146,7 +148,7 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     remote_root.mkdir()
     cache = directory / "restart.dat"
     cache.write_text("restart")
-    client = ExecutionClient(DirectBackend, target=_LoopbackSshTransport())
+    client = execution_configuration(DirectBackend, target=_LoopbackSshTransport())
     spec = ExecutionSpec(
         argv=("program",),
         file_plan=FilePlan(
@@ -174,7 +176,7 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
 
 @pytest.mark.parametrize("backend,detached", [(DirectBackend, True), (SupervisedBackend, False)])
 def test_submission_binding_owns_effective_detachment(tmp_path, backend, detached):
-    client = ExecutionClient(backend)
+    client = execution_configuration(backend)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path))
     staging_directory, part_files = mapped_file_session(client, spec.file_plan)
     prepared, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)

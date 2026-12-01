@@ -1,3 +1,6 @@
+from tests._helpers import execution_configuration, configured_run
+from kkrunner.client.backend_execution import status_executions
+
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 from tests._helpers import native_run, open_native_run_parts
@@ -11,7 +14,7 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.backends import SupervisedBackend, PsijBackend
-from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.client import SshTarget
 from kkrunner.files import FileMapping, FileManifest
 from kkrunner.runs.base import ExecutionSpec, RunState
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -29,7 +32,7 @@ def loopback_ssh(monkeypatch):
 
 
 def _executor(*, backend=SupervisedBackend):
-    return ExecutionClient(backend, target=SshTarget("loopback", python_command=(sys.executable,)))
+    return execution_configuration(backend, target=SshTarget("loopback", python_command=(sys.executable,)))
 
 
 def _launch(local_root, remote_root):
@@ -95,7 +98,7 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
         mapping=_launch(local_root, remote_root),
     ),
     )
-    original = first_executor.create_run(
+    original = configured_run(first_executor, 
         spec, tracked=False, detached=True, process_result=lambda outcome: outcome,
         output_listener=lambda text, kind: original_ready.set() if "ready" in text else None,
     )
@@ -109,7 +112,7 @@ def test_remote_executor_attach_reconnects_running_run_and_restores_stage_out(tm
             run = _record(original)
             assert run.execution.backend_id is not None
             executor = _executor()
-            status, = executor.status(run.execution)
+            status, = status_executions(run.execution)
             attached = _processed(status, executor, record=run,
                                   output_listener=lambda text, kind: attached_ready.set() if "ready" in text else None)
             attached_result = pool.submit(attached.wait)
@@ -159,14 +162,14 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
         mapping=_launch(local_root, remote_root),
     ),
     )
-    original = first_executor.create_run(spec, tracked=False, detached=True)
+    original = configured_run(first_executor, spec, tracked=False, detached=True)
     original.submit()
     run = _record(original)
     assert run.execution.backend_id is not None
     executor = _executor()
     deadline = time.monotonic() + 10
     while True:
-        status, = executor.status(run.execution)
+        status, = status_executions(run.execution)
         if status.state.is_terminal and not status.output_pending:
             break
         if time.monotonic() >= deadline:
@@ -203,7 +206,7 @@ def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
         processing_required=True,
     )
     with pytest.raises(ValueError, match="different transport or backend"):
-        executor.status(run.execution)
+        status_executions(run.execution)
 
 
 def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tmp_path, monkeypatch):

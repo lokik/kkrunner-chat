@@ -1,5 +1,7 @@
 """Project membership is the run-store namespace, not a reference list."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from types import SimpleNamespace
 
@@ -9,7 +11,7 @@ import pytest
 
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient
+
 from kkrunner.projects import ProjectRepository
 from kkrunner import ExecutionSpec, RunManager, RunState
 
@@ -52,15 +54,15 @@ class _Runner:
     def close(self):
         return None, None
 
-class _Executor(ExecutionClient):
+class _Executor:
     def __init__(self):
-        super().__init__(SupervisedBackend)
+        self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
 
     def acknowledge_submission(self, record):
         return False
 
     def create_run(self, spec, **kwargs):
-        run = super().create_run(spec, **kwargs)
+        run = configured_run(self, spec, **kwargs)
         self.run_id = run.execution.submission_key
         self.runner = _Runner()
         self.runner.spec = spec

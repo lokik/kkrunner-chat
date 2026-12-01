@@ -1,5 +1,8 @@
 """Direct execution can recover liveness without claiming an exit code."""
 
+from tests._helpers import execution_configuration
+from kkrunner.client.backend_execution import status_executions
+
 import subprocess
 import sys
 
@@ -12,7 +15,7 @@ from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, RunState, RunStore
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.client import SshTarget
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputDeclarations
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.manager import RunManager
@@ -81,15 +84,15 @@ def test_recycled_pid_does_not_make_old_direct_job_run_again(process):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
 def test_ssh_status_uses_portable_operation_and_no_supervisor(process, tmp_path, ssh_loopback):
     ref = _linux_ref(process.pid)
-    endpoint = ExecutionClient(DirectBackend, target=ssh_loopback)
+    endpoint = execution_configuration(DirectBackend, target=ssh_loopback)
     execution = ExecutionMetadata(
         endpoint.target, WorkingDirectory(str(tmp_path), str(tmp_path)),
         ref, backend=BackendConfig("direct"),
     )
-    assert endpoint.status(execution)[0].state == RunState.RUNNING
+    assert status_executions(execution)[0].state == RunState.RUNNING
     process.terminate()
     process.wait(timeout=5)
-    result = endpoint.status(execution)[0]
+    result = status_executions(execution)[0]
     assert result.state == RunState.FINISHED
     assert result.return_code is None
 
@@ -177,7 +180,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     remote.mkdir()
     (remote / "out.log").write_text("remote output\\n")
     (remote / "result.dat").write_text("partial result")
-    endpoint = ExecutionClient(DirectBackend, target=ssh_loopback)
+    endpoint = execution_configuration(DirectBackend, target=ssh_loopback)
     manager = RunManager(RunStore(tmp_path / "runs"))
     manifest = FileManifest(
         outputs=OutputDeclarations((

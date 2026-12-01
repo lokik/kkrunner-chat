@@ -398,7 +398,7 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     from kkrunner import RunState, RunFileState
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.client import ExecutionClient, LocalTarget
+    from kkrunner.client import LocalTarget
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.observation import status_record
     from kkrunner.support import client_loop
@@ -423,7 +423,6 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     def unexpected(*args, **kwargs):
         pytest.fail("Native status needs no client or backend instance")
 
-    monkeypatch.setattr(ExecutionClient, "from_config", unexpected)
     monkeypatch.setattr(SupervisedBackend, "__new__", unexpected)
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(status))
     monkeypatch.setattr(client_loop, "_client_loop", unexpected)

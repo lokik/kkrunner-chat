@@ -1,5 +1,7 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
+from tests._helpers import execution_configuration
+
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
@@ -364,7 +366,7 @@ def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
 @pytest.mark.parametrize("sync, shared_stdin", [(False, False), (True, True)])
 def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(tmp_path, monkeypatch, sync, shared_stdin):
     from kkrunner import ExecutionSpec, FileSpec
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files import availability
 
     literal = tmp_path / "input[1].dat"
@@ -384,14 +386,14 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
     ),
     )
-    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=sync)
     assert tuple(version.path for version in staged_files.inputs.versions) == (literal,)
 
 
 def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, monkeypatch):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.files import availability
 
     original = tmp_path / "input-first.dat"
@@ -410,7 +412,7 @@ def test_local_input_capture_uses_same_members_as_durability_barrier(tmp_path, m
         ("true",),
         file_plan=FilePlan(directory=tmp_path, input_file=original, stdin=original, input_files=("input-*.dat",)),
     )
-    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
+    staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     assert tuple(version.path for version in staged_files.inputs.versions) == (original,)
     assert synced == [str(original)]

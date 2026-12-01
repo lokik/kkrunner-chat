@@ -1,24 +1,23 @@
 Client, connection and backend
 ==============================
 
-``ExecutionClient`` provides access to a configured backend through a transport.
-It can serve multiple runs. Each ``Run`` owns its native execution binding,
-record and completion. The same client implementation supports local and SSH execution:
+Configure the backend and the target independently. Each ``Run`` owns its
+record, native invocation and completion. Reuse an explicit target and backend
+configuration for multiple runs.
 
 .. code-block:: python
 
    from kkrunner import ExecutionSpec, Run
-   from kkrunner.backends import DirectBackend, BackendConfig
-   from kkrunner.client import ExecutionClient
+   from kkrunner.backends import BackendConfig
    from kkrunner.targets import SshTarget
 
-   local = ExecutionClient(DirectBackend)
-   remote = ExecutionClient(
-       BackendConfig("psij", {"executor_name": "slurm"}),
-       target=SshTarget("user@cluster"),
-   )
-   run = local.create_run(ExecutionSpec(["python3", "-c", "print(42)"]), tracked=False)
+   spec = ExecutionSpec(["python3", "-c", "print(42)"])
+   run = Run.create(spec)
    run.run()
+
+   target = SshTarget("user@cluster")
+   backend = BackendConfig("psij", {"executor_name": "slurm"})
+   # Pass target=target and backend=backend to Run.create for each remote run.
 
 The transport owns local invocation versus SSH RPC, including streaming
 FOLLOW. Both targets use the same backend methods. An SSH application
@@ -35,14 +34,12 @@ Shared transport contracts and invocation helpers remain in the parent package.
 there is no separate endpoint type. ``ExecutionMetadata.target`` stores the target,
 whose dataclass fields serialize to JSON, including an explicit ``kind`` tag.
 ``Target.to_dict()`` exposes the same connection settings.
-``ExecutionClient.from_config(target, backend)`` reconstructs supported clients from
-objects or JSON dictionaries. Only local/ssh targets and the backend names
+Stored records reconstruct target and backend configurations directly. Only local/ssh targets and the backend names
 direct/kkrunner/psij/slurm are supported; records never contain arbitrary Python imports.
 Persistent unsupported custom targets are rejected before a Run is created.
-Execution clients are reconstructed from saved configurations as needed.
 The SSH transport reuses a
 bounded pool of persistent SSH/Python sessions for short RPC calls, shared
-by all clients with equal SSH configurations. Each idle session expires at
+by all targets with equal SSH configurations. Each idle session expires at
 its own deadline, managed by one process-wide sleeping timeout thread.
 Empty pools and their executors are removed automatically.
 Explicit ``SshTarget.close()`` closes that configuration's shared sessions;
@@ -139,14 +136,13 @@ Staging uses the committed mapping and transfer policies directly and records
 materialized inputs and cache baselines. The recorded FileMapping
 does not contain input or output synchronization policies: those belong to
 the calculation's manifest. Run applies the resolved directory and manifest
-to its record before RunManager reserves it; ExecutionClient never rewrites a
-RunRecord. Native status replies use one decoder and return shared ExecutionStatus values in request order. Backend identity remains in ExecutionMetadata.
+to its record before RunManager reserves it. Native status replies use one decoder and return shared ExecutionStatus values in request order. Backend identity remains in ExecutionMetadata.
 
 Tracking is opt-in for every backend: ``tracked=True`` uses the default
 RunManager, and ``tracked=manager`` selects a specific manager. The default
 ``tracked=False`` keeps the run record exclusively in the Run, without a store. Backend identities and
 reattachment capabilities are independent of this choice. An optional
-``preprocess`` callback on ``create_run()`` runs before staging and submission
+``preprocess`` callback on ``Run.create()`` runs before staging and submission
 whether or not tracking is enabled. Tracked runs reserve the declared
 writable input and output paths before preprocessing. Untracked runs do not
 take these reservations; use a manager backed by ``MemoryRunStore`` for

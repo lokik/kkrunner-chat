@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from dataclasses import replace
 """Live snapshots do not disturb run artifacts or historical state."""
@@ -8,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from kkrunner import RunFileState, RunState, RunStore
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget, snapshot_file
+from kkrunner.client import LocalTarget, SshTarget, snapshot_file
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
@@ -180,7 +182,7 @@ def test_snapshot_live_record_without_history_dependency(tmp_path, tracked):
     from kkrunner import ExecutionSpec
 
     manager = RunManager(RunStore(tmp_path / "history"))
-    run = ExecutionClient(SupervisedBackend).create_run(
+    run = configured_run(execution_configuration(SupervisedBackend), 
         ExecutionSpec(
             [sys.executable, "-c", "print('done')"],
             file_plan=FilePlan(directory=tmp_path, output_file="stdout.txt"),
@@ -325,8 +327,6 @@ def test_snapshot_does_not_depend_on_execution_backend(tmp_path, monkeypatch):
     assert not historical.execution.available
     other = RunManager(RunStore(tmp_path / "other"))
     historical = other.store.save(historical)
-    monkeypatch.setattr(ExecutionClient, "from_config",
-                        lambda *args: pytest.fail("Snapshots must not reconstruct a backend"))
     assert snapshot_file(historical, "result.dat") == b"partial output"
 
 

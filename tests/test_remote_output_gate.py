@@ -1,5 +1,7 @@
 """Backend outcome and client file delivery have independent lifecycles."""
 
+from tests._helpers import execution_configuration
+
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 import subprocess
@@ -12,7 +14,7 @@ from ._helpers import native_run, save_snapshot
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient
+
 from kkrunner.files import transport as file_transport
 from kkrunner.client import file_session
 from kkrunner.client.file_session import map_submission
@@ -70,7 +72,7 @@ class _Transport(LoopbackFileTransfer):
 
 
 def _session(tmp_path, transport, spec, *, files=None):
-    client = ExecutionClient(SupervisedBackend, target=transport)
+    client = execution_configuration(SupervisedBackend, target=transport)
     return client, (WorkingDirectory(spec.file_plan.directory, tmp_path),
                     file_fixture(client.target, files))
 
@@ -222,7 +224,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
         argv=(),
         file_plan=FilePlan(directory=local, output_file="out", output_files=("result.dat",)),
     )
-    client = ExecutionClient(target=LocalTarget() if storage == "local" else _Transport())
+    client = execution_configuration(target=LocalTarget() if storage == "local" else _Transport())
     mapping = FileMapping(
         local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
     ).canonicalized(client.target)
@@ -267,7 +269,7 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     destination = tmp_path / "out"
     destination.write_bytes(b"old local output")
     spec = ExecutionSpec(argv=(), file_plan=FilePlan(directory=tmp_path, output_file=destination))
-    client = ExecutionClient(SupervisedBackend)
+    client = execution_configuration(SupervisedBackend)
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(destination), availability_state="pending")))
     session = WorkingDirectory(spec.file_plan.directory), file_fixture(client.target, files)
     manager = record = None

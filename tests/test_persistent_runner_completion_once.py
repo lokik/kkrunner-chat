@@ -1,5 +1,7 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
+from tests._helpers import execution_configuration
+
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from ._helpers import use_test_native
@@ -20,7 +22,7 @@ from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, Run, RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
-from kkrunner.client import ExecutionClient
+
 from kkrunner.runs.manager import RunManager
 from kkrunner.files import FileManifest
 
@@ -28,7 +30,7 @@ from kkrunner.files import FileManifest
 def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callback=None, output_file=None):
     """Use an attached Run, controlling only backend observation."""
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
-    client = client or ExecutionClient(SupervisedBackend)
+    client = client or execution_configuration(SupervisedBackend)
     acknowledgements = getattr(client, "_test_acknowledgements", None)
     if acknowledgements is None:
         acknowledgements = []
@@ -153,7 +155,7 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
         ExecutionStatus(state,
                   return_code=return_code, failure_phase=phase, message=message)
         for record in records
-    )))
+    )), raising=False)
     assert run.refresh() == state
     assert run.record == manager.store.get(run.id)
     assert run.return_code == return_code
@@ -237,7 +239,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
                     ExecutionStatus(state,
                               return_code=0 if state == RunState.FINISHED else None)
                     for record in records
-                )))
+                )), raising=False)
                 expected = state
                 assert run.refresh() == expected
                 assert run.record.state == expected
@@ -260,7 +262,7 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
         entered.set()
         assert release.wait(5)
 
-    monkeypatch.setattr(client, "acknowledge", acknowledge)
+    monkeypatch.setattr(client, "acknowledge", acknowledge, raising=False)
     job.finish(RunState.FINISHED)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
@@ -287,7 +289,7 @@ def test_late_nonterminal_observation_cannot_replace_newer_refresh(tmp_path, mon
             assert entered.wait(5)
             monkeypatch.setattr(client, "status", Mock(return_value=(
                 ExecutionStatus(RunState.QUEUED, message="requeued"),
-            )))
+            )), raising=False)
             assert run.refresh() == RunState.QUEUED
             assert run.failure_message == "requeued"
         finally:

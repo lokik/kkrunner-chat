@@ -1,3 +1,5 @@
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from ._helpers import mapped_file_session, save_snapshot
 
@@ -14,7 +16,7 @@ from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles, OutputDeclarations
-from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.client import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.conflicts import submission_conflicts
 
@@ -28,7 +30,7 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
         return SimpleNamespace(stdout=b"/home/tester\n")
 
     monkeypatch.setattr(SshTarget, "run", fake_run)
-    client = ExecutionClient(target=SshTarget("cluster"))
+    client = execution_configuration(target=SshTarget("cluster"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     spec = ExecutionSpec(
         ["unused"],
@@ -38,7 +40,7 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
         mapping=FileMapping(local_root=tmp_path),
     ),
     )
-    first = client.create_run(spec, tracked=manager)
+    first = configured_run(client, spec, tracked=manager)
     assert first.record.execution.directory.remote is None
     assert first.record.files.outputs.stdout.remote_path is None
     assert calls == []
@@ -47,7 +49,7 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     resolved = replace(first.record, execution=replace(first.record.execution, directory=directory), files=files)
     manager.reserve(resolved)
 
-    second = client.create_run(spec, tracked=manager)
+    second = configured_run(client, spec, tracked=manager)
     with pytest.raises(DuplicateSubmissionError):
         second.run()
     assert resolved.execution.directory.remote == "/home/tester/case"

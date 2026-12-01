@@ -1,5 +1,7 @@
 """Direct attachments follow saved output without re-submitting a computation."""
 
+from tests._helpers import execution_configuration
+
 from tests._helpers import open_native_run_parts
 from kkrunner.files import OutputDeclarations
 
@@ -11,7 +13,7 @@ import pytest
 
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.client import LocalTarget, SshTarget
 from kkrunner.targets.contracts import Operation
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
@@ -37,7 +39,7 @@ def linux_identity(pid):
 def test_direct_output_attachment_does_not_submit(tmp_path):
     output = tmp_path / "output.txt"
     output.write_text("existing")
-    endpoint = ExecutionClient(DirectBackend)
+    endpoint = execution_configuration(DirectBackend)
     execution = ExecutionMetadata(
         LocalTarget(), WorkingDirectory(str(tmp_path)),
         backend=BackendConfig("direct"), backend_id="legacy-opaque-id",

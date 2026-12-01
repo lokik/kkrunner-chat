@@ -2,6 +2,43 @@
 
 import asyncio
 
+
+def execution_configuration(backend=None, *, target=None, backend_options=None):
+    """Test data for configuring several independent operations."""
+    from types import SimpleNamespace
+    from kkrunner.backends import configured_backend
+    from kkrunner.targets import configured_target
+
+    return SimpleNamespace(backend=configured_backend(backend, options=backend_options),
+                           target=configured_target(target))
+
+
+def configured_run(config, spec, **options):
+    from kkrunner import Run
+    return Run.create(spec, backend=config.backend, target=config.target, **options)
+
+
+def configured_command(config, argv, **options):
+    from kkrunner import run
+    return run(argv, backend=config.backend, target=config.target, **options)
+
+
+def cancel_execution(execution):
+    from kkrunner.client.backend_execution import cancel_native
+
+    return cancel_native(execution.backend, execution.target, execution.backend_id)
+
+
+def restored_configuration(target, backend):
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.targets import target_from_dict
+    if isinstance(target, dict):
+        target = target_from_dict(target)
+    if isinstance(backend, dict):
+        backend = BackendConfig(**backend)
+    return execution_configuration(backend, target=target)
+
+
 def native_call_run(backend, target, *, spec=None, submission_key=None):
     """Use a real Run for native operation tests without staging any files."""
     from kkrunner import Run
@@ -52,7 +89,7 @@ def mapped_file_session(client, plan):
     from kkrunner import ExecutionSpec
     from kkrunner.client.file_session import map_submission
 
-    run = client.create_run(ExecutionSpec(("true",), file_plan=plan))
+    run = configured_run(client, ExecutionSpec(("true",), file_plan=plan))
     directory, files = map_submission(client.target, run.files, run.execution.directory, run._submission_mapping)
     return directory, file_fixture(client.target, files)
 
@@ -63,15 +100,14 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
     from dataclasses import replace
 
     from kkrunner import ExecutionSpec, Run, RunFileState, RunState
-    from kkrunner.client import ExecutionClient
     from kkrunner.execution import ExecutionStatus
     from kkrunner.runs.records import RunRecord
 
     if client is None:
-        client = ExecutionClient()
+        client = execution_configuration()
     if files is None and record is None:
         spec = ExecutionSpec(("true",)) if spec is None else spec
-        declared = client.create_run(spec)
+        declared = configured_run(client, spec)
         files = declared.execution.directory, file_fixture(client.target, declared.files)
     if record is None:
         directory, files = files
@@ -107,7 +143,7 @@ def inject_native_operations(run, operations):
 def create_native_run_parts(client, spec, *, submission_key=None):
     from dataclasses import replace
 
-    run = client.create_run(spec)
+    run = configured_run(client, spec)
     if submission_key is not None:
         run._record = replace(run.record, execution=replace(run.execution, submission_key=submission_key))
     return run, file_fixture(client.target, run.files)
@@ -126,7 +162,9 @@ def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None
     from kkrunner import RunFileState
     from kkrunner.runs.records import RunRecord
 
-    status, = endpoint.status(execution)
+    from kkrunner.client.backend_execution import status_executions
+
+    status, = status_executions(execution)
     record = RunRecord.new(directory=execution.directory, target=execution.target,
                            backend=execution.backend, files=manifest, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)
@@ -164,22 +202,22 @@ def use_test_native(monkeypatch, client):
     status, recover, acknowledge = native.status_executions, native.recover_submission, native.acknowledge_native
 
     def query(*executions):
-        if executions and all(matches(execution) for execution in executions):
+        if hasattr(client, "status") and executions and all(matches(execution) for execution in executions):
             return client.status(*executions)
         return status(*executions)
 
     def recovery(execution, **options):
-        # Unsupported requests use the real operation and its diagnostics.
-        if (matches(execution) and execution.available
+        if (hasattr(client, "recover_submission") and matches(execution) and execution.available
                 and execution.submission_key is not None
                 and hasattr(execution.backend.implementation, "recover")):
             return client.recover_submission(execution, **options)
         return recover(execution, **options)
 
     def receipt(execution, operation):
-        identity = execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
-        if (matches(execution) and execution.available and identity is not None
-                and hasattr(execution.backend.implementation, operation)):
+        if hasattr(client, operation) and matches(execution):
+            identity = execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
+            if identity is None or not execution.available or not hasattr(execution.backend.implementation, operation):
+                return False
             return getattr(client, operation)(execution)
         return acknowledge(execution, operation)
 

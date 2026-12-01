@@ -1,7 +1,10 @@
 """Process backend status and recoverable submission identity."""
 
+from tests._helpers import execution_configuration
+from kkrunner.client.backend_execution import status_executions
+
 from kkrunner.files import OutputDeclarations
-from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.client import LocalTarget
 from kkrunner.backends.config import BackendConfig
 import sys
 
@@ -16,7 +19,7 @@ from kkrunner.runs import ExecutionMetadata, FailurePhase, WorkingDirectory
 
 
 def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):
-    executor = ExecutionClient(SupervisedBackend)
+    executor = execution_configuration(SupervisedBackend)
     identity = process_operations.ProcessIdentity(
         12345, 0, "linux-ticks", "00000000-0000-0000-0000-000000000001",
     ) if sys.platform.startswith("linux") else process_operations.ProcessIdentity(12345, 0, "epoch")
@@ -36,7 +39,7 @@ def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):
         return None
 
     monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(absent))
-    (status,) = executor.status(execution)
+    (status,) = status_executions(execution)
     assert status.state == RunState.UNKNOWN
     assert status.return_code is None
     assert status.file_error == "Supervisor exited without an available output receipt"
@@ -77,8 +80,8 @@ def test_local_status_preserves_native_facts_and_projects_stream_availability(
         "_status_for_identity",
         lambda identity: facts if identity == backend_id else pytest.fail("Unexpected backend identity"),
     )
-    endpoint = ExecutionClient(SupervisedBackend)
-    queried = endpoint.status(
+    endpoint = execution_configuration(SupervisedBackend)
+    queried = status_executions(
         ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, backend=BackendConfig("kkrunner")),
     )[0]
     from kkrunner.files.availability import local_manifest

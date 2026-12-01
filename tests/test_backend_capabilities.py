@@ -1,5 +1,8 @@
 """Backend capabilities belong to immutable configurations, not transport endpoints."""
 
+from tests._helpers import restored_configuration, execution_configuration, cancel_execution
+from kkrunner.client.backend_execution import recover_submission, acknowledge_native
+
 from kkrunner.targets import Target as TransportTarget
 
 import pytest
@@ -8,7 +11,7 @@ from kkrunner.backends import (
     DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, backend_class, configured_backend,
 )
 from kkrunner.backends.contracts import UnsupportedCapability
-from kkrunner.client import ExecutionClient, LocalTarget, SshTarget
+from kkrunner.client import LocalTarget, SshTarget
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
@@ -30,8 +33,8 @@ def test_backend_execution_guarantees(kind, independent, flexible):
 def test_backend_owns_its_options_without_a_second_endpoint_copy():
     backend = BackendConfig("psij", {"executor_name": "pbs"})
     for endpoint in (
-        ExecutionClient(backend),
-        ExecutionClient(backend, target=SshTarget("example.org")),
+        execution_configuration(backend),
+        execution_configuration(backend, target=SshTarget("example.org")),
     ):
         assert endpoint.backend is backend
         assert not hasattr(endpoint, "backend_options")
@@ -39,7 +42,6 @@ def test_backend_owns_its_options_without_a_second_endpoint_copy():
         assert not hasattr(endpoint, "requires_backend_identity")
         assert endpoint.backend.implementation is PsijBackend
         assert dict(endpoint.backend.options) == {"executor_name": "pbs", "url": None}
-    assert not hasattr(ExecutionClient, "supports_reattachment")
     with pytest.raises(TypeError):
         backend.options[0] = ("executor_name", "slurm")
     with pytest.raises(ValueError, match="existing backend configuration"):
@@ -56,8 +58,8 @@ def test_create_backend_from_name_class_or_config():
         configured_backend(BackendConfig("unavailable"))
     backend = BackendConfig("psij", {"executor_name": "pbs"})
     assert configured_backend(backend) is backend
-    assert ExecutionClient("kkrunner").backend.implementation is SupervisedBackend
-    assert ExecutionClient("psij", target=SshTarget("example")).backend.implementation is PsijBackend
+    assert execution_configuration("kkrunner").backend.implementation is SupervisedBackend
+    assert execution_configuration("psij", target=SshTarget("example")).backend.implementation is PsijBackend
     with pytest.raises(ValueError, match="Unknown"):
         configured_backend(PsijBackend, options={"executor": "pbs"})
 
@@ -70,12 +72,12 @@ def test_create_backend_from_name_class_or_config():
 def test_configuration_roundtrip_preserves_capabilities(location, executor_name, url, recover):
     backend = BackendConfig("psij", {"executor_name": executor_name, "url": url})
     endpoint = (
-        ExecutionClient(backend) if location == "local"
-        else ExecutionClient(backend, target=SshTarget("example.org"))
+        execution_configuration(backend) if location == "local"
+        else execution_configuration(backend, target=SshTarget("example.org"))
     )
     transport_config = endpoint.target.to_dict()
     backend_config = endpoint.backend
-    restored = ExecutionClient.from_config(transport_config, backend_config)
+    restored = restored_configuration(transport_config, backend_config)
     assert restored.backend.implementation is PsijBackend
     assert restored.backend is backend
     assert dict(restored.backend.options) == dict(backend.options)
@@ -89,14 +91,14 @@ def test_configuration_roundtrip_preserves_capabilities(location, executor_name,
 def test_unsupported_recovery_is_rejected_before_transport_use(location):
     backend = BackendConfig("psij", {"executor_name": "pbs"})
     endpoint = (
-        ExecutionClient(backend) if location == "local"
-        else ExecutionClient(backend, target=SshTarget("invalid.invalid"))
+        execution_configuration(backend) if location == "local"
+        else execution_configuration(backend, target=SshTarget("invalid.invalid"))
     )
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     metadata = ExecutionMetadata(endpoint.target, WorkingDirectory("."), backend=endpoint.backend,
                                  submission_key="key")
     with pytest.raises(UnsupportedCapability):
-        endpoint.recover_submission(metadata)
+        recover_submission(metadata)
 
 
 def test_backend_operation_commands_compile():
@@ -111,8 +113,8 @@ def test_backend_operation_commands_compile():
 
 def test_ssh_dispatch_uses_class_and_request_uses_backend_config_options():
     backend = BackendConfig("psij", {"executor_name": "pbs"})
-    local = ExecutionClient(backend)
-    ssh = ExecutionClient(backend, target=SshTarget("example.org"))
+    local = execution_configuration(backend)
+    ssh = execution_configuration(backend, target=SshTarget("example.org"))
     assert Operation.for_backend(local.backend.implementation, "status").backend is PsijBackend
     assert Operation.for_backend(ssh.backend.implementation, "status").backend is PsijBackend
     from tests._helpers import native_call_run
@@ -168,7 +170,7 @@ def test_backend_configuration_does_not_construct_backend(backend, monkeypatch):
     config = BackendConfig(backend.name)
     assert dict(config.options) == backend.validate_options()
     assert config.implementation is backend
-    assert ExecutionClient(config).backend is config
+    assert execution_configuration(config).backend is config
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, PsijBackend, SlurmBackend))
@@ -177,7 +179,7 @@ def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monke
     from kkrunner.runs.files import acknowledge_receipts
     from types import SimpleNamespace
 
-    client = ExecutionClient(backend, target=SshTarget("invalid.invalid"))
+    client = execution_configuration(backend, target=SshTarget("invalid.invalid"))
     execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend,
                                   backend_id="accepted", submission_key="submission")
 
@@ -186,8 +188,8 @@ def test_backends_without_receipts_do_not_invoke_acknowledgements(backend, monke
 
     monkeypatch.setattr(type(client.target), "call", unexpected)
     monkeypatch.setattr(type(client.target), "call_async", unexpected)
-    assert client.acknowledge(execution) is False
-    assert client.acknowledge_submission(execution) is False
+    assert acknowledge_native(execution, "acknowledge") is False
+    assert acknowledge_native(execution, "acknowledge_submission") is False
     from kkrunner import RunState, RunFileState
     record = SimpleNamespace(execution=execution, state=RunState.FINISHED,
                              file_state=RunFileState.DONE, file_failure_phase=None)
@@ -241,7 +243,7 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.backends.support.messages import status_reply
 
-    client = ExecutionClient(backend_type)
+    client = execution_configuration(backend_type)
     execution = ExecutionMetadata(
         target=client.target, backend=client.backend,
         directory=WorkingDirectory(tmp_path), backend_id="native-id",
@@ -259,9 +261,9 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
     monkeypatch.setattr(Run, "__init__", lambda *args, **kwargs: pytest.fail("No observer is needed"))
     if unsupported:
         with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
-            client.cancel(execution)
+            cancel_execution(execution)
     else:
-        assert client.cancel(execution).state is RunState.RUNNING
+        assert cancel_execution(execution).state is RunState.RUNNING
     assert calls == ["native-id"]
 
 
@@ -271,7 +273,7 @@ def test_native_cancellation_needs_no_observation_binding(monkeypatch, tmp_path,
 def test_submission_recovery_dispatch_uses_native_operation(kind, supported, monkeypatch):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
-    client = ExecutionClient(kind)
+    client = execution_configuration(kind)
     metadata = ExecutionMetadata(client.target, WorkingDirectory("."), backend=client.backend,
                                  submission_key="key")
     calls = []
@@ -286,11 +288,11 @@ def test_submission_recovery_dispatch_uses_native_operation(kind, supported, mon
 
     monkeypatch.setattr(type(client.target), "call", invoke)
     if supported:
-        assert client.recover_submission(metadata, submitted_at="now") == {
+        assert recover_submission(metadata, submitted_at="now") == {
             "remote_id": "recovered",
         }
         assert calls == [("recover", "key", dict(client.backend.options), "now")]
     else:
         with pytest.raises(UnsupportedCapability, match="no submission recovery"):
-            client.recover_submission(metadata)
+            recover_submission(metadata)
         assert not calls

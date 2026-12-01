@@ -1,5 +1,7 @@
 """Execution status projection and observable client postprocessing."""
 
+from tests._helpers import execution_configuration, configured_run
+
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 from ._helpers import use_test_native
@@ -15,19 +17,19 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.client import ExecutionClient, SshTarget
+from kkrunner.client import SshTarget
 from kkrunner.runs import FailurePhase
 from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.run import Run
 from kkrunner.runs.manager import RunManager
 
 
-class _Executor(ExecutionClient):
+class _Executor:
     def __init__(self, status, *, remote=False, backend=SupervisedBackend, failure_phase=FailurePhase.EXECUTION):
-        super().__init__(
+        self.__dict__.update(vars(execution_configuration(
             backend,
             target=SshTarget("cluster") if remote else None,
-        )
+        )))
         self.status_value = status
         self.failure_phase = failure_phase
 
@@ -100,7 +102,7 @@ def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
         assert release.wait(5), "Postprocessing was never released"
         return outcome
 
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec(
             (sys.executable, "-c", "print('complete')"),
             file_plan=FilePlan(directory=str(tmp_path)),
@@ -121,7 +123,7 @@ def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
 
 
 def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp_path, monkeypatch):
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=str(tmp_path))), tracked=False,
     )
 
@@ -259,9 +261,9 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
             entered.set()
             assert release.wait(10), "Output listener was not released"
 
-    client = ExecutionClient(backend)
+    client = execution_configuration(backend)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
-    run = client.create_run(
+    run = configured_run(client, 
         ExecutionSpec(
             (sys.executable, "-c",
                        "from pathlib import Path; import time, sys\n"
@@ -300,10 +302,10 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
 
 def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
-    from kkrunner.client import ExecutionClient
+
     from kkrunner.backends import DirectBackend
 
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)), tracked=False,
     )
     job = run
@@ -332,7 +334,7 @@ def test_prelaunch_failure_is_not_replaced_by_refresh(tmp_path, tracked):
     def preprocess():
         raise ValueError("invalid input")
 
-    run = ExecutionClient(DirectBackend).create_run(
+    run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=manager, preprocess=preprocess,
     )

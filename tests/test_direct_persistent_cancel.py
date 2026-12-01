@@ -10,7 +10,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner.backends.implementations.direct.backend import DirectBackend
-from kkrunner.client import ExecutionClient, LocalTarget
+from kkrunner.client import LocalTarget
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
