@@ -14,7 +14,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import suppress
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
@@ -47,7 +47,7 @@ class _Session:
         threading.Thread(target=read_handshake, daemon=True).start()
         try:
             greeting = handshake.result(timeout=60)
-        except TimeoutError as exc:
+        except FutureTimeoutError as exc:
             raise TimeoutError("Timed out starting remote Python session") from exc
         if greeting != b"KKRUNNER_SESSION_1\n":
             raise ConnectionError("Remote Python session did not start: " + self.error_text())
@@ -244,11 +244,13 @@ def call_pooled(transport, operation, *args, rpc_timeout=None, **kwargs):
     pool, future, token = _submit_pooled(transport, operation, args, kwargs)
     try:
         return future.result(timeout=rpc_timeout)
-    except (KeyboardInterrupt, TimeoutError):
+    except (KeyboardInterrupt, FutureTimeoutError) as exc:
         if not future.done():
             with _CHANGED:
                 pool._cancel(token)
             future.cancel()
+        if isinstance(exc, FutureTimeoutError):
+            raise TimeoutError(str(exc) or "SSH operation timed out") from exc
         raise
 
 
