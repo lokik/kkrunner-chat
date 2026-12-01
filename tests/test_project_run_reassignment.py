@@ -30,25 +30,6 @@ def _run(store, directory, *, project_id, state=RunState.FINISHED):
     return store.update(record, lambda current: replace(current, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING))
 
 
-def test_move_completed_run_between_projects_preserves_identity_and_files(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    second = projects.create("Second")
-    store = projects.run_store
-    original = _run(store, tmp_path, project_id=first.id)
-    moved, = projects.reassign_runs(
-        (original.id,), second.id,
-        expected_project_ids={original.id: first.id},
-    )
-    assert moved.project_id == second.id
-    assert store.get(original.id).project_id == second.id
-    assert moved.id == original.id
-    assert moved.created_at == original.created_at
-    assert moved.execution == original.execution
-    assert moved.files == original.files
-    assert moved.metadata == original.metadata
-
-
 def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path):
     projects = ProjectRepository(tmp_path / "projects")
     first = projects.create("First")
@@ -57,8 +38,13 @@ def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path)
     done = _run(store, tmp_path, project_id=first.id)
     running = _run(store, tmp_path, project_id=first.id, state=RunState.RUNNING)
 
-    moved = projects.reassign_runs((done.id, running.id), second.id)
-    assert {record.project_id for record in moved} == {second.id}
+    moved = projects.reassign_runs((done.id, running.id), second.id,
+                                  expected_project_ids={done.id: first.id, running.id: first.id})
+    for original, updated in zip((done, running), moved):
+        assert updated.project_id == second.id
+        assert (updated.id, updated.created_at, updated.execution, updated.files, updated.metadata) == (
+            original.id, original.created_at, original.execution, original.files, original.metadata)
+        assert store.get(updated.id) == updated
     assert store.get(running.id).state == RunState.RUNNING
 
     # A live monitor may hold a stale pre-move snapshot. Its lifecycle update

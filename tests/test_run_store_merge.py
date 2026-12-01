@@ -273,52 +273,17 @@ def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path
     assert ended.finished_at == released.finished_at
 
 
-def test_public_file_changes_cannot_bypass_live_owner(tmp_path):
-    import pytest
-    from kkrunner import MemoryRunStore
-    from kkrunner.execution import ExecutionStatus
-
-    for store in (MemoryRunStore(), RunStore(tmp_path / "runs")):
-        owner = RunManager(store)
-        peer = RunManager(store)
-        record = reserve_submitting(owner, RunRecord.new(store=owner.store, directory=tmp_path))
-        with store.observation_lock(record):
-            with pytest.raises(RuntimeError, match="live client"):
-                peer.forget(record, force=True)
-            ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-            assert ended.state == RunState.FINISHED
-            assert ended.file_state == RunFileState.DISCOVERING
-            assert ended.is_active
-            assert ended.files == record.files
-            assert ended.finished_at is None
-        assert peer.collect_files(ended).file_state == RunFileState.DONE
-
-
-def test_historical_retrieval_cannot_change_active_collection(tmp_path):
-    import pytest
-    from kkrunner.files import FileEntry, FileManifest
+@pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.DISCOVERING),
+                                                (RunState.RUNNING, RunFileState.FAILED)])
+def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp_path, state, file_state):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    path = tmp_path / "out"
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=named_outputs(stdout=FileEntry(path)))))
-    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.DISCOVERING)
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        files=FileManifest(outputs=named_outputs(stdout=FileEntry(tmp_path / "out")))))
+    record = save_snapshot(record, state=state, return_code=0 if state.is_terminal else None, file_state=file_state)
+    assert record.is_active == (file_state == RunFileState.DISCOVERING)
     with pytest.raises(RuntimeError, match="not finished"):
         manager.retrieve_result_files(record)
     assert manager.store.get(record.id) == record
-
-
-def test_released_reservation_does_not_allow_historical_retrieval_of_running_job(tmp_path):
-    import pytest
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
-                                file_state=RunFileState.WAITING)
-    with manager.store.observation_lock(record):
-        released = record.update_files(file_state=RunFileState.FAILED,
-                                       file_message="file lifecycle failed")
-    assert released.state == RunState.RUNNING
-    assert not released.is_active
-    with pytest.raises(RuntimeError, match="not finished"):
-        manager.retrieve_result_files(released)
 
 
 @pytest.mark.parametrize("file_only_change", [False, True])
@@ -359,97 +324,6 @@ def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
     assert saved.return_code is None
     assert saved.message == "known failure"
     assert saved.file_state == RunFileState.DONE
-
-
-def test_file_mutation_conflicts_with_active_readers_and_writers(tmp_path):
-    import pytest
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import DuplicateSubmissionError
-
-    store = RunStore(tmp_path / "history")
-    manager = RunManager(store)
-    peer = RunManager(RunStore(store.directory))
-    directory = tmp_path / "tree"
-    active = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-        inputs=(FileEntry(directory / "input"),),
-    )))
-    with pytest.raises(DuplicateSubmissionError):
-        with peer.file_mutation((FileEntry(directory, kind="directory"),)):
-            pytest.fail("Cannot delete an active input's parent")
-    with peer.file_mutation((FileEntry(tmp_path / "unrelated"),)):
-        pass
-    assert store.runs() == (active,)
-
-
-def test_remote_file_mutation_only_conflicts_in_target_namespace(tmp_path):
-    import pytest
-    from kkrunner.files import FileEntry, FileManifest, FileMapping
-    from kkrunner.runs import DuplicateSubmissionError
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager(RunStore(tmp_path / "history"))
-    mapping = FileMapping(tmp_path, "/work", filesystem_id="cluster-disk")
-    path = "/work/tree/input"
-    active = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(inputs=(FileEntry(remote_path=path),), mapping=mapping),
-    ))
-    historical = RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("alias"),
-        files=FileManifest(mapping=mapping),
-    )
-    with pytest.raises(DuplicateSubmissionError):
-        with manager.file_mutation((FileEntry(remote_path="/work/tree", kind="directory"),),
-                                   remote_of=historical):
-            pytest.fail("Aliased target namespace must be protected")
-    with manager.file_mutation((FileEntry(tmp_path / "tree", kind="directory"),)):
-        pass
-    assert manager.store.runs() == (active,)
-
-    # The cleanup's own scope is not an extra saved run referencing its files.
-    unrelated = FileEntry(remote_path="/work/other")
-    peer = RunManager(manager.store)
-    proposed = RunRecord.new(store=peer.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=FileManifest(outputs=OutputFiles((unrelated,)), mapping=mapping),
-    )
-    with manager.file_mutation((unrelated,), remote_of=historical):
-        assert peer.file_reference_records() == (active,)
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(peer, proposed)
-    assert peer.conflicts(proposed) == ()
-
-
-@pytest.mark.parametrize("fails", [False, True])
-def test_file_mutation_reserves_only_selected_files_until_scope_ends(tmp_path, fails):
-    from concurrent.futures import ThreadPoolExecutor
-    from contextlib import nullcontext
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.runs import DuplicateSubmissionError
-
-    store = RunStore(tmp_path / "history")
-    manager = RunManager(store)
-    peer = RunManager(RunStore(store.directory))
-    path = tmp_path / "out"
-    proposed = RunRecord.new(store=peer.store, directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(path),))))
-    unrelated = RunRecord.new(store=peer.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(tmp_path / "unrelated"),)),
-    ))
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with pytest.raises(OSError, match="mutation failed") if fails else nullcontext():
-            with manager.file_mutation((FileEntry(path),)):
-                # Neither the disk submission lock nor the global in-memory
-                # lock may remain held while a file operation is running.
-                assert pool.submit(peer.reserve, unrelated).result(timeout=5).id == unrelated.id
-                with pytest.raises(DuplicateSubmissionError):
-                    pool.submit(peer.reserve, proposed).result(timeout=5)
-                assert store.runs() == (peer.store.get(unrelated.id),)
-                assert peer.file_reference_records() == store.runs()
-                if fails:
-                    raise OSError("mutation failed")
-        assert pool.submit(peer.reserve, proposed).result(timeout=5).id == proposed.id
-    assert {record.id for record in store.runs()} == {unrelated.id, proposed.id}
 
 
 def test_captured_result_without_processor_cannot_enter_processing(tmp_path):

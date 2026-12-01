@@ -393,55 +393,48 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
         gate.touch()
 
 
-
-def test_attach_does_not_create_client_until_observation_is_claimed(store, tmp_path, monkeypatch):
+def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_path, monkeypatch):
+    from kkrunner import Run
     manager = RunManager(store)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    stale = save_snapshot(record, state=RunState.RUNNING,
-                               execution=record.execution.submitted("native"))
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("No observer can be opened"))
-    with store.observation_lock(stale):
+    record = store.save(RunRecord.new(store=store, directory=tmp_path))
+    stale = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
+    owner = store.observation_lock(stale)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Attachment must not query the backend")
+
+    def interrupted(*args, **kwargs):
+        assert owner.acquire(blocking=False)
+        owner.release()
+        raise KeyboardInterrupt("construction interrupted")
+
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
+    with monkeypatch.context() as patch:
+        patch.setattr(Run, "__init__", interrupted)
+        with pytest.raises(KeyboardInterrupt, match="construction interrupted"):
+            manager.attach(stale)
+    with owner:
         attached = manager.attach(stale)
+        assert attached.manager is None
         with pytest.raises(RuntimeError, match="A live client owns this run"):
             attached.wait()
 
-    save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
-    assert attached.wait().return_code == 0
-    assert manager.attach(stale).wait().return_code == 0
-    owner = store.observation_lock(stale)
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_failed_wait_lookup_releases_observation_claim(tmp_path, monkeypatch, memory):
-    from kkrunner.backends import DirectBackend
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    client = execution_configuration(DirectBackend)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=client.target,
-                                backend=client.backend, detached=True))
-    record = save_snapshot(record, state=RunState.RUNNING,
-                                execution=record.execution.submitted("native"))
-    attached = manager.attach(record)
-    assert attached.manager is None
-
     def fail(run_id):
-        assert run_id == record.id
-        lock = store.observation_lock(record)
-        assert not lock.acquire(blocking=False)
+        assert run_id == stale.id
+        assert not owner.acquire(blocking=False)
         raise OSError("cannot load current record")
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "get", fail)
         with pytest.raises(OSError, match="cannot load current record"):
             attached.wait()
-    lock = store.observation_lock(record)
-    assert lock.acquire(blocking=False)
-    lock.release()
-    save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+    assert owner.acquire(blocking=False)
+    owner.release()
+    save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
     assert attached.wait().return_code == 0
+    assert manager.attach(stale).wait().return_code == 0
+    assert owner.acquire(blocking=False)
+    owner.release()
 
 
 def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(tmp_path, monkeypatch):
@@ -597,9 +590,9 @@ def test_history_listing_uses_latest_state_when_run_moves_during_scan(tmp_path, 
 def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     records = []
-    for day, running in ((3, True), (1, False), (2, True), (2, False),
-                         (2, True), (2, False), (3, False), (1, True)):
-        timestamp = f"2026-01-{day:02d}T00:00:00+00:00"
+    for day, hour, running in ((3, 0, True), (1, 0, False), (2, 17, True), (2, 12, False),
+                               (2, 12, True), (2, 12, False), (3, 0, False), (1, 8, True)):
+        timestamp = f"2026-01-{day:02d}T{hour:02d}:00:00+00:00"
         record = store.save(replace(RunRecord.new(store=store, directory=tmp_path),
                                     id=dated_id(created_at=timestamp), created_at=timestamp))
         if not running:
@@ -749,110 +742,148 @@ def test_foreign_collection_uses_record_owner_durability(tmp_path, monkeypatch, 
     assert other.get(unrelated.id) == unrelated
 
 
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_foreign_candidate_store_is_checked_even_if_not_configured(tmp_path, memory):
-    import asyncio
-
-    owner = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    producer = RunManager(owner)
-    files = FileManifest(outputs=OutputFiles((FileEntry(str(tmp_path / "out")),), stdout_index=0))
-    active = reserve_submitting(producer, RunRecord.new(store=producer.store, directory=tmp_path, files=files))
-    active = active.update_native(ExecutionStatus(RunState.RUNNING))
-    candidate = owner.save(replace(
-        RunRecord.new(store=producer.store, directory=tmp_path, files=files),
-        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
-    ))
-
-    # The caller need not configure the record's owner as a conflict store.
-    for manager in (RunManager(), RunManager(MemoryRunStore())):
-        assert manager.conflicts(candidate) == (active,)
-        with try_file_ownership(candidate, required=True) as (current, owned):
-            assert owned
-            with pytest.raises(DuplicateSubmissionError) as exc:
-                asyncio.run(manager._reactivate_file_reservation(current, RunFileState.COLLECTING))
-        assert exc.value.conflicts == (active,)
-        assert owner.runs(active=True) == (active,)
-        assert owner.get(candidate.id) == candidate
-
-
-
-def test_forget_uses_store_deletion_without_preliminary_resolution(store, tmp_path, monkeypatch):
-    from kkrunner.runs import manager as manager_module
+@pytest.mark.parametrize("by_id", [False, True])
+def test_forget_requires_ownership_without_preliminary_resolution(store, tmp_path, monkeypatch, by_id):
+    from kkrunner.runs import manager as manager_module, stores as history
 
     manager = RunManager(store)
-    record = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
+    record = reserve_submitting(manager, RunRecord.new(store=store, directory=tmp_path))
     owner = store.observation_lock(record)
     forget = store.forget
+    calls = []
 
     def checked(*args, **kwargs):
         assert not owner.acquire(blocking=False)
+        calls.append(True)
         return forget(*args, **kwargs)
 
-    monkeypatch.setattr(manager_module, "resolve_record",
-                        lambda *a, **k: pytest.fail("Deletion resolves its own record"))
+    def unexpected(*args, **kwargs):
+        pytest.fail("Deletion resolves its own record")
+
+    monkeypatch.setattr(manager_module, "resolve_record", unexpected)
     monkeypatch.setattr(store, "forget", checked)
-    assert manager.forget(record, force=True) == record
+    reference = record.id if by_id else record
+    with owner:
+        with pytest.raises(RuntimeError, match="live client"):
+            manager.forget(reference, force=True)
+        assert not calls
+        ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        assert ended.file_state == RunFileState.DISCOVERING and ended.is_active
+        assert ended.files == record.files and ended.finished_at is None
+    completed = manager.collect_files(ended)
+    assert completed.file_state == RunFileState.DONE
+    monkeypatch.setattr(history, "resolve_record", unexpected)
+    assert manager.forget(reference, force=True) == completed
+    assert calls == [True] and store.runs() == ()
     assert owner.acquire(blocking=False)
     owner.release()
-    assert store.runs() == ()
-
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_nonblocking_file_observation_skips_busy_read_and_releases_on_lookup_error(tmp_path, monkeypatch, memory):
+def test_owned_history_lookup_busy_policies_and_failure_release(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
+    record = reserve_submitting(manager, RunRecord.new(store=store, directory=tmp_path))
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert record.file_state == RunFileState.DISCOVERING
-    lock = store.observation_lock(record)
+    lock, original, reads = store.observation_lock(record), store.get, []
 
-    def unexpected(*args):
-        pytest.fail("Busy finalization must not read history again")
+    def get(run_id):
+        reads.append(run_id)
+        return original(run_id)
 
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "get", unexpected)
-        with lock:
-            assert run_observation.apply_file_observation(record) == record
-
-    def missing(*args):
+    monkeypatch.setattr(store, "get", get)
+    with lock:
+        with try_file_ownership(record, read_busy=False) as observed:
+            assert observed == (None, None)
+        assert run_observation.apply_file_observation(record) == record
+        with pytest.raises(RuntimeError, match="live client"):
+            with try_file_ownership(record, required=True):
+                pytest.fail("Busy files acquired")
+        assert not reads
+        with try_file_ownership(record) as observed:
+            assert observed == (record, None)
+        assert reads == [record.id]
+        busy = ValueError("custom ownership error")
+        with pytest.raises(ValueError) as raised:
+            with try_file_ownership(record, required=True, busy_error=busy):
+                pytest.fail("Busy files acquired")
+        assert raised.value is busy
+    with try_file_ownership(record, required=True) as (latest, acquired):
+        assert latest == record and acquired is not None
         assert not lock.acquire(blocking=False)
-        raise FileNotFoundError(record.id)
+    for failure in (FileNotFoundError(record.id), KeyboardInterrupt()):
+        def fail(*args):
+            assert not lock.acquire(blocking=False)
+            raise failure
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "get", fail)
+            with pytest.raises(type(failure)) as caught:
+                with try_file_ownership(record, required=True):
+                    pytest.fail("Failed lookup reached caller")
+            assert caught.value is failure
+        assert lock.acquire(blocking=False)
+        lock.release()
+    assert manager.collect_files(record).file_state == RunFileState.DONE
 
-    monkeypatch.setattr(store, "get", missing)
-    with pytest.raises(FileNotFoundError):
-        with try_file_ownership(record):
-            pytest.fail("Missing record reached caller")
-    assert lock.acquire(blocking=False)
-    lock.release()
 
+@pytest.mark.parametrize("mode", ["terminal", "pending", "failed_owned", "failed_unowned"])
+@pytest.mark.parametrize("memory", [False, True])
+def test_history_cancel_is_synchronous_and_preserves_live_file_ownership(tmp_path, monkeypatch, mode, memory):
+    from threading import get_ident
+    from kkrunner.client import backend_execution
+    from kkrunner.execution import FailurePhase
 
-def test_conflict_inspection_does_not_block_independent_reservation(tmp_path, monkeypatch):
-    from threading import Event
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
+    manager = RunManager(store)
+    stale = store.save(RunRecord.new(store=store, directory=tmp_path))
+    record = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                           execution=stale.execution.submitted("native-job"))
+    if mode == "terminal":
+        record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    caller, reads, writes = get_ident(), [], []
+    get, update = store.get, store.update
 
-    first = RunManager(RunStore(tmp_path / "first"))
-    second = RunManager(MemoryRunStore())
-    first_record = RunRecord.new(store=first.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(str(tmp_path / "first.out")),), stdout_index=0),
-    ))
-    second_record = RunRecord.new(store=second.store, directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles((FileEntry(str(tmp_path / "second.out")),), stdout_index=0),
-    ))
-    entered, release = Event(), Event()
-    original = first.store.runs
+    def read(run_id):
+        assert get_ident() == caller
+        reads.append(run_id)
+        return get(run_id)
 
-    def slow_history(**kwargs):
-        entered.set()
-        assert release.wait(timeout=10)
-        return original(**kwargs)
+    def publish(*args, **kwargs):
+        assert get_ident() == caller
+        writes.append(True)
+        return update(*args, **kwargs)
 
-    monkeypatch.setattr(first.store, "runs", slow_history)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        inspection = pool.submit(first.conflicts, first_record)
-        try:
-            assert entered.wait(timeout=5)
-            assert pool.submit(second.reserve, second_record).result(timeout=5).id == second_record.id
-        finally:
-            release.set()
-        assert inspection.result(timeout=5) == ()
+    def cancel(execution):
+        assert mode != "terminal"
+        assert get_ident() == caller and reads == [record.id]
+        assert execution.backend_id == "native-job"
+        return ExecutionStatus(RunState.CANCELLED, return_code=-15,
+            output_pending=mode == "pending", file_error="publication failed" if mode.startswith("failed") else None)
+
+    monkeypatch.setattr(store, "get", read)
+    monkeypatch.setattr(store, "update", publish)
+    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
+                        lambda *a, **k: pytest.fail("Cancellation needs no client loop"))
+    owner = store.observation_lock(record)
+    owned = mode == "failed_owned"
+    if owned:
+        assert owner.acquire(blocking=False)
+    try:
+        result = manager.cancel(stale if mode == "terminal" else record.id)
+        if mode == "terminal":
+            assert result == record and reads == [record.id] and not writes
+        else:
+            assert result.state == RunState.CANCELLED and result.return_code == -15 and writes
+            expected = {"pending": RunFileState.WAITING, "failed_owned": RunFileState.DISCOVERING,
+                        "failed_unowned": RunFileState.FAILED}
+            assert result.file_state == expected[mode]
+            assert result.file_failure_phase == (None if mode == "pending" else FailurePhase.OUTPUT)
+            assert result.file_message == (None if mode == "pending" else "publication failed")
+        assert get(record.id) == result
+    finally:
+        if owned:
+            owner.release()
+    assert owner.acquire(blocking=False)
+    owner.release()

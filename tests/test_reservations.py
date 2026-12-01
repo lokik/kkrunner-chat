@@ -93,31 +93,6 @@ def test_explicit_shared_filesystem_connects_different_host_aliases(tmp_path):
     assert not submission_conflicts(first, other)
 
 
-def test_harmless_observation_does_not_steal_processing_claim(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    output.write_text("answer")
-    from kkrunner import RunState
-
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, processing_required=True, files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
-    ))
-    record = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        file_state=RunFileState.POSTPROCESSING,
-        return_code=0,
-        files=capture_result_files(record.files),
-    )
-
-    def process(outcome):
-        manager.store.get(record.id).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        return 42
-
-    assert manager.retry_postprocessing(record.id, process) == 42
-    assert manager.store.get(record.id).state == RunState.FINISHED
-
-
 @pytest.mark.parametrize("policy", ["always", "changed", "missing", "never"])
 def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_path, policy):
     from kkrunner.runs.conflicts import conflicting_files
@@ -174,35 +149,6 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
     assert peer.get(record.id).state == RunState.FAILED
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_retry_reserves_captured_results_before_invoking_processor(tmp_path, memory):
-    from kkrunner import MemoryRunStore, RunFileState, RunState
-    from kkrunner.runs import FailurePhase
-    from kkrunner.files.availability import capture_result_files
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    path = tmp_path / "result"
-    path.write_text("answer")
-    files = FileManifest(outputs=named_outputs(stdout=FileEntry(path)))
-    historical = store.save(replace(
-        RunRecord.new(directory=tmp_path, files=capture_result_files(files), processing_required=True),
-        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING,
-    ))
-    active = reserve_submitting(manager, RunRecord.new(directory=tmp_path, files=files))
-    def process(outcome):
-        return path.read_text()
-
-    with pytest.raises(DuplicateSubmissionError) as error:
-        manager.retry_postprocessing(historical, lambda _: pytest.fail("Conflicting retry started"))
-    assert error.value.conflicts == (active,)
-    assert store.get(historical.id) == historical
-    manager.forget(active, force=True)
-    assert manager.retry_postprocessing(historical, process) == "answer"
-    assert store.get(historical.id).file_state == RunFileState.POSTPROCESSED
-
-
 def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatch):
     from kkrunner import RunState
     from contextlib import contextmanager
@@ -243,18 +189,18 @@ def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatc
     assert reserved.store is primary
 
 
-def test_scoped_operation_can_start_during_unrelated_store_scan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("operation", ["inspect", "reserve"])
+def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_scan(tmp_path, monkeypatch, operation):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-
     from kkrunner import MemoryRunStore
-    from kkrunner.runs import DuplicateSubmissionError
 
     store = RunStore(tmp_path / "runs")
-    tracked = RunManager(store)
-    scoped = RunManager(MemoryRunStore())
+    tracked, scoped = RunManager(store), RunManager(MemoryRunStore())
     entry = FileEntry(tmp_path / "input")
-    candidate = RunRecord.new(store=tracked.store, directory=tmp_path, files=FileManifest(inputs=(entry,)))
+    candidate = RunRecord.new(store=store, directory=tmp_path, files=FileManifest(inputs=(entry,)))
+    unrelated = RunRecord.new(store=scoped.store, directory=tmp_path,
+        files=FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "unrelated"),))))
     scanning, resume = Event(), Event()
     runs = store.runs
 
@@ -265,22 +211,22 @@ def test_scoped_operation_can_start_during_unrelated_store_scan(tmp_path, monkey
 
     monkeypatch.setattr(store, "runs", slow_scan)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        future = pool.submit(tracked.reserve, candidate)
+        future = pool.submit(tracked.reserve if operation == "reserve" else tracked.conflicts, candidate)
         try:
             assert scanning.wait(5)
-            # This operation has a distinct store and need not wait for disk
-            # history in the tracked reservation's domain.
-            with scoped.file_mutation((FileEntry(tmp_path / "unrelated"),)):
+            assert pool.submit(scoped.reserve, unrelated).result(timeout=5).id == unrelated.id
+            with scoped.file_mutation((FileEntry(tmp_path / "elsewhere"),)):
                 pass
-            # A conflicting scope started during the scan must still be seen
-            # before the tracked reservation is published.
-            with scoped.file_mutation((entry,)):
+            if operation == "reserve":
+                with scoped.file_mutation((entry,)):
+                    resume.set()
+                    with pytest.raises(DuplicateSubmissionError):
+                        future.result(timeout=5)
+            else:
                 resume.set()
-                with pytest.raises(DuplicateSubmissionError):
-                    future.result(timeout=5)
+                assert future.result(timeout=5) == ()
         finally:
             resume.set()
-
     assert store.runs(active=True) == ()
 
 

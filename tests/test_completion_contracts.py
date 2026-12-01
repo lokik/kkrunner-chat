@@ -823,42 +823,43 @@ def test_interrupted_rejection_publication_settles_without_resubmitting(
     owner.release()
 
 
-@pytest.mark.parametrize("operation", ["download", "processing"])
-def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation):
+@pytest.mark.parametrize("operation", ["processing", "download"])
+@pytest.mark.parametrize("domain", ["same_disk", "same_memory", "foreign", "unconfigured"])
+def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path, operation, domain):
     from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    manager = RunManager(disk, conflict_stores=(memory,))
-    other = RunManager(memory, conflict_stores=(disk,))
+    owner = memory if domain == "same_memory" else disk
+    conflict = memory if domain == "foreign" else owner
+    manager = (RunManager(MemoryRunStore()) if domain == "unconfigured" else
+               RunManager(owner, conflict_stores=(conflict,) if conflict is not owner else ()))
+    other = RunManager(conflict)
     path = tmp_path / "out"
     path.write_text("answer")
     manifest = FileManifest(outputs=OutputFiles((FileEntry(str(path)),), stdout_index=0))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest,
-                                processing_required=operation == "processing"))
-    failed = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
+    record = owner.save(RunRecord.new(store=owner, directory=tmp_path, files=manifest,
+                                     processing_required=operation == "processing"))
+    failed = save_snapshot(record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING if operation == "processing" else FailurePhase.DOWNLOAD,
-        execution=record.execution.submitted("receipt"),
-        files=capture_result_files(record.files) if operation == "processing" else record.files.with_outputs(record.files.outputs.freeze()),
-    )
-    active = other.reserve(RunRecord.new(store=other.store, directory=tmp_path, files=manifest))
-    # A live conflicting reservation must not be recovered away.
-    with memory.observation_lock(active):
-        with pytest.raises(DuplicateSubmissionError):
-            if operation == "processing":
-                manager.retry_postprocessing(failed, lambda outcome: pytest.fail("parser started"))
-            else:
-                manager.collect_files(failed)
-        assert disk.get(failed.id) == failed
-    save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
-    if operation == "processing":
-        assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
-    else:
-        assert manager.collect_files(failed).file_state == RunFileState.DONE
+        files=capture_result_files(record.files) if operation == "processing" else record.files.with_outputs(record.files.outputs.freeze()))
+    active = other.reserve(RunRecord.new(store=conflict, directory=tmp_path, files=manifest))
+
+    def retry(processor):
+        return manager.retry_postprocessing(failed, processor) if operation == "processing" else manager.collect_files(failed)
+
+    with conflict.observation_lock(active):
+        with pytest.raises(DuplicateSubmissionError) as error:
+            retry(lambda _: pytest.fail("Conflicting retry started"))
+        assert error.value.conflicts == (active,)
+        assert owner.get(failed.id) == failed and conflict.get(active.id) == active
+    other.forget(active, force=True)
+    result = retry(lambda outcome: path.read_text())
+    assert result == "answer" if operation == "processing" else result.file_state == RunFileState.DONE
+    completed = owner.get(failed.id)
+    assert completed.file_state == (RunFileState.POSTPROCESSED if operation == "processing" else RunFileState.DONE)
+    assert completed.state == RunState.FINISHED and completed.return_code == 0
 
 
 def test_file_state_publication_does_not_create_application_exception(tmp_path, monkeypatch):
