@@ -119,7 +119,10 @@ class SupervisedBackend(Backend):
     @staticmethod
     def acknowledge(remote_id: str) -> bool:
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        return mailbox.acknowledge_outcome(handle["receipt_id"])
+        facts = _status(handle)
+        if RunState(facts["state"]).is_terminal and not facts.get("output_pending"):
+            return mailbox.remove_state(handle["receipt_id"])
+        return False
 
     @staticmethod
     def recover(
@@ -200,15 +203,14 @@ def _status(handle) -> StatusReply:
     # An alive worker may advance during the read; either snapshot is valid.
     running = ProcessIdentity.from_dict(handle["identity"]).is_running()
     facts = mailbox.read_state(handle["receipt_id"])
+    error = "Supervisor exited without an available output receipt" if running is False else None
     if facts is not None:
-        if running is True or (RunState(facts["state"]).is_terminal
-                               and (running is None or not facts.get("output_pending"))):
+        if RunState(facts["state"]).is_terminal:
+            if error is not None and facts.get("output_pending"):
+                return dict(facts, output_pending=False, file_error=error)
             return facts
-    if running is not False:
-        return status_reply(RunState.UNKNOWN)
-    error = "Supervisor exited without an available output receipt"
-    if facts is not None and facts.get("output_pending"):
-        return dict(facts, output_pending=False, file_error=error)
+        if running is True:
+            return facts
     # The receipt may already have been acknowledged.
     return status_reply(RunState.UNKNOWN, file_error=error)
 

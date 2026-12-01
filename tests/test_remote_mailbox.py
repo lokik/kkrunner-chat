@@ -4,7 +4,10 @@ import pytest
 
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState
+from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.support.messages import status_reply
+from kkrunner.remote.handles import encode_handle
+from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 
 
@@ -13,26 +16,37 @@ def isolated_mailbox(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
 
 
-def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path):
+def _handle(tmp_path, key):
+    return encode_handle({
+        "kind": "kkrunner",
+        "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
+        "receipt_id": key,
+        "socket_path": str(tmp_path / "socket"),
+    })
+
+
+def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch):
     key = uuid4().hex
+    handle = _handle(tmp_path, key)
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: True)
     assert remote_mailbox.read_state(key) is None
     running = status_reply(RunState.RUNNING)
     remote_mailbox.publish_state(key, running)
     path = remote_mailbox._path(key)
     assert list(tmp_path.rglob("*.json")) == [path]
     assert remote_mailbox.read_state(key) == running
-    assert not remote_mailbox.acknowledge_outcome(key)
+    assert not SupervisedBackend.acknowledge(handle)
     pending = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, output_pending=True)
     remote_mailbox.publish_state(key, pending)
     assert remote_mailbox.read_state(key) == pending
-    assert not remote_mailbox.acknowledge_outcome(key)
+    assert not SupervisedBackend.acknowledge(handle)
     expected = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, file_error="sync failed")
     remote_mailbox.publish_state(key, expected)
     assert list(tmp_path.rglob("*.json")) == [path]
     assert remote_mailbox.read_state(key) == expected
     assert remote_mailbox.read_state(key) == expected
-    assert remote_mailbox.acknowledge_outcome(key)
-    assert not remote_mailbox.acknowledge_outcome(key)
+    assert SupervisedBackend.acknowledge(handle)
+    assert not SupervisedBackend.acknowledge(handle)
     assert remote_mailbox.read_state(key) is None
 
 
@@ -89,8 +103,6 @@ def test_receipt_state_root_respects_override_and_xdg(tmp_path, monkeypatch, ove
 
 def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):
     from kkrunner.backends.implementations.supervised.backend import _status
-    from kkrunner.support.process_identity import ProcessIdentity
-
     key = uuid4().hex
     handle = {
         "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
@@ -118,21 +130,36 @@ def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):
     assert calls == ["probe", "read"]
 
 
-def test_acknowledgement_cannot_delete_active_state(tmp_path, monkeypatch):
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner.remote.handles import encode_handle
-
+@pytest.mark.parametrize("running", [True, None])
+def test_acknowledgement_cannot_delete_active_state(tmp_path, monkeypatch, running):
     key = uuid4().hex
-    handle = encode_handle({
-        "kind": "kkrunner",
-        "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
-        "receipt_id": key,
-        "socket_path": str(tmp_path / "socket"),
-    })
+    handle = _handle(tmp_path, key)
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: running)
     for facts in (status_reply(RunState.RUNNING), status_reply(RunState.FINISHED, 0, output_pending=True)):
         remote_mailbox.publish_state(key, facts)
         assert not SupervisedBackend.acknowledge(handle)
         assert remote_mailbox.read_state(key) == facts
     remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0))
     assert SupervisedBackend.acknowledge(handle)
+    assert not SupervisedBackend.acknowledge(handle)
+
+
+def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_path, monkeypatch):
+    key = uuid4().hex
+    handle = _handle(tmp_path, key)
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
+    remote_mailbox.publish_state(key, status_reply(RunState.RUNNING))
+    assert not SupervisedBackend.acknowledge(handle)
+    assert remote_mailbox.read_state(key)["state"] == "running"
+
+    pending = status_reply(RunState.FINISHED, 0, output_pending=True)
+    remote_mailbox.publish_state(key, pending)
+    facts, = SupervisedBackend.status([handle])
+    assert facts["state"] == "finished"
+    assert facts["return_code"] == 0
+    assert facts["output_pending"] is False
+    assert facts["file_error"]
+    assert remote_mailbox.read_state(key) == pending
+    assert SupervisedBackend.acknowledge(handle)
+    assert remote_mailbox.read_state(key) is None
     assert not SupervisedBackend.acknowledge(handle)

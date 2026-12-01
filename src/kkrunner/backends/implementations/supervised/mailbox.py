@@ -101,9 +101,6 @@ def read_state(receipt_id):
     return facts
 
 
-def acknowledge_outcome(receipt_id):
-    """Only retire the final snapshot; no worker writes after publication."""
-    facts = read_state(receipt_id)
-    if facts is None or not RunState(facts["state"]).is_terminal or facts.get("output_pending"):
-        return False
+def remove_state(receipt_id):
+    """Remove a snapshot once the backend has confirmed it can no longer change."""
     return durable_unlink(_path(receipt_id), missing_ok=True)
