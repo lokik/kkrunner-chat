@@ -66,7 +66,7 @@ def test_supervisor_live_replay_and_terminal(tmp_path, _socket_path):
             offsets = {"out": 0, "err": 0}
             out, err = io.BytesIO(), io.BytesIO()
             follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err, paths=select_stream_paths({"out": output, "err": error}, include_unnamed=True)))
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(_wait_registered(streams), 2)
             await streams.publish("out", b"after\n")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             outcome = await asyncio.wait_for(follower, 2)
@@ -139,7 +139,7 @@ def test_supervisor_follow_resumes_from_offset(tmp_path, _socket_path):
             offsets = {"out": 3, "err": 2}
             out, err = io.BytesIO(), io.BytesIO()
             follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err, paths=select_stream_paths({"out": tmp_path / "out", "err": tmp_path / "err"}, include_unnamed=True)))
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(_wait_registered(streams), 2)
             await asyncio.wait_for(streams.finish({"state": "failed", "return_code": 7}), 2)
             result = await asyncio.wait_for(follower, 2)
             assert out.getvalue() == b"def"
@@ -164,7 +164,7 @@ def test_supervisor_merged_output_uses_one_cursor(tmp_path, _socket_path):
             offsets = {"out": 0}
             out = io.BytesIO()
             follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, None, paths=select_stream_paths({"out": target, "err": target}, include_unnamed=True)))
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(_wait_registered(streams), 2)
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             await asyncio.wait_for(follower, 2)
             assert out.getvalue() == b"stdoutstderr"
@@ -494,7 +494,7 @@ def test_none_streams_live_only_without_spool_files(tmp_path, _socket_path):
             task = asyncio.create_task(
                 follow_socket(streams.socket_path, offsets, out, err, paths=select_stream_paths({"out": None, "err": None}, include_unnamed=True))
             )
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(_wait_registered(streams), 2)
             await streams.publish("out", b"observed")
             await streams.publish("err", b"warning")
             streams.sync()
@@ -520,7 +520,7 @@ def test_live_only_stream_does_not_replay_earlier_bytes(tmp_path, _socket_path):
             offsets = {"out": None, "err": None}
             out, err = io.BytesIO(), io.BytesIO()
             follower = asyncio.create_task(follow_socket(streams.socket_path, offsets, out, err, paths=select_stream_paths({"out": None, "err": None}, include_unnamed=True)))
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(_wait_registered(streams), 2)
             await streams.publish("out", b"new")
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             await asyncio.wait_for(follower, 2)
@@ -565,8 +565,7 @@ def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _socket_pat
         writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
         await writer.drain()
         # Wait until the observer is registered, without consuming its greeting.
-        while not _registered(streams):
-            await asyncio.sleep(.001)
+        await asyncio.wait_for(_wait_registered(streams), 2)
         try:
             for _ in range(1024):
                 await streams.publish("out", b"x" * 8192)
@@ -797,66 +796,43 @@ def test_finish_closes_other_spool_when_first_close_fails(tmp_path, monkeypatch,
     asyncio.run(check())
 
 
-def test_finish_closes_first_stream_if_second_cannot_open(tmp_path, _socket_path, opened_spools):
-
-    async def check():
-        out = tmp_path / "out"
-        err = tmp_path / "stderr-is-a-directory"
-        err.mkdir()
-        streams = _streams(out, err)
-        try:
-            with pytest.raises(IsADirectoryError):
-                await streams.start(_socket_path())
-        finally:
-            await streams.finish()
-        first, = opened_spools
-        assert first.closed
-        assert Path(streams.socket_path).parent.is_dir()
-        assert not Path(streams.socket_path).exists()
-
-    asyncio.run(check())
-
-
-def test_finish_closes_streams_after_socket_bind_error(tmp_path, monkeypatch, _socket_path, opened_spools):
-
-    async def fail_bind(*args, **kwargs):
-        raise OSError("cannot bind supervisor socket")
-
-    monkeypatch.setattr(asyncio, "start_unix_server", fail_bind)
-
-    async def check():
-        streams = _streams(tmp_path / "out", tmp_path / "err")
-        try:
-            with pytest.raises(OSError, match="cannot bind supervisor socket"):
-                await streams.start(_socket_path())
-        finally:
-            await streams.finish()
-        assert len(opened_spools) == 2
-        assert all(spool.closed for spool in opened_spools)
-        assert Path(streams.socket_path).parent.is_dir()
-        assert not Path(streams.socket_path).exists()
-
-    asyncio.run(check())
-
-
-def test_finish_closes_bound_server_if_chmod_fails(tmp_path, monkeypatch, _socket_path, opened_spools):
+@pytest.mark.parametrize("failure", ["open", "bind", "chmod"])
+def test_finish_retires_partial_startup(tmp_path, monkeypatch, _socket_path, opened_spools, failure):
     from kkrunner.backends.implementations.supervised import streams as module
 
-    def fail_chmod(path, mode):
-        raise OSError("socket permissions unavailable")
+    out, err = tmp_path / "out", tmp_path / "err"
+    if failure == "open":
+        err.mkdir()
+        expected = IsADirectoryError
+    elif failure == "bind":
+        async def fail_bind(*args, **kwargs):
+            raise OSError("cannot bind supervisor socket")
 
-    monkeypatch.setattr(module.os, "chmod", fail_chmod)
+        monkeypatch.setattr(asyncio, "start_unix_server", fail_bind)
+        expected = OSError
+    else:
+        def fail_chmod(path, mode):
+            raise OSError("socket permissions unavailable")
+
+        monkeypatch.setattr(module.os, "chmod", fail_chmod)
+        err = None
+        expected = OSError
 
     async def check():
-        streams = _streams(tmp_path / "out", None)
+        streams = _streams(out, err)
         try:
-            with pytest.raises(OSError, match="socket permissions unavailable"):
+            with pytest.raises(expected) as raised:
                 await streams.start(_socket_path())
+            if failure == "bind":
+                assert str(raised.value) == "cannot bind supervisor socket"
+            elif failure == "chmod":
+                assert str(raised.value) == "socket permissions unavailable"
         finally:
             await streams.finish()
-        spool, = opened_spools
-        assert spool.closed
-        assert not streams._server.is_serving()
+        assert len(opened_spools) == (2 if failure == "bind" else 1)
+        assert all(spool.closed for spool in opened_spools)
+        if failure == "chmod":
+            assert not streams._server.is_serving()
         assert Path(streams.socket_path).parent.is_dir()
         assert not Path(streams.socket_path).exists()
 
