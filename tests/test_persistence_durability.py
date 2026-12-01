@@ -111,8 +111,17 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     # Status polling that changes nothing must not rewrite durable history.
     assert record.update_native(ExecutionStatus(RunState.NEW)) == record
     assert len(calls) == 1
+    synced = []
+    real_sync = durability.fsync_directory
+
+    def sync(directory):
+        synced.append(directory)
+        real_sync(directory)
+
+    monkeypatch.setattr(durability, "fsync_directory", sync)
     running = record.update_native(ExecutionStatus(RunState.RUNNING))
     assert len(calls) == 2
+    assert synced == [calls[1][0].parent]
     assert running.update_native(ExecutionStatus(RunState.RUNNING)) == running
     assert len(calls) == 2
     assert store.get(record.id) == running

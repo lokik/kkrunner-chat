@@ -84,7 +84,9 @@ def publish_state(receipt_id, facts):
     """The worker alone replaces its state; the final snapshot is the receipt."""
     _validate_state(facts)
     path = _path(receipt_id)
-    durable_mkdir(path.parent)
+    # An existing snapshot was published only after directory preparation.
+    if not path.is_file():
+        durable_mkdir(path.parent)
     durable_write_json(path, facts, separators=(",", ":"))
 
 
