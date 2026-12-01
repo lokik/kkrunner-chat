@@ -8,7 +8,6 @@ import pytest
 
 from kkrunner.backends import configured_backend
 from tests._helpers import native_call_run
-from kkrunner.client.output import OutputObservers
 from kkrunner.execution import RunState
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from threading import get_ident
@@ -22,7 +21,6 @@ from threading import get_ident
 ])
 def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, detached):
     def exercise():
-        subscription = OutputObservers()
         calls = []
         attached_pipe = backend == "direct" and not detached
 
@@ -49,23 +47,18 @@ def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, d
             async def follow(self, *args, **kwargs):
                 pytest.fail("A live attached pipe must not replay named files")
 
-        binding = native_call_run(configured_backend(backend), Target())
+        binding = native_call_run(configured_backend(backend), Target(), detached=detached)
+        subscription = binding._output_observers
         options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
-        identity, _, interrupted = binding._submit_native(
-            {}, lambda *_: None, detached=detached, follow_options=options,
-            output_requested=subscription,
-        )
+        identity, accepted, interrupted = binding._submit_native({}, follow_options=options)
+        binding._record_native(accepted, backend_id=identity)
         subscription.add(lambda *_: None)
-        reply, native_error, observation_interrupt = binding._wait_native(
-            identity, lambda *_: None, detached=detached, follow_options=options,
-            output_requested=subscription,
-        )
-        assert native_error is observation_interrupt is interrupted is None
-        status, error = reply
+        assert interrupted is None
+        binding._monitor_native(None, follow_options=options)
+        status = binding.record.observed_status()
         assert calls == ["subscribed"]
         assert status.state is RunState.FINISHED
         assert status.return_code == 0
-        assert error is None
 
     exercise()
 
@@ -98,7 +91,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
         binding = native_call_run(configured_backend("kkrunner"), Target(), detached=detached)
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
         identity, accepted, interrupted = binding._submit_native(
-            {}, lambda *_: None, detached=detached, follow_options=options,
+            {}, follow_options=options,
         )
         assert interrupted is None
         binding._record_native(accepted, backend_id=identity)
@@ -150,10 +143,11 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
             pytest.fail("A standalone submission must not enter the async transport")
 
     def exercise():
-        binding = native_call_run(configured_backend(backend), Target())
+        binding = native_call_run(configured_backend(backend), Target(), detached=True)
+        binding.add_output_listener(lambda *_: None)
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
         identity, status, interrupted = binding._submit_native(
-            {}, lambda *_: None, detached=True, follow_options=options,
+            {}, follow_options=options,
             submit_only=submit_only,
         )
         assert identity == "accepted"
@@ -208,7 +202,6 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure():
 def test_existing_call_ownership_drives_observation_and_cancellation(observe_only):
     """The live invocation, not the backend's methods, owns these decisions."""
     async def exercise():
-        subscription = OutputObservers(lambda *_: None)
         calls = []
 
         class Call:
@@ -228,13 +221,14 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
         # probe cannot accidentally satisfy either assertion.
         backend = "direct" if observe_only else "kkrunner"
         binding = native_call_run(configured_backend(backend), Target(), backend_id="accepted")
+        binding.add_output_listener(lambda *_: None)
+        subscription = binding._output_observers
         binding._call = Call()
         binding._call.observe_only = observe_only
         status, error = await binding._observe_native(
-            "accepted", lambda *_: None, detached=False,
+            binding.record,
             follow_options=dict(stdout_path=None, stderr_path=None,
                                 stdout_offset=0, stderr_offset=0),
-            output_requested=subscription,
         )
         assert status.state is RunState.FINISHED
         assert error is None

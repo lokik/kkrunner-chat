@@ -48,7 +48,7 @@ class _BackendExecution:
         self.status_calls = 0
         self.native_status = ExecutionStatus(RunState.NEW)
 
-    def submit(self, request, on_output, *, output_requested=None, submit_only=False, follow_options=None, detached=None):
+    def submit(self, request, *, submit_only=False, follow_options=None):
         self.submit_calls += 1
         if self.submit_error is not None:
             # A lost reply is not a proof of non-submission.
@@ -57,7 +57,7 @@ class _BackendExecution:
         self.native_status = ExecutionStatus(RunState.QUEUED)
         return "opaque-job", self.native_status, None
 
-    async def _observe(self, backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
+    async def _observe(self, record, *, follow_options=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
         return self.native_status, None
 
@@ -200,15 +200,15 @@ class _FinishedExecution:
         self.failure_message = None
         self.submitted = False
 
-    def submit(self, request, on_output, **options):
+    def submit(self, request, **options):
         self.events.append("submit")
         self.state = RunState.FINISHED
         self.submitted = True
         return "opaque-job", self.status("opaque-job"), None
 
-    async def _observe(self, backend_id, on_output, **options):
+    async def _observe(self, record, **options):
         self.events.append("observe" if self.submitted else "wait")
-        return self.status(backend_id), self.delivery_error
+        return self.status(record.execution.backend_id), self.delivery_error
 
     def status(self, backend_id):
         return ExecutionStatus(
@@ -610,7 +610,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path, monkeypa
         assert release_query.wait(5)
         return ExecutionStatus(RunState.RUNNING)
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
+    async def observe(record, *, follow_options=None):
         assert await asyncio.to_thread(finish.wait, 5)
         return ExecutionStatus(RunState.FAILED, return_code=7), None
 
@@ -639,13 +639,15 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
     import asyncio
     from kkrunner.backends import PsijBackend
     from tests._helpers import native_call_run
-    from kkrunner.client.output import OutputObservers
     from kkrunner.targets import LocalTarget
 
     path = tmp_path / "out"
     path.write_bytes(b"saved\n")
     calls = []
-    listener = lambda *_: None
+    seen = []
+
+    def listener(text, kind):
+        seen.append((kind, text))
 
     class Target(LocalTarget):
         async def follow(self, operation, identity, on_output, *, subscription=None, **options):
@@ -665,18 +667,18 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
             )
 
     async def exercise():
-        binding = native_call_run(BackendConfig("psij"), Target())
+        binding = native_call_run(BackendConfig("psij"), Target(), backend_id="test", detached=True)
         for _ in range(2):
             options = dict(stdout_offset=0, stderr_offset=None,
                            stdout_path=str(path), stderr_path=None)
-            seen = []
-            status, error = await binding._observe_native(
-                "test", lambda data, kind: seen.append((kind, data)),
-                output_requested=OutputObservers(listener if initially_enabled else None), follow_options=options, detached=True,
-            )
+            seen.clear()
+            if initially_enabled:
+                binding.add_output_listener(listener)
+            status, error = await binding._observe_native(binding.record, follow_options=options)
+            binding.remove_output_listener(listener)
             assert error is None
             assert status.return_code == 0
-            assert b"".join(data for kind, data in seen if kind == "out") == b"saved\n"
+            assert "".join(data for kind, data in seen if kind == "out") == "saved\n"
             assert options["stdout_offset"] == 6
             assert options["stderr_offset"] is None
             assert not hasattr(binding, "_follow_options")
@@ -722,8 +724,8 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
     caller = get_ident()
     queried = []
 
-    async def follow(backend_id, on_output, **options):
-        assert backend_id == "existing"
+    async def follow(record, **options):
+        assert record.execution.backend_id == "existing"
         # After entering FOLLOW, the fallback must obtain identity from its
         # own observation baseline rather than rereading the Run property.
         monkeypatch.setattr(type(job), "backend_id", property(
@@ -890,7 +892,7 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path, monk
     execution.native_status = ExecutionStatus(RunState.RUNNING)
     entered, release = Event(), Event()
 
-    async def observe(backend_id, on_output, *, output_requested=None, follow_options=None, detached=None):
+    async def observe(record, *, follow_options=None):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return ExecutionStatus(RunState.UNKNOWN), None
@@ -1046,13 +1048,13 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 calls.append((operation.method, tokens))
                 return [{"state": "finished", "return_code": 0} for _ in tokens]
 
-        execution = native_call_run(configured_backend(backend_name), Transport())
+        execution = native_call_run(configured_backend(backend_name), Transport(), backend_id="accepted", detached=True)
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-        status, error = await execution._observe_native("accepted", lambda *_: None, follow_options=options, detached=True)
+        status, error = await execution._observe_native(execution.record, follow_options=options)
         assert error is None
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
-        assert execution.backend_id is None
+        assert execution.backend_id == "accepted"
         assert not hasattr(execution, "status")
         assert calls == []
 
@@ -1078,10 +1080,8 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
 @pytest.mark.parametrize("detached", [False, True])
 def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
     from tests._helpers import native_call_run
-    from kkrunner.client.output import OutputObservers
 
     async def scenario():
-        subscription = OutputObservers(lambda *_: None)
         received = []
 
         class Transport(TransportTarget):
@@ -1092,16 +1092,15 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
                 on_output(b"ved", "out")
                 return {"state": "finished", "return_code": 0, "output_drained": True}
 
-        binding = native_call_run(BackendConfig("direct"), Transport())
+        binding = native_call_run(BackendConfig("direct"), Transport(), backend_id="saved", detached=detached)
+        binding.add_output_listener(lambda text, kind: received.append((text, kind)))
+        subscription = binding._output_observers
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
-        status, error = await binding._observe_native(
-            "saved", lambda data, kind: received.append((data, kind)),
-            detached=detached, follow_options=options, output_requested=subscription,
-        )
+        status, error = await binding._observe_native(binding.record, follow_options=options)
         assert status.return_code == 0
         assert error is None
-        assert received == [(b"ved", "out")]
+        assert received == [("ved", "out")]
         assert options["stdout_offset"] == 5
 
     asyncio.run(scenario())
@@ -1152,7 +1151,6 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
     import asyncio
     from kkrunner.backends import configured_backend
     from tests._helpers import native_call_run
-    from kkrunner.client.output import OutputObservers
     from kkrunner.targets import LocalTarget
 
     path = tmp_path / "out"
@@ -1174,19 +1172,19 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
             return await super().follow(operation, identity, on_output, **options)
 
     async def exercise():
-        binding = native_call_run(configured_backend("kkrunner"), Target())
+        binding = native_call_run(configured_backend("kkrunner"), Target(), backend_id="saved", detached=True)
         binding._call = Call()
         seen = []
+        if requested:
+            binding.add_output_listener(lambda text, kind: seen.append(text))
         status, error = await binding._observe_native(
-            "saved", lambda data, kind: seen.append(data), detached=True,
-            follow_options=dict(stdout_path=str(path), stderr_path=None,
-                                stdout_offset=0, stderr_offset=None),
-            output_requested=OutputObservers((lambda *_: None) if requested else None),
+            binding.record, follow_options=dict(stdout_path=str(path), stderr_path=None,
+                                                stdout_offset=0, stderr_offset=None),
         )
         assert status.return_code == 0
         assert error is None
         replay = requested and drained is not True
         assert len(calls) == int(replay)
-        assert b"".join(seen) == (b"saved" if replay else b"")
+        assert "".join(seen) == ("saved" if replay else "")
 
     asyncio.run(exercise())
