@@ -163,11 +163,16 @@ def retrieve_result_files(record, *, reserve):
     from contextlib import nullcontext
     scope = reserve(record, tuple(entry for entry, _, _ in transfers.values())) if transfers else nullcontext()
     with scope:
-        if transfers:
-            download_result_files(
-                record.execution.target, transfers,
-                source_directory=record.files.mapping.remote_root,
-                destination_directory=Path(record.files.mapping.local_root),
-                overwrite=False, best_effort=True, mark=mark,
-            )
-        return _update_file_availabilities(record, updates)
+        try:
+            if transfers:
+                download_result_files(
+                    record.execution.target, transfers,
+                    source_directory=record.files.mapping.remote_root,
+                    destination_directory=Path(record.files.mapping.local_root),
+                    overwrite=False, best_effort=True, mark=mark,
+                )
+        finally:
+            # Commit confirmed publications before releasing file ownership,
+            # even if a later member interrupted the transfer.
+            record = _update_file_availabilities(record, updates)
+        return record
