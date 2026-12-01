@@ -264,3 +264,16 @@ def collect_fixture(fixture, **kwargs):
 def discover_and_collect(fixture, status, **kwargs):
     discover_fixture(fixture, status)
     return collect_fixture(fixture, **kwargs)
+
+
+def input_versions(files):
+    """Read the recorded versions directly from the actual input members."""
+    return tuple(entry.version for entry in files.inputs if entry.version is not None)
+
+
+def input_version(files, path):
+    """Select the recorded member at an absolute lexical test pathname."""
+    from os import fspath
+
+    return next((entry.version for entry in files.inputs
+                 if entry.local_path == fspath(path) and entry.version is not None), None)

@@ -1,7 +1,8 @@
-from kkrunner.files import InputFiles, OutputFiles
+from kkrunner.files import OutputFiles
 from dataclasses import replace
 
 import pytest
+from ._helpers import input_versions
 from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
@@ -84,7 +85,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
     output = tmp_path / "out"
     output.write_text("result")
     manifest = FileManifest(
-        input_path=source, inputs=InputFiles((FileEntry(source, version=baseline),)),
+        input_path=source, inputs_materialized=True, inputs=(FileEntry(source, version=baseline),),
         outputs=OutputFiles((FileEntry(output),)),
     )
     record = store.save(manager.new_record(directory=tmp_path, files=manifest))
@@ -100,9 +101,9 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
         published = owned.update_files(files=captured, file_state=RunFileState.DONE)
         assert published.return_code == 7
         assert published.files == captured
-        assert published.files.inputs.versions[0].fingerprint == baseline.fingerprint
-        assert published.files.inputs.versions[0].digest == baseline.digest
-    assert store.get(record.id).files.inputs.versions[0].fingerprint == baseline.fingerprint
+        assert input_versions(published.files)[0].fingerprint == baseline.fingerprint
+        assert input_versions(published.files)[0].digest == baseline.digest
+    assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
 
 
 def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):

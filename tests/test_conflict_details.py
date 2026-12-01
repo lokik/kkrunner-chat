@@ -1,5 +1,4 @@
 """Collision reporting exposes exact (or conservatively overlapping) file paths."""
-from kkrunner.files import InputFiles
 from kkrunner import FilePlan
 import pytest
 
@@ -410,7 +409,7 @@ def test_history_reuses_projected_entry_aliases_for_captured_versions(tmp_path, 
     alias = tmp_path / "data[1]"
     alias.symlink_to(actual)
     record = RunManager().new_record(directory=tmp_path, files=FileManifest(
-        inputs=InputFiles((FileEntry(alias, version=FileVersion(alias, None)),)),
+        inputs_materialized=True, inputs=(FileEntry(alias, version=FileVersion(alias, None)),),
     ))
     original = conflicts.local_path_identities
     calls = []
@@ -437,7 +436,7 @@ def test_history_relative_entry_has_one_captured_path(tmp_path, monkeypatch):
     directory = tmp_path / "other"
     record = replace(
         RunManager().new_record(directory=directory, files=FileManifest(
-            inputs=InputFiles((FileEntry("data[1]", version=FileVersion(captured, None)),)),
+            inputs_materialized=True, inputs=(FileEntry("data[1]", version=FileVersion(captured, None)),),
             outputs=OutputFiles(captured_at="2026-11-29T12:00:00+00:00", materialized=True),
         )),
         state=RunState.FINISHED, file_state=RunFileState.READY,
@@ -467,7 +466,7 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
         manager.new_record(directory=tmp_path, processing_required=True, files=FileManifest(
-            inputs=InputFiles((FileEntry(literal, version=FileVersion(literal, None)),)),
+            inputs_materialized=True, inputs=(FileEntry(literal, version=FileVersion(literal, None)),),
             outputs=OutputFiles((FileEntry(alias, kind="directory", availability_state="available"),),
                                 captured_at="2026-11-29T12:00:00+00:00", materialized=True),
         )),
@@ -705,7 +704,7 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
     inputs = (versioned("input"), entry("input-dir", kind="directory", availability_state="available"),
               entry("unused"))
     files = FileManifest(
-        inputs=InputFiles(inputs) if materialized else inputs,
+        inputs_materialized=materialized, inputs=inputs,
         outputs=OutputFiles(
             (versioned("output"), versioned("scratch", collect=False),
              entry("missing-dir", kind="directory", availability_state="skipped")),

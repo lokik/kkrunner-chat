@@ -200,35 +200,6 @@ class FileMapping:
 
 
 @dataclass(frozen=True)
-class InputFiles:
-    """The concrete input set selected once during preprocessing."""
-
-    entries: tuple[FileEntry, ...] = ()
-
-    def __post_init__(self):
-        if type(self.entries) is not tuple:
-            raise TypeError("InputFiles.entries must be a tuple")
-        if any(entry.kind not in ("file", "directory") for entry in self.entries):
-            raise ValueError("Materialized inputs require literal file or directory entries")
-
-    def __iter__(self):
-        return iter(self.entries)
-
-    @property
-    def versions(self):
-        versions = {}
-        for entry in self.entries:
-            if entry.version is not None:
-                versions.setdefault(entry.local_path, entry.version)
-        return tuple(versions.values())
-
-    def version(self, path):
-        normalized = normalized_local_path(path)
-        return next((entry.version for entry in self.entries
-                     if entry.version is not None and entry.local_path == normalized), None)
-
-
-@dataclass(frozen=True)
 class OutputFiles:
     """Output roles and cache membership, frozen once terminal discovery succeeds."""
 
@@ -458,9 +429,9 @@ class OutputFiles:
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
-    # One active input representation. All declarations, including named input
-    # roles, are replaced by InputFiles at staging.
-    inputs: tuple[FileEntry, ...] | InputFiles = ()
+    # Staging replaces the declarations with their selected literal members.
+    inputs: tuple[FileEntry, ...] = ()
+    inputs_materialized: bool = field(default=False, kw_only=True)
     outputs: OutputFiles = OutputFiles()
     mapping: Optional[FileMapping] = None
     input_sync: str = FileSyncPolicy.CHANGED.value
@@ -592,11 +563,7 @@ class FileManifest:
 
         fields = dict(data)
         if "inputs" in fields:
-            inputs = fields["inputs"]
-            if isinstance(inputs, dict):
-                fields["inputs"] = InputFiles(**dict(inputs, entries=entries(inputs["entries"])))
-            else:
-                fields["inputs"] = entries(inputs)
+            fields["inputs"] = entries(fields["inputs"])
         if "outputs" in fields:
             outputs = dict(fields["outputs"])
             for name in ("entries", "caches", "failed_declarations"):
@@ -618,15 +585,20 @@ class FileManifest:
         return cls(**fields)
 
     def __post_init__(self):
-        if type(self.inputs) is not tuple and not isinstance(self.inputs, InputFiles):
-            raise TypeError("FileManifest.inputs must be a tuple or InputFiles")
+        if type(self.inputs) is not tuple:
+            raise TypeError("FileManifest.inputs must be a tuple")
+        if type(self.inputs_materialized) is not bool:
+            raise TypeError("FileManifest.inputs_materialized must be a bool")
+        if self.inputs_materialized and any(entry.kind not in ("file", "directory")
+                                            for entry in self.inputs):
+            raise ValueError("Materialized inputs require literal file or directory entries")
         if not isinstance(self.outputs, OutputFiles):
             raise TypeError("FileManifest.outputs must be OutputFiles")
         for name in ("input_path", "stdin_path"):
             path = getattr(self, name)
             if path is not None:
                 object.__setattr__(self, name, normalized_local_path(path))
-                if not isinstance(self.inputs, InputFiles) and self._named_input(getattr(self, name)) is None:
+                if not self.inputs_materialized and self._named_input(getattr(self, name)) is None:
                     raise ValueError(f"{name} must select a literal input declaration")
         if self.mapping is not None and not isinstance(self.mapping, FileMapping):
             raise TypeError("FileManifest.mapping must be a FileMapping or None")

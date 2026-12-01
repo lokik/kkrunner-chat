@@ -1,3 +1,4 @@
+from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
 from ._helpers import collect_fixture, discover_fixture, file_fixture
@@ -490,7 +491,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
     assert not stale.exists()
-    assert staged_files.inputs.version(original).is_current()
+    assert input_version(staged_files, original).is_current()
 
 
 
@@ -727,7 +728,7 @@ def test_mapped_input_aliases_share_one_pattern_observation(tmp_path, monkeypatc
     if present:
         _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
         member = local / "part-one.dat"
-        assert staged_files.inputs.version(member) is not None
+        assert input_version(staged_files, member) is not None
         assert (remote_root / "calculation" / member.name).read_text() == "input"
     else:
         with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
@@ -780,12 +781,12 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
     staging_directory, session = mapped_file_session(execution_configuration(target=target), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
     files = staged_files
-    member, = files.inputs.entries
+    member, = files.inputs
     assert member.local_path == str(source)
     assert member.kind == "file"
     assert member.availability_state == "available"
     assert not member.is_pattern()
-    assert all(version.digest is None for version in files.inputs.versions)
+    assert all(version.digest is None for version in input_versions(files))
     if remote:
         assert member.remote_path == str(tmp_path / "remote" / source.name)
 

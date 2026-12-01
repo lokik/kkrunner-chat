@@ -1,8 +1,9 @@
 """Durable completion and retry ownership without application result readers."""
 
+from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
-from kkrunner.files import InputFiles, OutputFiles
+from kkrunner.files import OutputFiles
 from kkrunner import FilePlan
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
@@ -215,7 +216,7 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(
-            inputs=InputFiles((FileEntry(local_path=str(source), version=FileVersion.capture(source)),)),
+            inputs_materialized=True, inputs=(FileEntry(local_path=str(source), version=FileVersion.capture(source)),),
             outputs=OutputFiles(stdout=FileEntry(local_path=str(output))),
         ),
         metadata={"example": {"task": "DOS".upper()}},
@@ -237,9 +238,9 @@ def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path
         files=capture_result_files(prepared.files),
     )
     assert failed.files.outputs.versions_by_path()
-    assert failed.files.inputs.versions == record.files.inputs.versions
+    assert input_versions(failed.files) == input_versions(record.files)
     assert all(item.state() is FileState.CURRENT for item in failed.files.outputs.versions_by_path().values())
-    assert any(item.state() is not FileState.CURRENT for item in failed.files.inputs.versions)
+    assert any(item.state() is not FileState.CURRENT for item in input_versions(failed.files))
     seen = []
 
     def parse(outcome):

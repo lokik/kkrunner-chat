@@ -1,5 +1,6 @@
 """Public result-file terminology and client ownership."""
 
+from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
@@ -102,8 +103,8 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         _, before = file_session_module.prepare_submission(staging.target, staging.files, directory, spec=spec, allow_live_streams=True)
         part_files = attached_file_fixture(staging.target, before)
         assert source.read_text() == "launch input"
-        assert before.inputs.version(source).digest == file_digest(source)
-    assert before.inputs.version(tau / "mesh").is_current()
+        assert input_version(before, source).digest == file_digest(source)
+    assert input_version(before, tau / "mesh").is_current()
     assert not before.outputs.versions_by_path()
 
     source.write_text("different input")
@@ -111,8 +112,8 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     output.write_text("run output")
     cache.write_text("new cache")
     result = discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert result.inputs.versions == before.inputs.versions
-    assert all(version.state() is FileState.OVERWRITTEN for version in result.inputs.versions)
+    assert input_versions(result) == input_versions(before)
+    assert all(version.state() is FileState.OVERWRITTEN for version in input_versions(result))
     assert tuple(result.outputs.versions_by_path().values())[0].is_current()
     assert result.outputs.caches[0].availability_state == "available"
     assert cache.read_text() == "new cache"

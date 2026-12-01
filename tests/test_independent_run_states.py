@@ -1,3 +1,4 @@
+from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run, cancel_execution
 
 import kkrunner.client.file_session as file_session_module
@@ -1130,19 +1131,19 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     )
 
     def validate(files):
-        assert files.inputs.version(source).digest is not None
+        assert input_version(files, source).digest is not None
 
     result = run.run(validate_inputs=validate if mode == "validator" else None)
     assert result.return_code == 0
     assert result.input_file == str(source)
     assert result.output_file == str(output)
     assert run.files.outputs.captured_at is not None
-    assert run.files.inputs.version(source).is_current()
+    assert input_version(run.files, source).is_current()
     assert tuple(run.files.outputs.versions_by_path().values())[0].is_current()
     expected = {"raw": [], "tracked": ["input.dat", "out"],
                 "processor": [], "validator": ["input.dat"]}[mode]
     assert hashed == expected
-    assert (run.files.inputs.version(source).digest is not None) == (mode in ("tracked", "validator"))
+    assert (input_version(run.files, source).digest is not None) == (mode in ("tracked", "validator"))
     assert (tuple(run.files.outputs.versions_by_path().values())[0].digest is not None) == (mode == "tracked")
 
 
@@ -1171,12 +1172,12 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
     )
 
     def validator(files):
-        assert files.inputs.version(tree / "data").digest == original(tree / "data")
+        assert input_version(files, tree / "data").digest == original(tree / "data")
 
     assert run.run(validate_inputs=validator if validate else None).return_code == 0
     assert len(calls) == int(validate)
-    assert run.files.inputs.version(tree) is None
-    version = run.files.inputs.version(tree / "data")
+    assert input_version(run.files, tree) is None
+    version = input_version(run.files, tree / "data")
     assert version.is_current()
     assert version.digest == (original(tree / "data") if validate else None)
 

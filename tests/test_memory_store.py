@@ -1,4 +1,5 @@
 """Memory and disk stores share identity rules, not persistence."""
+from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
@@ -13,7 +14,7 @@ from ._helpers import save_snapshot, dated_id
 from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
 from kkrunner import MemoryRunStore, RunManager, RunState, RunStore
-from kkrunner.files import FileEntry, FileManifest, InputFiles, OutputFiles
+from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
 
@@ -187,7 +188,7 @@ def test_session_record_json_roundtrip_with_file_version(tmp_path):
     path.write_text("test")
     store = MemoryRunStore()
     record = RunManager(store).new_record(
-        directory=tmp_path, files=FileManifest(inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),))),
+        directory=tmp_path, files=FileManifest(inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),)),
     )
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
     assert restored == record
@@ -266,7 +267,7 @@ def test_conflicting_ids_have_distinct_file_details(tmp_path):
 
 
 def test_file_operations_follow_record_owner(tmp_path):
-    from kkrunner.files import FileVersion, InputFiles
+    from kkrunner.files import FileVersion
     path = tmp_path / "input"
     path.write_text("test")
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
@@ -275,19 +276,19 @@ def test_file_operations_follow_record_owner(tmp_path):
     other = save_snapshot(other, state=RunState.FAILED, file_state=RunFileState.DONE)
     record = b.store.save(b.new_record(directory=tmp_path, run_id=dated_id("same"), files=FileManifest(
         input_path=str(path),
-        inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
+        inputs_materialized=True, inputs=(FileEntry(path, version=FileVersion.capture(path)),),
     )))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     recovered = a.retrieve_result_files(record)
     assert recovered.store is memory
-    assert recovered.files.inputs.version(path).is_current()
+    assert input_version(recovered.files, path).is_current()
     selected = a.retrieve_result_files(dated_id("same"))
     assert selected.store is disk
     assert selected.files.inputs == ()
     # File helpers must not retain an independently configured default store.
     recovered = RunManager().retrieve_result_files(record)
     assert recovered.store is memory
-    assert recovered.files.inputs.version(path).is_current()
+    assert input_version(recovered.files, path).is_current()
 
 
 

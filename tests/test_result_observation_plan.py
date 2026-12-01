@@ -414,11 +414,11 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     session = file_fixture(Target(), files)
     captured = file_session_module._materialize_inputs(session.target, files, plan, {first, second}, sync=False)
     assert calls == [query_files]
-    assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
-    assert [entry.version.digest for entry in captured.inputs.entries] == [
+    assert [entry.remote_path for entry in captured.inputs] == [first, second]
+    assert [entry.version.digest for entry in captured.inputs] == [
         item["digest"] for item in query_target_files(LocalTarget(), [first, second], digest=True)
     ]
-    assert all(entry.availability_state == "available" for entry in captured.inputs.entries)
+    assert all(entry.availability_state == "available" for entry in captured.inputs)
     assert list(plan) == [first, second, cache]
 
 
@@ -452,7 +452,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     )
     assert len(calls) == 1
     assert list(plan) == [present, cache]
-    member, = captured.inputs.entries
+    member, = captured.inputs
     assert member.remote_path == present
     if digest_inputs:
         assert member.version.digest == query_target_files(LocalTarget(), [present], digest=True)[0]["digest"]

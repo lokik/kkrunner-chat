@@ -2,10 +2,10 @@
 
 from tests._helpers import execution_configuration, configured_run
 
-from ._helpers import mapped_file_session
+from ._helpers import mapped_file_session, input_versions
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files.availability import output_exclusion
-from kkrunner.files import InputFiles, OutputFiles
+from kkrunner.files import OutputFiles
 from kkrunner import FilePlan
 import asyncio
 import io
@@ -481,23 +481,24 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     from kkrunner.files import FileEntry, FileManifest, FileVersion
 
     manifest = FileManifest.from_dict({
-        "inputs": {"entries": [{"local_path": str(tmp_path / "input"),
-                               "version": {"path": str(tmp_path / "input"), "fingerprint": None}}]},
+        "inputs": [{"local_path": str(tmp_path / "input"),
+                    "version": {"path": str(tmp_path / "input"), "fingerprint": None}}],
+        "inputs_materialized": True,
         "outputs": {"entries": [{"local_path": str(tmp_path / "output"),
                                   "version": {"path": str(tmp_path / "output"), "fingerprint": None}}],
                     "caches": [{"local_path": str(tmp_path / "cache")}]},
     })
     updated = replace(manifest, output_sync="never")
-    assert isinstance(manifest.inputs, InputFiles)
-    assert type(manifest.inputs.entries) is tuple
-    assert isinstance(manifest.inputs.entries[0], FileEntry)
+    assert manifest.inputs_materialized
+    assert type(manifest.inputs) is tuple
+    assert isinstance(manifest.inputs[0], FileEntry)
     for name in ("entries", "caches"):
         entries = getattr(manifest.outputs, name)
         assert type(entries) is tuple
         assert isinstance(entries[0], FileEntry)
         assert getattr(updated.outputs, name) is entries
     assert updated.outputs is manifest.outputs
-    assert isinstance(manifest.inputs.entries[0].version, FileVersion)
+    assert isinstance(manifest.inputs[0].version, FileVersion)
     assert updated.inputs is manifest.inputs
     assert isinstance(manifest.outputs.entries[0].version, FileVersion)
     assert updated.outputs.entries[0].version is manifest.outputs.entries[0].version
@@ -766,13 +767,13 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     assert not plan[str(path)].optional
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert input_targets == {str(path)}
-    entry, = staged_files.inputs.entries
-    assert isinstance(staged_files.inputs, InputFiles)
+    entry, = staged_files.inputs
+    assert staged_files.inputs_materialized
     assert entry.kind == "file"
     assert not entry.optional
     assert entry.write
     assert entry.availability_state == "available"
-    version, = staged_files.inputs.versions
+    version, = input_versions(staged_files)
     assert entry.version is version
     assert version.path == path
     assert version.fingerprint is not None
@@ -835,8 +836,8 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     )
     staging_directory, session = mapped_file_session(execution_configuration(), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    member, = staged_files.inputs.entries
-    assert isinstance(staged_files.inputs, InputFiles)
+    member, = staged_files.inputs
+    assert staged_files.inputs_materialized
     assert member.local_path == str(first)
     assert not member.is_pattern()
     assert request["protected_files"] == [str(first)]
@@ -1025,18 +1026,18 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec.file_plan)
     declared = session.files
     assert declared.inputs
-    assert not isinstance(declared.inputs, InputFiles)
+    assert not declared.inputs_materialized
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert session.files is declared
-    assert staged_files.inputs == InputFiles()
+    assert staged_files.inputs_materialized
     assert tuple(staged_files.inputs) == ()
     from kkrunner.files import FileManifest
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(staged_files))))
-    assert restored.inputs == InputFiles()
+    assert restored.inputs_materialized
     assert tuple(restored.inputs) == ()
     assert declared.inputs
     with pytest.raises(ValueError, match="require literal"):
-        InputFiles((FileEntry(tmp_path / "*.dat", kind="pattern"),))
+        FileManifest(inputs=(FileEntry(tmp_path / "*.dat", kind="pattern"),), inputs_materialized=True)
 
 
 def test_native_request_consumes_concrete_selection_once(tmp_path):
@@ -1080,14 +1081,14 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     request, files = file_session_module.prepare_submission(session.target, session.files, directory, spec=spec, sync=False)
     assert request["input_file"] == request["stdin"] == str(source)
     assert session.files is declared
-    assert isinstance(files.inputs, InputFiles)
+    assert files.inputs_materialized
     assert files.input_path == files.stdin_path == str(source)
     if present:
         member, = files.inputs
         assert files.input is files.stdin is member
         assert files.input.version is not None
     else:
-        assert files.inputs == InputFiles()
+        assert not files.inputs
         assert files.input is files.stdin is None
     encoded = asdict(files)
     assert "input" not in encoded and "stdin" not in encoded
