@@ -644,7 +644,7 @@ def test_settles_cancelled_processing_only_after_owner_releases(
         pytest.fail("Settling captured cancelled files requires no backend, collection or processor")
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    monkeypatch.setattr("kkrunner.runs.processing.collect_result_files", unexpected)
+    monkeypatch.setattr("kkrunner.client.file_session.validate_collection", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
     monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
 
@@ -721,7 +721,7 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
 
     monkeypatch.setattr(client, "status", status, raising=False)
     monkeypatch.setattr(client, "acknowledge", unexpected, raising=False)
-    monkeypatch.setattr("kkrunner.runs.processing.collect_result_files", unexpected)
+    monkeypatch.setattr("kkrunner.client.file_session.validate_collection", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
     settled, = manager.refresh((stale,))
     assert len(calls) == 1

@@ -405,8 +405,6 @@ def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monk
 
 
 def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monkeypatch):
-    from kkrunner.execution import FailurePhase
-
     run, _ = _tracked_test_run(tmp_path, monkeypatch)
     notified = []
     run.callback = notified.append
@@ -418,15 +416,13 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
     async def observe(*args, **kwargs):
         return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
-    def collect(record, **kwargs):
+    def collect(target, files, **kwargs):
         assert run.result is None
-        return record, dict(files=record.files, file_state=RunFileState.FAILED,
-                    file_failure_phase=FailurePhase.FILES, file_message=str(failure)), failure
+        return files, failure
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_observe_native", observe)
-    from kkrunner.runs import processing as processing_module
-    monkeypatch.setattr(processing_module, "collect_result_files", collect)
+    monkeypatch.setattr(file_session_module, "collect_results", collect)
     with pytest.raises(OSError, match="collection failed"):
         run.run()
     assert run.result is None
@@ -659,8 +655,7 @@ def test_finalized_record_uses_same_completion_path(tmp_path, monkeypatch, fresh
         pytest.fail("Finalized files cannot be collected again")
 
     monkeypatch.setattr(run, "_execute_native", observe)
-    from kkrunner.runs import processing as processing_module
-    monkeypatch.setattr(processing_module, "collect_result_files", collect)
+    monkeypatch.setattr(file_session_module, "collect_results", collect)
     if not fresh:
         finalized()
 
@@ -1567,21 +1562,21 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
 def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, monkeypatch, publish_error):
     from kkrunner.runs import run as run_module
 
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
+    run, manager = _tracked_test_run(
+        tmp_path, monkeypatch, process_result=None if publish_error else lambda _: pytest.fail("No parser attached"),
+    )
     record = manager.reserve(run.record, preprocessing=True)
-    run._record = save_snapshot(record, state=RunState.FINISHED,
-                                file_state=RunFileState.COLLECTING)
+    run._process_result = None
+    run._record = save_snapshot(
+        record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING,
+        files=record.files.with_outputs(record.files.outputs.freeze()),
+    )
     run._claim_observation()
     owner = manager.store.observation_lock(record)
-    captured = capture_result_files(run.files)
     failure = OSError("publication uncertain")
     ack_error = ValueError("acknowledgement failed")
     acknowledged, notified = [], []
 
-    from kkrunner.runs import processing
-    monkeypatch.setattr(processing, "collect_result_files", lambda record, **kwargs: (
-        record, dict(files=captured, file_state=RunFileState.DONE if publish_error else RunFileState.READY), None,
-    ))
     if publish_error:
         original = RunRecord.update_files
 
