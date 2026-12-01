@@ -514,12 +514,26 @@ class Run:
 
     def _reserve_submission(self, proposed):
         """Reserve and adopt the resulting record in the same blocking operation."""
-        reserved = self.manager.reserve(proposed, preprocessing=True)
-        with self._lock:
-            cancelled = self.state == RunState.CANCELLED
-            self._record = reserved
-            if cancelled:
-                self._record_native(ExecutionStatus(RunState.CANCELLED))
+        reserved = None
+        try:
+            reserved = self.manager.reserve(proposed, preprocessing=True)
+        except (OSError, KeyboardInterrupt, asyncio.CancelledError):
+            # A write may have succeeded before its acknowledgement failed.
+            # Reconcile under the existing file ownership; never retry reserve.
+            try:
+                current = resolve_record(proposed, self.manager.store)
+                if current.execution.submission_key == proposed.execution.submission_key:
+                    reserved = current
+            except BaseException:
+                pass  # Preserve the original reservation failure.
+            raise
+        finally:
+            if reserved is not None:
+                with self._lock:
+                    cancelled = self.state == RunState.CANCELLED
+                    self._record = reserved
+                    if cancelled:
+                        self._record_native(ExecutionStatus(RunState.CANCELLED))
 
     def _finish_failed_submission(self, exc, *, handles=()):
         """Settle a rejected, cancelled or uncertain submission without notifying completion."""
