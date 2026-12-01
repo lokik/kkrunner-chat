@@ -151,18 +151,14 @@ def prepare_native_submission(job, request):
 
 def local_execution_request(spec):
     """Prepare a local wire request from the same manifest as staging."""
-    from kkrunner.client.execution_request import require_named_files, target_request
-    from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
-
     from kkrunner.files.availability import materialize_inputs
-    from kkrunner.targets import LocalTarget
 
     directory = WorkingDirectory(spec.directory)
     files = spec.files
-    require_named_files(spec, files)
+    spec.require_named_files(files)
     plan, _ = materialize_inputs(files)
-    return target_request(spec, directory, files, selected_entries=plan.values())
+    return spec.to_request(directory, files, selected=plan)
 
 
 def save_snapshot(record, **fields):

@@ -12,7 +12,6 @@ from ._helpers import mapped_file_session, native_run, save_snapshot
 from kkrunner import RunFileState
 from kkrunner.backends import DirectBackend
 from kkrunner.targets import LocalTarget
-from kkrunner.client.execution_request import target_request
 from tests._helpers import local_execution_request
 from kkrunner.execution import MpiSpec
 from kkrunner.files.manifest import FileAvailabilityState, FileEntry, FileManifest
@@ -215,10 +214,9 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
         SshTarget("cluster"), spec.files,
         directory, mapping,
     )
-    transformed = target_request(
-        spec, directory, files,
-        selected_entries=(FileEntry(tmp_path / "input.inp", "/remote/job/input.inp"),),
-    )
+    transformed = spec.to_request(directory, files, selected={
+        "/remote/job/input.inp": FileEntry(tmp_path / "input.inp", "/remote/job/input.inp"),
+    })
     assert transformed["argv"] == ["serial", "/remote/job/input.inp"]
     assert transformed["mpi_argv"] == ["parallel", "/remote/job/input.inp"]
     assert transformed["mpi"] == request["mpi"]

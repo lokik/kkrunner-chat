@@ -99,7 +99,6 @@ class Run:
         """Create an unstarted Run directly from its backend and target configuration."""
         from uuid import uuid4
 
-        from kkrunner.client.execution_request import require_named_files
         from kkrunner.runs.base import ExecutionSpec
         from kkrunner.runs.manager import RunManager
         from kkrunner.runs.model import WorkingDirectory
@@ -144,7 +143,7 @@ class Run:
         files = spec.files
         directory = WorkingDirectory(spec.directory)
         if not target.is_local:
-            require_named_files(spec, files, message="Remote execution requires named files")
+            spec.require_named_files(files, message="Remote execution requires named files")
         mapping = spec.mapping.canonicalized(target)
         record = RunRecord.new(
             files=files, metadata=metadata,

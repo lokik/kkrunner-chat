@@ -42,7 +42,7 @@ def _submission(request, options, name):
         raise ValueError("Select one Slurm cluster using the backend cluster option")
     argv, stdin, mpi = scheduler_payload(request)
     if mpi is not None:
-        argv = [*mpi_launcher_arguments(mpi["launcher"] or ["srun"], mpi["process_count"]), *argv]
+        argv = [*mpi_launcher_arguments(mpi.get("launcher") or ["srun"], mpi.get("process_count")), *argv]
     # Slurm interprets percent substitutions in I/O filename patterns.
     def filename(path):
         return (path or "/dev/null").replace("%", "%%")
@@ -54,7 +54,7 @@ def _submission(request, options, name):
         "--error=" + filename(request["error_file"]),
         "--job-name=" + name,
     )
-    count = mpi["process_count"] if mpi is not None else 1
+    count = mpi.get("process_count") if mpi is not None else 1
     if count is not None:
         args += (f"--ntasks={count}",)
     script = "#!/bin/sh\nexec " + shlex.join(argv) + "\n"

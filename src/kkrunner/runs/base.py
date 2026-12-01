@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional, Sequence, Any
 
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
-from kkrunner.execution import FailurePhase, MpiSpec, RunState
+from kkrunner.execution import FailurePhase, MpiSpec, RunState, validate_command
 from kkrunner.files.manifest import FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.file_spec import sequence
 
@@ -132,10 +132,67 @@ class ExecutionSpec:
             raise TypeError("mpi_uses_stdin must be bool")
         if self.argv is None:
             raise ValueError("ExecutionSpec requires a command (argv)")
-        object.__setattr__(self, "argv", tuple(os.fspath(value) for value in sequence(self.argv)))
-        if self.mpi_argv is not None:
-            object.__setattr__(
-                self,
-                "mpi_argv",
-                tuple(os.fspath(value) for value in sequence(self.mpi_argv)),
-            )
+        for name in ("argv", "mpi_argv"):
+            value = getattr(self, name)
+            if value is not None:
+                argv = tuple(os.fspath(part) for part in sequence(value))
+                validate_command(argv)
+                object.__setattr__(self, name, argv)
+
+    def require_named_files(self, files, *, allow_live_streams=False,
+                            message="A named file or path is required"):
+        """Require names for live streams that cannot cross the native boundary."""
+        if not allow_live_streams:
+            for value, entry in ((self.stdin, files.stdin), (self.stdout, files.outputs.stdout),
+                                 (self.stderr, files.outputs.stderr)):
+                if value is not None and (entry is None or entry.local_path is None):
+                    raise ValueError(message)
+
+    def to_request(self, directory, files, *, selected):
+        """Project the prepared namespace to the target operation's wire values.
+
+        The selection is the staging map keyed by concrete target pathname.
+        Live client resources and original local declarations never cross it.
+        """
+        from kkrunner.files.availability import protected_entries
+        from kkrunner.files.paths import file_path, quote_pattern_root, reference_projector
+
+        remote = directory.remote is not None
+        project = reference_projector(directory, files, remote=remote)
+
+        def path(entry):
+            ref = project(entry)
+            if ref is None or not isinstance(ref.path, str) or not ref.path:
+                raise ValueError("Target file paths must be nonempty strings")
+            return quote_pattern_root(ref.path, ref.pattern_root) if ref.pattern else ref.path
+
+        if not isinstance(directory.target, str) or not directory.target:
+            raise ValueError("Execution directory must be a nonempty string")
+        if any(not isinstance(target, str) or not target for target in selected):
+            raise ValueError("Selected target paths must be nonempty strings")
+        mapped = {entry.local_path: target for target, entry in selected.items()} if remote else {}
+        protected, patterns = dict.fromkeys(selected), {}
+        for entry in protected_entries(files, cleanup=True):
+            (patterns if entry.is_pattern() else protected)[path(entry)] = None
+
+        def arguments(argv):
+            return [mapped.get(file_path(arg, directory.local), arg) for arg in argv] if mapped else list(argv)
+
+        primary, stdin = files.input, files.stdin
+        stdout, stderr = files.outputs.stdout, files.outputs.stderr
+        return {
+            "argv": arguments(self.argv),
+            "mpi_argv": None if self.mpi_argv is None else arguments(self.mpi_argv),
+            "mpi_uses_stdin": self.mpi_uses_stdin,
+            "mpi": self.mpi.to_dict(),
+            "directory": directory.target,
+            "input_file": None if primary is None else path(primary),
+            "stdin": None if stdin is None else path(stdin),
+            "output_file": None if stdout is None else path(stdout),
+            "error_file": None if stderr is None else path(stderr),
+            "protected_files": list(protected),
+            "protected_patterns": list(patterns),
+            "output_declarations": [[path(entry), entry.kind]
+                                    for entry in (*files.outputs.entries, *files.outputs.uncollected)
+                                    if entry is not stdout and entry is not stderr],
+        }

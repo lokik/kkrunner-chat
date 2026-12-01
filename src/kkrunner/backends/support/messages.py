@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from typing import List, Optional, TypedDict
 
-from kkrunner.execution import MpiSpec, RunState
+from kkrunner.execution import RunState, validate_command, validate_mpi_options
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -102,15 +102,17 @@ def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
     result["directory"] = directory
 
     def command(value):
-        if not isinstance(value, (list, tuple)) or any(not isinstance(arg, str) for arg in value):
-            raise TypeError("Execution commands must be lists of strings")
+        validate_command(value)
         if not value or not value[0]:
             raise ValueError("Execution commands must not be empty")
-        return list(value)
+        return value if isinstance(value, list) else list(value)
 
     result["argv"] = command(request["argv"])
     result["mpi_argv"] = None if request.get("mpi_argv") is None else command(request["mpi_argv"])
-    result["mpi"] = MpiSpec(**request.get("mpi", {})).to_dict()
+    mpi = request.get("mpi", {})
+    validate_mpi_options(**mpi)
+    result["mpi"] = (dict(mpi, launcher=list(mpi["launcher"]))
+                     if isinstance(mpi.get("launcher"), tuple) else mpi)
     for name, default in (("mpi_uses_stdin", True), ("detached", True)):
         value = request.get(name, default)
         if type(value) is not bool:

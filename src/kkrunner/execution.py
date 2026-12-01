@@ -124,6 +124,33 @@ class ExecutionStatus:
         return self.output_pending is False and (self.state.is_terminal or self.file_error is not None)
 
 
+def validate_command(argv):
+    """Validate a normalized command sequence without copying it."""
+    if not isinstance(argv, (list, tuple)) or any(not isinstance(arg, str) for arg in argv):
+        raise TypeError("Execution commands must be lists or tuples of strings")
+
+
+def validate_mpi_options(required=False, autodetect=False, launcher=(), process_count=None, warning=True):
+    """Validate the same MPI semantics in a declaration and a native request."""
+    for name, value in (("required", required), ("autodetect", autodetect), ("warning", warning)):
+        if type(value) is not bool:
+            raise TypeError(f"MPI {name} must be bool")
+    if not isinstance(launcher, (list, tuple)) or any(not isinstance(part, str) or not part for part in launcher):
+        raise ValueError("MPI launcher must contain nonempty strings")
+    if process_count is not None and type(process_count) is not int:
+        raise TypeError("process_count must be an integer")
+    if process_count is not None and process_count < 1:
+        raise ValueError("process_count must be positive")
+    if launcher and autodetect:
+        raise ValueError("explicit MPI launcher cannot be combined with autodetection")
+    if launcher and not required:
+        raise ValueError("explicit MPI launcher must be required")
+    if required and not autodetect and not launcher:
+        raise ValueError("required MPI needs autodetection or an explicit launcher")
+    if not (required or autodetect) and process_count is not None:
+        raise ValueError("process_count requires MPI")
+
+
 @dataclass(frozen=True)
 class MpiSpec:
     """Portable MPI launch semantics independent of the execution host."""
@@ -135,26 +162,10 @@ class MpiSpec:
     warning: bool = True
 
     def __post_init__(self):
-        for name in ("required", "autodetect", "warning"):
-            if type(getattr(self, name)) is not bool:
-                raise TypeError(f"MPI {name} must be bool")
         launcher = (self.launcher,) if isinstance(self.launcher, (str, os.PathLike)) else self.launcher
         launcher = tuple(os.fspath(part) for part in launcher)
-        if any(not isinstance(part, str) or not part for part in launcher):
-            raise ValueError("MPI launcher must contain nonempty strings")
+        validate_mpi_options(self.required, self.autodetect, launcher, self.process_count, self.warning)
         object.__setattr__(self, "launcher", launcher)
-        if self.process_count is not None and type(self.process_count) is not int:
-            raise TypeError("process_count must be an integer")
-        if self.process_count is not None and self.process_count < 1:
-            raise ValueError("process_count must be positive")
-        if self.launcher and self.autodetect:
-            raise ValueError("explicit MPI launcher cannot be combined with autodetection")
-        if self.launcher and not self.required:
-            raise ValueError("explicit MPI launcher must be required")
-        if self.required and not self.autodetect and not self.launcher:
-            raise ValueError("required MPI needs autodetection or an explicit launcher")
-        if not self.requested and self.process_count is not None:
-            raise ValueError("process_count requires MPI")
 
     def to_dict(self):
         """Return the JSON-native MPI request, with a fresh launcher list."""

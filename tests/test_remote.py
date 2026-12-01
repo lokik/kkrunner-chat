@@ -667,7 +667,6 @@ def test_file_sync_transfer_decision_is_direction_independent(policy, source, de
 
 def test_remote_argv_reuses_staged_path_identity(tmp_path):
     """Relative and Path-valued arguments use the selected concrete inputs."""
-    from kkrunner.client.execution_request import target_request
     from kkrunner.files import FileEntry, FileManifest
 
     work = tmp_path / "work"
@@ -675,9 +674,9 @@ def test_remote_argv_reuses_staged_path_identity(tmp_path):
     arguments = ("program", "input.dat", source, "--verbose", "./missing.dat")
     spec = ExecutionSpec.from_declarations(arguments,directory=work)
     entry = FileEntry(source, "/remote/work/input.dat")
-    request = target_request(
-        spec, WorkingDirectory(work, "/remote/work"),
-        FileManifest(input_declarations=(entry,)), selected_entries=(entry,),
+    request = spec.to_request(
+        WorkingDirectory(work, "/remote/work"),
+        FileManifest(input_declarations=(entry,)), selected={entry.remote_path: entry},
     )
     assert request["argv"] == [
         "program",

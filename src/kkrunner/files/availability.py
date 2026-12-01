@@ -21,17 +21,17 @@ from kkrunner.files.queries import discover_members, expand_file_patterns
 from kkrunner.support.decorators import depends_on, portable
 
 
-def protected_entries(files, *, selected_entries=None):
+def protected_entries(files, *, cleanup=False):
     """Share input/cache protection; cleanup uses frozen inputs and live cache declarations."""
-    if selected_entries is None:
+    if not cleanup:
         return chain(files.inputs, files.outputs.caches,
                      files.outputs.baseline_only_members(files.outputs.caches),
                      files.outputs.uncollected)
     # Named input paths are carried by the execution request separately.
     primary, stdin = files.input, files.stdin
-    return chain(selected_entries, (entry for entry in files.inputs
-                                    if entry is not primary and entry is not stdin
-                                    and not entry.is_pattern()), files.outputs.caches)
+    return chain((entry for entry in files.inputs
+                  if entry is not primary and entry is not stdin
+                  and not entry.is_pattern()), files.outputs.caches)
 
 
 def output_exclusion(files, *, remote=False):

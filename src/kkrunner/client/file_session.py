@@ -12,7 +12,6 @@ from dataclasses import replace
 from functools import cache, partial
 from pathlib import Path
 
-from kkrunner.client.execution_request import require_named_files, target_request
 from kkrunner.client.file_access import (
     download_result_files, plan_result_downloads,
 )
@@ -300,7 +299,7 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
         if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
             raise ValueError("Submission requires a committed file mapping")
         if endpoint.is_local:
-            require_named_files(spec, manifest, allow_live_streams=allow_live_streams)
+            spec.require_named_files(manifest, allow_live_streams=allow_live_streams)
         elif (manifest.outputs.stdout is not None and manifest.outputs.stderr is not None
                 and manifest.outputs.stdout.local_path == manifest.outputs.stderr.local_path):
             raise ValueError("Remote stdout and stderr must have distinct output files")
@@ -316,11 +315,7 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
             endpoint, manifest, plan, input_targets,
             sync=sync, digest_inputs=digest_inputs,
         )
-        request = target_request(
-            spec, directory, manifest,
-            selected_entries=plan.values(),
-        )
-        return request, captured
+        return spec.to_request(directory, manifest, selected=plan), captured
     except Exception as exc:
         # Preserve local validation errors; remote preparation reports
         # failure before a native calculation has been launched.

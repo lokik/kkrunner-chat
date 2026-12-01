@@ -15,7 +15,6 @@ from pathlib import Path
 
 import pytest
 
-from kkrunner.client.execution_request import target_request
 from kkrunner.files import FileEntry
 from tests._helpers import local_execution_request
 from kkrunner.runs.base import ExecutionSpec
@@ -35,7 +34,7 @@ def mapped_request(spec, *, selected_entries=()):
         SshTarget("cluster"), spec.files,
         directory, mapping,
     )
-    return target_request(spec, directory, files, selected_entries=selected_entries)
+    return spec.to_request(directory, files, selected={entry.remote_path: entry for entry in selected_entries})
 
 
 def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
@@ -428,16 +427,15 @@ def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, b
     normalized = normalize_request(request)
     assert normalized["mpi"] == request["mpi"]
     assert json.loads(json.dumps(normalized)) == normalized
-    normalized["mpi"]["launcher"].append("other")
     assert request["mpi"]["launcher"] == ["mpiexec", "-n", "4"]
     with pytest.raises(ValueError, match="must be required"):
         normalize_request(dict(request, mpi=dict(request["mpi"], required=False)))
 
 
-def test_local_request_rejects_nonserializable_command_before_submission(tmp_path):
-    spec = ExecutionSpec.from_declarations((b"program",),directory=tmp_path)
+@pytest.mark.parametrize("argv, mpi_argv", [((b"program",), None), (("program",), (b"mpi",))])
+def test_spec_rejects_nonserializable_command_before_staging(tmp_path, argv, mpi_argv):
     with pytest.raises(TypeError):
-        local_execution_request(spec)
+        ExecutionSpec.from_declarations(argv, mpi_argv=mpi_argv, directory=tmp_path)
 
 
 @pytest.mark.parametrize("field", ["protected_files", "protected_patterns"])
@@ -567,9 +565,9 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     files = spec.files
     directory, files = map_submission(target, files, directory, mapping)
     monkeypatch.chdir(other)
-    request = target_request(spec, directory, files, selected_entries=(
-        FileEntry(work / "input.dat", "/remote/work/input.dat"),
-    ))
+    request = spec.to_request(directory, files, selected={
+        "/remote/work/input.dat": FileEntry(work / "input.dat", "/remote/work/input.dat"),
+    })
     assert request["directory"] == "/remote/work"
     assert request["argv"] == ["program", "/remote/work/input.dat", "unmapped.dat"]
     assert request["mpi_argv"] == ["parallel", "/remote/work/input.dat"]
@@ -609,9 +607,9 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
         )
     }
     mapped_directory, files = map_submission(target, manifest, directory, mapping)
-    request = target_request(spec, mapped_directory, files, selected_entries=(
-        FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
-    ))
+    request = spec.to_request(mapped_directory, files, selected={
+        "/remote/first/work/input.dat": FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
+    })
     assert request["directory"] == "/remote/first/work"
     assert request["argv"] == ["program", "/remote/first/work/input.dat"]
     assert request["input_file"] == request["stdin"] == "/remote/first/work/input.dat"
