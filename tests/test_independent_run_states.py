@@ -268,7 +268,7 @@ def test_refresh_status_uses_one_record_snapshot(tmp_path, monkeypatch):
         return (ExecutionStatus(RunState.RUNNING),)
 
     monkeypatch.setattr(type(run), "backend_id", property(unexpected))
-    monkeypatch.setattr(job.client, "status", status)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
     assert run.refresh() is RunState.FINISHED
     assert run.record.return_code == 0
 
@@ -289,10 +289,10 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
         return (ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost"),)
 
     run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="native-id")
-    monkeypatch.setattr(job.client, "status", pending)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", pending)
     assert run.refresh() is RunState.FINISHED
     assert run.record.observed_status().output_pending
-    monkeypatch.setattr(job.client, "status", lost)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lost)
     assert run.refresh() is RunState.FINISHED
     status = run.record.observed_status()
     assert status.state == RunState.FINISHED
@@ -394,7 +394,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
                                 file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
     assert record.execution.backend_id is None
-    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No execution client needed"))
     monkeypatch.setattr(RunRecord, "update_native",
                         lambda *a, **k: pytest.fail("No new native observation"))
     # A stale collecting snapshot must not re-publish native facts, even
@@ -422,7 +422,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))))
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
-    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No execution client needed"))
     with manager.store.observation_lock(record):
         with pytest.raises(RuntimeError, match="live client"):
             manager.collect_files(stale)
@@ -642,7 +642,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
         pytest.fail("Cancellation must not collect files or acknowledge the result")
 
     monkeypatch.setattr(type(target), "call", cancel)
-    monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("No client is needed"))
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
     cancelled = manager.cancel(record.id)
@@ -710,7 +710,8 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
             assert execution.submission_key is not None
             return True
 
-        monkeypatch.setattr(run.client, "acknowledge_submission", acknowledge)
+        monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native",
+                            lambda execution, operation: acknowledge(execution))
 
     with pytest.raises(OSError, match="local file session close failed"):
         run.submit()
@@ -759,7 +760,7 @@ def test_explicit_refresh_recovers_local_collection_without_backend(tmp_path, mo
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
-    monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No execution client needed"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No execution client needed"))
     competing = manager.new_record(directory=tmp_path, files=manifest)
 
     with pytest.raises(DuplicateSubmissionError):
@@ -809,7 +810,7 @@ def test_owned_completion_preserves_new_native_diagnostic_without_extra_read(tmp
     assert run.record == completed
 
 
-def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatch):
+def test_group_refresh_batches_status_before_acknowledging_completed_receipts(tmp_path, monkeypatch):
     from kkrunner.backends import SupervisedBackend
 
     manager = RunManager(RunStore(tmp_path / "records"))
@@ -824,11 +825,7 @@ def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatc
             execution=record.execution.submitted(identity),
         ))
 
-    clients, acknowledgements = [], []
-
-    def client_for(record):
-        clients.append(record.id)
-        return client
+    acknowledgements = []
 
     def status(*executions):
         assert tuple(e.backend_id for e in executions) == ("first", "second")
@@ -843,13 +840,13 @@ def test_group_refresh_reuses_client_for_completed_receipts(tmp_path, monkeypatc
         acknowledgements.append(execution.backend_id)
         return True
 
-    monkeypatch.setattr(manager, "client_for", client_for)
+    from ._helpers import use_test_native
+    use_test_native(monkeypatch, client)
     monkeypatch.setattr(client, "status", status)
     monkeypatch.setattr(client, "acknowledge", acknowledge)
 
     completed = manager.refresh(records)
     assert all(r.file_state == RunFileState.DONE for r in completed)
-    assert clients == [records[0].id]
     assert acknowledgements == ["first", "second"]
 
 
@@ -1011,7 +1008,6 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
         )).update_native(ExecutionStatus(RunState.RUNNING), backend_id=identity)
         for identity in ("first", "second")
     )
-    monkeypatch.setattr(manager, "client_for", lambda _: client)
 
     def unexpected(*args, **kwargs):
         pytest.fail("Unsupported status query reached the target")
@@ -1023,7 +1019,7 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
         calls.append(executions)
         raise UnsupportedCapability("This backend has no independent status query")
 
-    monkeypatch.setattr(client, "status", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", observe)
     refreshed = manager.refresh(records)
     assert calls == [tuple(record.execution for record in records)]
     for before, after in zip(records, refreshed):

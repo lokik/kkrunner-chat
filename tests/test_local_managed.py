@@ -299,7 +299,7 @@ def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch)
     def forbidden_status(backend_id):
         pytest.fail("Reading cached terminal state must not query the backend")
 
-    monkeypatch.setattr(runner.client, "status", forbidden_status)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", forbidden_status)
     assert runner.state is RunState.FINISHED
     assert runner.return_code == 0
 
@@ -370,7 +370,7 @@ def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
     def forbidden_status(backend_id):
         pytest.fail("Terminal Run must not query the backend on state access")
 
-    monkeypatch.setattr(runner.client, "status", forbidden_status)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", forbidden_status)
     assert runner.state is RunState.FINISHED
     assert runner.return_code == 0
 
@@ -467,7 +467,7 @@ def test_managed_monitor_preserves_malformed_protocol_error(tmp_path, monkeypatc
         return (ExecutionStatus(RunState.FINISHED, return_code=0),)
 
     monkeypatch.setattr(runner._binding, "_observe", follow)
-    monkeypatch.setattr(runner.client, "status", status)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
     drive_native(runner)
     assert runner.state is RunState.FINISHED
     assert any("Unknown supervisor stream protocol" in message for message in caplog.messages)
@@ -523,7 +523,7 @@ def test_local_monitor_uses_in_band_follow_terminal_before_scheduler_status(tmp_
         raise AssertionError("FOLLOW already supplied authoritative terminal facts")
 
     monkeypatch.setattr(job._binding, "_observe", follow)
-    monkeypatch.setattr(job.client, "status", never_poll)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", never_poll)
     drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0
@@ -585,7 +585,7 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
         pytest.fail("Native terminal reply already supplied the outcome")
 
     monkeypatch.setattr(LocalTarget, "follow", follow)
-    monkeypatch.setattr(job.client, "status", forbidden_status)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", forbidden_status)
     drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0

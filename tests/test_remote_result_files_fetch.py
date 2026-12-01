@@ -1,6 +1,6 @@
 from kkrunner.files import InputFiles, OutputFiles, OutputDeclarations
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
-from ._helpers import use_test_client
+from ._helpers import use_test_native
 
 import asyncio
 from unittest.mock import AsyncMock, Mock
@@ -313,7 +313,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     store = RunStore(tmp_path / "runs")
     record = store.save(record)
     manager = RunManager(store)
-    use_test_client(manager, ExecutionClient(target=SshTarget("loopback")))
+    use_test_native(monkeypatch, ExecutionClient(target=SshTarget("loopback")))
     from threading import get_ident
     caller = get_ident()
     transfers = []
@@ -384,7 +384,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     source = remote / "result.out"
     source.write_text("wrong version" if concurrent == "mismatch" else "historical")
     client = ExecutionClient(target=SshTarget("loopback"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=work, remote_directory=remote,
         target=client.target, backend=client.backend,
@@ -501,7 +501,7 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
     else:
         manager = RunManager(RunStore(tmp_path / "runs"))
         project_id = None
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, project_id=project_id, target=client.target, backend=client.backend,
         remote_directory=remote,
@@ -549,7 +549,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     remote.mkdir()
     (remote / path.name).write_text("historical")
     client = ExecutionClient(target=SshTarget("loopback"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path), str(remote / path.name))),
@@ -595,7 +595,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     assert {r.id for r in manager.store.runs()} == {record.id, reader.id, abandoned.id}
 
 
-def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
+def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.runs.manager import RunManager
     from kkrunner.runs import DuplicateSubmissionError
@@ -610,7 +610,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path):
     (remote / "actual" / "result.dat").write_text("historical")
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend, files=FileManifest(
@@ -696,7 +696,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     (remote / "exact.out").write_text("exact")
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -759,7 +759,7 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
     (remote / missing.name).write_text(remote_content)
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -829,7 +829,7 @@ def test_exact_history_fetch_verifies_before_publication(tmp_path):
 
 
 @pytest.mark.parametrize("existing", (False, True))
-def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, existing):
+def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, existing, monkeypatch):
     local = tmp_path / "local"
     remote = tmp_path / "remote"
     local.mkdir()
@@ -843,7 +843,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
         (local / "scratch.dat").write_text("local scratch")
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     pattern = str(local / "*.dat")
     run = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
@@ -873,7 +873,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
 
 @pytest.mark.parametrize("captured", [False, True])
 @pytest.mark.parametrize("remote_exists", [False, True])
-def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remote_exists):
+def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remote_exists, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.runs.manager import RunManager
 
@@ -888,7 +888,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         (remote / source.name).write_text("original input")
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -927,7 +927,7 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
     (remote / output.name).write_text("result")
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -983,8 +983,7 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
                                 execution=record.execution.submitted("historical"))
     assert not record.execution.available
     reader = manager if default_store else RunManager()
-    monkeypatch.setattr(reader, "client_for",
-                        lambda *args: pytest.fail("File retrieval must not reconstruct a backend"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *args: pytest.fail("File retrieval must not reconstruct a backend"))
     restored = reader.retrieve_result_files(record)
     assert manager.store.get(record.id) == restored
     assert path.read_text() == "historical result"
@@ -1190,7 +1189,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -1641,7 +1640,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     target = SshTarget("loopback")
     client = ExecutionClient(target=target)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, client)
+    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=target,
         backend=client.backend,

@@ -5,10 +5,8 @@ from __future__ import annotations
 from kkrunner.backends import configured_backend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client.backend_execution import (
-    cancel_native, query_native_status,
-    receipt_identity, require_submission_recovery,
+    acknowledge_native, cancel_native, recover_submission, status_executions,
 )
-from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 
 
@@ -95,7 +93,7 @@ class ExecutionClient:
             detached=detached,
         )
         return Run(
-            execution, client=self, manager=manager, record=record, spec=spec,
+            execution, manager=manager, record=record, spec=spec,
             submission_mapping=mapping,
             process_result=process_result, callback=callback,
             preprocess=preprocess,
@@ -165,10 +163,7 @@ class ExecutionClient:
 
     def _acknowledge(self, execution, operation):
         self._validate_execution(execution)
-        identity = receipt_identity(execution, operation)
-        if identity is None:
-            return False
-        return self.target.call(Operation.for_backend(self.backend.implementation, operation), identity)
+        return acknowledge_native(execution, operation)
 
     def acknowledge_submission(self, execution):
         """Release the receipt identified by the original execution metadata."""
@@ -182,35 +177,14 @@ class ExecutionClient:
         """Query each distinct native job once, returning facts in caller order."""
         for execution in executions:
             self._validate_execution(execution)
-            if not execution.backend_id:
-                raise ValueError("Run lacks a backend identity")
-        identities = [execution.backend_id for execution in executions]
-        unique = list(dict.fromkeys(identities))
-        observed = dict(zip(unique, query_native_status(self.backend.implementation, self.target, unique)))
-        return tuple(observed[identity] for identity in identities)
+        return status_executions(*executions)
 
     def cancel(self, execution):
         """Cancel an accepted execution and return the native facts."""
         self._validate_execution(execution)
-        return cancel_native(self.backend, self.target, execution.backend_id)
+        return cancel_native(execution.backend, execution.target, execution.backend_id)
 
     def recover_submission(self, execution, *, submitted_at=None):
         """Return the recovered receipt, None if not found, or raise UnsupportedCapability."""
-        from kkrunner.backends.contracts import UnsupportedCapability
-
         self._validate_execution(execution)
-        require_submission_recovery(self.backend, execution.submission_key)
-        try:
-            state = self.target.call(
-                Operation.for_backend(self.backend.implementation, "recover"),
-                execution.submission_key, dict(self.backend.options),
-                submitted_at=submitted_at,
-            )
-        except NotImplementedError as exc:
-            raise UnsupportedCapability(str(exc)) from exc
-        if state is None:
-            return None
-        remote_id = state.get("remote_id")
-        if not isinstance(remote_id, str) or not remote_id:
-            raise RuntimeError("Recovered submission has no valid remote_id")
-        return state
+        return recover_submission(execution, submitted_at=submitted_at)

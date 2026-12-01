@@ -47,12 +47,58 @@ def query_native_status(backend, target, identities):
     return [decode_job_status(reply) for reply in _validate_status_replies(identities, replies)]
 
 
+def status_executions(*executions):
+    """Query distinct identities in one configuration and return typed facts in input order."""
+    if not executions:
+        return ()
+    first = executions[0]
+    if not first.available:
+        raise ValueError("Unsupported backend or transport; only local history is available")
+    for execution in executions:
+        if execution.target != first.target or execution.backend != first.backend:
+            raise ValueError("Status batch requires one transport and backend")
+        if not execution.backend_id:
+            raise ValueError("Run lacks a backend identity")
+    identities = [execution.backend_id for execution in executions]
+    unique = list(dict.fromkeys(identities))
+    observed = dict(zip(unique, query_native_status(first.backend.implementation, first.target, unique)))
+    return tuple(observed[identity] for identity in identities)
+
+
 def receipt_identity(execution, operation):
     """Return the saved identity for a supported acknowledgement operation."""
     backend = execution.backend
     if not backend.available or not hasattr(backend.implementation, operation):
         return None
     return execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
+
+
+def acknowledge_native(execution, operation):
+    identity = receipt_identity(execution, operation)
+    if identity is None or not execution.target.available:
+        return False
+    return execution.target.call(Operation.for_backend(execution.backend.implementation, operation), identity)
+
+
+def recover_submission(execution, *, submitted_at=None):
+    """Recover a submission receipt without constructing a client or resubmitting."""
+    if not execution.available:
+        raise ValueError("Unsupported backend or transport; only local history is available")
+    require_submission_recovery(execution.backend, execution.submission_key)
+    try:
+        state = execution.target.call(
+            Operation.for_backend(execution.backend.implementation, "recover"),
+            execution.submission_key, dict(execution.backend.options),
+            submitted_at=submitted_at,
+        )
+    except NotImplementedError as exc:
+        raise UnsupportedCapability(str(exc)) from exc
+    if state is None:
+        return None
+    remote_id = state.get("remote_id")
+    if not isinstance(remote_id, str) or not remote_id:
+        raise RuntimeError("Recovered submission has no valid remote_id")
+    return state
 
 
 def require_submission_recovery(backend, submission_key):

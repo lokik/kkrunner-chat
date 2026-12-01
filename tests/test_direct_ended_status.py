@@ -1,7 +1,5 @@
 """Direct execution can recover liveness without claiming an exit code."""
 
-from ._helpers import use_test_client
-
 import subprocess
 import sys
 
@@ -181,7 +179,6 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     (remote / "result.dat").write_text("partial result")
     endpoint = ExecutionClient(DirectBackend, target=ssh_loopback)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, endpoint)
     manifest = FileManifest(
         outputs=OutputDeclarations((
             FileEntry(local_path=str(local / "result.dat"), remote_path=str(remote / "result.dat")),
@@ -285,7 +282,7 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Updating status must not use a client or inspect result files")
 
-    monkeypatch.setattr(manager, "client_for", unexpected)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     monkeypatch.setattr("kkrunner.client.file_session.discover_results", unexpected)
     monkeypatch.setattr("kkrunner.client.file_session.collect_results", unexpected)
     monkeypatch.setattr(SshTarget, "call", unexpected)

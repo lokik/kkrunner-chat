@@ -2,7 +2,7 @@
 
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
-from ._helpers import use_test_client
+from ._helpers import use_test_native
 
 import sys
 from threading import Event
@@ -50,9 +50,9 @@ class _Executor(ExecutionClient):
         )
 
 
-def _record(tmp_path, executor, state=RunState.RUNNING):
+def _record(tmp_path, monkeypatch, executor, state=RunState.RUNNING):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_client(manager, executor)
+    use_test_native(monkeypatch, executor)
     record = manager.store.save(manager.new_record(
         directory=str(tmp_path),
         target=executor.target,
@@ -67,9 +67,9 @@ def _record(tmp_path, executor, state=RunState.RUNNING):
     return manager, record
 
 
-def test_refresh_maps_raw_success_to_postprocessing(tmp_path):
+def test_refresh_maps_raw_success_to_postprocessing(tmp_path, monkeypatch):
     executor = _Executor(RunState.FINISHED)
-    manager, record = _record(tmp_path, executor)
+    manager, record = _record(tmp_path, monkeypatch, executor)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FINISHED
     assert refreshed.file_state == RunFileState.READY
@@ -77,9 +77,9 @@ def test_refresh_maps_raw_success_to_postprocessing(tmp_path):
     assert refreshed in manager.store.runs(active=True)
 
 
-def test_refresh_keeps_raw_execution_failure_terminal(tmp_path):
+def test_refresh_keeps_raw_execution_failure_terminal(tmp_path, monkeypatch):
     executor = _Executor(RunState.FAILED)
-    manager, record = _record(tmp_path, executor)
+    manager, record = _record(tmp_path, monkeypatch, executor)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FAILED
     assert refreshed.failure_phase == FailurePhase.EXECUTION
@@ -137,9 +137,9 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
     assert str(run.exception) == "original execution failure"
 
 
-def test_manager_refresh_owns_remote_transfer_boundary(tmp_path):
+def test_manager_refresh_owns_remote_transfer_boundary(tmp_path, monkeypatch):
     executor = _Executor(RunState.FINISHED, remote=True)
-    manager, record = _record(tmp_path, executor)
+    manager, record = _record(tmp_path, monkeypatch, executor)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FINISHED
     assert refreshed.file_state == RunFileState.DISCOVERING
@@ -153,18 +153,18 @@ def test_manager_refresh_owns_remote_transfer_boundary(tmp_path):
     (FailurePhase.SUBMISSION, RunFileState.DONE),
     (FailurePhase.LAUNCH, RunFileState.DONE),
 ))
-def test_remote_failure_only_downloads_after_execution_started(tmp_path, phase, expected_state):
+def test_remote_failure_only_downloads_after_execution_started(tmp_path, phase, expected_state, monkeypatch):
     executor = _Executor(RunState.FAILED, remote=True, failure_phase=phase)
-    manager, record = _record(tmp_path, executor)
+    manager, record = _record(tmp_path, monkeypatch, executor)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FAILED
     assert refreshed.file_state == expected_state
     assert refreshed in manager.store.runs(active=not expected_state.is_terminal)
 
 
-def test_cancelled_remote_job_keeps_transfer_reservation(tmp_path):
+def test_cancelled_remote_job_keeps_transfer_reservation(tmp_path, monkeypatch):
     executor = _Executor(RunState.CANCELLED, remote=True)
-    manager, record = _record(tmp_path, executor)
+    manager, record = _record(tmp_path, monkeypatch, executor)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.CANCELLED
     assert refreshed.file_state == RunFileState.DISCOVERING
@@ -176,7 +176,7 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
     from kkrunner.client import backend_execution, file_session
 
     executor = _Executor(RunState.FINISHED, remote=True, backend=DirectBackend)
-    manager, record = _record(tmp_path, executor)
+    manager, record = _record(tmp_path, monkeypatch, executor)
     calls = []
 
     def cancel(backend, target, backend_id):
@@ -218,9 +218,9 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
 
 
 @pytest.mark.parametrize("observe", ["update", "refresh"])
-def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe):
+def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe, monkeypatch):
     executor = _Executor(RunState.FAILED)
-    manager, stale = _record(tmp_path, executor)
+    manager, stale = _record(tmp_path, monkeypatch, executor)
     current = save_snapshot(
         stale,
         state=RunState.FINISHED,
@@ -237,11 +237,11 @@ def test_stale_backend_status_does_not_replace_postprocessing(tmp_path, observe)
 
 
 @pytest.mark.parametrize("state", [RunState.FAILED, RunState.CANCELLED])
-def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
+def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state, monkeypatch):
     from kkrunner.files import FileEntry, FileManifest
 
     executor = _Executor(state)
-    manager, record = _record(tmp_path, executor)
+    manager, record = _record(tmp_path, monkeypatch, executor)
     output = tmp_path / "run.out"
     output.write_text("diagnostic output")
     record = save_snapshot(
@@ -264,9 +264,9 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
     assert refreshed in manager.store.runs(active=not expected.is_terminal)
 
 
-def test_lost_supervisor_cannot_retract_confirmed_native_exit(tmp_path):
+def test_lost_supervisor_cannot_retract_confirmed_native_exit(tmp_path, monkeypatch):
     executor = _Executor(RunState.UNKNOWN)
-    manager, record = _record(tmp_path, executor, state=RunState.FINISHED)
+    manager, record = _record(tmp_path, monkeypatch, executor, state=RunState.FINISHED)
     record = save_snapshot(record, file_state=RunFileState.DISCOVERING)
     (refreshed,) = manager.refresh((record,))
     assert refreshed.state == RunState.FINISHED
@@ -344,7 +344,7 @@ def test_live_job_facts_are_not_masked_by_previous_run_refresh(tmp_path, monkeyp
     def unknown(execution):
         return (ExecutionStatus(RunState.UNKNOWN, message="old connection error"),)
 
-    monkeypatch.setattr(job.client, "status", unknown)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unknown)
     assert run.refresh() == RunState.UNKNOWN
     assert run.failure_message == "old connection error"
     run._record_native(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase="execution",

@@ -135,10 +135,6 @@ def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, fir
     operations = []
     original = type(client.target).call
 
-    def client_for(record):
-        assert record.store is first.store
-        return client
-
     def invoke(target, operation, *args, **kwargs):
         name = operation.method
         if name not in ("recover", "status", "acknowledge_submission", "acknowledge"):
@@ -155,7 +151,6 @@ def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, fir
         assert identity == ("old-submission" if name == "acknowledge_submission" else "old-job")
         return True
 
-    monkeypatch.setattr(second, "client_for", client_for)
     monkeypatch.setattr(type(client.target), "call", invoke)
     proposed = second.new_record(directory=tmp_path, files=files)
     with pytest.raises(DuplicateSubmissionError) as error:
@@ -388,8 +383,7 @@ def test_attach_does_not_create_client_until_observation_is_claimed(store, tmp_p
     record = manager.store.save(manager.new_record(directory=tmp_path))
     stale = save_snapshot(record, state=RunState.RUNNING,
                                execution=record.execution.submitted("native"))
-    monkeypatch.setattr(manager, "client_for",
-                        lambda _: pytest.fail("No observer can be opened"))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("No observer can be opened"))
     with store.observation_lock(stale):
         with pytest.raises(RuntimeError, match="A live client owns this run"):
             manager.attach(stale)
@@ -418,9 +412,9 @@ def test_failed_direct_attach_releases_observation_claim(tmp_path, monkeypatch, 
         lock = store.observation_lock(record)
         assert not lock.acquire(blocking=False)
         raise OSError("cannot open streams")
-    monkeypatch.setattr(client, "status", fail)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", fail)
     with pytest.raises(OSError, match="cannot open streams"):
-        manager.attach(record, client=client)
+        manager.attach(record)
     lock = store.observation_lock(record)
     assert lock.acquire(blocking=False)
     lock.release()
@@ -446,11 +440,11 @@ def test_failed_direct_observation_needs_no_file_session_before_releasing_claim(
     def fail(self, **kwargs):
         raise OSError("observer configuration failed")
 
-    monkeypatch.setattr(client, "status", status)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
     from kkrunner.runs import run as run_module
     monkeypatch.setattr(run_module, "collect_result_files", unexpected)
     monkeypatch.setattr(run_module, "_close_distinct", unexpected)
-    run = manager.attach(record, client=client)
+    run = manager.attach(record)
     monkeypatch.setattr(type(run), "_configure_observation", fail)
     assert not hasattr(run, "_file_session")
     with pytest.raises(OSError, match="observer configuration failed"):

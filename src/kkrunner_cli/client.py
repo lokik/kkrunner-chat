@@ -47,11 +47,12 @@ def _direct(args):
     backend = backend_for_handle(args.remote_id)
     target = SshTarget(args.host, options=args.ssh_option) if args.host else LocalTarget()
     if args.action == "status":
-        from kkrunner.backends.contracts import decode_job_status
+        from kkrunner.backends.support.messages import status_reply
         from kkrunner.client.backend_execution import query_native_status
-        reply, = query_native_status(backend, target, [args.remote_id])
-        decode_job_status(reply)
-        return reply
+        status, = query_native_status(backend, target, [args.remote_id])
+        return status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
+                            error=status.message, output_pending=status.output_pending,
+                            file_error=status.file_error)
     if args.action == "cancel":
         return target.call(Operation.for_backend(backend, "cancel"), args.remote_id)
     offset = 0 if args.from_start else None

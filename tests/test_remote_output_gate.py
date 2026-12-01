@@ -303,7 +303,7 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
             result._record_native(status)
 
         monkeypatch.setattr(job, "_execute_native", wait)
-        monkeypatch.setattr(client, "acknowledge", lambda execution: False)
+        monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", lambda execution, operation: False)
         with pytest.raises(OSError, match="publisher lost"):
             result.wait()
     assert result.state == RunState.FINISHED

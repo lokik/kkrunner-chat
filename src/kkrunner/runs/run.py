@@ -15,6 +15,7 @@ from functools import partial
 from threading import Condition, Event, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable
+from kkrunner.client import backend_execution
 from kkrunner.client.contracts import OutputSubscription
 from kkrunner.client.output import OutputObservers
 
@@ -60,7 +61,7 @@ class Run:
     """
 
     def __init__(
-        self, execution, *, client, record, manager=None, spec=None,
+        self, execution, *, record, manager=None, spec=None,
         process_result=None, callback=None,
         preprocess=None, observation_lock=None,
         initial_status=None, output_listener=None, submission_mapping=None,
@@ -71,7 +72,6 @@ class Run:
             raise ValueError("Result processing was not declared in RunRecord")
         self._submission_mapping = submission_mapping
         self._spec = spec
-        self.client = client
         self.manager = manager
         self._record = record
         if preprocess is not None and not callable(preprocess):
@@ -200,7 +200,7 @@ class Run:
 
     def snapshot_file(self, file, *, destination=None):
         from kkrunner.client.file_access import FileAccess
-        return FileAccess(self.client.target).snapshot_file(self, file, destination=destination)
+        return FileAccess(self.execution.target).snapshot_file(self, file, destination=destination)
 
     def _needs_native_observation(self, record):
         if not record.state.is_terminal or record.file_state in (RunFileState.NEW, RunFileState.WAITING):
@@ -326,7 +326,7 @@ class Run:
         # already captured files for processing.
         if receipt is not None:
             try:
-                acknowledge_receipts(receipt, result=True, client=self.client)
+                acknowledge_receipts(receipt, result=True)
             except BaseException as exc:
                 if self._exception is None:
                     self._exception = exc
@@ -373,7 +373,7 @@ class Run:
             directory = self.execution.directory
             files = self.files
             if manager is not None:
-                directory, files = map_submission(self.client.target, files, directory, mapping)
+                directory, files = map_submission(self.execution.target, files, directory, mapping)
                 record = self._record
                 if record.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before reservation")
@@ -399,15 +399,15 @@ class Run:
                 value for value in (self._spec.file_plan.output_file, self._spec.file_plan.error_file)
                 if value is not None and not isinstance(value, (str, bytes, os.PathLike, int))
             )
-            if manager is None and not self.client.target.is_local and directory.remote is None:
+            if manager is None and not self.execution.target.is_local and directory.remote is None:
                 try:
-                    directory, files = map_submission(self.client.target, files, directory, mapping)
+                    directory, files = map_submission(self.execution.target, files, directory, mapping)
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
             # Only disk-backed history requires a durability barrier.
-            allow_live_streams = self.client.backend.name == "direct"
+            allow_live_streams = self.execution.backend.name == "direct"
             request, files = prepare_submission(
-                self.client.target, files, directory, spec=self._spec,
+                self.execution.target, files, directory, spec=self._spec,
                 allow_live_streams=allow_live_streams,
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
@@ -424,7 +424,7 @@ class Run:
                 raise asyncio.CancelledError("Run was cancelled before submission")
             try:
                 local_io = None
-                if not self.client.target.is_local:
+                if not self.execution.target.is_local:
                     # Remote producers never borrow client output handles.
                     closing, handles = handles, ()
                     if closing:
@@ -445,7 +445,7 @@ class Run:
 
             def accepted():
                 if manager is not None:
-                    acknowledge_receipts(self._record, submission=True, client=self.client)
+                    acknowledge_receipts(self._record, submission=True)
                 if on_submitted is not None:
                     # Notification is not part of the launch transaction.
                     try:
@@ -578,7 +578,7 @@ class Run:
         elif record.execution.backend_id is not None:
             if not (record.state.is_terminal and record.return_code is not None
                     and record.file_state != RunFileState.WAITING):
-                observed, = self.client.status(record.execution)
+                observed, = backend_execution.status_executions(record.execution)
                 self._record_native(observed, before=record)
         return self.state
 
@@ -687,7 +687,7 @@ class Run:
                 if (queried.execution.backend_id is not None
                         and (not observed.state.is_terminal or observed.output_pending)):
                     try:
-                        status, = self.client.status(queried.execution)
+                        status, = backend_execution.status_executions(queried.execution)
                     except Exception:
                         status = None
                     if status is not None and (status.state.is_terminal or status.file_error is not None):

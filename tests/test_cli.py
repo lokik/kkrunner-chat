@@ -198,7 +198,8 @@ def test_client_handle_uses_standard_target_operations(monkeypatch, host, action
         assert result == {"state": "finished"}
     else:
         assert seen[1] == (action, [handle] if action == "status" else handle)
-        assert result == {"state": "running"}
+        assert result == ({"state": "running", "return_code": None, "failure_phase": None, "error": None}
+                          if action == "status" else {"state": "running"})
 
 
 def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch, capsys):
@@ -500,14 +501,17 @@ def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
                               "cluster": None, "name": "kkrunner:" + "a" * 32})
     seen = []
 
+    from kkrunner.execution import ExecutionStatus, RunState
+
     async def status(target, identities):
         seen.extend(identities)
-        return [{"state": "running"}]
+        return [ExecutionStatus(RunState.RUNNING)]
 
     monkeypatch.setattr(slurm, "status_slurm", status)
-    assert main(["status", "--remote-id", identity]) == {"state": "running"}
+    expected = {"state": "running", "return_code": None, "failure_phase": None, "error": None}
+    assert main(["status", "--remote-id", identity]) == expected
     assert seen == [identity]
-    assert json.loads(capsys.readouterr().out) == {"state": "running"}
+    assert json.loads(capsys.readouterr().out) == expected
 
 
 @pytest.mark.parametrize("terminal", [False, True])
