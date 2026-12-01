@@ -664,3 +664,41 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
     assert len(executor.attached) == 1
     assert executor.attached[0][1] == "pbs-123"
     assert facts["state"] == ("cancelled" if operation == "cancel" else "finished")
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_psij_invalid_native_observation_reaches_waiting_client(monkeypatch, initial):
+    async def exercise():
+        registered = asyncio.Event()
+
+        class Job(NativeJob):
+            def set_job_status_callback(self, callback):
+                super().set_job_status_callback(callback)
+                registered.set()
+
+        native = Job()
+        if initial:
+            native.update("COMPLETED", "7")
+        else:
+            native.update("ACTIVE")
+        monkeypatch.setattr(operations, "_attach_job", lambda identity: native)
+        task = asyncio.create_task(PsijBackend.follow(
+            handle(), io.BytesIO(), io.BytesIO(), output=False,
+        ))
+        try:
+            await asyncio.wait_for(registered.wait(), 2)
+            callback = native.callback
+            if not initial:
+                await asyncio.to_thread(callback, native, NativeStatus("COMPLETED", "7"))
+            with pytest.raises(TypeError, match="return_code must be an integer"):
+                await asyncio.wait_for(task, 2)
+            assert native.callback is not callback
+            # A late callback must not re-decode or replace the failed observation.
+            await asyncio.to_thread(callback, native, NativeStatus("COMPLETED", "8"))
+            await asyncio.sleep(0)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
+

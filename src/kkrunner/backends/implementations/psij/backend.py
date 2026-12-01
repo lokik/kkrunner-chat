@@ -163,15 +163,18 @@ class PsijBackend(Backend):
         finished = loop.create_future()
 
         def deliver(status):
-            if not finished.done():
-                finished.set_result(status)
-
-        def status_changed(_job, status):
-            facts = psij_status(status, attached=True)
-            if not RunState(facts["state"]).is_terminal:
+            if finished.done():
                 return
             try:
-                loop.call_soon_threadsafe(deliver, facts)
+                facts = psij_status(status, attached=True)
+                if RunState(facts["state"]).is_terminal:
+                    finished.set_result(facts)
+            except Exception as exc:
+                finished.set_exception(exc)
+
+        def status_changed(_job, status):
+            try:
+                loop.call_soon_threadsafe(deliver, status)
             except RuntimeError:
                 pass  # Observation has already closed its event loop.
 
