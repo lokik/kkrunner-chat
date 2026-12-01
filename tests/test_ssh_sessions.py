@@ -509,19 +509,54 @@ def test_worker_retires_failed_installation_before_invocation(name, source, erro
 
 @pytest.mark.parametrize("kind, number", [(ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)])
 def test_rpc_reconstructs_only_supported_error_types(kind, number):
-    from kkrunner.targets.rpc import RemoteOperationError, operation_reply_value
+    import json
+    from kkrunner.targets.rpc import RemoteOperationError, operation_result
 
     reply = {"version": 1, "error": {"type": kind.__name__, "message": "failure", "errno": number}}
     with pytest.raises(kind, match="failure") as exc:
-        operation_reply_value(reply)
+        operation_result(json.dumps(reply))
     if number is not None:
         assert exc.value.errno == number
     reply["error"]["type"] = "RuntimeError"
     with pytest.raises(RemoteOperationError, match="RuntimeError: failure"):
-        operation_reply_value(reply)
+        operation_result(json.dumps(reply))
     del reply["error"]["type"]
     with pytest.raises(RemoteOperationError, match="Invalid backend operation error"):
-        operation_reply_value(reply)
+        operation_result(json.dumps(reply))
+
+
+@pytest.mark.parametrize("invalid", [
+    "not-json",
+    '{"version": 2, "result": 1}',
+    '{"version": 1}',
+    '{"version": 1, "error": {"message": "missing type"}}',
+    '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
+])
+def test_invalid_rpc_reply_retires_worker(loopback, monkeypatch, invalid):
+    from kkrunner.targets.rpc import RemoteOperationError, operation_result
+
+    # Both transports reject the same malformed envelope, but only the
+    # pooled transport must retire an interpreter that could be reused.
+    with pytest.raises(RemoteOperationError):
+        operation_result(invalid)
+    monkeypatch.setattr(sessions, "WORKER_SOURCE", f"""
+import json
+import os
+import sys
+print("KKRUNNER_SESSION_1", flush=True)
+for index, line in enumerate(sys.stdin):
+    print({invalid!r} if index == 1 else json.dumps(
+        {{"version": 1, "result": os.getpid()}}
+    ), flush=True)
+""")
+    operation = Operation.standalone(_remote_pid)
+    try:
+        first = loopback.call(operation, rpc_timeout=5)
+        with pytest.raises(ConnectionError, match="Invalid remote Python session response"):
+            loopback.call(operation, rpc_timeout=5)
+        assert loopback.call(operation, rpc_timeout=5) != first
+    finally:
+        loopback.close()
 
 
 @pytest.mark.parametrize("submitting", [None, True, False])
