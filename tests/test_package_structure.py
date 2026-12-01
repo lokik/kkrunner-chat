@@ -32,16 +32,16 @@ def test_public_managers_have_one_unambiguous_name():
 
 
 def test_run_and_job_ownership_boundaries_are_explicit():
-    from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend
+    from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend
     from kkrunner.client import ExecutionClient, LocalTarget
-    from kkrunner.backends.contracts import BackendCapability
 
-    for backend in (DirectBackend, SupervisedBackend, PsijBackend):
+    for backend in (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend):
         assert not hasattr(backend, "create_job")
         client = ExecutionClient(backend, target=LocalTarget())
         assert not hasattr(client, "create_run_parts")
-    assert BackendCapability.REATTACH in BackendConfig("direct").supports
-    assert BackendCapability.REATTACH in BackendConfig("kkrunner").supports
+    assert BackendConfig("direct").reattach_unavailable_reason("job", stream_paths=("out",)) is None
+    assert BackendConfig("direct").reattach_unavailable_reason("job") is not None
+    assert BackendConfig("kkrunner").reattach_unavailable_reason("job") is None
 
 
 
@@ -141,8 +141,9 @@ assert 'kkrunner.backends.implementations.supervised' not in sys.modules
 def test_slurm_native_module_does_not_load_psij_executor():
     code = """
 import sys
-from kkrunner.backends.implementations.psij import slurm
-assert callable(slurm.status)
+from kkrunner.backends.implementations.slurm.backend import SlurmBackend
+assert callable(SlurmBackend.status)
+assert "kkrunner.backends.implementations.psij" not in sys.modules
 assert 'psij' not in sys.modules
 assert 'kkrunner.backends.implementations.psij.executor' not in sys.modules
 """
@@ -226,7 +227,7 @@ def test_all_backends_have_local_packages():
     from pathlib import Path
     import kkrunner.backends
     root = Path(kkrunner.backends.__file__).parent
-    for name in ("direct", "supervised", "psij"):
+    for name in ("direct", "supervised", "psij", "slurm"):
         assert (root / "implementations" / name / "backend.py").is_file()
     assert (root / "support").is_dir()
 
@@ -234,14 +235,14 @@ def test_all_backends_have_local_packages():
 def test_concrete_implementations_are_separated_from_contracts():
     import kkrunner.backends
     import kkrunner.targets
-    from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend
+    from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend
     from kkrunner.targets import LocalTarget, SshTarget
 
     root = Path(kkrunner.__file__).parent
     backend_impls = root / "backends" / "implementations"
     transport_impls = root / "targets" / "implementations"
     assert {p.name for p in backend_impls.iterdir() if p.is_dir() and p.name != "__pycache__"} == {
-        "direct", "supervised", "psij"
+        "direct", "supervised", "psij", "slurm"
     }
     assert (transport_impls / "local" / "target.py").is_file()
     assert (transport_impls / "local" / "call.py").is_file()
@@ -254,10 +255,10 @@ def test_concrete_implementations_are_separated_from_contracts():
     # Assert the old Python sources are gone without requiring empty directories.
     assert not list((root / "client" / "targets").rglob("*.py"))
     assert all(cls.__module__.startswith("kkrunner.backends.implementations.")
-               for cls in (DirectBackend, SupervisedBackend, PsijBackend))
+               for cls in (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
     assert all(cls.__module__.startswith("kkrunner.targets.implementations.")
                for cls in (LocalTarget, SshTarget))
-    assert all(not hasattr(cls, "SshHelper") for cls in (DirectBackend, SupervisedBackend, PsijBackend))
+    assert all(not hasattr(cls, "SshHelper") for cls in (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
 
 
 def test_transport_contracts_are_lazy_without_concrete_backends():
