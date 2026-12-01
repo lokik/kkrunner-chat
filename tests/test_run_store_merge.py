@@ -190,7 +190,7 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
 
 
 @pytest.mark.parametrize("repeat_identity", [False, True])
-def test_stale_status_cannot_revert_recovered_working_directory(tmp_path, repeat_identity):
+def test_stale_status_cannot_replace_reserved_working_directory(tmp_path, repeat_identity):
     from dataclasses import replace
     from kkrunner.runs import WorkingDirectory
     from kkrunner.execution import ExecutionStatus
@@ -198,11 +198,12 @@ def test_stale_status_cannot_revert_recovered_working_directory(tmp_path, repeat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=SshTarget("cluster"),
-                                remote_directory="~/work"))
+                                remote_directory="/home/user/work"))
     stale = save_snapshot(record, state=RunState.SUBMITTING,
                                execution=record.execution.submitted("native"))
-    recovered = save_snapshot(stale, state=RunState.RUNNING,
-        execution=replace(stale.execution, directory=WorkingDirectory(str(tmp_path), "/home/user/work")))
+    recovered = save_snapshot(stale, state=RunState.RUNNING)
+    stale = replace(stale, execution=replace(stale.execution,
+        directory=WorkingDirectory(str(tmp_path), "~/work")))
     status = ExecutionStatus(RunState.RUNNING)
     if repeat_identity:
         result = stale.update_native(status, backend_id="native")
@@ -779,11 +780,11 @@ def test_first_native_acceptance_preserves_current_working_directory(tmp_path, m
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=SshTarget("cluster"), remote_directory="~/work",
+        directory=tmp_path, target=SshTarget("cluster"), remote_directory="/home/user/work",
     ))
-    stale = save_snapshot(record, state=RunState.SUBMITTING)
-    current = save_snapshot(stale, execution=replace(
-        stale.execution, directory=WorkingDirectory(str(tmp_path), "/home/user/work"),
+    current = save_snapshot(record, state=RunState.SUBMITTING)
+    stale = replace(current, execution=replace(
+        current.execution, directory=WorkingDirectory(str(tmp_path), "~/work"),
     ))
     status = ExecutionStatus(RunState.RUNNING)
     accepted = stale.update_native(status, backend_id=42)
@@ -832,3 +833,29 @@ def test_record_transactions_keep_the_callers_target(tmp_path, memory):
     assert wrong.update(lambda latest: latest).execution.target == target
     if not memory:
         assert "marker" not in store.get(initial.id).execution.target.runtime_cache
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_reserved_namespace_cannot_be_changed_by_record_update(tmp_path, memory):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileMapping, FileManifest
+    from kkrunner.runs import WorkingDirectory
+    from kkrunner.targets import SshTarget
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    manager = RunManager(store)
+    record = manager.reserve(RunRecord.new(
+        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
+        files=FileManifest(mapping=FileMapping(tmp_path, "/work", filesystem_id="fs")),
+    ))
+    changes = (
+        dict(execution=replace(record.execution, directory=WorkingDirectory(tmp_path, "/other"))),
+        dict(files=replace(record.files, mapping=replace(record.files.mapping, filesystem_id="other"))),
+        dict(files=replace(record.files, mapping=replace(record.files.mapping, remote_root="/other"))),
+        dict(files=replace(record.files, input_sync="never")),
+        dict(files=replace(record.files, output_sync="never")),
+    )
+    for change in changes:
+        with pytest.raises(ValueError, match="Reserved filesystem namespace"):
+            record.update(lambda current: replace(current, **change))
+        assert store.get(record.id) == record

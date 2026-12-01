@@ -3,34 +3,16 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import chain
 from uuid import uuid4
 
 from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
-from kkrunner.files.paths import has_file_magic, local_path_identities, paths_overlap, quote_pattern_root
+from kkrunner.files.paths import FileReference, local_path_identities, local_references, reference_projector
 from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.runs.records import RunRecord
-
-
-@dataclass(frozen=True)
-class FileReference:
-    """An ephemeral filesystem reference, with its declaration semantics."""
-
-    path: str
-    pattern: bool = False
-    directory: bool = False
-    pattern_root: str | None = None
-
-    def overlaps(self, other):
-        return paths_overlap(
-            quote_pattern_root(self.path, self.pattern_root),
-            quote_pattern_root(other.path, other.pattern_root),
-            first_pattern=self.pattern, second_pattern=other.pattern,
-            first_directory=self.directory, second_directory=other.directory,
-        )
 
 
 @dataclass(frozen=True)
@@ -66,30 +48,9 @@ class FileReservation:
         return cls(local, target, namespace, record.key)
 
 
-def _reference_projector(directory, manifest, *, remote, local_root=None):
-    mapping = manifest.mapping if manifest is not None else None
-    unmapped = manifest is not None and mapping is None
-    root = local_root if mapping is None else mapping.remote_root if remote else mapping.local_root
-    pattern_root = root if root is not None and has_file_magic(root) else None
-
-    def project(entry):
-        path = entry.remote_path if remote else entry.local_path
-        if remote and path is None and unmapped and entry.local_path is not None:
-            path = os.path.relpath(entry.local_path, directory.local)
-        if path is None:
-            return None
-        if remote:
-            path = os.path.normpath(path if os.path.isabs(path) else os.path.join(directory.remote, path))
-        pattern = entry.is_pattern()
-        return FileReference(path, pattern, entry.kind in ("directory", "tree"),
-                             pattern_root if pattern else None)
-
-    return project
-
-
 def reservation_references(entries, directory=None, *, remote=False, manifest=None):
     """Project all names on one filesystem without expanding declarations."""
-    project = _reference_projector(directory, manifest, remote=remote)
+    project = reference_projector(directory, manifest, remote=remote)
     return frozenset(ref for entry in entries if (ref := project(entry)) is not None)
 
 
@@ -103,7 +64,7 @@ def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=F
     separate = directory is not None and directory.remote is not None and not files.shared_filesystem
     outputs = files.outputs
     read, write, both, none = (True, False), (False, True), (True, True), (False, False)
-    processing = phase in (RunFileState.READY, RunFileState.POSTPROCESSING) and outputs.captured_at is not None
+    processing = phase in (RunFileState.READY, RunFileState.POSTPROCESSING)
     producing = not processing and not phase.is_finalizing
 
     def group(entries, local, target):
@@ -141,8 +102,8 @@ def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=F
 
     local = (set(), set())
     target = (set(), set()) if include_target else None
-    project_local = _reference_projector(directory, files, remote=False, local_root=local_root)
-    project_target = _reference_projector(directory, files, remote=True) if include_target else None
+    project_local = reference_projector(directory, files, remote=False, local_root=local_root)
+    project_target = reference_projector(directory, files, remote=True) if include_target else None
 
     def add(sets, project, entry, read, write):
         if (read or write) and (ref := project(entry)) is not None:
@@ -159,11 +120,6 @@ def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=F
                 target_write or (caller_write and files.shared_filesystem))
 
     return tuple(map(frozenset, local)), None if target is None else tuple(map(frozenset, target))
-
-
-def _local_references(references, identities):
-    return {ref if path == ref.path else replace(ref, path=path)
-            for ref in references for path in identities(ref.path)}
 
 
 def _same_namespace(first, second):
@@ -199,7 +155,7 @@ def referenced_paths(record, *, remote=None):
                                         remote=remote, manifest=record.files)
     if remote:
         return references
-    return _local_references(references, lru_cache(maxsize=None)(local_path_identities))
+    return local_references(references, lru_cache(maxsize=None)(local_path_identities))
 
 
 def file_reference_overlaps(path, reference, *, directory=False):
@@ -271,7 +227,7 @@ def conflicting_runs(left, candidates, *, all_details=False):
     # Alias resolution is scan-local, not part of a persistent footprint.
     identities = lru_cache(maxsize=None)(local_path_identities)
     # Only the four local role sets of the current pair need projections.
-    aliases = lru_cache(maxsize=4)(lambda refs: _local_references(refs, identities))
+    aliases = lru_cache(maxsize=4)(lambda refs: local_references(refs, identities))
     for right in candidates:
         footprint = _reservation(right, other_namespace=left.namespace)
         if footprint.empty:

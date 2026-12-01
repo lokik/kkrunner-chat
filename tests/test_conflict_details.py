@@ -868,3 +868,31 @@ def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
     assert not manager.conflicts(RunRecord.new(store=manager.store, directory=local, files=FileManifest(
         outputs=OutputFiles((FileEntry(local / "result.dat"),)),
     )))
+
+
+def test_literal_mapping_root_alias_has_same_exclusion_and_reservation_semantics(tmp_path):
+    from kkrunner.files import FileMapping
+    from kkrunner.files.availability import output_exclusion
+    from kkrunner.runs.conflicts import referenced_paths
+
+    actual = tmp_path / "project[1]"
+    actual.mkdir()
+    alias = tmp_path / "mount"
+    alias.symlink_to(actual, target_is_directory=True)
+    files = FileManifest(
+        mapping=FileMapping(alias, "/work"),
+        outputs=OutputFiles(caches=(FileEntry(alias / "*.dat", kind="pattern"),)),
+    )
+    record = RunRecord.new(directory=alias, files=files)
+    refs = referenced_paths(record, remote=False)
+    excluded = output_exclusion(files)
+    for path, expected in ((alias / "result.dat", True),
+                           (actual / "result.dat", True),
+                           (tmp_path / "project1" / "result.dat", False)):
+        writer = RunRecord.new(directory=tmp_path, files=FileManifest(
+            outputs=OutputFiles((FileEntry(path),)),
+        ))
+        assert submission_conflicts(record, writer) is expected
+        assert submission_conflicts(writer, record) is expected
+        assert any(file_reference_overlaps(str(path), ref) for ref in refs) is expected
+        assert excluded(path) is expected

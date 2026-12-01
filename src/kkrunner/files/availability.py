@@ -23,32 +23,25 @@ from kkrunner.support.decorators import depends_on, portable
 
 def output_exclusion(files, *, remote=False):
     """Resolve protected names once for output discovery or snapshot selection."""
-    from kkrunner.files.paths import declaration_matches, local_path_identities, quote_pattern_root
+    from kkrunner.files.paths import local_path_identities, local_references, reference_projector
 
-    mapping = files.mapping
-    root = None if mapping is None else mapping.remote_root if remote else mapping.local_root
-    exact, other = set(), []
-    for entry in chain(files.inputs, files.outputs.caches,
-                       (entry for entry in files.outputs.entries if not entry.collect)):
-        declared = entry.remote_path if remote else entry.local_path
-        if declared is None:
-            continue
-        identities = (os.path.normpath(declared),) if remote else local_path_identities(declared)
-        pattern = entry.is_pattern()
-        directory = entry.kind in ("tree", "directory")
-        if pattern or directory:
-            other.extend((quote_pattern_root(identity, root) if pattern else identity, pattern, directory)
-                         for identity in identities)
-        else:
-            exact.update(identities)
+    project = reference_projector(None, files, remote=remote)
+    references = (project(entry) for entry in chain(
+        files.inputs, files.outputs.caches,
+        (entry for entry in files.outputs.entries if not entry.collect),
+    ))
+    protected = {ref for ref in references if ref is not None}
+    if not remote:
+        protected = local_references(protected, local_path_identities)
+    exact = {ref.path for ref in protected if not ref.pattern and not ref.directory}
+    other = tuple(ref for ref in protected if ref.pattern or ref.directory)
 
     def excluded(path):
-        if not exact and not other:
+        if not protected:
             return False
         candidates = (os.path.normpath(path),) if remote else local_path_identities(path)
         return not exact.isdisjoint(candidates) or any(
-            declaration_matches(candidate, identity, pattern=pattern, directory=directory)
-            for identity, pattern, directory in other for candidate in candidates
+            ref.matches(candidate) for ref in other for candidate in candidates
         )
 
     return excluded

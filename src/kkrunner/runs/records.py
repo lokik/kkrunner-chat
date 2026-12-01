@@ -470,6 +470,13 @@ def validate_update(latest, updated):
     if (updated.execution.target != latest.execution.target
             or updated.execution.backend != latest.execution.backend):
         raise ValueError("Execution target and backend configuration cannot change")
+    if latest.store is not None and (
+        updated.execution.directory != latest.execution.directory
+        or updated.files.mapping != latest.files.mapping
+        or updated.files.input_sync != latest.files.input_sync
+        or updated.files.output_sync != latest.files.output_sync
+    ):
+        raise ValueError("Reserved filesystem namespace and synchronization policy cannot change")
     if updated.execution.submission_key != latest.execution.submission_key:
         raise ValueError("Submission key cannot change")
     if latest.execution.backend_id is not None and updated.execution.backend_id != latest.execution.backend_id:
