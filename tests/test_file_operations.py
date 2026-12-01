@@ -1,5 +1,7 @@
 """Cached local filesystem observations and refresh semantics."""
 
+import os
+
 import pytest
 
 from kkrunner.files import FileOperations, FileState
@@ -10,20 +12,18 @@ def test_metadata_refresh_updates_cache(tmp_path):
 
     path = tmp_path / "file.dat"
     path.write_bytes(b"old")
-    assert ops.stat(path).st_size == 3
-    assert ops.fingerprint(path).size == 3
-    from kkrunner.files.fingerprints import FileFingerprint
-    assert FileFingerprint.from_stat(path.stat()) == ops.fingerprint(path)
+    from kkrunner.files.fingerprints import file_fingerprint
+    assert ops.fingerprint(path) == file_fingerprint(path)
     assert ops.is_file(path)
 
     path.write_bytes(b"longer")
-    assert ops.stat(path).st_size == 3
-    assert ops.stat(path, refresh=True).st_size == 6
-    assert ops.stat(path).st_size == 6
+    assert ops.fingerprint(path).size == 3
+    assert ops.fingerprint(path, refresh=True).size == 6
+    path.write_bytes(b"new")
     assert ops.fingerprint(path).size == 6
 
     ops.invalidate()
-    assert ops.stat(path).st_size == 6
+    assert ops.fingerprint(path).size == 3
 
 
 def test_directory_refresh_updates_cache(tmp_path):
@@ -57,19 +57,29 @@ def test_content_capture_always_reads_current_bytes(tmp_path):
 
 
 
-def test_version_capture_refresh_invalidates_inconsistent_stat(tmp_path):
+def test_version_capture_publishes_fresh_cached_fingerprint(tmp_path, monkeypatch):
     ops = FileOperations()
     path = tmp_path / "result.dat"
     path.write_bytes(b"original")
-    assert ops.stat(path).st_size == 8
+    assert ops.fingerprint(path).size == 8
     old_version = ops.capture_version(path)
 
     path.write_bytes(b"changed-contents")
-    new_version = ops.capture_version(path, refresh=True)
+    new_version = ops.capture_version(path)
     assert new_version.digest != old_version.digest
-    # Version capture reads fresh metadata even when a separate stat was
-    # cached.  Subsequent stat must not return the older snapshot.
-    assert ops.stat(path).st_size == len(b"changed-contents")
+
+    stat = os.stat
+
+    def unexpected_stat(source, *args, **kwargs):
+        if source == path or source == str(path):
+            pytest.fail("A successful capture already observed this fingerprint")
+        return stat(source, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", unexpected_stat)
+        assert ops.fingerprint(path) == new_version.fingerprint
+        assert ops.is_file(path)
+        assert ops.capture_version(path, digest=False).fingerprint == new_version.fingerprint
 
 
 def test_directory_observation_does_not_capture_tree_contents(tmp_path):
@@ -82,18 +92,19 @@ def test_directory_observation_does_not_capture_tree_contents(tmp_path):
     assert ops.listdir(directory) == ("file.dat",)
 
 
-def test_refresh_listdir_invalidates_directory_stat(tmp_path):
+def test_refresh_listdir_invalidates_directory_fingerprint(tmp_path):
     ops = FileOperations()
     directory = tmp_path / "results"
     directory.mkdir()
     (directory / "file.dat").write_bytes(b"first")
-    stat = ops.stat(directory)
+    before = ops.fingerprint(directory)
     assert ops.listdir(directory) == ("file.dat",)
 
-    (directory / "file.dat").write_bytes(b"second")
-    assert ops.listdir(directory, refresh=True) == ("file.dat",)
-    # Cached metadata was invalidated, not incorrectly treated as fresh.
-    assert ops.stat(directory) is not stat
+    (directory / "other.dat").touch()
+    os.utime(directory, ns=(before.mtime_ns, before.mtime_ns + 1_000_000_000))
+    assert ops.fingerprint(directory) == before
+    assert ops.listdir(directory, refresh=True) == ("file.dat", "other.dat")
+    assert ops.fingerprint(directory) != before
 
 
 def test_version_state_always_fresh_for_missing_and_restored_content(tmp_path):
@@ -112,17 +123,17 @@ def test_refresh_missing_discards_positive_cache_entries(tmp_path):
     ops = FileOperations()
     path = tmp_path / "result.dat"
     path.write_bytes(b"original")
-    ops.stat(path)
+    ops.fingerprint(path)
     prior = ops.capture_version(path)
     path.unlink()
     assert not ops.exists(path, refresh=True)
     with pytest.raises(FileNotFoundError):
-        ops.stat(path)
+        ops.fingerprint(path)
     assert ops.capture_version(path).fingerprint is None
     assert prior.state() is FileState.MISSING
 
 
-def test_metadata_capture_uses_same_stat_observation(tmp_path):
+def test_metadata_capture_uses_same_fingerprint(tmp_path):
     ops = FileOperations()
     path = tmp_path / "result.dat"
     path.write_bytes(b"old")
@@ -134,6 +145,12 @@ def test_metadata_capture_uses_same_stat_observation(tmp_path):
     refreshed = ops.capture_version(path, digest=False, refresh=True)
     assert refreshed.fingerprint.size == len(b"newer contents")
     assert ops.fingerprint(path) == refreshed.fingerprint
+    ops.invalidate()
+    assert ops.capture_version(refreshed) is refreshed
+    # A validated metadata-only version is also a fresh observation.
+    path.unlink()
+    assert ops.fingerprint(path) == refreshed.fingerprint
+    assert not ops.exists(path, refresh=True)
 
 
 def test_failed_strict_capture_invalidates_cached_metadata(tmp_path):
@@ -156,12 +173,16 @@ def test_missing_and_errors(tmp_path, monkeypatch):
     assert not ops.exists(missing)
     assert not ops.is_file(missing)
     with pytest.raises(FileNotFoundError):
-        ops.stat(missing)
+        ops.fingerprint(missing)
 
-    def deny(path):
-        raise PermissionError("inaccessible")
+    stat = os.stat
 
-    monkeypatch.setattr("kkrunner.files.operations.os.stat", deny)
+    def deny(path, *args, **kwargs):
+        if path == missing or path == str(missing):
+            raise PermissionError("inaccessible")
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", deny)
     with pytest.raises(PermissionError):
         ops.exists(missing, refresh=True)
 
@@ -170,18 +191,18 @@ def test_refresh_populates_empty_cache(tmp_path):
     ops = FileOperations()
     first = tmp_path / "first.out"
     first.write_bytes(b"A")
-    assert ops.stat(first, refresh=True).st_size == 1
+    assert ops.fingerprint(first, refresh=True).size == 1
     captured = ops.capture_version(first, digest=False, refresh=True)
     assert ops.listdir(tmp_path, refresh=True) == ("first.out",)
 
     first.write_bytes(b"BBBB")
     second = tmp_path / "second.out"
     second.write_bytes(b"data")
-    assert ops.stat(first).st_size == 1
+    assert ops.fingerprint(first).size == 1
     assert ops.capture_version(first, digest=False) == captured
     assert ops.listdir(tmp_path) == ("first.out",)
 
-    assert ops.stat(first, refresh=True).st_size == 4
+    assert ops.fingerprint(first, refresh=True).size == 4
     assert ops.capture_version(first, digest=False).fingerprint != captured.fingerprint
     assert ops.listdir(tmp_path, refresh=True) == ("first.out", "second.out")
 
@@ -231,14 +252,13 @@ def test_failed_directory_refresh_discards_positive_observations(tmp_path):
 
 
 def test_refresh_version_reuses_verified_contents_and_cached_metadata(tmp_path, monkeypatch):
-    import os
     from kkrunner.files import queries
 
     ops = FileOperations()
     path = tmp_path / "potential"
     path.write_bytes(b"old")
     previous = ops.capture_version(path, require_digest=True)
-    old_stat = ops.stat(path)
+    old_stat = path.stat()
     os.utime(path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns + 1_000_000_000))
     open_file = queries.open_regular_file
     reads = []
@@ -260,3 +280,25 @@ def test_refresh_version_reuses_verified_contents_and_cached_metadata(tmp_path, 
     assert changed != current
     assert ops.fingerprint(path) == changed.fingerprint
     assert reads == [str(path), str(path)]
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_failed_best_effort_capture_does_not_cache_disappeared_file(tmp_path, monkeypatch, cached):
+    from kkrunner.files import queries
+
+    path = tmp_path / "result"
+    path.write_bytes(b"content")
+    ops = FileOperations()
+    if cached:
+        assert ops.exists(path)
+    open_file = queries.open_regular_file
+
+    def remove_after_open(source):
+        opened = open_file(source)
+        path.unlink()
+        return opened
+
+    monkeypatch.setattr(queries, "open_regular_file", remove_after_open)
+    assert not ops.capture_version(path).available
+    assert not ops.exists(path)
+    assert ops.capture_version(path, digest=False).fingerprint is None

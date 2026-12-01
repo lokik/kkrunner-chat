@@ -277,18 +277,19 @@ transfer and any required result processing.
 ## Short-lived filesystem observations
 
 `kkrunner.files.FileOperations` provides short-lived synchronous local
-filesystem observations. It offers `stat`, `exists`, `is_file`,
+filesystem observations. It offers `exists`, `is_file`,
 `fingerprint`, `listdir` (sorted names), `capture_version`. It delegates content
 identity to `FileVersion` instead of introducing a second hashing or
 provenance format. A caller constructs one per import or work batch and
 discards it afterwards; it is not part of `RunManager` or persistent history.
 
-Each instance caches stat observations and directory listings. Metadata-only
-`capture_version(digest=False)` uses that same stat observation.
+Each instance caches fingerprints and directory listings. Metadata-only
+`capture_version(digest=False)` uses that same fingerprint observation.
 `refresh=True` replaces a cached observation, and a failed refresh evicts
-stale metadata. Content digests are always captured freshly by `FileVersion`,
-which discards inconsistent cached metadata through the observation owner.
-A refreshed directory listing invalidates its cached stat.
+stale metadata. Content capture observes the current file through `FileVersion`,
+reusing a previous digest when its fingerprint is unchanged and retaining the
+confirmed fingerprint in the cache. Failed content capture drops cached metadata.
+A refreshed directory listing invalidates its cached fingerprint.
 `invalidate()` clears the cache.
 
 `FileVersion.state()` is the sole live currentness check. It must not be
