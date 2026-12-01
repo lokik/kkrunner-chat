@@ -4,6 +4,7 @@ from tests._helpers import execution_configuration, configured_run
 
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
+from kkrunner.files.availability import output_exclusion
 from kkrunner.files import InputFiles, OutputFiles
 from kkrunner import FilePlan
 import asyncio
@@ -329,8 +330,8 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     assert files.input is files.inputs[0]
     assert not files.input.is_pattern()
     assert files.inputs[1].is_pattern()
-    assert files.output_excluded(primary)
-    assert not files.output_excluded(str(tmp_path / "input1"))
+    assert output_exclusion(files)(primary)
+    assert not output_exclusion(files)(str(tmp_path / "input1"))
     restored = FileManifest.from_dict(asdict(files))
     assert restored == files
     assert restored.input_path == primary
@@ -847,7 +848,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     prepare_target_outputs(request)
     assert first.read_text() == "input"
     assert not late.exists()
-    assert not staged_files.output_excluded(late)
+    assert not output_exclusion(staged_files)(late)
 
 
 def test_target_output_types_are_not_inferred_from_literal_names(tmp_path):
