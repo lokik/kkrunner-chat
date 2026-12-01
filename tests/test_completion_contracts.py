@@ -396,33 +396,6 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
     assert notified == [None]
 
 
-def test_failed_observation_setup_settles_only_after_ownership_is_released(tmp_path, monkeypatch):
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-
-    def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING), None
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    run.submit()
-
-    failure = OSError("observation setup failed")
-
-    def fail(**kwargs):
-        raise failure
-
-    assert not hasattr(run, "_file_session")
-    monkeypatch.setattr(run, "_configure_observation", fail)
-    with pytest.raises(OSError) as first:
-        run.wait()
-    assert first.value is failure
-    assert manager.store.get(run.id).state is RunState.RUNNING
-    owner = manager.store.observation_lock(run.record)
-    assert owner.acquire(blocking=False)
-    owner.release()
-    assert run.exception is failure
-    run.close()
-
-
 def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch, caplog):
     from kkrunner import ProcessingPending
 

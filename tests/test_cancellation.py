@@ -2,7 +2,7 @@
 
 from ._helpers import mapped_file_session
 from kkrunner import FilePlan
-from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation, live_cancel
+from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel
 from kkrunner.support.client_loop import run_on_client_loop_sync
 
 import asyncio
@@ -510,7 +510,7 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
     monkeypatch.setattr(run, "_monitor_native", monitor)
     monkeypatch.setattr(execution, "close", close)
     with pytest.raises(RuntimeError, match="native operation failed"):
-        run._execute_native(request=request, follow_options=native_observation(run))
+        run._execute_native(request=request)
     assert closed == [(None, None, "closing")]
     assert run._native_scope is None
     assert not execution.entered.is_set()
@@ -702,8 +702,7 @@ def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkey
 
     def execute():
         caller.append(get_ident())
-        job._execute_native(request=request, on_submitted=accepted,
-                            follow_options=native_observation(job))
+        job._execute_native(request=request, on_submitted=accepted)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         task = pool.submit(execute)
@@ -968,8 +967,7 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
     monkeypatch.setattr(execution, "_observe", observe)
     monkeypatch.setattr(execution, "close", close)
     monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
-    job._execute_native(request=request, on_submitted=accepted,
-                        follow_options=native_observation(job))
+    job._execute_native(request=request, on_submitted=accepted)
     assert events == ["identity", "accepted", "observe", "terminal", "close", "finish"]
     assert job.state == RunState.FINISHED
 
@@ -1001,7 +999,7 @@ def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only,
     monkeypatch.setattr(execution, "close", close)
     with ThreadPoolExecutor(max_workers=2) as pool:
         task = pool.submit(job._execute_native, request=request, on_submitted=accepted,
-                           submit_only=submit_only, follow_options=native_observation(job))
+                           submit_only=submit_only)
         try:
             assert execution.entered.wait(5)
             pending = _queued_cancel(pool, job, monkeypatch) if queued else None

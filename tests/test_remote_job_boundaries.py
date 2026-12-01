@@ -19,7 +19,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, RunState
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation, live_cancel
+from tests._helpers import native_run, prepare_native_submission, drive_native, live_cancel
 from kkrunner.runs.base import FailurePhase
 
 
@@ -104,7 +104,7 @@ def test_inflight_submission_reports_one_client_status(tmp_path, monkeypatch):
 
         job = _fake_run(monkeypatch, SlowSubmission(), detached=True)
         request = _configure(job, tmp_path)
-        task = asyncio.create_task(asyncio.to_thread(job._execute_native, request=request, submit_only=True, follow_options=native_observation(job)))
+        task = asyncio.create_task(asyncio.to_thread(job._execute_native, request=request, submit_only=True))
         assert await asyncio.to_thread(entered.wait, 5)
         try:
             assert job.state == job.record.observed_status().state == RunState.SUBMITTING
@@ -297,28 +297,18 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
         run._record = run.record.update_files(file_state=RunFileState.FAILED,
                                               file_failure_phase=FailurePhase.FILES,
                                               file_message="files abandoned")
-    decisions, configured = [], []
-    original = run._needs_native_observation
-    configure = run._configure_observation
+    from unittest.mock import AsyncMock
 
-    def decide(record):
-        decisions.append(record)
-        return original(record)
-
-    def configuration(**kwargs):
-        configured.append(kwargs)
-        return configure(**kwargs)
-
-    monkeypatch.setattr(run, "_needs_native_observation", decide)
-    monkeypatch.setattr(run, "_configure_observation", configuration)
+    observe = AsyncMock(wraps=execution._observe)
+    monkeypatch.setattr(execution, "_observe", observe)
     if finalized:
         with pytest.raises(RuntimeError, match="files abandoned"):
             run.wait()
         assert run.state is RunState.RUNNING
-        assert decisions == configured == []
+        observe.assert_not_awaited()
     else:
         assert run.wait().return_code == 0
-        assert len(decisions) == len(configured) == 1
+        observe.assert_awaited_once()
 
 
 def _restore_fake_files(monkeypatch, run, staging, tmp_path):
@@ -382,26 +372,6 @@ def test_download_failure_does_not_change_successful_job_state(tmp_path, monkeyp
     assert run.files.outputs.stdout.availability_message == "download unavailable"
     assert events[-1] == "sync"
     assert events.count("close") == 1
-
-def test_file_preparation_failure_does_not_attempt_backend_submission(tmp_path, monkeypatch):
-    from kkrunner.runs.base import SubmissionNotStarted
-
-    events = []
-    files = _Files(tmp_path, events)
-    job = _FinishedExecution(events)
-    def fail_preparation(*args, **kwargs):
-        raise ValueError("invalid mapped files")
-    run = _run_with_job(monkeypatch, job, files)
-    run._configure_observation = fail_preparation
-    with pytest.raises(SubmissionNotStarted, match="invalid mapped files"):
-        run.run()
-    assert run.state == RunState.NEW
-    assert run.file_state == RunFileState.FAILED
-    assert "submit" not in events
-    assert events == ["stage", "close"]
-    assert not hasattr(run, "_file_session")
-    assert run.files.outputs.stdout.availability_state == "skipped"
-
 
 @pytest.mark.parametrize(
     "backend_state, expected_state, expected_phase",
@@ -805,7 +775,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
                          initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
         cancellation = asyncio.create_task(asyncio.to_thread(job._cancel_native, "existing", detached=True))
         assert await asyncio.to_thread(entered.wait, 5)
-        assert await asyncio.to_thread(job._execute_native, follow_options=native_observation(job)) is None
+        assert await asyncio.to_thread(job._execute_native) is None
         release.set()
         status, error, interrupted = await cancellation
         assert error is interrupted is None
