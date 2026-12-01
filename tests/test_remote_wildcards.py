@@ -132,7 +132,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
@@ -275,10 +275,14 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
         assert (workdir / filename).read_text() == ("stale local copy" if skipped else expected)
         assert sum((source == remote_root / "calculation" / filename for source, _ in transfer_log.downloads)) == (0 if skipped else 1)
     entries = {item.local_path: item for item in runner.files.outputs}
-    assert entries[str(optional)].availability_state == "available"
-    assert entries[str(required)].availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
-    assert entries[str(workdir / "part-a.dat")].availability_state == entries[str(required)].availability_state
-    assert entries[str(workdir / "part-b.dat")].availability_state == "available"
+    assert set(entries) == {str(workdir / "part-a.dat"), str(workdir / "part-b.dat")}
+    assert all(entry.kind == "file" for entry in entries.values())
+    first, second = (entries[str(workdir / name)] for name in ("part-a.dat", "part-b.dat"))
+    assert not first.optional
+    assert second.optional
+    assert first.availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
+    assert second.availability_state == "available"
+    assert not runner.files.failed_declarations
 
 
 def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
@@ -613,7 +617,7 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
 
     class Observed(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files or "grouped" in kwargs:
+            if operation.resolve() is not _query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")
@@ -751,8 +755,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
         FileEntry(local / "unmapped-*.dat", kind="pattern"),
     ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
         mapping=FileMapping(local, remote))
-    session = file_fixture(_OperationLoopbackTransport(), files)
-    assert tuple(files.outputs.result_groups(remote=True)) == (
+    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
         ("output", (stream, stream, output)), ("cache", (cache,)),
     )
     assert not stream.is_pattern()
