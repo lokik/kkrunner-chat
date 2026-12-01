@@ -1971,8 +1971,6 @@ def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, mo
     assert record.file_state == RunFileState.DISCOVERING
     writes = []
     update_files = RunRecord.update_files
-    collect = file_session_module.collect_results
-
     def publish(record, **fields):
         state = fields.get("file_state")
         writes.append(state)
@@ -1980,13 +1978,7 @@ def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, mo
             record = record.update_native(ExecutionStatus(RunState.CANCELLED, return_code=1))
         return update_files(record, **fields)
 
-    def verify(target, files, status, **kwargs):
-        assert status.state == RunState.CANCELLED
-        assert status.return_code == 1
-        return collect(target, files, status, **kwargs)
-
     monkeypatch.setattr(RunRecord, "update_files", publish)
-    monkeypatch.setattr(file_session_module, "collect_results", verify)
     if historical:
         completed = manager.collect_files(record)
     else:
@@ -2001,5 +1993,6 @@ def test_collection_consumes_native_facts_from_discovery_checkpoint(tmp_path, mo
     assert writes == [RunFileState.COLLECTING, RunFileState.DONE]
     assert completed == manager.store.get(record.id)
     assert completed.state == RunState.CANCELLED
+    assert completed.return_code == 1
     assert completed.file_state == RunFileState.DONE
     assert completed.files.outputs.captured_at is not None

@@ -241,16 +241,20 @@ def drive_native(job, *, request=None, submit_only=False):
 def discover_fixture(fixture, status):
     from kkrunner.client.file_session import discover_results
 
-    fixture.files, error = discover_results(fixture.target, fixture.files, status)
+    from kkrunner.execution import RunState
+
+    fixture.files, error = discover_results(
+        fixture.target, fixture.files, require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
+    )
     if error is not None:
         raise error
     return fixture.files
 
 
-def collect_fixture(fixture, status, **kwargs):
+def collect_fixture(fixture, **kwargs):
     from kkrunner.client.file_session import collect_results
 
-    fixture.files, error = collect_results(fixture.target, fixture.files, status, **kwargs)
+    fixture.files, error = collect_results(fixture.target, fixture.files, **kwargs)
     if error is not None:
         raise error
     return fixture.files
@@ -258,4 +262,4 @@ def collect_fixture(fixture, status, **kwargs):
 
 def discover_and_collect(fixture, status, **kwargs):
     discover_fixture(fixture, status)
-    return collect_fixture(fixture, status, **kwargs)
+    return collect_fixture(fixture, **kwargs)

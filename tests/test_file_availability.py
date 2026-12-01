@@ -110,11 +110,15 @@ def test_local_supervisor_discovery_does_not_override_stream_publication(tmp_pat
         outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "other.out"), optional=True, availability_state="pending"),), stdout=FileEntry(local_path=str(output), availability_state="pending")),
     )
     from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
-    from kkrunner.files.availability import local_manifest
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.runs.processing import collect_result_files
 
-    found = local_manifest(files, ExecutionStatus(
+    record = RunRecord.new(directory=tmp_path, files=files).update_native(ExecutionStatus(
         RunState.FAILED, failure_phase=FailurePhase.OUTPUT, message="not published",
     ))
+    _, fields, error = collect_result_files(record)
+    assert isinstance(error, FileNotFoundError)
+    found = fields["files"]
     assert found.outputs.stdout.availability_state == "failed"
     assert found.outputs.stdout.availability_message == "not published"
     assert found.outputs.entries[0].availability_state == "skipped"
@@ -559,20 +563,18 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
 
 
 def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):
-    from kkrunner.execution import RunState
-    from kkrunner.files.availability import local_manifest
-    from kkrunner.execution import ExecutionStatus
+    from kkrunner.files.availability import discover_result_files
 
     path = tmp_path / "combined.log"
     entry = FileEntry(local_path=str(path), availability_state="pending")
     manifest = FileManifest(outputs=OutputFiles(stdout=entry, stderr=entry))
     for code, expected in ((None, "skipped"), (0, "failed")):
-        result = local_manifest(manifest, ExecutionStatus(RunState.FINISHED, return_code=code))
+        result = discover_result_files(manifest, require_outputs=code == 0)
         assert result.outputs.stdout == result.outputs.stderr
         assert result.outputs.stdout.availability_state == expected
     path.write_text("partial output")
     for code in (None, 0):
-        result = local_manifest(manifest, ExecutionStatus(RunState.FINISHED, return_code=code))
+        result = discover_result_files(manifest, require_outputs=code == 0)
         assert result.outputs.stdout == result.outputs.stderr
         assert result.outputs.stdout.availability_state == "available"
 
@@ -991,7 +993,9 @@ def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_pa
     original = availability.snapshot_result_files
 
     def publish(**fields):
-        saved.append(record.update_files(**fields))
+        confirmed = record.update_files(**fields)
+        saved.append(confirmed)
+        return confirmed
 
     def interrupt(files, **kwargs):
         assert len(saved) == 1
@@ -1004,19 +1008,19 @@ def test_local_discovery_checkpoint_precedes_capture_and_survives_restart(tmp_pa
     from kkrunner.support import client_loop
     monkeypatch.setattr(client_loop, "_client_loop",
                         lambda *args, **kwargs: pytest.fail("Local collection must not enter client loop"))
-    fields, error = collect_result_files(record, publish_progress=publish)
+    _, fields, error = collect_result_files(record, publish=publish)
     assert isinstance(error, OSError)
     assert fields["file_failure_phase"] == FailurePhase.FILES
 
     (tmp_path / "part-later.dat").write_text("later")
     monkeypatch.setattr(availability, "snapshot_result_files", original)
-    monkeypatch.setattr(availability, "local_manifest",
-                        lambda *a: pytest.fail("A committed plan must not be rediscovered"))
-    fields, error = collect_result_files(saved[0], publish_progress=publish)
+    monkeypatch.setattr(availability, "discover_result_files",
+                        lambda *a, **k: pytest.fail("A committed plan must not be rediscovered"))
+    _, fields, error = collect_result_files(saved[0], publish=publish)
     assert error is None
     assert len(saved) == 1
     assert fields["file_state"] == RunFileState.DONE
-    assert {version.path for version in fields["files"].outputs.versions_by_path().values()} == {first}
+    assert {version.path for version in fields["files"].outputs.versions_by_path().values()} == {str(first)}
 
 
 def test_failed_pattern_is_not_hidden_by_literal_member_with_same_name(tmp_path):
@@ -1087,8 +1091,7 @@ def test_remote_cache_discovery_reuses_baselines_and_keeps_disappeared_members(t
 
 @pytest.mark.parametrize("matched", [False, True])
 def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, matched):
-    from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.availability import local_manifest
+    from kkrunner.files.availability import discover_result_files
 
     literal = tmp_path / "result[1].dat"
     literal.write_text("stream")
@@ -1098,7 +1101,7 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
     files = FileManifest(
         outputs=OutputFiles((FileEntry(literal, kind="pattern", availability_state="pending"),), stdout=FileEntry(literal, availability_state="pending")),
     )
-    found = local_manifest(files, ExecutionStatus(RunState.FINISHED, return_code=0))
+    found = discover_result_files(files)
     assert found.outputs.stdout.availability_state == "available"
     if matched:
         output, = found.outputs.entries
@@ -1218,7 +1221,6 @@ def test_output_collection_rejects_uncollected_named_stream(tmp_path, role):
 
 
 def test_published_local_streams_share_result_discovery(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files import availability
 
     stream = tmp_path / "combined.log"
@@ -1238,13 +1240,12 @@ def test_published_local_streams_share_result_discovery(tmp_path, monkeypatch):
         return discover(declarations, **kwargs)
 
     monkeypatch.setattr(availability, "discover_members", observe)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    result = availability.local_manifest(files, status)
+    result = availability.discover_result_files(files)
     assert requests == [[(str(stream), "file"), (str(other), "file")]]
     assert result.outputs.stdout == result.outputs.stderr
     assert result.outputs.stdout.availability_state == "available"
     assert result.outputs.entries[0].availability_state == "available"
-    assert availability.local_manifest(result, status) is result
+    assert availability.discover_result_files(result) is result
     assert len(requests) == 1
 
 
@@ -1259,6 +1260,8 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
                                                           outcome, phase, code, expected):
     from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
     from kkrunner.files import availability
+    from kkrunner.runs.records import RunRecord
+    from kkrunner.runs.processing import collect_result_files
 
     path = tmp_path / "stdout"
     files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path)))
@@ -1268,8 +1271,10 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
         path.write_text("unpublished")
         monkeypatch.setattr(availability, "discover_members",
                             lambda *a, **k: pytest.fail("Unpublished stream must not be discovered"))
-    result = availability.local_manifest(files, status)
-    assert result.outputs.stdout.availability_state == expected
+    record = RunRecord.new(directory=tmp_path, files=files).update_native(status)
+    _, fields, error = collect_result_files(record)
+    assert fields["files"].outputs.stdout.availability_state == expected
+    assert (error is not None) == (expected == "failed")
 
 
 def test_result_expansions_keep_root_positions_and_append_new_members(tmp_path):

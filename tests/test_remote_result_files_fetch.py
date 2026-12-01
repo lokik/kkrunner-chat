@@ -1253,7 +1253,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
         ),
     )
     # File collection needs neither a backend reference nor an installed backend.
-    fields, error = collect_result_files(record.update_native(ExecutionStatus(RunState.CANCELLED)))
+    _, fields, error = collect_result_files(record.update_native(ExecutionStatus(RunState.CANCELLED)))
     files = fields["files"]
     assert error is None
     assert (local / "stdout").read_text() == "result"
@@ -1281,7 +1281,7 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
 
     monkeypatch.setattr(SshTarget, "call_async", unexpected)
     monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("Incomplete mapping must not contact target"))
-    fields, error = collect_result_files(
+    _, fields, error = collect_result_files(
         record.update_native(ExecutionStatus(RunState.CANCELLED)),
     )
     files = fields["files"]
@@ -1313,7 +1313,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     from dataclasses import replace
     record = replace(record, files=record.files.with_outputs(record.files.outputs.retry_failed_files()))
-    fields, error = collect_result_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING))
+    _, fields, error = collect_result_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING))
     files = fields["files"]
     assert error is None
     assert len(files.outputs.entries) == 1
@@ -1353,7 +1353,6 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     )
     from dataclasses import replace
     record = replace(record, state=RunState.CANCELLED, file_state=RunFileState.COLLECTING)
-    status = record.observed_status()
 
     def unexpected_io(*args, **kwargs):
         pytest.fail("Captured results must not query or transfer remote files")
@@ -1364,12 +1363,12 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     session = None
     if not via_client:
         session = attached_file_fixture(target, record.files)
-        with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
-            collect_fixture(session, status)
+        with pytest.raises(RuntimeError, match="requires uncaptured output"):
+            collect_fixture(session)
         assert session.files == files
     from kkrunner.client import file_session as file_session_module
     monkeypatch.setattr(file_session_module, "collect_results", lambda *args, **kwargs: pytest.fail("No collection needed"))
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     finalized = fields["files"]
     assert fields["file_state"] is RunFileState.FAILED
     assert error is None
@@ -1414,14 +1413,14 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     status = ExecutionStatus(RunState.FINISHED)
-    fields, error = collect_result_files(record.update_native(status))
+    _, fields, error = collect_result_files(record.update_native(status))
     partial = fields["files"]
     assert isinstance(error, OSError)
     assert partial.outputs.caches[0].availability_state == "available"
     assert partial.outputs.caches[1].availability_state == "failed"
 
     fail_second = False
-    fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
+    _, fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
     completed = fields["files"]
     assert error is None
     assert all(cache.availability_state == "available" for cache in completed.outputs.caches)
@@ -1475,7 +1474,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
 
     monkeypatch.setattr(file_transport, "get_files", download)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    fields, error = collect_result_files(record.update_native(status))
+    _, fields, error = collect_result_files(record.update_native(status))
     partial = fields["files"]
     assert isinstance(error, OSError)
     assert (local / "first-1.dat").read_text() == "first-1.dat"
@@ -1500,7 +1499,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     fail_second = False
-    fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
+    _, fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
     completed = fields["files"]
     if rewrite and kind == "output":
         assert isinstance(error, OSError)
@@ -1510,7 +1509,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         assert first.digest == tuple(partial.outputs.versions_by_path().values())[0].digest
         assert not first.is_current()
         # A second retry must still reject the changed bytes.
-        fields, error = collect_result_files(
+        _, fields, error = collect_result_files(
             replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.with_outputs(completed.outputs.retry_failed_files())),
         )
         assert isinstance(error, OSError)
@@ -1547,7 +1546,7 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
         ),
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
-    fields, error = collect_result_files(
+    _, fields, error = collect_result_files(
         record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
     )
     files = fields["files"]
@@ -1599,7 +1598,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    fields, error = collect_result_files(record.update_native(status))
+    _, fields, error = collect_result_files(record.update_native(status))
     files = fields["files"]
     assert isinstance(error, PermissionError)
     assert str(error) == "cannot expand source"
@@ -1767,7 +1766,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     monkeypatch.setattr(file_transport, "query_target_files", query)
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
 
-    fields, error = collect_result_files(
+    _, fields, error = collect_result_files(
         record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
     )
 
@@ -2349,7 +2348,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries)
     monkeypatch.setattr(file_transport, "get_files", download_batch)
-    fields, error = collect_result_files(
+    _, fields, error = collect_result_files(
         record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
     )
     assert error is None
@@ -2441,19 +2440,18 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
         (remote / first.name).unlink()
     (remote / second.name).unlink()
     (remote / "result-later.dat").write_text("not selected")
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if optional:
-        result = collect_fixture(session, status, sync=False)
+        result = collect_fixture(session, sync=False)
         assert result.outputs.captured_at is not None
         assert result.outputs.entries[-1].availability_state == "skipped"
     else:
         with pytest.raises(FileNotFoundError, match="disappeared"):
-            collect_fixture(session, status, sync=False)
+            collect_fixture(session, sync=False)
         assert session.files.outputs.captured_at is None
         assert session.files.outputs.entries[-1].availability_state == "failed"
         session.files = session.files.with_outputs(session.files.outputs.retry_failed_files())
         with pytest.raises(FileNotFoundError, match="disappeared"):
-            collect_fixture(session, status, sync=False)
+            collect_fixture(session, sync=False)
     assert session.files.outputs.entries[0].availability_state == (
         "available" if published else "skipped" if optional else "failed"
     )
@@ -2495,13 +2493,13 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    fields, error = collect_result_files(record.update_native(status))
+    _, fields, error = collect_result_files(record.update_native(status))
     partial = fields["files"]
     assert isinstance(error, OSError)
     assert [entry.availability_state for entry in partial.outputs.entries] == ["skipped", "failed"]
     (remote / skipped).write_text("later file")
     fail = False
-    fields, error = collect_result_files(
+    _, fields, error = collect_result_files(
         replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())),
     )
     assert error is None
@@ -2540,7 +2538,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     # A missing optional diagnostic is normally skipped before transfer.
     # Supply the remote file so failure is injected after the first receipt.
     (remote / "err").write_text("diagnostic")
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     assert isinstance(error, OSError)
     assert str(error) == "second transfer failed"
     partial = fields["files"]
@@ -2573,7 +2571,7 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
                      file_state=RunFileState.COLLECTING)
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     assert error is None
     files = fields["files"]
     assert files.outputs.stdout.availability_state == "available"
@@ -2624,7 +2622,7 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
         return results
 
     monkeypatch.setattr(file_transport, "get_files", download)
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     if transport_fails:
         assert error is failure
     else:
@@ -2691,7 +2689,7 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
                      file_state=RunFileState.COLLECTING)
     assert not record.requires_file_digests
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     files = fields["files"]
     if changed:
         assert isinstance(error, OSError)
