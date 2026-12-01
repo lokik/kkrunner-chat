@@ -267,10 +267,12 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
     sources = {}
 
     def reply(facts):
-        if control is not None or cancel is not None:
-            facts = dict(facts, output_drained=drained)
-        if output_error is not None:
-            facts = dict(facts, output_error=output_error)
+        if control is not None or cancel is not None or output_error is not None:
+            facts = dict(facts)
+            if control is not None or cancel is not None:
+                facts["output_drained"] = drained
+            if output_error is not None:
+                facts["output_error"] = output_error
         return facts
 
     async def emit(kind, data):
