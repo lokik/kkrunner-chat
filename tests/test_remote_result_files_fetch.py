@@ -742,7 +742,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
 def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, remote_content):
     from dataclasses import replace
     from kkrunner import RunStore
-    from kkrunner.files import versions
+    from kkrunner.files import queries
     from kkrunner.runs.manager import RunManager
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -778,14 +778,14 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
         file_state=RunFileState.DONE,
     )
 
-    original_digest = versions.file_digest
+    open_file = queries.open_regular_file
 
-    def digest(path, **kwargs):
+    def observe(path):
         from pathlib import Path
         assert Path(path) != existing, "Recovery must not hash an existing result"
-        return original_digest(path, **kwargs)
+        return open_file(path)
 
-    monkeypatch.setattr(versions, "file_digest", digest)
+    monkeypatch.setattr(queries, "open_regular_file", observe)
     restored = manager.retrieve_result_files(record)
     assert existing.read_text() == "existing"
     assert restored.files.outputs[0] == record.files.outputs[0]
