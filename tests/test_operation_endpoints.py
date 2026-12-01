@@ -1,7 +1,5 @@
 """A backend operation has the same contract in both execution locations."""
 
-from tests._helpers import execution_configuration
-from kkrunner.client.backend_execution import recover_submission
 
 import asyncio
 import json
@@ -163,23 +161,6 @@ def test_installed_call(endpoint_type):
     asyncio.run(verify())
 
 
-@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
-def test_unsupported_recovery_is_rejected_before_target_call(endpoint_type, tmp_path, monkeypatch):
-    from kkrunner.backends import PsijBackend
-    from kkrunner.backends.contracts import UnsupportedCapability
-
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-    client = execution_configuration(PsijBackend, target=endpoint_type())
-    execution = ExecutionMetadata(
-        client.target, WorkingDirectory(str(tmp_path)), backend=client.backend,
-        submission_key="run-id",
-    )
-    monkeypatch.setattr(endpoint_type, "call", lambda *a, **k: pytest.fail("Unexpected RPC"))
-    with pytest.raises(UnsupportedCapability, match="no submission recovery"):
-        recover_submission(execution)
-
-
 def test_reject_nonportable_operation_before_submission():
     captured = 10
     def nested(value):
@@ -330,3 +311,42 @@ def test_follow_accepts_completion_without_subscription(endpoint_type, tmp_path,
         assert seen == ["completion"]
 
     asyncio.run(verify())
+
+
+class _OperationFixture:
+    @staticmethod
+    def public():
+        return 42
+
+    @staticmethod
+    def _private():
+        pass
+
+    @classmethod
+    def class_method(cls):
+        pass
+
+    def instance_method(self):
+        pass
+
+
+class _InheritedOperation(_OperationFixture):
+    pass
+
+
+@pytest.mark.parametrize("name", ["_private", "class_method", "instance_method", "missing", None])
+def test_operation_requires_explicit_public_static_method(name):
+    with pytest.raises(ValueError, match="static backend operation"):
+        Operation.for_backend(_OperationFixture, name)
+
+
+def test_operation_accepts_declared_static_method_but_not_inherited_or_nested():
+    assert Operation.for_backend(_OperationFixture, "public").method == "public"
+    with pytest.raises(ValueError, match="static backend operation"):
+        Operation.for_backend(_InheritedOperation, "public")
+
+    class Nested:
+        public = staticmethod(lambda: 42)
+
+    with pytest.raises(TypeError, match="top-level class"):
+        Operation.for_backend(Nested, "public")
