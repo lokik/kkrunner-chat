@@ -41,7 +41,7 @@ class Run:
 
     Every Run owns a RunRecord. Only tracked runs register it in a store.
     Native execution, observation and file completion share one owner.
-    The caller serializes run(), submit(), wait() and close() and consumes
+    The caller serializes run(), submit(), wait(), refresh() and close() and consumes
     the result once. Use a fresh handle for another observation or retry.
     cancel(), stop_observation() and listener changes may run concurrently.
 
@@ -603,7 +603,7 @@ class Run:
         return self._result_or_raise()
 
     def refresh(self):
-        """Explicitly refresh native execution and tracked file progress."""
+        """Observe native facts and settle confirmed local files without invoking the processor."""
         record = self._record
         if record.store is not None:
             refreshed, = self.manager.refresh((record,))
@@ -611,9 +611,14 @@ class Run:
             with self._lock:
                 self._record = (refreshed if self._record is record else
                                 resolve_record(record, record.store))
-        elif record.execution.backend_id is not None and record.native_observation_pending:
-            observed, = backend_execution.status_executions(record.execution)
-            self._record_native(observed, before=record)
+        else:
+            if record.native_status_queryable:
+                observed, = backend_execution.status_executions(record.execution)
+                record = self._record_native(observed, before=record)
+            if record.file_completion_pending:
+                confirmed, _ = finish_files(record, publish=self._set_file_state, retrieve_ended=False)
+                if record.file_state.is_finalizing:
+                    acknowledge_receipts(confirmed, result=True)
         return self.state
 
     def close(self):

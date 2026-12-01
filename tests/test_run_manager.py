@@ -328,6 +328,19 @@ def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
         assert calls == ["status"]
 
 
+def test_refresh_reclassifies_saved_new_snapshot(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    executor = _Executor()
+    use_test_native(monkeypatch, executor)
+    stale = manager.store.save(manager.new_record(
+        directory=tmp_path, target=executor.target, backend=executor.backend,
+    ))
+    current = stale.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
+    refreshed, = manager.refresh((stale,))
+    assert refreshed.state == RunState.RUNNING
+    assert executor.status_calls == [(current.execution,)]
+
+
 def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
@@ -813,3 +826,5 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     pending = phase == RunFileState.WAITING
     assert queries == ([["native"]] if pending else [])
     assert run.return_code == (0 if pending else None)
+    assert run.file_state == RunFileState.DONE
+    assert run.files.outputs.captured_at is not None

@@ -290,7 +290,7 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     assert run.refresh() is RunState.FINISHED
     record = run.record
     assert record.return_code == 0
-    assert record.file_state == RunFileState.DISCOVERING
+    assert record.file_state == RunFileState.FAILED
     assert record.file_failure_phase == FailurePhase.OUTPUT
     assert record.file_message == "publisher lost"
     run.close()
@@ -1034,19 +1034,16 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
         for identity in ("first", "second")
     )
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Unsupported status query reached the target")
-
-    monkeypatch.setattr(type(client.target), "call", unexpected)
     calls = []
 
-    def observe(*executions):
-        calls.append(executions)
+    def observe(target, operation, identities):
+        assert operation.method == "status"
+        calls.append(identities)
         raise UnsupportedCapability("This backend has no independent status query")
 
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", observe)
+    monkeypatch.setattr(type(client.target), "call", observe)
     refreshed = manager.refresh(records)
-    assert calls == [tuple(record.execution for record in records)]
+    assert calls == [["first", "second"]]
     for before, after in zip(records, refreshed):
         assert after.state == RunState.UNKNOWN
         assert after.message == "This backend has no independent status query"
