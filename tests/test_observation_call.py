@@ -5,14 +5,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from kkrunner.targets.calls import _Call
+from kkrunner.targets.calls import Call
+
+
+def _call(**options):
+    return Call(lambda _: asyncio.get_running_loop().create_future(), AsyncMock(), **options)
 
 
 @pytest.mark.parametrize("with_completion", [False, True])
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
 def test_observation_releases_call(with_completion, outcome):
     async def exercise():
-        call = _Call()
+        call = _call()
         subscription = object()
         completion = AsyncMock() if with_completion else None
         call.close = AsyncMock()
@@ -35,31 +39,26 @@ def test_observation_releases_call(with_completion, outcome):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("transport", ["local", "ssh"])
 @pytest.mark.parametrize("observe_only", [False, True])
 @pytest.mark.parametrize("write_fails", [False, True])
-def test_cancel_control_respects_call_ownership(transport, observe_only, write_fails):
-    from kkrunner.targets.implementations.local.call import LocalCall
-    from kkrunner.targets.implementations.ssh.call import SshCall
+def test_cancel_control_respects_call_ownership(observe_only, write_fails):
 
     async def exercise():
-        cls = LocalCall if transport == "local" else SshCall
-        call = cls.__new__(cls)
-        _Call.__init__(call, observe_only=observe_only)
-        call._send_control = AsyncMock(side_effect=OSError("closed") if write_fails else None)
+        send = AsyncMock(side_effect=OSError("closed") if write_fails else None)
+        call = Call(lambda _: asyncio.get_running_loop().create_future(), send, observe_only=observe_only)
         call.close = AsyncMock()
 
         if observe_only:
             with pytest.raises(RuntimeError, match="Observation-only"):
                 await call.cancel()
-            call._send_control.assert_not_awaited()
+            send.assert_not_awaited()
         elif write_fails:
             with pytest.raises(OSError, match="closed"):
                 await call.cancel()
-            call._send_control.assert_awaited_once_with(b"cancel")
+            send.assert_awaited_once_with(b"cancel")
         else:
             await call.cancel()
-            call._send_control.assert_awaited_once_with(b"cancel")
+            send.assert_awaited_once_with(b"cancel")
 
         # A failed control write does not own the invocation's lifetime.
         call.close.assert_not_awaited()
@@ -72,7 +71,7 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
     from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
-        call = _Call(output=False)
+        call = _call(output=False)
         loop = asyncio.get_running_loop()
         terminal, completion = loop.create_future(), loop.create_future()
         changing, released = asyncio.Event(), asyncio.Event()
@@ -108,7 +107,7 @@ def test_completion_control_failure_does_not_cancel_invocation():
     from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
-        call = _Call()
+        call = _call()
         loop = asyncio.get_running_loop()
         call._task = loop.create_future()
         completion = loop.create_future()
@@ -128,7 +127,7 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
     from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
-        call = _Call()
+        call = _call()
         loop = asyncio.get_running_loop()
         call._task, completion = loop.create_future(), loop.create_future()
         call._send_control = AsyncMock()
@@ -150,7 +149,7 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
 @pytest.mark.parametrize("fails", [False, True])
 def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fails, monkeypatch):
     async def exercise():
-        call = _Call()
+        call = _call()
         acceptance = {"state": "running", "remote_id": "job"}
         outcome = {"state": "failed"}
 
@@ -188,7 +187,7 @@ def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fai
 
 def test_cancelled_submission_wait_does_not_cancel_acceptance_or_invocation():
     async def exercise():
-        call = _Call()
+        call = _call()
         release = asyncio.Event()
         acceptance = {"state": "running", "remote_id": "job"}
         outcome = {"state": "finished"}
@@ -216,7 +215,7 @@ def test_cancelled_output_wait_does_not_cancel_invocation():
     from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
-        call = _Call()
+        call = _call()
         call._task = asyncio.get_running_loop().create_future()
         subscription = OutputSubscription(lambda: True)
         waiting = asyncio.create_task(call.wait(subscription))
@@ -235,7 +234,8 @@ def test_cancelled_output_wait_does_not_cancel_invocation():
 
 @pytest.mark.parametrize("outcome", ["pending", "finished", "failed"])
 def test_local_close_retires_owned_task_without_control_write(outcome):
-    from kkrunner.targets.implementations.local.call import LocalCall
+    from kkrunner.targets import LocalTarget
+    from kkrunner.targets.contracts import Operation
 
     async def exercise():
         entered, released = asyncio.Event(), asyncio.Event()
@@ -251,7 +251,7 @@ def test_local_close_retires_owned_task_without_control_write(outcome):
             finally:
                 released.set()
 
-        call = LocalCall(invoke, {}, lambda *_: None)
+        call = await LocalTarget().open_call(Operation.standalone(invoke), {}, lambda *_: None)
         await entered.wait()
         await call.close()
         assert released.is_set()
@@ -271,12 +271,12 @@ def test_local_close_retires_owned_task_without_control_write(outcome):
 @pytest.mark.parametrize("graceful", [False, True])
 def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful):
     from types import SimpleNamespace
-    from kkrunner.targets.implementations.ssh.call import SshCall
+    from kkrunner.targets.implementations.ssh import follow
 
     async def exercise():
         eof, entered, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-        async def invoke():
+        async def invoke(*args, **kwargs):
             entered.set()
             try:
                 await eof.wait()
@@ -286,12 +286,9 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
             finally:
                 released.set()
 
-        call = SshCall.__new__(SshCall)
-        _Call.__init__(call)
-        call._process = SimpleNamespace(stdin=SimpleNamespace(
-            is_closing=eof.is_set, close=eof.set,
-        ))
-        call._task = asyncio.create_task(invoke())
+        process = SimpleNamespace(stdin=SimpleNamespace(is_closing=eof.is_set, close=eof.set))
+        monkeypatch.setattr(follow, "follow_framed_command", invoke)
+        call = follow.open_framed_call(process, lambda *_: None)
         await entered.wait()
         if not graceful:
             original = asyncio.wait
@@ -316,7 +313,7 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
 
 def test_plain_wait_creates_no_control_tasks(monkeypatch):
     async def exercise():
-        call = _Call()
+        call = _call()
         call._task = asyncio.get_running_loop().create_future()
         facts = {"state": "finished"}
         asyncio.get_running_loop().call_soon(call._task.set_result, facts)
@@ -335,7 +332,7 @@ def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
     from kkrunner.client.contracts import OutputSubscription
 
     async def exercise():
-        call = _Call(output=False)
+        call = _call(output=False)
         call._task = asyncio.get_running_loop().create_future()
         facts = {"state": "finished"}
         if outcome == "finished":
@@ -367,7 +364,7 @@ def test_completed_invocation_creates_no_control_tasks(outcome, monkeypatch):
 
 def test_completion_without_subscription_creates_only_completion_forwarder():
     async def exercise():
-        call = _Call()
+        call = _call()
         call._task = asyncio.get_running_loop().create_future()
         facts = {"state": "finished"}
 
@@ -387,18 +384,14 @@ def test_completion_without_subscription_creates_only_completion_forwarder():
 @pytest.mark.parametrize("transport", ["local", "ssh"])
 @pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
 def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monkeypatch):
-    from types import SimpleNamespace
-    from kkrunner.targets.implementations.ssh.call import SshCall
-
     async def exercise():
-        call = _Call() if transport == "local" else SshCall.__new__(SshCall)
-        _Call.__init__(call)
-        call._task = asyncio.get_running_loop().create_future()
         closed = []
-        if transport == "ssh":
-            call._process = SimpleNamespace(stdin=SimpleNamespace(
-                is_closing=lambda: bool(closed), close=lambda: closed.append(True),
-            ))
+
+        def close_control():
+            if not closed:
+                closed.append(True)
+
+        call = _call(close_control=close_control if transport == "ssh" else None)
         if outcome == "finished":
             call._task.set_result({"state": "finished"})
         elif outcome == "failed":
@@ -423,5 +416,30 @@ def test_close_completed_invocation_needs_no_async_wait(transport, outcome, monk
                 await call.wait()
         else:
             assert await call.wait() == {"state": "finished"}
+
+    asyncio.run(exercise())
+
+
+
+def test_failed_control_close_still_retires_invocation():
+    async def exercise():
+        entered, released = asyncio.Event(), asyncio.Event()
+
+        async def invoke(started):
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                released.set()
+
+        def close_control():
+            raise OSError("control close failed")
+
+        call = Call(invoke, AsyncMock(), close_control=close_control)
+        await entered.wait()
+        with pytest.raises(OSError, match="control close failed"):
+            await call.close()
+        assert released.is_set()
+        assert call._task.cancelled()
 
     asyncio.run(exercise())

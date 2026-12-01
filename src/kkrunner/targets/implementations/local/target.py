@@ -26,13 +26,29 @@ class LocalTarget(Target):
 
     async def open_call(self, operation, argument, on_output, *, local_io=None,
                         submitting=True, observe_only=False, output=True, **options):
-        from .call import LocalCall
+        from ...calls import Call, OutputSink
+
+        function = operation.resolve()
+        control = asyncio.StreamReader()
         files, stdin = (None, None) if local_io is None else local_io
-        return LocalCall(
-            operation.resolve(), argument, on_output,
-            files=files, stdin=stdin, observe_only=observe_only, output=output,
-            follow_options=None if submitting else dict(options, output=output),
-        )
+
+        async def invoke(started):
+            io = {} if files is None else {"files": files, "stdin": stdin}
+            if submitting:
+                io["started"] = started
+            else:
+                io.update(options, output=output)
+            if not output:
+                io["output"] = False
+            return await function(
+                argument, stdout=OutputSink(on_output, "out"),
+                stderr=OutputSink(on_output, "err"), control=control, **io,
+            )
+
+        async def send(command):
+            control.feed_data(command + b"\n")
+
+        return Call(invoke, send, observe_only=observe_only, output=output, submitting=submitting)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
         if rpc_timeout is not None:
