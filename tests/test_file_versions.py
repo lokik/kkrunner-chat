@@ -400,7 +400,7 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
     assert tuple(captured.outputs.versions_by_path().values()) == (version,)
     assert tuple(files.outputs.versions_by_path().values()) == ()
-    assert tuple(captured.with_outputs(captured.outputs.publish_results(versions={})).outputs.versions_by_path().values()) == ()
+    assert captured.outputs.publish_results(versions={}) is captured.outputs
     with pytest.raises(ValueError, match="concrete collected file"):
         OutputDeclarations().publish_results(versions={str(path): version})
     with pytest.raises(TypeError):
@@ -475,9 +475,12 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     ))
     assert updated == version
     output = FileEntry(path, availability_state="available", version=version)
+    other_path = tmp_path / "other"
+    other_path.write_text("independent result")
+    other = FileEntry(other_path, availability_state="available", version=FileVersion.capture(other_path))
     cache = FileEntry(tmp_path / "cache", availability_state="available")
     scratch = FileEntry(tmp_path / "scratch", collect=False)
-    files = FileManifest( outputs=OutputDeclarations((output, scratch), caches=(cache,), stdout=output),)
+    files = FileManifest(outputs=OutputDeclarations((output, scratch, other), caches=(cache,), stdout=output))
 
     def unexpected(*args):
         pytest.fail("Publication must not compare content identities")
@@ -486,6 +489,7 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     refreshed = files.with_outputs(files.outputs.publish_results(versions={str(path): updated}))
     assert refreshed.outputs.stdout.version is refreshed.outputs[0].version is updated
     assert refreshed.outputs[1] is scratch
+    assert refreshed.outputs[2] is other
     assert refreshed.outputs.caches[0] is cache
     assert refreshed.with_outputs(refreshed.outputs.publish_results(versions={str(path): updated})) is refreshed
     assert refreshed.with_outputs(refreshed.outputs.publish_results(availability={str(path): ("available", None)})) is refreshed
@@ -512,7 +516,7 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("available", None)},
                                      versions={str(path): version})) is published
     assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("failed", "error")})).outputs.stdout.version is version
-    assert published.with_outputs(published.outputs.publish_results(versions={})).outputs.stdout.version is None
+    assert published.outputs.publish_results(versions={}) is published.outputs
 
 
 def test_file_state_reads_final_literal_versions(tmp_path):
