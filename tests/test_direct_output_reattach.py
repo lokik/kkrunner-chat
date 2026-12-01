@@ -1,8 +1,8 @@
 """Direct attachments follow saved output without re-submitting a computation."""
 
-from tests._helpers import execution_configuration
-
-from tests._helpers import open_native_run_parts
+from kkrunner import Run, RunFileState, RunState
+from kkrunner.runs.records import RunRecord
+from kkrunner.execution import ExecutionStatus
 from kkrunner.files import OutputFiles
 
 import asyncio
@@ -36,28 +36,27 @@ def linux_identity(pid):
     return f"direct:{pid}:{ticks}:{boot}"
 
 
-def test_direct_output_attachment_does_not_submit(tmp_path):
+def test_direct_output_attachment_does_not_submit(tmp_path, monkeypatch):
+    from dataclasses import replace
+
     output = tmp_path / "output.txt"
     output.write_text("existing")
-    endpoint = execution_configuration(DirectBackend)
-    execution = ExecutionMetadata(
-        LocalTarget(), WorkingDirectory(str(tmp_path)),
-        backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
-    )
     files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0))
-    run = open_native_run_parts(endpoint, execution, files)
-    assert run.backend_id == "legacy-opaque-id"
-    assert not hasattr(run, "_file_session")
-    assert run.record.files == files
-    options = run._configure_observation()
-    assert options["stdout_path"] == str(output)
-    from concurrent.futures import ThreadPoolExecutor
+    record = RunRecord.new(directory=tmp_path, backend=BackendConfig(DirectBackend.name), files=files, detached=True)
+    record = replace(record, file_state=RunFileState.WAITING)
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="legacy-opaque-id")
 
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pool.submit(run._execute_native, follow_options=options).result(timeout=3)
-    record = run.record
-    assert record.state.value == "unknown"
-    assert "identity" in record.message
+    def unexpected(*args, **kwargs):
+        pytest.fail("An existing execution must not submit a new process")
+
+    monkeypatch.setattr(DirectBackend, "stream", staticmethod(unexpected))
+    run = Run(record=record)
+    result = run.wait()
+    assert result.state == RunState.UNKNOWN
+    assert run.backend_id == record.execution.backend_id
+    assert "identity" in run.record.message
+    assert run.record.files == files
+    assert output.read_text() == "existing"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")

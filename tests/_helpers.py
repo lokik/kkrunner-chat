@@ -141,40 +141,12 @@ def inject_native_operations(run, operations):
             setattr(run, method, invoke)
 
 
-def create_native_run_parts(client, spec, *, submission_key=None):
-    from dataclasses import replace
-
-    run = configured_run(client, spec)
-    if submission_key is not None:
-        run._record = replace(run.record, execution=replace(run.record.execution, submission_key=submission_key))
-    return run, file_fixture(client.target, run.record.files)
-
-
 def prepare_native_submission(job, request):
     """Stage a native-only test; _execute_native() commits the actual submission boundary."""
     from kkrunner import RunFileState
 
     job._record = job.record.update_files(file_state=RunFileState.PREPROCESSING)
     return request
-
-
-def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None):
-    from dataclasses import replace
-    from kkrunner import RunFileState
-    from kkrunner.runs.records import RunRecord
-
-    from kkrunner.client.backend_execution import status_executions
-
-    status, = status_executions(execution)
-    record = RunRecord.new(directory=execution.directory, target=execution.target,
-                           backend=execution.backend, files=manifest, detached=True)
-    record = replace(record, execution=execution, file_state=RunFileState.WAITING)
-    return native_run(initial_status=status, client=endpoint, record=record,
-                      output_listener=output_listener)
-
-
-def open_native_run(endpoint, record, **options):
-    return open_native_run_parts(endpoint, record.execution, record.files, **options)
 
 
 def local_execution_request(spec):

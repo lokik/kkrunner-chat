@@ -7,7 +7,7 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.backends import SupervisedBackend
-from tests._helpers import create_native_run_parts, prepare_native_submission, drive_native
+from tests._helpers import native_run, prepare_native_submission, drive_native
 
 
 def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
@@ -19,7 +19,7 @@ def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
         mapping=FileMapping(local_root=tmp_path, remote_root="/scratch/work"),
     ),
     )
-    job, files = create_native_run_parts(client, spec, submission_key="kkrunner-run-id")
+    job = native_run(client=client, spec=spec, submission_key="kkrunner-run-id", detached=True)
     requests = []
 
     def call(target, operation, request):

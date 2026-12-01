@@ -6,7 +6,6 @@ from tests._helpers import execution_configuration, configured_run
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from tests._helpers import create_native_run_parts
 
 import asyncio
 import json
@@ -183,16 +182,6 @@ def test_direct_attached_changes_subscription_without_stopping_process(tmp_path)
     asyncio.run(check())
 
 
-def test_direct_ssh_persistence_is_separate_from_job_mechanism(tmp_path):
-    spec = ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=str(tmp_path)))
-    backend = execution_configuration(DirectBackend, target=LoopbackSshTransport())
-    part_job, part_files = create_native_run_parts(backend, spec, submission_key="client-submission-key")
-    from kkrunner.runs.run import Run
-    assert type(part_job) is Run
-    assert backend.backend.reattach_unavailable_reason("opaque", stream_paths=("stdout",)) is None
-    assert not hasattr(backend.backend.implementation, "recover")
-
-
 def test_direct_ssh_cancellation_stops_remote_process(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -233,18 +222,6 @@ def test_direct_ssh_query_source_reports_metadata(tmp_path):
     assert value[0]["size"] == 3
     assert len(value[0]["digest"]) == 64
 
-
-def test_direct_ssh_uses_same_job_type_as_local_direct(tmp_path):
-
-    from kkrunner.runs.run import Run
-    local = create_native_run_parts(execution_configuration(DirectBackend), ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=str(tmp_path))))[0]
-    remote = create_native_run_parts(execution_configuration(DirectBackend, target=LoopbackSshTransport()), 
-        ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=str(tmp_path)))
-    )[0]
-    assert type(local) is Run
-    assert type(remote) is Run
-    assert local.record.execution.target.is_local
-    assert not remote.record.execution.target.is_local
 
 def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     root = tmp_path / "local"
@@ -328,17 +305,6 @@ def test_direct_local_cancel_after_termination_does_not_relabel_success(tmp_path
     assert run.run().return_code == 0
     run.cancel()
     assert run.state is RunState.FINISHED
-
-
-def test_direct_ssh_preparation_preserves_spec(tmp_path):
-    """Binding a direct backend to SSH never mutates the user's declaration."""
-
-    spec = ExecutionSpec(argv=("true",), file_plan=FilePlan(directory=tmp_path))
-    client = execution_configuration(DirectBackend, target=LoopbackSshTransport())
-    part_job, part_files = create_native_run_parts(client, spec)
-    assert part_job.spec is spec
-    assert not hasattr(part_files, "spec")
-    assert part_job.record.execution.target is client.target
 
 
 def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):

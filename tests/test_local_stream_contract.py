@@ -2,9 +2,7 @@
 
 from tests._helpers import execution_configuration, configured_run
 
-import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from tests._helpers import create_native_run_parts, prepare_native_submission, drive_native
 
 import asyncio
 import os
@@ -137,18 +135,12 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
         argv=(sys.executable, "-c", "print('ok')"),
         file_plan=FilePlan(directory=str(tmp_path), output_files=("missing.output",)),
     )
-    client = execution_configuration(DirectBackend)
-    part_job, part_files = create_native_run_parts(client, spec)
-    request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.record.execution.directory, spec=spec)
-    prepare_native_submission(part_job, request)
-    assert drive_native(part_job, request=request).return_code == 0
-    assert part_job.state is RunState.FINISHED
-
-    run = configured_run(client, spec, tracked=False)
+    run = _run(spec)
     with pytest.raises(FileNotFoundError, match="Required output file is missing"):
         run.run()
     from kkrunner import RunFileState
     assert run.state is RunState.FINISHED
+    assert run.record.return_code == 0
     assert run.file_state is RunFileState.FAILED
     assert run.record.files.outputs.first_failed_file is not None
     assert run.record.failure_phase is None
