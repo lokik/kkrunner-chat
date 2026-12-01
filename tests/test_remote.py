@@ -278,9 +278,10 @@ def test_remote_executor_uses_remote_only_input(tmp_path, transfer_log):
     assert result.output == b"remote\n"
     assert not remote_only.exists()
     assert all((dst != remote_file for _, dst in transfer_log.uploads))
-    # The remote-only input needs a digest in the staging observation itself.
+    # The untracked auxiliary input needs existence evidence, not a digest.
     assert len(observations) == 1
-    assert observations[0][str(remote_file)] is None
+    assert isinstance(observations[0], dict)
+    assert str(remote_file) not in observations[0]
 
 
 @pytest.mark.parametrize(
@@ -1812,7 +1813,10 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
         with pytest.raises(ValueError):
             discover_and_collect(session, status, sync=False)
         assert not destination.exists()
-        assert session.files.outputs[0].availability_state == "failed"
+        assert not session.files.outputs.entries
+        failed, = session.files.failed_declarations
+        assert failed.local_path == str(destination)
+        assert failed.availability_state == "failed"
 
 
 @pytest.mark.parametrize("policy", ("always", "missing", "changed", "never"))
@@ -1977,11 +1981,11 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     assert (local / "tree" / "extra").read_bytes() == b"preserve"
     if remote_run:
         assert transfer_log.downloads == [(remote / "tree" / "changed", local / "tree" / "changed")]
-    assert result.state() is FileState.CURRENT
+    assert result.state is FileState.CURRENT
     (local / "tree" / "new").write_bytes(b"unrelated")
-    assert result.state() is FileState.CURRENT
+    assert result.state is FileState.CURRENT
     (local / "tree" / "changed").write_bytes(b"overwritten")
-    assert result.state() is FileState.OVERWRITTEN
+    assert result.state is FileState.OVERWRITTEN
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER))
@@ -2311,7 +2315,7 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
     assert isinstance(staged_files.inputs, InputFiles)
     main, retained = staged_files.inputs.entries
-    assert session.files.input is main
+    assert staged_files.input is main
     assert [entry.local_path for entry in (main, retained)] == [
         str(local / "main.dat"), str(local / "retained.dat"),
     ]

@@ -775,9 +775,7 @@ def test_query_accepts_single_pass_sources(tmp_path, factory, rooted):
         yield first
 
     items = query_target_files(factory(), sources(), root=tmp_path if rooted else None)
-    assert [item["path"] for item in items] == (
-        [str(first), str(second)] if rooted else [str(first), str(second), str(first)]
-    )
+    assert [item["path"] for item in items] == [str(first), str(second)]
     assert all(item["status"] == "ok" for item in items)
 
 
