@@ -295,8 +295,13 @@ def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
     assert not local.exists()
 
 
+@pytest.mark.parametrize("reference", [None, ""])
+def test_direct_status_requires_nonempty_native_identity(reference):
+    with pytest.raises(ValueError, match="Status requires a list of nonempty native identities"):
+        DirectBackend.status([reference])
+
+
 @pytest.mark.parametrize("reference, message", [
-    (None, "A verifiable direct process identity is unavailable"),
     ("direct", "A verifiable direct process identity is unavailable"),
     ("direct:42:1", "A verifiable direct process identity is unavailable"),
     ("direct:42:1:invalid:extra", "A verifiable direct process identity is unavailable"),

@@ -90,9 +90,13 @@ def test_slurm_mpi_reserves_tasks_and_selects_launcher(monkeypatch, tmp_path, la
     from kkrunner.backends.implementations.slurm.backend import _submission
     from kkrunner.backends.support.messages import normalize_request
 
-    request = normalize_request(request_at(tmp_path, mpi_argv=("mpi-program", "input"),
-        mpi=MpiSpec(required=True, autodetect=launcher is None, process_count=4, launcher=launcher or ()), stdin="input",
-        mpi_uses_stdin=False))
+    request = normalize_request(local_execution_request(ExecutionSpec(
+        ("program", "argument"),
+        file_plan=FilePlan(directory=tmp_path, stdin="input"),
+        mpi_argv=("mpi-program", "input"),
+        mpi=MpiSpec(required=True, autodetect=launcher is None, process_count=4, launcher=launcher or ()),
+        mpi_uses_stdin=False,
+    )))
     args, script = _submission(request, {"cluster": None}, "kkrunner:test")
     assert "--ntasks=4" in args
     assert "--input=/dev/null" in args
@@ -597,7 +601,10 @@ def test_queue_status_and_recovery_share_conflict_policy(monkeypatch, states, ex
         assert status["error"] == "Ambiguous Slurm queue states"
     identity, recovered = slurm.recover("run-123")
     assert identity == ("123", marker)
-    assert (recovered.state.value if recovered is not None else "unknown") == expected
+    if expected == "unknown":
+        assert recovered is None
+    else:
+        assert recovered == status
     assert calls == ["squeue", "squeue"]
 
 
