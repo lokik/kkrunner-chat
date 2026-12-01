@@ -1,44 +1,45 @@
 """Process backend status and recoverable submission identity."""
 
-from kkrunner import RunFileState
 from kkrunner.files import OutputDeclarations
 from kkrunner.client import ExecutionClient, LocalTarget
 from kkrunner.backends.config import BackendConfig
-from types import SimpleNamespace
+import sys
 
 import pytest
 
 from kkrunner import RunState
 from kkrunner.backends import SupervisedBackend
-import asyncio
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.files import FileEntry, FileManifest
-from kkrunner.runs import ExecutionMetadata, FailurePhase, RunRecord, WorkingDirectory
+from kkrunner.runs import ExecutionMetadata, FailurePhase, WorkingDirectory
 
 
-def test_disappeared_local_process_is_unknown(monkeypatch):
+def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):
     executor = ExecutionClient(SupervisedBackend)
+    identity = process_operations.ProcessIdentity(
+        12345, 0, "linux-ticks", "00000000-0000-0000-0000-000000000001",
+    ) if sys.platform.startswith("linux") else process_operations.ProcessIdentity(12345, 0, "epoch")
     handle = encode_handle({
         "kind": "kkrunner",
-        "identity": {"pid": 12345, "start_time": 0, "time_basis": "linux-boot"},
+        "identity": identity.to_dict(),
         "receipt_id": "a" * 32,
-        "socket_path": "/missing/socket",
+        "socket_path": str(tmp_path / "socket"),
     })
-    record = RunRecord(
-        id="20261013-run",
-        state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory("/tmp"), handle, backend=BackendConfig("kkrunner")),
-        files=FileManifest(),
-        metadata={"test": {"task": "SCF"}},
-        processing_required=True,
+    execution = ExecutionMetadata(
+        executor.target, WorkingDirectory(str(tmp_path)), handle, backend=executor.backend,
     )
     monkeypatch.setattr(process_operations.mailbox, "read_outcome", lambda receipt_id: None)
-    monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(lambda cls, pid: None))
-    (status,) = executor.status(record.execution)
+
+    def absent(cls, pid):
+        assert pid == identity.pid
+        return None
+
+    monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(absent))
+    (status,) = executor.status(execution)
     assert status.state == RunState.UNKNOWN
+    assert status.return_code is None
+    assert status.file_error == "Supervisor exited without an available output receipt"
 
 
 def test_lost_is_not_a_run_state():
@@ -92,7 +93,7 @@ def test_local_status_projection_and_identity_recovery_are_independent(
         LocalTarget(), WorkingDirectory(str(tmp_path)), submission_key="test-run",
         backend=BackendConfig("kkrunner"),
     )
-    recovered = asyncio.run(ExecutionClient(SupervisedBackend).recover_submission_async(submission))
+    recovered = endpoint.recover_submission(submission)
     assert recovered == {"remote_id": backend_id}
     assert queried.message == "backend message"
     assert queried.failure_phase == phase
