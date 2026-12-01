@@ -163,7 +163,8 @@ def test_unresolved_declarations_cannot_be_available(kind):
 
 @pytest.mark.parametrize(
     "state, message, error",
-    [("invalid", None, "availability state"), ("available", "unexpected error", "availability error")],
+    [("invalid", None, "availability state"), ("available", "unexpected error", "availability error"),
+     (FileAvailabilityState.PENDING, "error", "error belongs")],
 )
 def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
     manifest = FileManifest(outputs=OutputDeclarations((FileEntry("/local/result"),)))
@@ -242,13 +243,6 @@ def test_file_entry_accepts_enum_but_serializes_status_as_string(state):
     assert FileEntry(**asdict(entry)) == entry
 
 
-def test_invalid_artifact_availability_is_rejected():
-    with pytest.raises(ValueError, match="availability"):
-        FileEntry("/local/file", availability_state="new-state")
-    with pytest.raises(ValueError, match="error belongs"):
-        FileEntry("/local/file", availability_state=FileAvailabilityState.PENDING, availability_message="error")
-
-
 def test_file_sync_policy_validation_uses_the_runtime_enum():
     from kkrunner.files.manifest import FileSyncPolicy as RemoteFileSyncPolicy
 
@@ -262,10 +256,6 @@ def test_file_sync_policy_validation_uses_the_runtime_enum():
             assert manifest.input_sync == input_policy.value
             assert manifest.output_sync == output_policy.value
             assert FileManifest.from_dict(asdict(manifest)) == manifest
-    with pytest.raises(ValueError, match="synchronization policy"):
-        FileManifest(input_sync="unsupported")
-    with pytest.raises(ValueError, match="synchronization policy"):
-        FileManifest(output_sync="unsupported")
 
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
@@ -278,9 +268,10 @@ def test_plan_sync_policies_are_validated_and_serialized(name, policy):
 
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
-def test_plan_rejects_unknown_sync_policies(name):
-    with pytest.raises(ValueError, match="synchronization policy"):
-        FilePlan(**{name: "unsupported"})
+@pytest.mark.parametrize("model", [FilePlan, FileManifest])
+def test_file_models_reject_unknown_sync_policies(name, model):
+    with pytest.raises(ValueError, match=f"Invalid {name} file synchronization policy"):
+        model(**{name: "unsupported"})
 
 
 @pytest.mark.parametrize(

@@ -361,7 +361,8 @@ def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
             capture_result_files(files)
 
 
-def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sync, shared_stdin", [(False, False), (True, True)])
+def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(tmp_path, monkeypatch, sync, shared_stdin):
     from kkrunner import ExecutionSpec, FileSpec
     from kkrunner.client import ExecutionClient
     from kkrunner.files import availability
@@ -379,11 +380,12 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
         file_plan=FilePlan(
         directory=tmp_path,
         input_file=literal,
+        stdin=literal if shared_stdin else None,
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
     ),
     )
     staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=sync)
     assert tuple(version.path for version in staged_files.inputs.versions) == (literal,)
 
 
@@ -472,32 +474,19 @@ def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatc
 
 
 
-def test_capture_named_stream_does_not_expand_its_name(tmp_path):
+@pytest.mark.parametrize("availability", ["pending", "available"])
+def test_capture_named_stream_does_not_expand_its_name(tmp_path, availability):
     from kkrunner.files.availability import capture_result_files
 
     source = tmp_path / "out[1].dat"
     source.write_text("stream")
     (tmp_path / "out1.dat").write_text("unrelated")
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(source, availability_state="pending")))
+    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(source, availability_state=availability)))
     captured = capture_result_files(files)
     assert captured.outputs.stdout.availability_state == "available"
     assert isinstance(captured.outputs, OutputFiles) and not captured.outputs.entries
     assert tuple(version.path for version in captured.outputs.versions_by_path().values()) == (source,)
     assert tuple(captured.outputs.versions_by_path().values())[0].is_current()
-
-
-def test_local_input_capture_treats_primary_and_stdin_as_literal(tmp_path):
-    from kkrunner import ExecutionSpec
-    from kkrunner.client import ExecutionClient
-
-    source = tmp_path / "input[1].dat"
-    source.write_text("input")
-    (tmp_path / "input1.dat").write_text("unrelated")
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=source, stdin=source))
-    staging_directory, session = mapped_file_session(ExecutionClient(), spec.file_plan)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    assert tuple(version.path for version in staged_files.inputs.versions) == (source,)
-
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -563,20 +552,6 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
         ("output", (stdout, stderr, output)), ("cache", ()),
     )
     assert not tuple(FileManifest().namespace_entries())
-
-
-def test_capture_named_stream_with_literal_glob_characters(tmp_path):
-    from kkrunner.files.availability import capture_result_files
-
-    stream = tmp_path / "stdout[1].log"
-    stream.write_text("literal stream")
-    unrelated = tmp_path / "stdout1.log"
-    unrelated.write_text("unrelated")
-    for availability in ("pending", "available"):
-        manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(stream), availability_state=availability)))
-        captured = capture_result_files(manifest)
-        assert captured.outputs.stdout.availability_state == "available"
-        assert tuple(version.path for version in captured.outputs.versions_by_path().values()) == (stream,)
 
 
 def test_merged_stream_availability_with_known_and_unknown_exit(tmp_path):

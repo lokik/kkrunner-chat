@@ -1,6 +1,5 @@
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
-from ._helpers import attached_file_fixture, file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import InputFiles, OutputDeclarations
@@ -413,23 +412,18 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     assert not stale.exists()
 
 
-def test_file_session_uses_saved_mapping_directly(tmp_path):
-    from kkrunner.files.manifest import FileManifest, FileMapping, FileSyncPolicy
+def test_collection_uses_committed_mapping(tmp_path):
+    from kkrunner.files.manifest import FileManifest, FileMapping
+    from kkrunner.client.file_session import validate_collection
     from kkrunner.targets import SshTarget
 
     target = SshTarget("cluster")
-    mapping = FileMapping(str(tmp_path), "/remote/project", filesystem_id="project-fs")
-    session = attached_file_fixture(
-        target, FileManifest(mapping=mapping, input_sync="missing", output_sync="always"),
-    )
-    assert session.files.mapping is mapping
-    assert session.files.mapping.local_root == str(tmp_path.resolve())
-    assert session.files.output_sync == FileSyncPolicy.ALWAYS.value
+    mapping = FileMapping(str(tmp_path.resolve()), "/remote/project", filesystem_id="project-fs")
+    manifest = FileManifest(mapping=mapping, input_sync="missing", output_sync="always")
+    validate_collection(target, manifest)
+    assert manifest.mapping == mapping
+    assert manifest.output_sync == "always"
     assert mapping.map_local(tmp_path / "run.out") == "/remote/project/run.out"
-
-    shared = FileMapping(str(tmp_path), "/shared/project", shared_filesystem=True)
-    session = attached_file_fixture(target, FileManifest(mapping=shared))
-    assert session.files.shared_filesystem
 
 
 @pytest.mark.parametrize("build", [local_execution_request, mapped_request])
@@ -615,7 +609,7 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     assert request["input_file"] == "/remote/work/input.dat"
 
 
-def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
+def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
     from kkrunner.client.file_session import map_submission
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
@@ -643,10 +637,7 @@ def test_file_session_manifest_uses_selected_working_directory(tmp_path, monkeyp
     mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
     from kkrunner.files.manifest import FileManifest
     manifest = FileManifest.from_plan(spec.file_plan, directory=directory.local)
-    session = file_fixture(target, manifest)
-    assert session.files is manifest
-    assert not hasattr(session, "_directory")
-    assert {entry.local_path for entry in session.files.namespace_entries()} == {
+    assert {entry.local_path for entry in manifest.namespace_entries()} == {
         str(first / "work" / name) for name in (
             "input.dat", "extra.dat", "stdout.log", "stderr.log",
             "result-*.dat", "cache.dat",
@@ -706,20 +697,11 @@ def test_local_input_patterns_observe_overlapping_members_once(tmp_path, monkeyp
 
 
 
-def test_file_session_uses_only_manifest_and_working_directory(tmp_path):
-    from kkrunner.files.manifest import FileManifest
-    from kkrunner.targets import LocalTarget
-
-    target = LocalTarget()
-    directory = WorkingDirectory(tmp_path)
-    spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, output_file="out"))
-    files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
-    session = file_fixture(target, files)
-    assert session.files is files
-    assert not hasattr(session, "_directory")
-    assert not hasattr(session, "spec")
+def test_start_and_replay_use_distinct_stream_offsets(tmp_path):
     from kkrunner.client import ExecutionClient
-    run = ExecutionClient(target=target).create_run(spec)
+
+    spec = ExecutionSpec(("program",), file_plan=FilePlan(directory=tmp_path, output_file="out"))
+    run = ExecutionClient().create_run(spec)
     starting = run._configure_observation(starting=True)
     replay = run._configure_observation()
     assert (starting["stdout_offset"], starting["stderr_offset"]) == (0, 0)
