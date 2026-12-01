@@ -6,7 +6,8 @@ import os
 import re
 from pathlib import Path
 
-from kkrunner.execution import FailurePhase, RunState
+from kkrunner.backends.contracts import decode_job_status
+from kkrunner.execution import RunState
 from kkrunner.support.durability import durable_unlink, durable_write_json
 
 _RECEIPT = re.compile(r"[0-9a-f]{32}\Z")
@@ -63,20 +64,16 @@ def acknowledge_submission(run_id):
 def _validate_state(result):
     required = {"state", "return_code", "failure_phase", "error"}
     if not isinstance(result, dict) or not required <= result.keys() <= required | {"output_pending", "file_error"}:
-        raise ValueError("Unexpected supervisor state fields")
-    state = RunState(result["state"])
-    if state != RunState.RUNNING and not state.is_terminal:
+        raise ValueError("Invalid supervisor state fields")
+    try:
+        status = decode_job_status(result)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid supervisor state") from exc
+    if status.state != RunState.RUNNING and not status.state.is_terminal:
         raise ValueError("Invalid supervisor state")
-    if "output_pending" in result and (result["output_pending"] is not True or not state.is_terminal):
-        raise ValueError("Invalid pending output state")
-    if result["failure_phase"] is not None:
-        FailurePhase(result["failure_phase"])
-    if result["return_code"] is not None and type(result["return_code"]) is not int:
-        raise ValueError("Invalid supervisor return code")
-    if result["error"] is not None and not isinstance(result["error"], str):
-        raise ValueError("Invalid supervisor error")
-    if "file_error" in result and not isinstance(result["file_error"], str):
-        raise ValueError("Invalid supervisor file error")
+    if (("output_pending" in result and not status.output_pending)
+            or ("file_error" in result and status.file_error is None)):
+        raise ValueError("Invalid supervisor state fields")
 
 
 def publish_state(receipt_id, facts):
@@ -92,10 +89,7 @@ def read_state(receipt_id):
         facts = json.loads(_path(receipt_id).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    try:
-        _validate_state(facts)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("Invalid supervisor state") from exc
+    _validate_state(facts)
     return facts
 
 

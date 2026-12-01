@@ -98,6 +98,7 @@ def test_initial_state_retries_directory_barrier_before_publication(tmp_path, mo
     {"state": "unknown"},
     {"state": "running", "output_pending": True},
     {"failure_phase": "invalid"},
+    {"failure_phase": "download"},
     {"output_pending": False},
     {"output_pending": 1},
     {"output_drained": True},
