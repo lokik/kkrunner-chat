@@ -150,10 +150,14 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
             if not stop.done():
                 stop.set_result(None)
 
+        def native_exit(code, stopped):
+            facts.append((code, stopped))
+            return code
+
         try:
             collecting = collect_piped_process(
                 process, exited, stop, emit,
-                on_exit=lambda code, stopped: facts.append((code, stopped)),
+                on_exit=native_exit,
                 on_output_error=output_error if record_error else None,
             )
             if record_error:
@@ -189,9 +193,12 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path):
             await release.wait()
             received[kind] = received.get(kind, b"") + data
 
+        native_facts = {"return_code": 7, "cancelled": False}
+
         def native_exit(code, stopped):
             assert (code, stopped) == (7, False)
             published.set()
+            return native_facts
 
         task = asyncio.create_task(collect_piped_process(
             process, exited, stop, emit, on_exit=native_exit,
@@ -202,7 +209,7 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path):
             assert not received
         finally:
             release.set()
-            assert await asyncio.wait_for(task, 5) == 7
+            assert await asyncio.wait_for(task, 5) is native_facts
         assert received == {"out": b"out\n", "err": b"err\n"}
 
     asyncio.run(exercise())
