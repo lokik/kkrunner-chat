@@ -40,9 +40,9 @@ async def follow_framed_command(process, on_output, *, on_started=None):
             raise StreamProtocolError("Remote stream ended without terminal frame")
         return terminal
 
-    readers = [asyncio.create_task(receive()), asyncio.create_task(drain_diagnostics())]
+    receiver = asyncio.create_task(receive())
+    readers = [receiver, asyncio.create_task(drain_diagnostics())]
     waiting = asyncio.create_task(process.wait())
-    discarding = None
     protocol_error = None
     try:
         # wait() leaves the child tasks alive when observation is cancelled.
@@ -63,13 +63,13 @@ async def follow_framed_command(process, on_output, *, on_started=None):
         # Close the observer before cancelling readers so a full pipe cannot
         # hold it alive. Reap even after malformed output or a writer error.
         try:
-            if not waiting.done() and readers[0].done():
-                if readers[0].cancelled() or readers[0].exception() is not None:
-                    # A failed receiver may have left stdout unread.
-                    async def discard():
-                        while await process.stdout.read(65536):
-                            pass
-                    discarding = asyncio.create_task(discard())
+            if (not waiting.done() and receiver.done()
+                    and (receiver.cancelled() or receiver.exception() is not None)):
+                # A failed receiver may have left stdout unread.
+                async def discard():
+                    while await process.stdout.read(65536):
+                        pass
+                readers.append(asyncio.create_task(discard()))
             writer = process.stdin
             if writer is not None and not writer.is_closing():
                 writer.close()
@@ -90,12 +90,10 @@ async def follow_framed_command(process, on_output, *, on_started=None):
                         process.kill()
                     await waiting
             finally:
-                for task in (*readers, *((discarding,) if discarding is not None else ())):
+                for task in readers:
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(*readers, waiting,
-                                     *((discarding,) if discarding is not None else ()),
-                                     return_exceptions=True)
+                await asyncio.gather(*readers, waiting, return_exceptions=True)
     if protocol_error is not None:
         diagnostic = diagnostics.decode("utf8", errors="replace").strip()
         detail = f"; remote transport diagnostic: {diagnostic}" if diagnostic else ""
