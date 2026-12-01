@@ -519,3 +519,26 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
             read_captured_result(record, parse, primary_only=True)
     assert len(calls) == (0 if change == "before" else 1)
     assert manager.store.get(record.id) == record
+
+
+def test_captured_file_read_does_not_require_a_run_record(tmp_path):
+    from kkrunner.files import FileEntry, FileManifest, FileVersion, OutputFiles
+    from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_files
+
+    stdout = tmp_path / "imported.out"
+    stdout.write_text("external result")
+    files = FileManifest(outputs=OutputFiles(
+        entries=(FileEntry(stdout, version=FileVersion.capture(stdout)),), stdout_index=0,
+        materialized=True, captured_at="imported",
+    ))
+
+    assert read_captured_files(files, lambda input_file: stdout.read_text(),
+                               primary_only=True) == "external result"
+
+    def read(input_file):
+        assert input_file is None
+        stdout.write_text("replacement")
+        return "external result"
+
+    with pytest.raises(CapturedResultUnavailable, match="changed during parsing"):
+        read_captured_files(files, read, primary_only=True)

@@ -80,53 +80,70 @@ def captured_outcome(record, *, include_error=True):
                             state=record.state, return_code=record.return_code)
 
 
-def verify_processing_files(outputs, *, require_complete=True):
-    """Verify one selected output collection without creating a new baseline."""
-    from kkrunner.files.versions import FileState
+def read_captured_files(files, read, *, primary_only=False):
+    """Read captured membership with one pre/post check, independent of execution.
 
-    if require_complete and (failed := outputs.first_failed_file):
-        raise OSError(failed.availability_message or "Output files unavailable")
-    if (state := outputs.state) is not FileState.CURRENT:
-        raise ValueError(f"Postprocessing requires unchanged captured files ({state.value})")
+    The callback receives the original input path selected for this read, or
+    None. Inspection needs only stdout; full processing needs all outputs.
+    """
+    from kkrunner.files.versions import FileState, current_input_file
 
-
-def read_captured_result(record, process_result, *, primary_only=False):
-    """Read captured files without publishing any execution or file state."""
-    from dataclasses import replace
-    from kkrunner.files.versions import current_input_file
-
-    outputs = record.files.outputs
-    if (not record.state.is_terminal or record.failure_phase in NO_EXECUTION_FAILURES
-            or outputs.captured_at is None):
+    outputs = files.outputs
+    if outputs.captured_at is None:
         raise CapturedResultUnavailable("Captured output is unavailable: no authoritative file snapshot")
     if primary_only:
         stdout = outputs.stdout
         if stdout is None or stdout.local_path is None or stdout.version is None:
             raise CapturedResultUnavailable("output result file is unavailable")
-        outputs = replace(outputs, entries=(stdout,), caches=(), stdout_index=0,
-                          stderr_index=None, failed_declarations=())
+
+    def verify():
+        if primary_only:
+            state = stdout.version.state(stdout.local_path)
+        else:
+            if (failed := outputs.first_failed_file):
+                raise OSError(failed.availability_message or "Output files unavailable")
+            state = outputs.state
+        if state is not FileState.CURRENT:
+            raise ValueError(f"Postprocessing requires unchanged captured files ({state.value})")
 
     try:
-        verify_processing_files(outputs, require_complete=not primary_only)
+        verify()
     except (OSError, ValueError) as exc:
         if primary_only:
             raise CapturedResultUnavailable(f"historical output is unavailable: {exc}") from exc
         raise
-    outcome = captured_outcome(record, include_error=not primary_only)
-    result = process_result(outcome)
+    input_file = current_input_file(files)
+    result = read(input_file)
     try:
-        verify_processing_files(outputs, require_complete=not primary_only)
+        verify()
     except (OSError, ValueError) as exc:
         raise CapturedResultUnavailable(
             "historical output disappeared or changed during parsing" if primary_only
             else "Historical files changed during postprocessing"
         ) from exc
-    if (primary_only or outcome.input_file is not None) and current_input_file(record.files) != outcome.input_file:
+    if (primary_only or input_file is not None) and current_input_file(files) != input_file:
         raise CapturedResultUnavailable(
             "historical input changed during parsing" if primary_only
             else "Original input changed during postprocessing"
         )
     return result
+
+
+def read_captured_result(record, process_result, *, primary_only=False):
+    """Apply the execution contract, then read the same captured file model."""
+    from kkrunner.runs.base import ExecutionOutcome
+
+    if not record.state.is_terminal or record.failure_phase in NO_EXECUTION_FAILURES:
+        raise CapturedResultUnavailable("Captured output is unavailable: no authoritative file snapshot")
+
+    return read_captured_files(
+        record.files,
+        lambda input_file: process_result(ExecutionOutcome(
+            files=record.files, input_file=input_file, state=record.state,
+            return_code=record.return_code, include_error=not primary_only,
+        )),
+        primary_only=primary_only,
+    )
 
 
 def complete_processing(record, process_result, *, publish=None):
