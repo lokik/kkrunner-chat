@@ -758,7 +758,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
 def test_collection_publication_uses_record_change_predicate(tmp_path, memory, monkeypatch):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileEntry, FileManifest, FileVersion
-    from kkrunner.runs.processing import collection_fields
+    from kkrunner.runs.processing import collection_fields, publish_file_fields
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -785,10 +785,10 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
 
     monkeypatch.setattr(store, "update", update)
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
-    assert manager._publish_collection(record, fields) is record
+    assert publish_file_fields(record, fields) is record
     assert writes == []
     fields["files"] = files.publish_results(versions={str(path): updated})
-    refreshed = manager._publish_collection(record, fields)
+    refreshed = publish_file_fields(record, fields)
     assert writes == [True]
     assert refreshed.files.stdout.version.fingerprint == updated.fingerprint
     assert store.get(record.id).files.stdout.version.fingerprint == updated.fingerprint

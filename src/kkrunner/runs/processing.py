@@ -62,6 +62,8 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
     Do not access files if the recorded decision is sufficient.
     The caller publishes the returned fields after its own resource cleanup.
     None fields mean a checkpoint write failed, not a file collection failure.
+    A discovery checkpoint returns the confirmed record, including native
+    facts refined during its publication.
     """
     from subprocess import SubprocessError
 
@@ -92,16 +94,15 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
             record, files=files.fail_pending_files(str(exc)), collection_error=exc,
         ), exc
 
-    status = record.observed_status()
     error = None
     try:
         if phase == RunFileState.DISCOVERING:
-            files, error = discover_results(target, files, status)
+            files, error = discover_results(target, files, record.observed_status())
             if error is None:
                 # The selected file set and collection phase are one checkpoint.
                 if publish_progress is not None:
                     try:
-                        publish_progress(files=files, file_state=RunFileState.COLLECTING)
+                        record = publish_progress(files=files, file_state=RunFileState.COLLECTING)
                     except BaseException as exc:
                         return None, exc
                 elif record.store is not None:
@@ -109,7 +110,7 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
                 phase = RunFileState.COLLECTING
         if error is None:
             files, error = collect_results(
-                target, files, status, sync=record.durable,
+                target, files, record.observed_status(), sync=record.durable,
                 digest_regular_files=record.requires_file_digests,
             )
     except Exception as exc:
