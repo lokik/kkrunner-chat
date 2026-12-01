@@ -15,7 +15,7 @@ from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import DirectBackend
 from kkrunner.client import ExecutionClient
 from kkrunner.targets.calls import OutputSink
-from kkrunner.execution import MpiSpec
+from kkrunner.execution import FailurePhase, MpiSpec
 
 
 def _run(spec):
@@ -144,7 +144,7 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     assert run.file_state is RunFileState.FAILED
     assert run.files.failed_files
     assert run.failure_phase is None
-    assert run.file_failure_phase.value == "files"
+    assert run.file_failure_phase is FailurePhase.DISCOVERY
 
 
 def test_local_direct_spec_retains_declared_paths_during_execution(tmp_path):
