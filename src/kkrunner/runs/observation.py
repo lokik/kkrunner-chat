@@ -1,7 +1,7 @@
 """Read-only observation of a recorded execution, without lifecycle ownership."""
 
 from kkrunner.backends.support.messages import status_reply
-from kkrunner.files.fingerprints import FileFingerprint
+from kkrunner.files.fingerprints import stat_identity
 from kkrunner.files.versions import FileVersion
 from kkrunner.files.paths import open_regular_file
 from kkrunner.support.growing_file_tail import close_output_sources, read_output_chunks
@@ -53,16 +53,17 @@ def follow_record(record, on_output, *, from_start=False):
                         continue
                     path = paths[kind] = entry.local_path
                     version = entry.version
-                    current = FileVersion.capture(version)
-                    if current != version or current.fingerprint is None:
+                    current = FileVersion.capture(version, digest=version.digest is not None)
+                    fingerprint = current.fingerprint
+                    if current != version or fingerprint is None:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
                     try:
-                        sources[kind], info = open_regular_file(path)
+                        sources[kind], info = open_regular_file(path, observed_mode=fingerprint.mode)
                     except (OSError, ValueError) as exc:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}") from exc
-                    if FileFingerprint.from_stat(info) != current.fingerprint:
+                    if stat_identity(info) != fingerprint:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
-                    limits[kind] = info.st_size
+                    limits[kind] = fingerprint.size
                 offsets = dict.fromkeys(paths, 0)
                 while any(offsets[kind] < size for kind, size in limits.items()):
                     copied = False
