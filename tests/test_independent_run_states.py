@@ -602,32 +602,39 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("pending", [False, True])
-def test_manager_cancel_records_publication_without_collecting_files(tmp_path, monkeypatch, remote, pending):
+@pytest.mark.parametrize("publication", ["pending", "ready", "failed"])
+@pytest.mark.parametrize("owner", ["history", "tracked", "untracked"])
+def test_cancel_records_publication_without_collecting_files(tmp_path, monkeypatch, remote, publication, owner):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.files import FileEntry, FileManifest, FileMapping
     from kkrunner.execution import ExecutionStatus
     from kkrunner.targets import LocalTarget, SshTarget
 
     target = SshTarget("cluster") if remote else LocalTarget()
-    manager = RunManager(MemoryRunStore())
+    from kkrunner.runs.run import Run
+
+    manager = RunManager(MemoryRunStore()) if owner != "untracked" else None
     client = execution_configuration(SupervisedBackend, target=target)
     output = tmp_path / "out"
-    record = manager.store.save(RunRecord.new(store=manager.store,
+    record = RunRecord.new(
         directory=tmp_path, remote_directory="/work" if remote else None,
         target=target, backend=client.backend, processing_required=True,
         files=FileManifest(
             outputs=OutputFiles(stdout=FileEntry(output, "/work/out" if remote else None)),
             mapping=FileMapping(tmp_path, "/work") if remote else None,
         ),
-    ))
-    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                                execution=record.execution.submitted("native-job"))
+    )
+    record = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native-job")
+    if manager is not None:
+        record = manager.store.save(record)
 
     def cancel(target, operation, identity):
         assert operation.method == "cancel"
         assert identity == "native-job"
-        return {"state": "cancelled", "return_code": -15, "output_pending": pending}
+        return {"state": "cancelled", "return_code": -15,
+                "output_pending": publication == "pending",
+                "file_error": "publisher failed" if publication == "failed" else None}
 
     def unexpected(*args, **kwargs):
         pytest.fail("Cancellation must not collect files or acknowledge the result")
@@ -636,14 +643,29 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("No client is needed"))
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
-    cancelled = manager.cancel(record.id)
+    if owner == "history":
+        cancelled = manager.cancel(record.id)
+    else:
+        run = Run(record=record, manager=manager)
+        run.cancel()
+        cancelled = run.record
     assert cancelled.state == RunState.CANCELLED
     assert cancelled.return_code == -15
-    assert cancelled.file_state == (RunFileState.WAITING if pending else RunFileState.DISCOVERING)
+    expected = {"pending": RunFileState.WAITING, "ready": RunFileState.DISCOVERING,
+                "failed": RunFileState.FAILED}[publication]
+    assert cancelled.file_state == expected
     assert cancelled.files.outputs.captured_at is None
-    assert cancelled.is_active
-    assert manager.store.get(record.id) == cancelled
-    assert manager.cancel(record.id) == cancelled
+    assert cancelled.is_active is (publication != "failed")
+    if publication == "failed":
+        assert cancelled.file_failure_phase == FailurePhase.OUTPUT
+        assert cancelled.file_message == "publisher failed"
+        assert cancelled.files.outputs.stdout.availability_state == "failed"
+    if manager is not None:
+        assert manager.store.get(record.id) == cancelled
+        assert manager.cancel(record.id) == cancelled
+    if owner != "history":
+        assert run.cancel() is None
+        assert run.record == cancelled
 
 
 def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):

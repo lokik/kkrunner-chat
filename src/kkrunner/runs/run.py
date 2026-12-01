@@ -967,12 +967,15 @@ class Run:
     def _publish_cancellation(self, status, before):
         with self._lock:
             record = self._record_native(status, before=before)
-            if self._native_scope is not None and self._observation_lock is not None:
-                # The native scope drains this cancellation before releasing
-                # its file ownership. Its completion path owns file progress.
+            if not record.file_completion_pending:
                 return
-            if self.manager is not None and record.store is not None and record.execution.backend_id is not None:
+            if self._native_scope is not None and (record.store is None or self._observation_lock is not None):
+                # The active native scope owns file completion.
+                return
+            if record.store is not None:
                 self._record = self.manager._apply_file_observation(record)
+            else:
+                finish_files(record, publish=self._set_file_state, collect=False)
 
     def cancel(self):
         """Cancel synchronously, sharing the result of a concurrent request."""
