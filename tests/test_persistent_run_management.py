@@ -134,11 +134,20 @@ def test_endpoint_cancel_uses_existing_backend_operation(tmp_path, monkeypatch):
     )
     record = replace(record, execution=record.execution.submitted("opaque-42"))
     calls = []
-    async def invoke(target, operation, *args, **kwargs):
+    from threading import get_ident
+
+    caller = get_ident()
+
+    def invoke(target, operation, *args, **kwargs):
         assert target == client.target
+        assert get_ident() == caller
         calls.append((operation.method, args))
         return {"state": "cancelled", "return_code": 130}
-    monkeypatch.setattr(type(client.target), "call_async", invoke)
+
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
+                        lambda: pytest.fail("Independent cancellation must not start a client loop"))
     status = client.cancel(record.execution)
     assert calls == [("cancel", ("opaque-42",))]
     assert status.state == RunState.CANCELLED
+    assert status.return_code == 130
