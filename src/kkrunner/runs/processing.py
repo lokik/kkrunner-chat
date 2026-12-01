@@ -85,7 +85,7 @@ def captured_outcome(record):
 
 def complete_processing(record, process_result, *, publish=None):
     """Execute and publish one claimed attempt, without reclassifying a write error."""
-    from kkrunner.files.versions import FileState
+    from kkrunner.files.versions import FileState, current_input_file
 
     if record.file_state == RunFileState.DONE:
         # The claim settled a cancelled calculation without starting processing.
@@ -93,9 +93,12 @@ def complete_processing(record, process_result, *, publish=None):
     result = error = None
     try:
         verify_processing_files(record)
-        result = process_result(captured_outcome(record))
+        outcome = captured_outcome(record)
+        result = process_result(outcome)
         if record.files.outputs.state is not FileState.CURRENT:
             raise RuntimeError("Historical files changed during postprocessing")
+        if outcome.input_file is not None and current_input_file(record.files) != outcome.input_file:
+            raise RuntimeError("Original input changed during postprocessing")
     except BaseException as exc:
         fields, result, error = failed_file_fields(record, exc), None, exc
     else:
