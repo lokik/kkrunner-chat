@@ -244,7 +244,8 @@ def _resolve_inputs(endpoint, manifest):
             if not entry.optional and not is_local:
                 raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
             del plan[target]
-    return plan, input_targets.intersection(plan)
+            input_targets.discard(target)
+    return plan, input_targets
 
 
 def _stage_regular_inputs(endpoint, manifest, plan, digests):
@@ -299,8 +300,10 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
                        if digest is not None)
 
 
-def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_paths, digests):
+def _observe_staged_files(endpoint, manifest, plan, observation_paths, digests):
     """Consume input identity and cache baseline evidence in one pass."""
+    digest = dict.fromkeys(path for path in observation_paths
+                           if path in digests and digests[path] is None)
     caches = manifest.outputs.caches
     capture_caches = bool(caches) and FileSyncPolicy(manifest.output_sync) != FileSyncPolicy.NEVER
     if capture_caches:
@@ -322,13 +325,12 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
         observations = file_transport.query_target_files(
             endpoint, cache_sources, root=remote_root,
             additional_sources=[rooted_literal_pattern(path, remote_root) for path in observation_paths],
-            digest=dict.fromkeys(digest_paths) if digest_paths else False,
+            digest=digest or False,
         )
     elif observation_paths:
-        digest = (True if len(digest_paths) == len(observation_paths)
-                  else dict.fromkeys(digest_paths) if digest_paths else False)
         observations = file_transport.query_target_files(
-            endpoint, observation_paths, digest=digest,
+            endpoint, observation_paths,
+            digest=True if len(digest) == len(observation_paths) else digest or False,
         )
     else:
         return manifest.outputs, set()
@@ -394,15 +396,15 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
         selected = ((entry, versions.get(entry.local_path))
                     for target, entry in plan.items() if target in input_targets)
     else:
-        digest_paths = [target for target in plan
-                        if target in input_targets and target in digests and digests[target] is None]
         # NEVER suppresses transfer, not observation of the materialized
         # set. A named input may be absent without blocking execution.
-        observation_paths = ([target for target, entry in plan.items()
-                              if target in input_targets and entry.kind == "file"]
-                             if verify else digest_paths)
+        observation_paths = [
+            target for target, entry in plan.items()
+            if target in input_targets and entry.kind == "file"
+            and (verify or target in digests and digests[target] is None)
+        ]
         outputs, present = _observe_staged_files(
-            endpoint, manifest, plan, observation_paths, digest_paths, digests,
+            endpoint, manifest, plan, observation_paths, digests,
         )
         if verify:
             for target in observation_paths:
