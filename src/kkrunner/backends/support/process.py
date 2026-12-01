@@ -256,15 +256,17 @@ async def collect_piped_process(process, exited, stop_requested, emit, *,
                 stopping.result()
         return result
     except BaseException:
-        # Keep draining during termination. Native exit is independent of
-        # pipe EOF, even if a failed reader left a full pipe behind.
-        if stopping is None and (not exited.done() or any(not task.done() for task in pumps)):
-            stopping = asyncio.create_task(stop_process_group(process.pid, exited))
-        if stopping is not None:
-            await finish_owned_task(stopping)
+        # Normal completion has already retrieved every pump result.
+        # Keep draining during termination, then retire the remaining readers.
+        try:
+            if stopping is None and (not exited.done() or any(not task.done() for task in pumps)):
+                stopping = asyncio.create_task(stop_process_group(process.pid, exited))
+            if stopping is not None:
+                await finish_owned_task(stopping)
+        finally:
+            for task in pumps:
+                if not task.done():
+                    task.cancel()
+            if pumps:
+                await finish_owned_task(asyncio.gather(*pumps, return_exceptions=True))
         raise
-    finally:
-        for task in pumps:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*pumps, return_exceptions=True)
