@@ -14,6 +14,8 @@ from subprocess import SubprocessError
 from kkrunner.client import backend_execution
 from kkrunner.client.file_access import download_result_files, plan_result_downloads
 from kkrunner.files.transport import requires_file_transfer
+from kkrunner.files.queries import ensure_directories
+from kkrunner.files.versions import FileState, directory_state
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
 from kkrunner.runs.records import _changed_record
@@ -121,11 +123,17 @@ def retrieve_result_files(record, *, reserve):
         return record
     if record.execution.backend_id is None and record.files.outputs.captured_at is None:
         return record
-    missing, versions, result_paths = _historical_files(
-        record.files, include_outputs=(record.failure_phase not in NO_EXECUTION_FAILURES
-                                       and record.file_failure_phase != FailurePhase.DISCOVERY),
-    )
-    if not missing:
+    include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
+                       and record.file_failure_phase != FailurePhase.DISCOVERY)
+    missing, versions, result_paths = _historical_files(record.files, include_outputs=include_outputs)
+    # Captured directory membership is itself the recorded evidence.
+    directories = dict.fromkeys(
+        entry.local_path for entry in record.files.outputs.collected()
+        if entry.kind == "directory" and entry.local_path is not None
+        and entry.availability_state == "available"
+        and directory_state(entry.local_path) is FileState.MISSING
+    ) if include_outputs and record.files.outputs.captured_at is not None else {}
+    if not missing and not directories:
         return record
 
     # Each destination has one transfer, one agreed digest and all its
@@ -135,6 +143,11 @@ def retrieve_result_files(record, *, reserve):
         transfers, errors = plan_result_downloads(record.files.mapping, missing, versions.get)
     except (OSError, SubprocessError) as exc:
         transfers, errors = {}, dict.fromkeys(missing, exc)
+    if directories:
+        mapping = record.files.mapping
+        mapping.validate()
+        for path in directories:
+            Path(path).relative_to(mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
 
@@ -143,12 +156,21 @@ def retrieve_result_files(record, *, reserve):
             updates[path] = {"availability": (state, message)}
 
     reservation = FileReservation(
-        local=(frozenset(), frozenset(map(FileReference, transfers))),
+        local=(frozenset(), frozenset(map(FileReference, transfers)) |
+               frozenset(FileReference(path, directory=True) for path in directories)),
         target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values()), frozenset()),
         namespace=filesystem_namespace(record),
     )
     with reserve(reservation, owner=record.store):
         try:
+            # Restore only recorded literal directories; never walk the target.
+            for path in directories:
+                try:
+                    ensure_directories((path,), root=record.files.mapping.local_root)
+                except (OSError, ValueError):
+                    # A blocked name remains part of captured membership;
+                    # its live state reports the missing or overwritten member.
+                    continue
             if transfers:
                 download_result_files(
                     record.execution.target, transfers,

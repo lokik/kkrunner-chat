@@ -2864,3 +2864,45 @@ def test_captured_history_selects_final_source_without_reordering_inputs(tmp_pat
     ]
     assert versions[str(shared)] == final
     assert result_paths == {str(shared), str(last)}
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_history_restores_only_captured_literal_directories(tmp_path, monkeypatch, captured):
+    from kkrunner import RunStore
+    from kkrunner.runs import RunManager
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    tree = local / "tree[1]"
+    empty = tree / "empty"
+    skipped = tree / "skipped"
+    occupied = local / "occupied"
+    occupied.write_text("external")
+    entries = tuple(FileEntry(path, remote / path.relative_to(local), kind="directory",
+                              availability_state=state)
+                    for path, state in ((tree, "available"), (empty, "available"),
+                                        (skipped, "skipped"), (occupied, "available")))
+    manifest = FileManifest(
+        outputs=OutputFiles(entries, materialized=True,
+                            captured_at="2026-12-01T00:00:00+00:00" if captured else None),
+        mapping=FileMapping(local, remote),
+    )
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("loopback"), files=manifest,
+    ))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           execution=record.execution.submitted("historical"))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Recorded directory membership requires no remote observation or transfer")
+
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
+    monkeypatch.setattr(file_transport, "get_files", unexpected)
+    restored = manager.retrieve_result_files(record)
+    assert tree.is_dir() == captured
+    assert empty.is_dir() == captured
+    assert not skipped.exists()
+    assert occupied.read_text() == "external"
+    assert restored.files.outputs == manifest.outputs
