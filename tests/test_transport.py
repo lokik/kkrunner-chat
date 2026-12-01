@@ -719,7 +719,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
     def transfer(operation, *args, stream_from=None, stream_to=None, **kwargs):
         assert stream_to is None
         calls.append(operation)
-        assert stream_from.keywords["files"] == tuple((name, name) for name in names) + (renamed,)
+        assert stream_from.keywords["files"] == {**dict(zip(names, names)), renamed[1]: renamed[0]}
         assert kwargs["names"] == (*names, renamed[1])
         command = transport._stream_command(operation, input_stream=True)
         assert all(names[0] not in argument for argument in command)
@@ -1003,7 +1003,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     def observe(self, producer, local, *, upload, payload=None):
         assert not upload
         pairs = json.loads(payload)["kwargs"]["files"]
-        assert {Path(pair if isinstance(pair, str) else pair[0]).name for pair in pairs} == {bad.name, good.name}
+        assert {Path(source).name for source in pairs.values()} == {bad.name, good.name}
         batches.append(pairs)
         if transport_failure:
             producer = (sys.executable, "-c",
@@ -1177,7 +1177,7 @@ def test_ssh_single_download_shares_archive_and_retains_publication_guards(tmp_p
 
         class RewritingTarget(Target):
             def _exchange_stream(self, producer, local, *, upload, payload=None):
-                (_, name), = json.loads(payload)["kwargs"]["files"]
+                name, = json.loads(payload)["kwargs"]["files"]
                 assert name == destination.name
                 receipt = super()._exchange_stream(producer, local, upload=upload, payload=payload)
                 staged, = tmp_path.glob(".result.*.tmp")
