@@ -769,8 +769,12 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
             os.close(read_fd)
 
 
-@pytest.mark.parametrize("launch_failure", [False, True])
-def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, monkeypatch, launch_failure, worker_socket_path):
+@pytest.mark.parametrize("launch_failure,close_error", [
+    (True, OSError), (False, OSError), (False, RuntimeError),
+])
+def test_supervisor_stdin_close_failure_preserves_terminal_receipt(
+    tmp_path, monkeypatch, launch_failure, worker_socket_path, close_error,
+):
     """A failing close() cannot suppress a previous launch error or receipt."""
     import asyncio
     import os
@@ -791,7 +795,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
 
         def close(self):
             self.stream.close()
-            raise OSError("stdin close failed")
+            raise close_error("stdin close failed")
 
     opened = []
 
@@ -803,6 +807,16 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         return obj
 
     monkeypatch.setattr(remote_process_worker, "open", open_input, raising=False)
+    children = []
+    start_process = remote_process_worker.start_piped_process
+
+    async def record_spawn(*args, **kwargs):
+        process, exited = await start_process(*args, **kwargs)
+        children.append(process)
+        return process, exited
+
+    if close_error is RuntimeError:
+        monkeypatch.setattr(remote_process_worker, "start_piped_process", record_spawn)
     if launch_failure:
 
         async def broken_spawn(*args, **kwargs):
@@ -813,7 +827,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
     reader, writer = os.pipe()
     receipt_id = "d" * 32 if launch_failure else "e" * 32
     spec = {
-        "argv": [sys.executable, "-c", "pass"],
+        "argv": [sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else "pass"],
         "directory": str(tmp_path),
         "stdin": str(original_input),
         "channels": {"out": None, "err": None},
@@ -823,12 +837,20 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, mon
         "detached": True,
     }
     try:
-        return_code = asyncio.run(remote_process_worker._run(spec, "test-identity"))
+        return_code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5))
     finally:
         with os.fdopen(reader, "rb") as pipe:
             assert json.load(pipe) == dict(messages.status_reply(RunState.RUNNING), remote_id="test-identity")
     receipt = remote_mailbox.read_state(receipt_id)
     assert opened and opened[0].stream.closed
+    if close_error is RuntimeError:
+        process, = children
+        assert process.returncode is not None
+        assert receipt["state"] == RunState.FAILED.value
+        assert receipt["return_code"] == process.returncode == return_code
+        assert receipt["failure_phase"] == FailurePhase.EXECUTION.value
+        assert receipt["error"] == "stdin close failed"
+        return
     assert "stdin close failed" in receipt["file_error"]
     if launch_failure:
         assert receipt["state"] == RunState.FAILED.value

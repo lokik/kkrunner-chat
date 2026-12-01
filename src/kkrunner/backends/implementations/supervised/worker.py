@@ -44,7 +44,6 @@ async def _run(spec, remote_id):
     file_error = None
     output_error = None
     process = None
-    owns_pipes = False
     initial_socket = None
     receipt_id = spec["receipt_id"]
     response = os.fdopen(spec["handshake_fd"], "w", encoding="utf-8")
@@ -87,6 +86,10 @@ async def _run(spec, remote_id):
                     stdin.close()
                 except OSError as exc:
                     file_error = f"Failed to close process input: {exc}"
+                except Exception:
+                    if process is not None and process.returncode is None:
+                        await stop_process_group(process.pid, exited)
+                    raise
         def report_output_error(exc):
             nonlocal output_error
             if output_error is None:
@@ -98,14 +101,11 @@ async def _run(spec, remote_id):
             publish_state(receipt_id, dict(facts, output_pending=True))
             return facts
 
-        owns_pipes = True
         outcome = await collect_piped_process(
             process, exited, streams.stop_requested, streams.publish,
             on_exit=native_exit, on_output_error=report_output_error, chunk_size=_CHUNK,
         )
     except Exception as exc:
-        if process is not None and process.returncode is None and not owns_pipes:
-            await stop_process_group(process.pid, exited)
         outcome = status_reply(
             RunState.FAILED, process.returncode if process is not None else _LAUNCH_FAILURE_RETURN_CODE,
             failure_phase=FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION,
