@@ -86,8 +86,8 @@ def follow_record(record, on_output, *, from_start=False):
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
     return run_on_client_loop_sync(
-        follow_native, execution.backend.implementation, execution.target,
-        execution.backend_id, on_output, stdout_path=stdout, stderr_path=stderr,
+        follow_native, execution, on_output, subscription=None,
+        stdout_path=stdout, stderr_path=stderr,
         stdout_offset=0 if from_start and stdout is not None else None,
         stderr_offset=0 if from_start and stderr is not None else None,
     )
