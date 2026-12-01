@@ -13,7 +13,6 @@ from kkrunner.execution import RunFileState
 from kkrunner.files.paths import local_path_identities, paths_overlap
 from kkrunner.files.manifest import FileManifest, FileSyncPolicy, InputFiles
 from kkrunner.runs.records import RunRecord
-from kkrunner.runs.model import WorkingDirectory
 
 
 @dataclass(frozen=True)
@@ -46,10 +45,7 @@ class FileReservation:
 
     @classmethod
     def from_plan(cls, plan):
-        directory = WorkingDirectory(os.path.abspath(os.fspath(plan.directory)))
-        return cls(local=tuple(map(frozenset, _manifest_accesses(
-            FileManifest.from_plan(plan, directory=directory.local), directory, remote=False,
-        ))))
+        return cls(local=tuple(map(frozenset, _manifest_accesses(FileManifest.from_plan(plan)))))
 
     @classmethod
     def from_record(cls, record, *, other_namespace=None):
@@ -80,49 +76,42 @@ def _entry_references(entries, directory, *, remote, local_root=None):
 
 def _manifest_references(files, directory, entries, *, remote):
     return _entry_references(
-        entries, directory.remote if remote else directory.local, remote=remote,
+        entries, directory.remote if remote else None, remote=remote,
         local_root=directory.local if remote and files.mapping is None else None,
     )
 
 
-def _manifest_accesses(files, directory, *, remote, collecting=False):
-    """Resolve declared read/write paths on the execution host."""
-
-    def accesses(entries):
-        return {ref for _, ref in _manifest_references(files, directory, entries, remote=remote)}
-
-    caches = files.outputs.caches
+def _manifest_accesses(files, directory=None, *, remote=False, collecting=False):
+    """Classify role accesses for production or collection, then project once."""
+    separate = directory is not None and directory.remote is not None and not files.shared_filesystem
+    outputs = files.outputs
     if collecting:
-        # Collection reads the producer's results. The client may also
-        # need local inputs for subsequent interpretation.
-        results = chain(files.outputs.collected(), caches)
-        separate = directory.remote is not None and not files.shared_filesystem
-        if remote and separate:
-            return accesses(results), set()
-        reads = accesses(files.inputs)
-        if separate and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER):
-            return reads, accesses(results)
-        return reads | accesses(results), set()
+        inputs = () if remote and separate else files.inputs
+        download = separate and not remote and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER)
+        groups = ((inputs, True, False, False),
+                  (chain(outputs.collected(), outputs.caches), not download, download, False))
+    else:
+        separate_local = separate and not remote and files.mapping is not None
+        produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
+        upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
+        groups = ((files.inputs, True, upload, False),
+                  (outputs.caches, True, produce, False),
+                  (chain(outputs.stream_entries, outputs.entries), not produce, produce, separate_local))
 
-    separate_local = (not remote and directory.remote is not None
-                      and files.mapping is not None and not files.shared_filesystem)
-    produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
-    upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
     reads, writes = set(), set()
-    for entries, transfer_writes in ((files.inputs, upload), (caches, produce)):
+    for entries, read, write, collected_only in groups:
+        if collected_only:
+            entries = (entry for entry in entries if entry.collect or entry.write)
         for entry, ref in _manifest_references(files, directory, entries, remote=remote):
-            reads.add(ref)
-            if transfer_writes or (not remote and entry.write):
+            # Uncollected outputs on a separate local filesystem reserve
+            # only an explicit caller write, not a transfer.
+            if not collected_only or entry.collect:
+                if read:
+                    reads.add(ref)
+                if write:
+                    writes.add(ref)
+            if not collecting and not remote and entry.write:
                 writes.add(ref)
-    # Uncollected outputs on a separate filesystem have no local access,
-    # unless the caller explicitly writes them.
-    outputs = (entry for entry in chain(files.outputs.stream_entries, files.outputs.entries)
-               if not separate_local or entry.collect or entry.write)
-    for entry, ref in _manifest_references(files, directory, outputs, remote=remote):
-        if not separate_local or entry.collect:
-            (writes if produce else reads).add(ref)
-        if not remote and entry.write:
-            writes.add(ref)
     return reads, writes
 
 
