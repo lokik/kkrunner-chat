@@ -164,6 +164,7 @@ def retrieve_result_files(record, *, reserve):
     with reserve(reservation, owner=record.store):
         try:
             # Restore only recorded literal directories; never walk the target.
+            restored = []
             for path in directories:
                 try:
                     ensure_directories((path,), root=record.files.mapping.local_root)
@@ -171,13 +172,14 @@ def retrieve_result_files(record, *, reserve):
                     # A blocked name remains part of captured membership;
                     # its live state reports the missing or overwritten member.
                     continue
-            if transfers:
+                restored.append(path)
+            if transfers or (record.durable and restored):
                 download_result_files(
                     record.execution.target, transfers,
                     source_directory=record.files.mapping.remote_root,
                     destination_directory=Path(record.files.mapping.local_root),
                     overwrite=False, best_effort=True, digest=False, mark=mark,
-                    sync=record.durable,
+                    sync=record.durable, directories=restored,
                 )
         finally:
             # Commit confirmed publications before releasing file ownership,

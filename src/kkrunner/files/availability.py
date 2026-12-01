@@ -15,7 +15,7 @@ from itertools import chain
 from functools import cache, partial
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
-from kkrunner.support.durability import fsync_directory, sync_file_data
+from kkrunner.support.durability import directory_barrier_paths, fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path, discovered_paths, mapped_member_path
 from kkrunner.files.queries import discover_members
 from kkrunner.support.decorators import depends_on, portable
@@ -368,9 +368,10 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     return files.with_outputs(files.outputs.freeze())
 
 
-def snapshot_paths(versions, *, sync, digest_regular_files=True, directories=()):
+def snapshot_paths(versions, *, sync, digest_regular_files=True, directories=(), root=None):
     """Capture versions and synchronize the selected directory namespace."""
-    directories = {name for path in directories for name in (path, os.path.dirname(path))} if sync else set()
+    directories = {name for path in directories for name in (path, os.path.dirname(path))
+                   if root is None or path != root or name == path} if sync else set()
     for path in sorted(versions):
         version = versions[path]
         if version is None:
@@ -390,6 +391,7 @@ def snapshot_paths(versions, *, sync, digest_regular_files=True, directories=())
             sync_file_data(path, version.fingerprint)
             directories.add(os.path.dirname(path))
         versions[path] = version
+    directories = {parent for directory in directories for parent in directory_barrier_paths(directory, root)}
     for directory in sorted(directories, key=lambda path: (-len(Path(path).parts), path)):
         fsync_directory(directory)
     return versions
@@ -429,6 +431,7 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         if entry.version is not None and entry.local_path in versions:
             versions[entry.local_path] = entry.version
     snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files,
-                   directories=directories)
+                   directories=directories,
+                   root=result_files.mapping.local_root if result_files.mapping is not None else None)
     return result_files.with_outputs(outputs.publish_results({path: {"version": version} for path, version in versions.items()},
                                                 captured_at=datetime.now(timezone.utc).isoformat()))

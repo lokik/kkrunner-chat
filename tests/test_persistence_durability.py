@@ -476,8 +476,10 @@ def test_restored_file_receipts_cross_barriers_before_availability(tmp_path, mon
     from kkrunner.client import file_access
     from kkrunner.files import FileVersion
 
-    first = tmp_path / "first"
-    second = tmp_path / "second"
+    parent = tmp_path / "implicit" / "nested"
+    parent.mkdir(parents=True)
+    first = parent / "first"
+    second = parent / "second"
     for path in (first, second):
         path.write_text(path.name)
     versions = {str(path): FileVersion.capture(path, require_digest=True)
@@ -498,7 +500,7 @@ def test_restored_file_receipts_cross_barriers_before_availability(tmp_path, mon
 
     def sync_parent(path):
         events.append(("directory", path))
-        if failure == "directory":
+        if failure == "directory" and path == str(parent.parent):
             raise OSError("directory barrier failed")
 
     def mark(path, state, message=None, *, version=None):
@@ -515,7 +517,50 @@ def test_restored_file_receipts_cross_barriers_before_availability(tmp_path, mon
         LocalTarget(), transfers, source_directory="/remote", destination_directory=tmp_path,
         overwrite=False, mark=mark, best_effort=True, digest=False, sync=sync,
     )
-    expected = [("file", str(first)), ("file", str(second)), ("directory", str(tmp_path))] if sync else []
+    expected = ([("file", str(first)), ("file", str(second))] +
+                [("directory", str(path)) for path in (parent, parent.parent, tmp_path)]) if sync else []
     expected += [("mark", str(first), "failed" if sync and failure else "available"),
                  ("mark", str(second), "failed" if sync and failure == "directory" else "available")]
     assert events == expected
+
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_restored_directories_share_file_publication_barriers(tmp_path, monkeypatch, fail):
+    from kkrunner.client import file_access
+    from kkrunner.files import FileVersion
+
+    parent = tmp_path / "parent"
+    empty = parent / "empty"
+    empty.mkdir(parents=True)
+    path = parent / "data"
+    path.write_text("data")
+    version = FileVersion.capture(path)
+    events = []
+
+    def download(*args, results, **kwargs):
+        results[str(path)] = version
+
+    def sync_directory(directory):
+        events.append(directory)
+        if fail and directory == str(empty):
+            raise OSError("empty directory barrier failed")
+
+    monkeypatch.setattr(file_access.transport, "get_files", download)
+    monkeypatch.setattr(file_access, "fsync_directory", sync_directory)
+    monkeypatch.setattr(file_access, "sync_file_data", lambda path, fingerprint: None)
+
+    def restore():
+        file_access.download_result_files(
+            LocalTarget(), {str(path): ("/remote/data", version.digest, [str(path)])},
+            source_directory="/remote", destination_directory=tmp_path,
+            overwrite=False, best_effort=True, sync=True, directories=(str(empty),),
+            mark=lambda path, state, message=None, *, version=None: events.append(state),
+        )
+
+    if fail:
+        with pytest.raises(OSError, match="empty directory barrier failed"):
+            restore()
+    else:
+        restore()
+    assert events == [str(empty), str(parent), str(tmp_path), "available"]
