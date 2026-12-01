@@ -170,37 +170,24 @@ def _result_availability(kind, entry, state, required, *, remote=False):
     return state, None
 
 
-def bind_cache_baselines(entries, signatures=None):
-    """Attach target observations to named cache entries, retaining unmatched paths.
+def retain_cache_members(entries, signatures):
+    """Retain observed remote-only names for cleanup, not as comparison evidence.
 
-    Staging supplies raw signatures; discovery consumes recorded remote-only
-    references. Only unmatched observations need a new cleanup reference.
+    Literal declarations and resolved members already identify their target
+    names. A glob expression never identifies a literal observed name.
     """
     from kkrunner.files.manifest import FileEntry
 
-    named = []
-    before = {}
+    named, observed = [], {}
     for entry in entries:
-        if entry.local_path is None and entry.remote_baseline is not None:
-            before[entry.remote_path] = (entry.remote_baseline, entry)
+        if entry.local_path is None and entry.remote_path in signatures and not entry.is_pattern():
+            observed[entry.remote_path] = entry
         else:
             named.append(entry)
-    if signatures:
-        before.update((path, (signature, None)) for path, signature in signatures.items())
-    if not before:
-        return tuple(named)
-
-    def bind(entry):
-        observation = before.pop(entry.remote_path, None) if not entry.is_pattern() else None
-        return entry if observation is None else replace(entry, remote_baseline=observation[0])
-
-    return (*map(bind, named), *(
-        reference if reference is not None else FileEntry(
-            remote_path=path, remote_baseline=signature,
-            kind="directory" if signature == ("directory",) else "file",
-        )
-        for path, (signature, reference) in before.items()
-    ))
+    selected = {entry.remote_path for entry in named if not entry.is_pattern()}
+    return (*named, *(observed.get(path) or FileEntry(
+        remote_path=path, kind="directory" if signature == ("directory",) else "file",
+    ) for path, signature in signatures.items() if path not in selected))
 
 
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
@@ -247,7 +234,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             previous = known.get(local)
             if previous is None:
                 previous = replace(declaration, local_path=local, remote_path=target,
-                                   kind=member_kind, remote_baseline=None,
+                                   kind=member_kind,
                                    availability_state="pending" if remote else "available",
                                    availability_message=None, optional=kind == "cache" or declaration.optional,
                                    write=False)
@@ -303,9 +290,10 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     caches = resolved_entries("cache", files.outputs.caches)
     outputs = tuple(resolved_entries("output", files.outputs.entries))
     return replace(files, outputs=OutputFiles(outputs,
-                                              bind_cache_baselines(caches) if remote else tuple(caches),
+                                              retain_cache_members(caches, dict(files.outputs.cache_baselines)) if remote else tuple(caches),
                                               stdout=files.outputs.stdout, stderr=files.outputs.stderr,
-                                              failed_declarations=(*files.outputs.failed_declarations, *diagnostics)))
+                                              failed_declarations=(*files.outputs.failed_declarations, *diagnostics),
+                                              cache_baselines=files.outputs.cache_baselines))
 
 
 def result_discovery_plan(outputs, *, remote=False):
