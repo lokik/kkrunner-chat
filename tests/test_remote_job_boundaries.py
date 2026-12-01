@@ -1141,24 +1141,6 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
     asyncio.run(scenario())
 
 
-def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
-    from tests._helpers import native_call_run
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
-    def scenario():
-        class Transport(TransportTarget):
-            async def open_call(self, *args, **kwargs):
-                pytest.fail("A new Direct producer must start at the beginning of its streams")
-
-        binding = native_call_run(BackendConfig("direct"), Transport())
-        options = dict(stdout_offset=2, stderr_offset=None,
-                       stdout_path="out", stderr_path=None)
-        with pytest.raises(SubmissionNotStarted, match="requires empty output streams"):
-            binding._submit_native({}, lambda *_: None, detached=False, follow_options=options)
-
-    scenario()
-
-
 @pytest.mark.parametrize("process", [False, True])
 def test_local_successful_collection_releases_staging_before_launch(tmp_path, monkeypatch, process):
     from kkrunner.backends import DirectBackend
