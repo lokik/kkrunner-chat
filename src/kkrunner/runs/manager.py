@@ -553,8 +553,6 @@ class RunManager:
                 raise ProcessingPending("Use retry_postprocessing() for already collected files")
             if record.file_state.is_finalizing:
                 raise ProcessingPending("Use collect_files() for already published outputs")
-            if process_result is not None and not record.processing_required:
-                raise ValueError("This Run did not request postprocessing")
             if record.execution.backend_id is None:
                 raise RuntimeError(f"Run {record.id} has no backend reference")
             if not record.execution.available:

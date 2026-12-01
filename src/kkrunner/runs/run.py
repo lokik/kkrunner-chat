@@ -59,7 +59,7 @@ class Run:
         self, *, record, manager=None, spec=None,
         process_result=None, callback=None,
         preprocess=None, observation_lock=None,
-        initial_status=None, output_listener=None, submission_mapping=None,
+        output_listener=None, submission_mapping=None,
     ):
         if record.store is not None and manager is None:
             raise ValueError("A stored record requires its RunManager")
@@ -90,8 +90,6 @@ class Run:
         self._output_observers = OutputObservers(
             output_listener, stopped=self._observation_stopped.is_set,
         )
-        if initial_status is not None:
-            self._record_native(initial_status)
 
     @staticmethod
     def create(

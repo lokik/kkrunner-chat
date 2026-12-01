@@ -55,8 +55,8 @@ def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callb
             record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
             execution=record.execution.submitted("backend-job"),
         )
-    run = Run(manager=manager, record=record, callback=callback,
-              initial_status=ExecutionStatus(RunState.RUNNING))
+    record = record.update_native(ExecutionStatus(RunState.RUNNING))
+    run = Run(manager=manager, record=record, callback=callback)
     job = run
     complete = Event()
 

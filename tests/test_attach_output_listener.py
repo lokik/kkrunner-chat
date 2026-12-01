@@ -119,15 +119,12 @@ def test_failed_attachment_releases_observation_ownership(tmp_path, monkeypatch,
         record, state=RunState.RUNNING,
         execution=record.execution.submitted(execution.backend_id),
     ))
-    def failed_status(*args):
-        raise KeyboardInterrupt("attachment interrupted")
+    # The record does not permit application processing. Constructor
+    # validation must not leak the ownership acquired by attach().
+    with pytest.raises(ValueError, match="processing"):
+        manager.attach(record, process_result=lambda outcome: outcome)
 
-    with monkeypatch.context() as patch:
-        patch.setattr("kkrunner.client.backend_execution.status_executions", failed_status)
-        with pytest.raises(KeyboardInterrupt, match="attachment interrupted"):
-            manager.attach(record)
-
-    # A failed status request after claiming ownership must not block a retry.
+    # Failed construction must not block another attachment.
     runner = manager.attach(record)
     assert runner.wait().return_code == 0
     assert (tmp_path / "run.out").read_bytes() == b"replayed output\n"
