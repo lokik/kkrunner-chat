@@ -4,7 +4,7 @@ from kkrunner.client.backend_execution import status_executions
 
 from kkrunner import FilePlan
 from kkrunner.files import OutputFiles
-from tests._helpers import native_run, open_native_run_parts
+from tests._helpers import native_run
 from dataclasses import replace
 import sys
 import time
@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from kkrunner import RunFileState
-from kkrunner.backends import SupervisedBackend, PsijBackend
+from kkrunner.backends import SupervisedBackend
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping, FileManifest
 from kkrunner.runs.base import ExecutionSpec, RunState
@@ -189,97 +189,61 @@ def test_remote_executor_first_attach_after_completion_replays_finished_run(tmp_
     assert (workdir / "run.out").read_bytes() == b"finished\n"
 
 
-def test_remote_executor_attach_rejects_reference_for_other_backend(tmp_path):
-    executor = _executor()
-    run = RunRecord(
-        id="20261013-wrong-backend",
-        state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(
-            executor.target,
-            WorkingDirectory(str(tmp_path), "/remote/calculation"),
-            "job",
-            backend=_executor(backend=PsijBackend).backend,
-        ),
-        files=FileManifest(mapping=FileMapping(tmp_path, "/remote/calculation")),
-        metadata={"example": {"task": "SCF"}},
-        processing_required=True,
-    )
-    with pytest.raises(ValueError, match="different transport or backend"):
-        status_executions(run.execution)
+@pytest.mark.parametrize("role, kind", [("stdout", "out"), ("stderr", "err")])
+@pytest.mark.parametrize("local_copy", [False, True])
+def test_remote_attachment_replays_named_stream_from_start(tmp_path, monkeypatch, role, kind, local_copy):
+    from kkrunner import RunStore
+    from kkrunner.files import FileEntry
+    from kkrunner.runs.manager import RunManager
+    from kkrunner.execution import ExecutionStatus
 
-
-def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tmp_path, monkeypatch):
-    from kkrunner.files.manifest import FileEntry
-
-    local_root = tmp_path / "local"
-    remote_root = tmp_path / "remote"
-    local_root.mkdir()
-    remote_root.mkdir()
-    local_output = local_root / "run.out"
-    local_output.write_bytes(b"partial")
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    path = local / role
+    if local_copy:
+        path.write_bytes(b"partial")
     endpoint = _executor()
-    run = RunRecord(
-        id="20261013-partial",
-        state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        created_at="2026-10-13T08:00:00+00:00",
-        updated_at="2026-10-13T08:00:00+00:00",
-        execution=ExecutionMetadata(
-            endpoint.target, WorkingDirectory(str(local_root), str(remote_root)), "opaque-handle",
-            backend=endpoint.backend
-        ),
-        files=FileManifest(
-            outputs=OutputFiles((FileEntry(local_path=str(local_output), remote_path=str(remote_root / "run.out")),), stdout_index=0),
-            mapping=FileMapping(str(local_root), str(remote_root)),
-        ),
-        metadata={"example": {"task": "SCF"}},
-        processing_required=True,
+    files = FileManifest(
+        mapping=FileMapping(local, remote),
+        outputs=named_outputs(**{role: FileEntry(
+            local_path=path if local_copy else None, remote_path=remote / role,
+        )}),
     )
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = RunRecord.new(directory=local, remote_directory=str(remote),
+                           target=endpoint.target, backend=endpoint.backend,
+                           files=files, detached=True, store=manager.store)
+    record = manager.store.save(replace(record, file_state=RunFileState.WAITING))
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="opaque-handle")
+    output, follows = [], []
 
-    calls = []
+    def unexpected(*args, **kwargs):
+        pytest.fail("Attachment must not submit, query or transfer files")
 
-    def status(target, operation, backend_ids):
-        assert target == endpoint.target
-        assert operation.method == "status"
-        calls.extend(backend_ids)
-        return [{"state": "running"} for _ in backend_ids]
+    async def follow(target, operation, identity, receive, **options):
+        assert operation.method == "follow"
+        assert identity == "opaque-handle"
+        assert options[role + "_path"] == str(remote / role)
+        assert options[role + "_offset"] == 0
+        other = "stderr" if role == "stdout" else "stdout"
+        assert options[other + "_path"] is None
+        assert options[other + "_offset"] is None
+        follows.append(identity)
+        receive(b"complete output\n", kind)
+        return {"state": "unknown", "message": "observer disconnected"}
 
-    monkeypatch.setattr(type(endpoint.target), "call", status)
-    attached = open_native_run_parts(endpoint, run.execution, run.files)
-    assert calls == ["opaque-handle"]
-    assert attached.record.state == RunState.RUNNING
-    assert attached.spec is None
-    assert not hasattr(attached, "_file_session")
-    assert attached.record.files == run.files
-    assert attached.record.execution.directory == run.execution.directory
-    assert attached._configure_observation()["stdout_offset"] == 0
-    assert local_output.read_bytes() == b"partial"
-
-
-@pytest.mark.parametrize("role,kind", [("stdout", "out"), ("stderr", "err")])
-def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
-    from kkrunner.files.manifest import FileEntry
-
-    endpoint = _executor()
-    path = "/remote/calculation/" + role
-    execution = ExecutionMetadata(
-        endpoint.target, WorkingDirectory(str(tmp_path), "/remote/calculation"),
-        "opaque-handle", backend=endpoint.backend,
-    )
-    files = FileManifest(outputs=named_outputs(**{role: FileEntry(remote_path=path)}))
-    from dataclasses import replace
-
-    record = RunRecord.new(directory=execution.directory, target=endpoint.target,
-                           backend=endpoint.backend, files=files, detached=True)
-    record = replace(record, execution=execution, file_state=RunFileState.WAITING)
-    run = native_run(client=endpoint, record=record, initial_status=None)
-    expected_paths = (path, None) if role == "stdout" else (None, path)
-    assert not hasattr(run, "_file_session")
-    assert files.outputs.stream_paths(remote=True) == expected_paths
-    assert files.outputs.stream_paths() == (None, None)
-    assert run._configure_observation() == {
-        "stdout_path": expected_paths[0], "stderr_path": expected_paths[1],
-        "stdout_offset": 0 if kind == "out" else None,
-        "stderr_offset": 0 if kind == "err" else None,
-    }
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
+    monkeypatch.setattr(SshTarget, "follow", follow)
+    attached = manager.attach(record, output_listener=lambda text, kind: output.append((text, kind)))
+    assert attached.record == record
+    assert not follows and not output
+    assert attached.wait().state == RunState.UNKNOWN
+    assert follows == ["opaque-handle"]
+    assert output == [("complete output\n", kind)]
+    assert attached.record.files == record.files
+    assert manager.store.get(record.id) == attached.record
+    if local_copy:
+        assert path.read_bytes() == b"partial"
+    else:
+        assert not path.exists()

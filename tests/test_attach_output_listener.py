@@ -3,7 +3,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
-from tests._helpers import open_native_run_parts, drive_native
 from kkrunner.files import OutputFiles
 
 import asyncio
@@ -11,7 +10,7 @@ from dataclasses import replace
 
 import pytest
 
-from kkrunner import RunState, RunStore
+from kkrunner import RunFileState, RunState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.backends.config import BackendConfig
@@ -51,8 +50,9 @@ def replay_observer(monkeypatch):
     monkeypatch.setattr(Run, "_observe_native", observe)
 
 
-def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, replay_observer):
-    client, execution, files = _client_and_metadata(tmp_path, monkeypatch)
+@pytest.mark.parametrize("backend_type", [SupervisedBackend, PsijBackend])
+def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, replay_observer, backend_type):
+    client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
     (tmp_path / "run.out").write_bytes(b"replayed output\n")
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = RunRecord.new(store=manager.store,
@@ -60,7 +60,7 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
         target=client.target, files=files,
     )
     manager.store.save(replace(
-        record, state=RunState.RUNNING,
+        record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
         execution=record.execution.submitted(execution.backend_id),
     ))
     output = []
@@ -71,41 +71,13 @@ def test_manager_attach_forwards_initial_output_listener(tmp_path, monkeypatch, 
     with monkeypatch.context() as patch:
         patch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected_loop)
         patch.setattr("kkrunner.runs.run.wait_on_client_loop", unexpected_loop)
+        patch.setattr(backend_type, "status", staticmethod(unexpected_loop))
         runner = manager.attach(record, **options)
+        assert runner.record == manager.store.get(record.id)
     assert output == []
     result = runner.wait()
     assert result.return_code == 0
     assert output == [("replayed output\n", "out")]
-
-
-@pytest.mark.parametrize("backend_type", [SupervisedBackend, PsijBackend])
-def test_attach_listener_is_installed_before_monitor(tmp_path, monkeypatch, replay_observer, backend_type):
-    client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
-    events = []
-    part_job = open_native_run_parts(client, 
-        execution, files, output_listener=lambda text, kind: events.append((text, kind)),
-    )
-    try:
-        assert drive_native(part_job).return_code == 0
-        assert events == [("replayed output\n", "out")]
-    finally:
-        part_job.close()
-
-
-@pytest.mark.parametrize("backend_type", [SupervisedBackend, PsijBackend])
-def test_attach_can_defer_monitor_start(tmp_path, monkeypatch, replay_observer, backend_type):
-    client, execution, files = _client_and_metadata(tmp_path, monkeypatch, backend_type)
-    events = []
-    part_job = open_native_run_parts(client, 
-        execution, files, output_listener=lambda text, kind: events.append((text, kind)),
-    )
-    try:
-        assert part_job._native_scope is None
-        assert events == []
-        assert drive_native(part_job).return_code == 0
-        assert events == [("replayed output\n", "out")]
-    finally:
-        part_job.close()
 
 
 def test_failed_attachment_does_not_claim_observation_ownership(tmp_path, monkeypatch, replay_observer):
@@ -117,7 +89,7 @@ def test_failed_attachment_does_not_claim_observation_ownership(tmp_path, monkey
         target=client.target, files=files,
     )
     manager.store.save(replace(
-        record, state=RunState.RUNNING,
+        record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
         execution=record.execution.submitted(execution.backend_id),
     ))
     # The record does not permit application processing. Attachment does

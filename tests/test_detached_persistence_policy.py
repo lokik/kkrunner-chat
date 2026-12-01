@@ -3,7 +3,6 @@
 from tests._helpers import execution_configuration, configured_run, configured_command
 
 from kkrunner import FilePlan
-from tests._helpers import create_native_run_parts
 
 import json
 import os

@@ -2,14 +2,13 @@
 
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
-from kkrunner.client.backend_execution import status_executions, recover_submission, acknowledge_native
+from kkrunner.client.backend_execution import status_executions, recover_submission as recover_native_submission, acknowledge_native
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from tests._helpers import create_native_run_parts, native_run, prepare_native_submission, drive_native
+from tests._helpers import native_run, drive_native
 
 import asyncio
-from tests._helpers import open_native_run
 
 import sys
 import time
@@ -19,7 +18,7 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
-from kkrunner import ExecutionSpec, RunState
+from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
@@ -72,23 +71,19 @@ def _record(tmp_path, backend_id, *, stdout=True, stderr=True):
     )
 
 
-def _managed_parts(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
-    """Prepare one client session without introducing an alternate Run implementation."""
-    client = execution_configuration(backend, backend_options=backend_options)
-    part_job, part_files = create_native_run_parts(client, spec, submission_key=submission_key)
-    request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, part_job.record.execution.directory, spec=spec)
-    prepare_native_submission(part_job, request)
-    return part_job, staged_files, request
-
-
 def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, backend_options=None):
-    job, _, request = _managed_parts(spec, submission_key=submission_key,
-                                    backend=backend, backend_options=backend_options)
-    return job, request
+    """Prepare a native-only test with the actual staged file evidence."""
+    client = execution_configuration(backend, backend_options=backend_options)
+    run = native_run(client=client, spec=spec, submission_key=submission_key, detached=True)
+    record = run.record
+    request, staged = file_session_module.prepare_submission(
+        record.execution.target, record.files, record.execution.directory, spec=spec,
+    )
+    run._record = record.update_files(files=staged, file_state=RunFileState.PREPROCESSING)
+    return run, request
 
 
 def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
-    executor = execution_configuration(SupervisedBackend)
     runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
@@ -105,14 +100,14 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
 
         patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
         # Recovery establishes only native identity; the record owns paths.
-        recovered = recover_submission(_record(tmp_path, None).execution)
+        recovered = recover_native_submission(_record(tmp_path, None).execution)
         assert recovered == {"remote_id": handle}
     acknowledge_native(_record(tmp_path, handle).execution, "acknowledge_submission")
     assert recover_submission(RUN_ID) is None
     assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     seen = []
-    attached = open_native_run(executor, _record(tmp_path, handle), output_listener=lambda text, kind: seen.append((text, kind)))
-    assert not hasattr(attached, "_file_session")
+    record = replace(_record(tmp_path, handle), detached=True)
+    attached = Run(record=record, output_listener=lambda text, kind: seen.append((text, kind)))
     assert drive_native(attached).return_code == 0
     assert seen == [("output\n", "out")]
     acknowledge_native(_record(tmp_path, handle).execution, "acknowledge")
@@ -144,7 +139,7 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
 
 
 def test_missing_ticket_keeps_submission_uncertain(tmp_path):
-    assert recover_submission(
+    assert recover_native_submission(
         _record(tmp_path, None).execution
     ) is None
 
@@ -212,11 +207,9 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert "".join(text for text, kind in seen if kind == "out") == "output\n"
     assert not (tmp_path / "out.txt").exists()
     assert not (tmp_path / "err.txt").exists()
-    attached = open_native_run(execution_configuration(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
-    assert attached.backend_id == runner.backend_id
-    assert attached.record.files.outputs.stdout is None
-    assert attached.record.files.outputs.stderr is None
-    assert attached.state == RunState.FINISHED
+    assert runner.record.files.outputs.stdout is None
+    assert runner.record.files.outputs.stderr is None
+    assert status_executions(runner.record.execution)[0].state == RunState.FINISHED
 
 
 def test_untracked_supervised_run_acknowledges_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
@@ -313,7 +306,7 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
         input_files=(None, inp, "b.inp"),
         cache_files=(None, cache),
     ))
-    part_job, part_files, request = _managed_parts(spec, submission_key=RUN_ID)
+    _, request = _managed_job(spec, submission_key=RUN_ID)
     assert request["output_declarations"] == [[output.name, "file"], [str(tmp_path / "a.dat"), "file"]]
     assert request["protected_files"] == [inp.name, str(tmp_path / "b.inp"), cache.name]
     assert request["protected_patterns"] == []
@@ -345,7 +338,7 @@ def test_local_project_request_uses_common_command_fields(tmp_path):
     spec = replace(
         _spec(tmp_path), mpi_argv=("mpi-program", "input.inp"), mpi_uses_stdin=False, mpi=MpiSpec.from_value(3)
     )
-    _, _, request = _managed_parts(spec, submission_key=RUN_ID)
+    _, request = _managed_job(spec, submission_key=RUN_ID)
     assert request["argv"] == list(spec.argv)
     assert request["mpi"] == spec.mpi.to_dict()
     assert request["directory"] == str(tmp_path)
@@ -366,7 +359,7 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
                                           output_files=(str(extra),)))
     client = execution_configuration(SupervisedBackend)
     with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
-        create_native_run_parts(client, spec, submission_key=RUN_ID)
+        Run.create(spec, backend=client.backend, target=client.target)
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
     assert recover_submission(RUN_ID) is None
