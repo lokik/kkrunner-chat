@@ -9,26 +9,7 @@ from tests._helpers import save_snapshot
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_interrupted_history_lookup_releases_acquired_file_ownership(tmp_path, monkeypatch, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
-    manager = RunManager(store)
-    record = manager.store.save(manager.new_record(directory=tmp_path))
-    owner = store.observation_lock(record)
-
-    def get(run_id):
-        assert not owner.acquire(blocking=False)
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(store, "get", get)
-    with pytest.raises(KeyboardInterrupt):
-        with manager._try_file_ownership(record, required=True):
-            pytest.fail("Interrupted lookup must not enter the ownership scope")
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_busy_history_ownership_does_not_read_unless_requested(tmp_path, monkeypatch, memory):
+def test_history_lookup_respects_ownership_and_releases_it_on_interrupt(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "history")
     manager = RunManager(store)
     record = store.save(manager.new_record(directory=tmp_path))
@@ -43,28 +24,37 @@ def test_busy_history_ownership_does_not_read_unless_requested(tmp_path, monkeyp
     monkeypatch.setattr(store, "get", get)
     assert owner.acquire(blocking=False)
     try:
-        assert manager._read_file_ownership(record, read_busy=False) == (None, None)
+        with manager._try_file_ownership(record, read_busy=False) as observed:
+            assert observed == (None, None)
         with pytest.raises(RuntimeError, match="A live client owns"):
-            manager._read_file_ownership(record, required=True)
+            with manager._try_file_ownership(record, required=True):
+                pytest.fail("Busy files must not be acquired")
         assert reads == []
-        latest, acquired = manager._read_file_ownership(record)
-        assert latest == record
-        assert acquired is None
+        with manager._try_file_ownership(record) as observed:
+            assert observed == (record, None)
         assert reads == [record.id]
         busy = ValueError("custom ownership error")
         with pytest.raises(ValueError) as raised:
-            manager._claim_client_files(record, busy_error=busy)
+            with manager._try_file_ownership(record, required=True, busy_error=busy):
+                pytest.fail("Busy files must not be acquired")
         assert raised.value is busy
     finally:
         owner.release()
 
-    latest, acquired = manager._read_file_ownership(record, required=True)
-    try:
+    with manager._try_file_ownership(record, required=True) as (latest, acquired):
         assert latest == record
         assert acquired is not None
         assert not owner.acquire(blocking=False)
-    finally:
-        acquired.release()
+
+    def interrupted_read(run_id):
+        assert not owner.acquire(blocking=False)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get", interrupted_read)
+        with pytest.raises(KeyboardInterrupt):
+            with manager._try_file_ownership(record, required=True):
+                pytest.fail("Interrupted lookup must not enter the ownership scope")
     assert owner.acquire(blocking=False)
     owner.release()
 
@@ -192,9 +182,9 @@ def test_sync_cancel_resolves_once_and_publishes_on_caller_thread(tmp_path, monk
         reads.append((run_id, get_ident()))
         return get(run_id)
 
-    def cancel(backend, target, backend_id):
+    def cancel(execution):
         assert get_ident() == caller
-        assert backend_id == "native-job"
+        assert execution.backend_id == "native-job"
         assert reads == [(record.id, caller)]
         return ExecutionStatus(RunState.CANCELLED, return_code=-15, output_pending=True)
 

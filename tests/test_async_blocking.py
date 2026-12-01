@@ -108,45 +108,6 @@ def test_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
     asyncio.run(scenario())
 
 
-def test_slow_result_capture_preserves_completed_files(tmp_path, monkeypatch):
-    from kkrunner.runs import run as run_module
-
-    entered, release = Event(), Event()
-    original = run_module.captured_outcome
-
-    def capture(*args):
-        entered.set()
-        assert release.wait(10)
-        return original(*args)
-
-    monkeypatch.setattr(run_module, "captured_outcome", capture)
-    manager = RunManager(MemoryRunStore())
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec(
-            (sys.executable, "-c", "print('result')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="out"),
-        ),
-        tracked=manager,
-    )
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(run.run))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            owner = manager.store.observation_lock(run.record)
-            assert not owner.acquire(blocking=False)
-            assert not task.done()
-        finally:
-            release.set()
-        assert (await asyncio.wait_for(task, 5)).return_code == 0
-        assert owner.acquire(blocking=False)
-        owner.release()
-        assert manager.store.get(run.id).file_state == RunFileState.DONE
-        assert run.result.return_code == 0
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch, memory):
     from kkrunner import RunStore, RunState
@@ -198,102 +159,90 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_slow_terminal_commit_does_not_block_another_run(tmp_path, monkeypatch, memory):
+@pytest.mark.parametrize("stage, memory", [
+    ("files", False), ("files", True), ("capture", True),
+    ("accepted", True), ("terminal", True),
+])
+def test_slow_publication_keeps_independent_run_responsive(tmp_path, monkeypatch, stage, memory):
     from kkrunner import RunStore
+    from kkrunner.runs import run as run_module
 
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
     client = execution_configuration(DirectBackend)
-    first = configured_run(client, 
+    first = configured_run(client,
         ExecutionSpec(
             (sys.executable, "-c", "print('first')"),
             file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
         ),
         tracked=manager,
     )
-    second = configured_run(client, 
+    second = configured_run(client,
         ExecutionSpec(
             (sys.executable, "-c", "print('second')"),
             file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
         ),
     )
     entered, release = Event(), Event()
-    original = first._set_file_state
 
-    def publish(file_state, **fields):
-        if file_state == RunFileState.DONE:
-            entered.set()
-            assert release.wait(10)
-        return original(file_state, **fields)
+    def pause():
+        entered.set()
+        assert release.wait(10)
 
-    monkeypatch.setattr(first, "_set_file_state", publish)
+    if stage == "files":
+        original = first._set_file_state
+
+        def publish(file_state, **fields):
+            if file_state == RunFileState.DONE:
+                pause()
+            return original(file_state, **fields)
+
+        monkeypatch.setattr(first, "_set_file_state", publish)
+    elif stage == "capture":
+        original = run_module.captured_outcome
+
+        def capture(record):
+            if record.id == first.id:
+                pause()
+            return original(record)
+
+        monkeypatch.setattr(run_module, "captured_outcome", capture)
+    else:
+        original = first._record_native
+
+        def publish(status, **kwargs):
+            block = (kwargs.get("backend_id") is not None if stage == "accepted"
+                     else status.state.is_terminal and kwargs.get("backend_id") is None)
+            if block:
+                with first._lock:
+                    pause()
+                    return original(status, **kwargs)
+            return original(status, **kwargs)
+
+        monkeypatch.setattr(first, "_record_native", publish)
 
     async def scenario():
         task = asyncio.create_task(asyncio.to_thread(first.run))
+        owner = None
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            owner = manager.store.observation_lock(first.record)
-            assert not owner.acquire(blocking=False)
-            assert not task.done()
+            if stage in ("files", "capture"):
+                owner = manager.store.observation_lock(first.record)
+                assert not owner.acquire(blocking=False)
+            else:
+                first.stop_observation()
             assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
-            assert not owner.acquire(blocking=False)
+            assert not task.done()
+            if owner is not None:
+                assert not owner.acquire(blocking=False)
         finally:
             release.set()
         assert (await asyncio.wait_for(task, 5)).return_code == 0
-        assert manager.store.get(first.id).file_state == RunFileState.DONE
-        assert first.result.return_code == 0
-        assert owner.acquire(blocking=False)
-        owner.release()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("stage", ["accepted", "terminal"])
-def test_slow_native_commit_does_not_block_control_or_another_run(tmp_path, monkeypatch, stage):
-    from kkrunner import RunState
-
-    manager = RunManager(MemoryRunStore())
-    client = execution_configuration(DirectBackend)
-    first = configured_run(client, 
-        ExecutionSpec(
-            (sys.executable, "-c", "print('first')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="first.out"),
-        ),
-        tracked=manager,
-    )
-    second = configured_run(client, 
-        ExecutionSpec(
-            (sys.executable, "-c", "print('second')"),
-            file_plan=FilePlan(directory=tmp_path, output_file="second.out"),
-        ),
-    )
-    entered, release = Event(), Event()
-    original = first._record_native
-
-    def publish(status, **kwargs):
-        block = (kwargs.get("backend_id") is not None if stage == "accepted"
-                 else status.state.is_terminal and kwargs.get("backend_id") is None)
-        if block:
-            with first._lock:
-                entered.set()
-                assert release.wait(10)
-                return original(status, **kwargs)
-        return original(status, **kwargs)
-
-    monkeypatch.setattr(first, "_record_native", publish)
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(first.run))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            first.stop_observation()
-            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
-            assert not task.done()
-        finally:
-            release.set()
-        result = await asyncio.wait_for(task, 5)
-        assert result.return_code == 0
         assert first.state == RunState.FINISHED
+        if owner is not None:
+            assert manager.store.get(first.id).file_state == RunFileState.DONE
+            assert first.result.return_code == 0
+            assert owner.acquire(blocking=False)
+            owner.release()
 
     asyncio.run(scenario())
 
