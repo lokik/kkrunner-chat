@@ -123,15 +123,11 @@ class ExecutionBinding:
                 )
                 return await self._call.submission()
 
-            completed, interrupted = wait_on_client_loop(open_submission)
-            try:
-                facts = completed.result()
-            except (SubmissionNotStarted, ObservationUnavailable):
-                raise
-            except BaseException as exc:
-                if interrupted is not None:
-                    raise interrupted from exc
-                raise
+            facts, error, interrupted = wait_on_client_loop(open_submission)
+            if error is not None:
+                if interrupted is not None and not isinstance(error, (SubmissionNotStarted, ObservationUnavailable)):
+                    raise interrupted from error
+                raise error
         else:
             facts = self.target.call(operation, request)
         # An identity confirms acceptance even if execution has already failed.
@@ -171,13 +167,11 @@ class ExecutionBinding:
         """Observe on the shared loop and retain its reply, error and interruption."""
         if stop_requested is not None and stop_requested():
             return None, None, None
-        completed, interrupted = wait_on_client_loop(
+        return wait_on_client_loop(
             self._observe_live, backend_id, on_output, detached=detached,
             follow_options=follow_options, output_requested=output_requested,
             stop_requested=stop_requested,
         )
-        error = completed.exception()
-        return (completed.result() if error is None else None), error, interrupted
 
     async def _observe_live(self, backend_id, on_output, *, stop_requested, **options):
         self._observer = asyncio.current_task()
@@ -237,11 +231,11 @@ class ExecutionBinding:
         call = self._call
         if call is None:
             return None, None
-        completed, interrupted = wait_on_client_loop(
+        _, error, interrupted = wait_on_client_loop(
             call.close, cancel_on_interrupt=False,
         )
         self._call = None
-        return completed.exception(), interrupted
+        return error, interrupted
 
     def cancel(self, backend_id, *, detached):
         """Return native status, native error and any deferred caller interruption.
@@ -252,11 +246,9 @@ class ExecutionBinding:
         call = self._call
         if call is None or call.observe_only:
             return cancel_native(self.backend, self.target, backend_id), None, None
-        completed, interrupted = wait_on_client_loop(
+        return wait_on_client_loop(
             self._cancel_live, call, detached=detached, cancel_on_interrupt=False,
         )
-        error = completed.exception()
-        return (completed.result() if error is None else None), error, interrupted
 
     @staticmethod
     async def _cancel_live(call, *, detached):

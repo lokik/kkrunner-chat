@@ -20,11 +20,9 @@ def live_cancel(function):
     def cancel(*args, **kwargs):
         from kkrunner.support.client_loop import wait_on_client_loop
 
-        completed, interrupted = wait_on_client_loop(
+        return wait_on_client_loop(
             function, *args, cancel_on_interrupt=False, **kwargs,
         )
-        error = completed.exception()
-        return (completed.result() if error is None else None), error, interrupted
 
     return cancel
 

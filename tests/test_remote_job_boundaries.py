@@ -561,9 +561,9 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
         raise error
 
     def wait_for_native(*args, **kwargs):
-        completed, interrupted = original_wait(*args, **kwargs)
+        value, error, interrupted = original_wait(*args, **kwargs)
         assert interrupted is None
-        return completed, interruption
+        return value, error, interruption
 
     monkeypatch.setattr(execution, "_observe", follow)
     monkeypatch.setattr(backend_execution, "wait_on_client_loop", wait_for_native)

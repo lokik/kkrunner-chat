@@ -78,9 +78,9 @@ def test_interrupted_requester_does_not_replace_shared_confirmed_reply(monkeypat
 
     def wait_for_native(*args, **kwargs):
         assert kwargs["cancel_on_interrupt"] is False
-        completed, interrupted = original_wait(*args, **kwargs)
+        value, error, interrupted = original_wait(*args, **kwargs)
         assert interrupted is None
-        return completed, interruption
+        return value, error, interruption
 
     monkeypatch.setattr(binding, "cancel", cancel)
     monkeypatch.setattr(client_loop, "wait_on_client_loop", wait_for_native)

@@ -39,12 +39,12 @@ def test_client_loop_does_not_return_interrupted_caller_before_cleanup(monkeypat
     class InterruptedFuture(Future):
         interrupted = False
 
-        def exception(self, timeout=None):
+        def result(self, timeout=None):
             if not self.interrupted:
                 self.interrupted = True
                 assert entered.wait(5)
                 raise KeyboardInterrupt
-            return super().exception(timeout)
+            return super().result(timeout)
 
     async def work():
         entered.set()
@@ -58,6 +58,21 @@ def test_client_loop_does_not_return_interrupted_caller_before_cleanup(monkeypat
     with pytest.raises(KeyboardInterrupt):
         run_on_client_loop_sync(work)
     assert cleaned.is_set()
+
+
+@pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
+def test_native_base_exception_is_not_a_caller_interrupt(error_type):
+    from kkrunner.support.client_loop import wait_on_client_loop
+
+    failure = error_type("native error")
+
+    async def work():
+        raise failure
+
+    value, error, interrupted = wait_on_client_loop(work)
+    assert value is None
+    assert error is failure
+    assert interrupted is None
 
 
 def test_client_loop_survives_base_exception():
@@ -241,8 +256,8 @@ def test_interrupted_wait_can_retain_confirmed_native_reply(monkeypatch):
     class InterruptedFuture(Future):
         interrupted = False
 
-        def exception(self, timeout=None):
-            value = super().exception(timeout)
+        def result(self, timeout=None):
+            value = super().result(timeout)
             if not self.interrupted:
                 self.interrupted = True
                 raise KeyboardInterrupt
@@ -252,8 +267,9 @@ def test_interrupted_wait_can_retain_confirmed_native_reply(monkeypatch):
         return "confirmed"
 
     monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
-    reply, interruption = client_loop.wait_on_client_loop(work)
-    assert reply.result() == "confirmed"
+    reply, error, interruption = client_loop.wait_on_client_loop(work)
+    assert reply == "confirmed"
+    assert error is None
     assert isinstance(interruption, KeyboardInterrupt)
 
 
@@ -266,13 +282,13 @@ def test_native_cleanup_is_drained_without_forwarding_interrupt(monkeypatch):
     class InterruptedFuture(Future):
         interrupted = False
 
-        def exception(self, timeout=None):
+        def result(self, timeout=None):
             if not self.interrupted:
                 self.interrupted = True
                 assert entered.wait(5)
                 release.set()
                 raise KeyboardInterrupt
-            return super().exception(timeout)
+            return super().result(timeout)
 
     async def work():
         entered.set()
@@ -288,8 +304,9 @@ def test_native_cleanup_is_drained_without_forwarding_interrupt(monkeypatch):
         return future, lambda: pytest.fail("Cleanup must not be cancelled by its waiter")
 
     monkeypatch.setattr(client_loop, "_submit", submit)
-    reply, interruption = client_loop.wait_on_client_loop(work, cancel_on_interrupt=False)
-    assert reply.result() == "closed"
+    reply, error, interruption = client_loop.wait_on_client_loop(work, cancel_on_interrupt=False)
+    assert reply == "closed"
+    assert error is None
     assert isinstance(interruption, KeyboardInterrupt)
     assert cleaned.is_set()
 
@@ -300,9 +317,14 @@ def test_interrupted_wait_retains_native_rejection(monkeypatch):
     from kkrunner.support import client_loop
 
     class InterruptedFuture(Future):
-        def exception(self, timeout=None):
-            super().exception(timeout)
-            raise KeyboardInterrupt
+        interrupted = False
+
+        def result(self, timeout=None):
+            value = super().result(timeout)
+            if not self.interrupted:
+                self.interrupted = True
+                raise KeyboardInterrupt
+            return value
 
     error = OSError("native rejection")
 
@@ -310,11 +332,10 @@ def test_interrupted_wait_retains_native_rejection(monkeypatch):
         raise error
 
     monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
-    completed, interrupted = client_loop.wait_on_client_loop(work)
+    value, native_error, interrupted = client_loop.wait_on_client_loop(work)
     assert isinstance(interrupted, KeyboardInterrupt)
-    with pytest.raises(OSError) as caught:
-        completed.result()
-    assert caught.value is error
+    assert value is None
+    assert native_error is error
 
 
 
