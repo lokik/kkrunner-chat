@@ -402,3 +402,112 @@ def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path, monk
             os.kill(child.pid, 0)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("detached", [False, True])
+@pytest.mark.parametrize("borrowed", [False, True])
+def test_direct_retires_only_owned_launch_descriptors(tmp_path, monkeypatch, detached, borrowed):
+    import io
+    from contextlib import ExitStack
+    from kkrunner.backends.implementations.direct import backend
+
+    input_path, output_path = tmp_path / "input", tmp_path / "output"
+    input_path.write_bytes(b"payload")
+    opened_inputs, opened_outputs = [], []
+    original_output = backend.open_new_output
+    original_open = open
+
+    def track_input(path, *args, **kwargs):
+        handle = original_open(path, *args, **kwargs)
+        opened_inputs.append(handle)
+        return handle
+
+    def track_output(path, *args, **kwargs):
+        handle = original_output(path, *args, **kwargs)
+        opened_outputs.append(handle)
+        return handle
+
+    monkeypatch.setattr(backend, "open", track_input, raising=False)
+    monkeypatch.setattr(backend, "open_new_output", track_output)
+
+    async def check():
+        with ExitStack() as owner:
+            stdin = owner.enter_context(open(input_path, "rb")) if borrowed else None
+            output = owner.enter_context(open(output_path, "wb")) if borrowed else None
+
+            def accepted(facts):
+                assert facts["state"] == "running"
+                if borrowed:
+                    assert not stdin.closed and not output.closed
+                    assert not opened_inputs and not opened_outputs
+                else:
+                    source, = opened_inputs
+                    sink, = opened_outputs
+                    assert source.closed
+                    assert sink.closed is detached
+
+            stdout = io.BytesIO()
+            facts = await asyncio.wait_for(DirectBackend.stream(
+                {
+                    "directory": str(tmp_path),
+                    "argv": [sys.executable, "-c",
+                             "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+                    "stdin": str(input_path),
+                    "output_file": str(output_path),
+                    "detached": detached,
+                },
+                stdin=stdin, files={"out": output} if borrowed else None,
+                stdout=stdout, stderr=io.BytesIO(), control=asyncio.StreamReader(),
+                started=accepted,
+            ), 5)
+            assert facts["state"] == "finished", facts
+            assert facts["return_code"] == 0
+            assert stdout.getvalue() == b"payload"
+            if borrowed:
+                assert not stdin.closed and not output.closed
+            else:
+                assert all(handle.closed for handle in opened_inputs + opened_outputs)
+        assert output_path.read_bytes() == b"payload"
+
+    asyncio.run(check())
+
+
+def test_attached_direct_disconnect_stops_descendants_after_leader_exit(tmp_path, monkeypatch):
+    from io import BytesIO
+    from kkrunner.backends.implementations.direct import backend
+
+    async def check():
+        ready = asyncio.Event()
+        children = []
+        original = backend.start_piped_process
+
+        async def spawn(*args, **kwargs):
+            child, exited = await original(*args, **kwargs)
+            children.append((child, exited))
+            ready.set()
+            return child, exited
+
+        monkeypatch.setattr(backend, "start_piped_process", spawn)
+        control = asyncio.StreamReader()
+        task = asyncio.create_task(DirectBackend.stream(
+            {"directory": str(tmp_path), "argv": [sys.executable, "-c",
+             "import subprocess, sys; subprocess.Popen([sys.executable, '-c', "
+             "'import time; time.sleep(30)'])"], "detached": False},
+            stdout=BytesIO(), stderr=BytesIO(), control=control,
+        ))
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            child, exited = children[0]
+            await asyncio.wait_for(asyncio.shield(exited), 5)
+            assert child.returncode == 0
+            control.feed_eof()
+            facts = await asyncio.wait_for(asyncio.shield(task), 5)
+            assert facts["state"] == "finished"
+            assert facts["return_code"] == 0
+            assert not facts.get("output_pending")
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
