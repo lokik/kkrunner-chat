@@ -152,8 +152,8 @@ def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(
         def unexpected_call(*args, **kwargs):
             pytest.fail("Local snapshot must not invoke a transport operation")
 
-        monkeypatch.setattr(transport, "call", unexpected_call)
-        monkeypatch.setattr(transport, "call_stream", unexpected_call)
+        monkeypatch.setattr(type(transport), "call", unexpected_call)
+        monkeypatch.setattr(type(transport), "call_stream", unexpected_call)
     assert file_transport.snapshot_file(transport, source) == b"first"
     assert file_transport.snapshot_file(transport, source, destination=target) == target
     source.write_bytes(b"second")
