@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Sequence, TYPE_CHECKING
 
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
@@ -20,6 +20,7 @@ class ExecutionOutcome:
 
     The named input is selected once using its current identity. Stream paths
     are derived from captured versions, not from requested declarations.
+    An inspection can omit stderr without altering the captured manifest.
     A nonterminal observation carries no file snapshot.
     """
 
@@ -27,6 +28,7 @@ class ExecutionOutcome:
     input_file: Optional[str] = None
     return_code: Optional[int] = None
     state: RunState = RunState.UNKNOWN
+    include_error: bool = field(default=True, kw_only=True)
 
     @property
     def output_file(self):
@@ -35,7 +37,7 @@ class ExecutionOutcome:
 
     @property
     def error_file(self):
-        entry = self.files.outputs.stderr if self.files is not None else None
+        entry = self.files.outputs.stderr if self.files is not None and self.include_error else None
         return entry.local_path if entry is not None and entry.version is not None else None
 
 

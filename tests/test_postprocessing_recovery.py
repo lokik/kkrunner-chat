@@ -325,8 +325,6 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         record, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.READY, files=capture_result_files(record.files),
     )
-    from kkrunner.runs import processing as processing_module
-    verify = processing_module.verify_processing_files
     get = store.get
     reads = []
 
@@ -334,13 +332,8 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         reads.append(run_id)
         return get(run_id)
 
-    def verify_and_reassign(current):
-        assert current.files == ready.files
-        # Project assignment can change independently of file ownership.
-        store.reassign_project(current.id, "new-project", expected_project_id=None)
-        verify(current)
-
     def process(outcome):
+        store.reassign_project(ready.id, "new-project", expected_project_id=None)
         claimed = get(ready.id)
         assert claimed.file_state == RunFileState.POSTPROCESSING
         assert claimed.files == ready.files
@@ -349,7 +342,6 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         assert outcome.output_file == str(output)
         return output.read_text()
 
-    monkeypatch.setattr(processing_module, "verify_processing_files", verify_and_reassign)
     monkeypatch.setattr(store, "get", read)
     assert manager.retry_postprocessing(ready, process) == "result"
     assert reads == [ready.id]
@@ -469,3 +461,50 @@ def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, mo
     assert manager.retry_postprocessing(failed.id, lambda outcome: output.read_text()) == "result"
     assert manager.store.get(failed.id).file_state == RunFileState.POSTPROCESSED
     assert manager.store.runs(active=True) == ()
+
+
+@pytest.mark.parametrize("change", ["none", "before", "during", "input", "restored_input"])
+def test_inspect_captured_primary_without_publishing(tmp_path, change):
+    from kkrunner.files import FileEntry, FileManifest, FileVersion
+    from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_result
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    source, output, auxiliary, stderr = (tmp_path / name for name in ("run.inp", "run.out", "aux.dat", "run.err"))
+    for path in (source, output, auxiliary, stderr):
+        path.write_text("original")
+    files = FileManifest(
+        input_path=source, inputs_materialized=True,
+        inputs=(FileEntry(source, version=FileVersion.capture(source)),),
+        outputs=OutputFiles((FileEntry(auxiliary),), stdout=FileEntry(output), stderr=FileEntry(stderr)),
+    )
+    record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
+                           return_code=0, files=capture_result_files(files),
+                           execution=record.execution.submitted("native"))
+    auxiliary.unlink()
+    if change == "restored_input":
+        source.unlink()
+    calls = []
+
+    def parse(outcome):
+        calls.append(outcome)
+        assert outcome.files is record.files
+        assert outcome.error_file is None
+        assert outcome.input_file == (None if change == "restored_input" else str(source))
+        if change == "during":
+            output.write_text("replacement")
+        elif change == "input":
+            source.unlink()
+        elif change == "restored_input":
+            source.write_text("original")
+        return "parsed"
+
+    if change == "before":
+        output.unlink()
+    if change == "none":
+        assert read_captured_result(record, parse, primary_only=True) == "parsed"
+    else:
+        with pytest.raises(CapturedResultUnavailable):
+            read_captured_result(record, parse, primary_only=True)
+    assert len(calls) == (0 if change == "before" else 1)
+    assert manager.store.get(record.id) == record
