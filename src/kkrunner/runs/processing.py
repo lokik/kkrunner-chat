@@ -16,16 +16,18 @@ def collection_failure_phase(target, files, file_state=RunFileState.COLLECTING):
             else FailurePhase.FILES)
 
 
-def skipped_collection_fields(target, files):
-    """No producer ran; skip pending outputs but retain existing file failures."""
+def skipped_collection_fields(target, files, *, preprocessing_error=None):
+    """Settle unused outputs, retaining a preparation error or an existing file failure."""
     files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
     failed = files.outputs.first_failed_file
-    return dict(
-        files=files,
-        file_state=RunFileState.FAILED if failed else RunFileState.DONE,
-        file_failure_phase=collection_failure_phase(target, files) if failed else None,
-        file_message=(failed.availability_message or "File collection failed") if failed else None,
-    )
+    phase, message = None, None
+    if preprocessing_error is not None:
+        phase, message = FailurePhase.PREPROCESSING, preprocessing_error
+    elif failed:
+        phase = collection_failure_phase(target, files)
+        message = failed.availability_message or "File collection failed"
+    return dict(files=files, file_state=RunFileState.FAILED if phase is not None else RunFileState.DONE,
+                file_failure_phase=phase, file_message=message)
 
 
 def collection_fields(record, *, files=None, collection_error=None):

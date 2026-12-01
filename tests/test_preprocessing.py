@@ -137,17 +137,32 @@ def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeyp
         pass
 
 
-def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path):
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monkeypatch, cancelled):
+    from kkrunner.execution import ExecutionStatus
+
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = RunRecord.new(store=manager.store, directory=tmp_path)
+    files = FileManifest.from_plan(FilePlan(directory=tmp_path, output_file="out"))
+    record = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
+    output = tmp_path / "out"
+    output.write_text("preexisting")
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *_: pytest.fail("No producer was launched"))
     with manager.store.observation_lock(record):
         reserved = manager.reserve(record)
+        if cancelled:
+            reserved = reserved.update_native(ExecutionStatus(RunState.CANCELLED))
         assert manager.refresh((reserved,))[0].file_state == RunFileState.PREPROCESSING
-    recovered = manager.refresh((reserved,))[0]
-    assert recovered.state == RunState.NEW
-    assert recovered.file_state == RunFileState.FAILED
-    assert recovered.file_failure_phase == FailurePhase.PREPROCESSING
+    recovered, = manager.refresh((reserved,))
+    assert recovered == manager.store.get(record.id)
+    assert recovered.state == (RunState.CANCELLED if cancelled else RunState.NEW)
+    assert recovered.file_state == (RunFileState.DONE if cancelled else RunFileState.FAILED)
+    assert recovered.file_failure_phase == (None if cancelled else FailurePhase.PREPROCESSING)
     assert recovered.execution.backend_id is None
+    assert recovered.files.outputs.stdout.availability_state == "skipped"
+    assert recovered.files.outputs.captured_at is None
+    assert output.read_text() == "preexisting"
+    assert not recovered.is_active
 
 
 def test_memory_preprocessing_conflicts_with_disk_without_disk_history(tmp_path):
