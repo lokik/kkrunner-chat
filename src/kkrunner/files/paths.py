@@ -113,6 +113,23 @@ def has_file_magic(path):
     return glob.has_magic(os.fspath(path))
 
 
+@portable
+def quote_pattern_root(path, root):
+    """Treat a committed mapping root literally, leaving its suffix a glob."""
+    import glob
+    import os
+
+    if root is None:
+        return path
+    root = os.fspath(root)
+    prefix = root.rstrip(os.sep) + os.sep
+    if path == root:
+        return glob.escape(root)
+    if path.startswith(prefix):
+        return glob.escape(prefix) + path[len(prefix):]
+    return path
+
+
 def rooted_literal_pattern(path, root):
     """Quote a concrete target name for a rooted query, leaving the root literal."""
     if not posixpath.isabs(path):

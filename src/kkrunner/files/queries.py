@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 from kkrunner.files.fingerprints import FileFingerprint, stat_identity
-from kkrunner.files.paths import open_regular_file
+from kkrunner.files.paths import open_regular_file, quote_pattern_root
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -73,6 +73,7 @@ def _file_kind(mode):
 
 
 @portable
+@depends_on(quote_pattern_root)
 def expand_file_patterns(sources, *, root=None):
     """Expand glob syntax, keeping an optional mapping root literal."""
     import glob
@@ -96,7 +97,7 @@ def expand_file_patterns(sources, *, root=None):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}") from exc
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
                 raise ValueError(f"File pattern {source!r} is outside source root {root}")
-            rooted_pattern = os.path.join(glob.escape(os.fspath(boundary)), relative)
+            rooted_pattern = quote_pattern_root(pattern, boundary)
         if pattern not in expanded:
             expanded[pattern] = (tuple(dict.fromkeys(os.path.abspath(match) for match in
                                                     sorted(glob.glob(rooted_pattern, recursive=True))))

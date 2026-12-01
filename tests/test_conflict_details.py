@@ -808,3 +808,43 @@ def test_target_only_collision_does_not_resolve_unrelated_local_reads(tmp_path, 
     assert [(item.namespace, item.first_path, item.second_path)
             for item in conflicting_files(first, second)] == [("target", "/work/out", "/work/out")]
     assert submission_conflicts(first, second)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_mapping_root_is_literal_in_reservations_and_cleanup_references(tmp_path, shared):
+    from kkrunner.files import FileMapping
+    from kkrunner.runs.conflicts import referenced_paths
+    from kkrunner.targets import SshTarget
+
+    local = tmp_path / "mount[1]"
+    remote = "/work/project[1]"
+    manager = RunManager()
+    mapping = FileMapping(local, remote, filesystem_id="fs", shared_filesystem=shared)
+    record = manager.new_record(
+        directory=local, remote_directory=remote, target=SshTarget("cluster"),
+        files=FileManifest(
+            mapping=mapping,
+            outputs=OutputFiles((FileEntry(local / "*.dat", remote + "/*.dat", kind="pattern"),)),
+        ),
+    )
+    for base, on_target in ((str(local), False), (remote, True)):
+        refs = referenced_paths(record, remote=on_target)
+        reference, = refs
+        assert reference.path == base + "/*.dat"
+        for root, expected in ((base, True), (base.replace("[1]", "1"), False)):
+            name = root + "/result.dat"
+            if on_target:
+                writer = manager.new_record(
+                    directory=tmp_path / "peer", remote_directory=remote, target=SshTarget("peer"),
+                    files=FileManifest(
+                        mapping=FileMapping(tmp_path / "peer", remote, filesystem_id="fs"),
+                        outputs=OutputFiles((FileEntry(remote_path=name),)),
+                    ),
+                )
+            else:
+                writer = manager.new_record(directory=tmp_path, files=FileManifest(
+                    outputs=OutputFiles((FileEntry(name),)),
+                ))
+            assert submission_conflicts(record, writer) is expected
+            assert submission_conflicts(writer, record) is expected
+            assert file_reference_overlaps(name, reference) is expected

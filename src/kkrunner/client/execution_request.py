@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 
-from kkrunner.files.paths import file_path
+from kkrunner.files.paths import file_path, quote_pattern_root
 
 
 def require_named_files(plan, files, *, allow_live_streams=False,
@@ -30,8 +30,12 @@ def require_named_files(plan, files, *, allow_live_streams=False,
 def target_request(spec, directory, files, *, selected_entries):
     """Project validated manifest roles using the prepared directory and selected paths."""
 
+    mapping = files.mapping
+    root = None if mapping is None else mapping.local_root if directory.remote is None else mapping.remote_root
+
     def path(entry):
-        return os.fsdecode(entry.local_path) if directory.remote is None else entry.remote_path
+        name = os.fsdecode(entry.local_path) if directory.remote is None else entry.remote_path
+        return quote_pattern_root(name, root) if entry.is_pattern() else name
 
     primary, stdin = files.input, files.stdin
     protected, staged, patterns = {}, {}, {}

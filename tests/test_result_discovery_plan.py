@@ -268,3 +268,49 @@ def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_
         collect_fixture(session)
     assert session.files.outputs.entries[0].availability_state == ("failed" if required else "skipped")
     assert not local.exists()
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, shared):
+    from kkrunner import ExecutionSpec, FilePlan
+    from kkrunner.client.execution_request import target_request
+    from kkrunner.files.availability import discover_result_files, prepare_target_outputs
+    from kkrunner.files import FileMapping
+    from kkrunner.runs import WorkingDirectory
+    from .test_remote import _OperationLoopbackTransport
+
+    local = tmp_path / "local[1]"
+    target = tmp_path / "remote[1]"
+    local.mkdir()
+    if shared:
+        target.symlink_to(local, target_is_directory=True)
+    else:
+        target.mkdir()
+    decoy = tmp_path / "remote1"
+    decoy.mkdir()
+    for root in (target, decoy):
+        (root / "old.dat").write_text("old")
+        (root / "cache.dat").write_text("cache")
+    mapping = FileMapping(local, target, shared_filesystem=shared)
+    files = FileManifest(
+        mapping=mapping,
+        outputs=OutputFiles(
+            (FileEntry(local / "*.dat", target / "*.dat", kind="pattern"),),
+            caches=(FileEntry(local / "cache*.dat", target / "cache*.dat", kind="pattern"),),
+        ),
+    )
+    directory = WorkingDirectory(str(local), str(target))
+    request = target_request(ExecutionSpec(("true",), file_plan=FilePlan(directory=local)),
+                             directory, files, selected_entries=())
+    prepare_target_outputs(request)
+    assert not (target / "old.dat").exists()
+    assert (target / "cache.dat").read_text() == "cache"
+    assert (decoy / "old.dat").read_text() == "old"
+    (target / "new.dat").write_text("new")
+    result = discover_result_files(files, remote_target=None if shared else _OperationLoopbackTransport())
+    assert [(entry.local_path, entry.remote_path) for entry in result.outputs.entries] == [
+        (str(local / "new.dat"), str(target / "new.dat")),
+    ]
+    assert [(entry.local_path, entry.remote_path) for entry in result.outputs.caches] == [
+        (str(local / "cache.dat"), str(target / "cache.dat")),
+    ]
