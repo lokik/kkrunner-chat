@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from itertools import chain
 from uuid import uuid4
 
 from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
-from kkrunner.files.paths import local_path_identities, paths_overlap
+from kkrunner.files.paths import has_file_magic, local_path_identities, paths_overlap, quote_pattern_root
 from kkrunner.files.manifest import FileManifest, FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 
@@ -22,10 +22,13 @@ class FileReference:
     path: str
     pattern: bool = False
     directory: bool = False
+    pattern_root: str | None = None
 
     def overlaps(self, other):
         return paths_overlap(
-            self.path, other.path, first_pattern=self.pattern, second_pattern=other.pattern,
+            quote_pattern_root(self.path, self.pattern_root),
+            quote_pattern_root(other.path, other.pattern_root),
+            first_pattern=self.pattern, second_pattern=other.pattern,
             first_directory=self.directory, second_directory=other.directory,
         )
 
@@ -57,14 +60,18 @@ class FileReservation:
                    target, namespace, record.key)
 
 
-def reservation_references(entries, directory=None, *, remote=False, unmapped=False):
+def reservation_references(entries, directory=None, *, remote=False, manifest=None):
     """Project names on the selected filesystem, inferring unmapped declarations only on request."""
     return frozenset(ref for _, ref in _entry_references(
-        entries, directory, remote=remote, unmapped=unmapped,
+        entries, directory, remote=remote, manifest=manifest,
     ))
 
 
-def _entry_references(entries, directory, *, remote, unmapped):
+def _entry_references(entries, directory, *, remote, manifest):
+    mapping = manifest.mapping if manifest is not None else None
+    unmapped = manifest is not None and mapping is None
+    root = None if mapping is None else mapping.remote_root if remote else mapping.local_root
+    pattern_root = root if root is not None and has_file_magic(root) else None
     for entry in entries:
         path = entry.remote_path if remote else entry.local_path
         if remote and path is None and unmapped and entry.local_path is not None:
@@ -73,7 +80,9 @@ def _entry_references(entries, directory, *, remote, unmapped):
         if path is not None:
             if remote:
                 path = os.path.normpath(path if os.path.isabs(path) else os.path.join(directory.remote, path))
-            yield entry, FileReference(path, entry.is_pattern(), entry.kind in ("directory", "tree"))
+            pattern = entry.is_pattern()
+            yield entry, FileReference(path, pattern, entry.kind in ("directory", "tree"),
+                                       pattern_root if pattern else None)
 
 
 def _manifest_accesses(files, directory=None, *, remote=False, collecting=False):
@@ -101,7 +110,7 @@ def _manifest_accesses(files, directory=None, *, remote=False, collecting=False)
     for entries, read, write, collected_only in groups:
         if collected_only:
             entries = (entry for entry in entries if entry.collect or entry.write)
-        for entry, ref in _entry_references(entries, directory, remote=remote, unmapped=files.mapping is None):
+        for entry, ref in _entry_references(entries, directory, remote=remote, manifest=files):
             # Uncollected outputs on a separate local filesystem reserve
             # only an explicit caller write, not a transfer.
             if not collected_only or entry.collect:
@@ -115,7 +124,7 @@ def _manifest_accesses(files, directory=None, *, remote=False, collecting=False)
 
 
 def _local_references(references, identities):
-    return {ref if path == ref.path else FileReference(path, ref.pattern, ref.directory)
+    return {ref if path == ref.path else replace(ref, path=path)
             for ref in references for path in identities(ref.path)}
 
 
@@ -151,7 +160,7 @@ def _record_accesses(record, *, remote):
     )
     return reservation_references(
         (entry for entry in selected if entry.local_path is not None),
-        directory, remote=remote, unmapped=files.mapping is None,
+        directory, remote=remote, manifest=files,
     ), set()
 
 
@@ -176,7 +185,7 @@ def referenced_paths(record, *, remote=None):
     if remote is None:
         remote = record.execution.directory.remote is not None
     references = reservation_references(record.files.namespace_entries(), record.execution.directory,
-                                        remote=remote, unmapped=record.files.mapping is None)
+                                        remote=remote, manifest=record.files)
     if remote:
         return references
     return _local_references(references, lru_cache(maxsize=None)(local_path_identities))

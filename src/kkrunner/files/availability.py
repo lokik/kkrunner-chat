@@ -23,8 +23,10 @@ from kkrunner.support.decorators import depends_on, portable
 
 def output_exclusion(files, *, remote=False):
     """Resolve protected names once for output discovery or snapshot selection."""
-    from kkrunner.files.paths import declaration_matches, local_path_identities
+    from kkrunner.files.paths import declaration_matches, local_path_identities, quote_pattern_root
 
+    mapping = files.mapping
+    root = None if mapping is None else mapping.remote_root if remote else mapping.local_root
     exact, other = set(), []
     for entry in chain(files.inputs, files.outputs.caches,
                        (entry for entry in files.outputs.entries if not entry.collect)):
@@ -35,7 +37,8 @@ def output_exclusion(files, *, remote=False):
         pattern = entry.is_pattern()
         directory = entry.kind in ("tree", "directory")
         if pattern or directory:
-            other.extend((identity, pattern, directory) for identity in identities)
+            other.extend((quote_pattern_root(identity, root) if pattern else identity, pattern, directory)
+                         for identity in identities)
         else:
             exact.update(identities)
 
@@ -348,10 +351,10 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     exact, patterns, requests = result_discovery_plan(files.outputs, remote=remote_target is not None)
     if not requests:
         return files.with_outputs(files.outputs.freeze())
-    mapping = files.mapping if remote_target is not None else None
-    observe_members(requests, target=remote_target,
-                    root=mapping.remote_root if mapping is not None else None)
-    remote_to_local = mapping.map_remote if mapping is not None else None
+    mapping = files.mapping
+    root = None if mapping is None else mapping.remote_root if remote_target is not None else mapping.local_root
+    observe_members(requests, target=remote_target, root=root)
+    remote_to_local = mapping.map_remote if remote_target is not None and mapping is not None else None
 
     # Explicit paths retain their existing priority over expanded members.
     files = files.with_outputs(files.outputs.publish_results({
