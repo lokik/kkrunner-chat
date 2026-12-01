@@ -164,7 +164,7 @@ class FileMapping:
     """Filesystem namespace, independent of any calculation policy.
 
     Configured roots may be omitted or symbolic. A committed mapping has
-    canonical absolute roots and must pass validated() on historical use.
+    canonical absolute roots and must pass validate() on historical use.
     """
 
     local_root: str | None = None
@@ -199,8 +199,8 @@ class FileMapping:
             raise ValueError(f"Resolved remote root must be absolute: {root}")
         return replace(self, remote_root=posixpath.normpath(root))
 
-    def validated(self):
-        """Check an established namespace without adopting a retargeted root."""
+    def validate(self):
+        """Check an established namespace without changing its recorded roots."""
         if self.local_root is None:
             raise ValueError("Recorded local root must be canonical and absolute")
         local = Path(self.local_root)
@@ -208,8 +208,8 @@ class FileMapping:
             raise ValueError(f"Recorded local root is no longer canonical: {local}")
         if self.remote_root is None or not posixpath.isabs(self.remote_root):
             raise ValueError(f"Recorded remote root must be absolute: {self.remote_root}")
-        remote = posixpath.normpath(self.remote_root)
-        return self if remote == self.remote_root else replace(self, remote_root=remote)
+        if posixpath.normpath(self.remote_root) != self.remote_root:
+            raise ValueError(f"Recorded remote root must be canonical: {self.remote_root}")
 
     def map_local(self, path, *, recorded=None):
         """Validate local containment; preserve an explicitly recorded target name."""

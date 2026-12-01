@@ -159,4 +159,4 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             validate_collection(SshTarget("cluster"), files)
     else:
-        assert validate_collection(SshTarget("cluster"), files) is files
+        validate_collection(SshTarget("cluster"), files)

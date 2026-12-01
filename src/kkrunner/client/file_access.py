@@ -17,7 +17,7 @@ def plan_result_downloads(mapping, files, versions, *, overwrite=False):
     """Resolve and group literal destinations before any transfer or reservation."""
     if mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
-    mapping = mapping.validated()
+    mapping.validate()
     remote_root = mapping.remote_root
     transfers, errors = {}, {}
     for path, recorded in files.items():
@@ -119,12 +119,14 @@ class FileAccess:
         path, entry, destination = snapshot_request(files, execution.directory.local, file, destination)
         if local:
             if files.mapping is not None:
-                root = Path(files.mapping.validated().local_root)
+                files.mapping.validate()
+                root = Path(files.mapping.local_root)
                 path = root / relative_local_path(path, root)
             return local_snapshot(path, destination=destination)
         if files.mapping is None:
             raise ValueError("Remote file access requires a committed file mapping")
-        mapping = files.mapping.validated()
+        mapping = files.mapping
+        mapping.validate()
         remote = entry.remote_path if entry.local_path == path else None
         root = mapping.remote_root
         remote = mapping.map_local(path, recorded=remote)

@@ -513,3 +513,30 @@ def test_submission_cannot_remap_materialized_files(tmp_path, files, monkeypatch
         file_session_module.map_submission(
             SshTarget("cluster"), files, WorkingDirectory(tmp_path), FileMapping(tmp_path),
         )
+
+
+@pytest.mark.parametrize("configured_root", ["/remote/work/../job", "/remote//job", "/remote/job/"])
+def test_only_submission_resolves_configured_mapping_roots(tmp_path, configured_root):
+    from kkrunner.files.manifest import FileManifest
+    from kkrunner.client.file_session import validate_collection
+
+    target = SshTarget("cluster")
+    configured = FileMapping(tmp_path, configured_root)
+    committed = configured.canonicalized(target).resolve(target)
+    assert committed.remote_root == "/remote/job"
+    committed.validate()
+    with pytest.raises(ValueError, match="Recorded remote root must be canonical"):
+        validate_collection(target, FileManifest(mapping=configured))
+    assert configured.remote_root == configured_root
+
+
+def test_committed_mapping_validation_rejects_retargeted_local_root(tmp_path):
+    root = tmp_path / "work"
+    root.mkdir()
+    target = SshTarget("cluster")
+    committed = FileMapping(root, "/remote/job").canonicalized(target).resolve(target)
+    committed.validate()
+    root.rename(tmp_path / "other")
+    root.symlink_to(tmp_path / "other", target_is_directory=True)
+    with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
+        committed.validate()
