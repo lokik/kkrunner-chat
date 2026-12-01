@@ -456,7 +456,7 @@ class RunManager:
             if (not record.native_observation_pending or not record.execution.available
                     or record.execution.backend_id is None):
                 continue
-            config = (record.execution.target, record.execution.backend)
+            config = (record.execution.target, record.execution.backend.name)
             groups.setdefault(config, []).append(key)
 
         for group in groups.values():
