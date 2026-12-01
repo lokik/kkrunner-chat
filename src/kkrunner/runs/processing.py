@@ -58,13 +58,13 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
     Live and historical callers use only committed producer and file facts.
     The live caller releases its staging streams before collection and can
     supply a closure error. No staging session participates in collection.
-    Do not open a filesystem session if the recorded decision is sufficient.
+    Do not access files if the recorded decision is sufficient.
     The caller publishes the returned fields after its own resource cleanup.
     None fields mean a checkpoint write failed, not a file collection failure.
     """
     from subprocess import SubprocessError
 
-    from kkrunner.client.file_session import FileSession
+    from kkrunner.client.file_session import validate_collection, discover_results, collect_results
 
     if not record.state.is_terminal or record.file_state == RunFileState.WAITING:
         raise ValueError("File collection requires confirmed terminal output")
@@ -83,48 +83,49 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
     if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
         return fields, None
 
+    target = record.execution.target
     try:
-        session = FileSession.from_attachment(record.execution.target, files)
+        files = validate_collection(target, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
         return collection_fields(
             record, files=files.fail_pending_files(str(exc)), collection_error=exc,
         ), exc
 
-    # Only the existing file I/O interface needs the status projection.
     status = record.observed_status()
     error = None
     try:
         if phase == RunFileState.DISCOVERING:
-            session.discover(status)
-            # The state and the complete selected file set form one durable
-            # checkpoint. No collection I/O precedes that commit.
-            if publish_progress is not None:
-                try:
-                    publish_progress(files=session.files, file_state=RunFileState.COLLECTING)
-                except BaseException as exc:
-                    # Do not publish a second, classified outcome over an
-                    # unconfirmed discovery checkpoint, including interruption.
-                    return None, exc
-            elif record.store is not None:
-                raise RuntimeError("Tracked discovery requires a file progress owner")
-            phase = RunFileState.COLLECTING
-        session.finalize(
-            status, sync=record.durable, digest_regular_files=record.requires_file_digests,
-        )
+            files, error = discover_results(target, files, status)
+            if error is None:
+                # The selected file set and collection phase are one checkpoint.
+                if publish_progress is not None:
+                    try:
+                        publish_progress(files=files, file_state=RunFileState.COLLECTING)
+                    except BaseException as exc:
+                        return None, exc
+                elif record.store is not None:
+                    raise RuntimeError("Tracked discovery requires a file progress owner")
+                phase = RunFileState.COLLECTING
+        if error is None:
+            files, error = collect_results(
+                target, files, status, sync=record.durable,
+                digest_regular_files=record.requires_file_digests,
+            )
     except Exception as exc:
         error = exc
-    except BaseException:
-        # Preserve concrete progress before propagating interruption.
+    except BaseException as exc:
+        error = exc
+    if error is not None and not isinstance(error, Exception):
         if phase == RunFileState.COLLECTING and publish_progress is not None:
             try:
-                publish_progress(files=session.files, file_state=phase)
+                publish_progress(files=files, file_state=phase)
             except BaseException as exc:
                 return None, exc
-        raise
+        raise error
 
-    fields = collection_fields(record, files=session.files, file_state=phase, collection_error=error)
+    fields = collection_fields(record, files=files, file_state=phase, collection_error=error)
     if fields["file_state"].is_finalizing:
-        raise RuntimeError("Successful file collection did not capture its artifacts")
+        raise RuntimeError("Successful file collection did not capture its files")
     return fields, error
 
 

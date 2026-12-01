@@ -1,5 +1,6 @@
 """Completion behavior on caller-owned execution handles."""
 
+import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from concurrent.futures import ThreadPoolExecutor
 import sys
@@ -78,25 +79,29 @@ def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("operation", ["close", "cancel", "run"])
-def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation, monkeypatch):
-    import weakref
+def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, monkeypatch):
     from kkrunner.backends import DirectBackend
-    from kkrunner.client.file_session import FileSession
 
-    sessions = []
-    initialize = FileSession.__init__
+    operations = []
+    stage = file_session_module.prepare_submission
+    collect = file_session_module.collect_results
 
-    def capture(session, *args, **kwargs):
-        initialize(session, *args, **kwargs)
-        sessions.append(weakref.ref(session))
+    def prepare(*args, **kwargs):
+        operations.append("stage")
+        return stage(*args, **kwargs)
 
-    monkeypatch.setattr(FileSession, "__init__", capture)
+    def finalize(*args, **kwargs):
+        operations.append("collect")
+        return collect(*args, **kwargs)
+
+    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
+    monkeypatch.setattr(file_session_module, "collect_results", finalize)
     spec = ExecutionSpec(
         (sys.executable, "-c", "pass"),
         file_plan=FilePlan(directory=tmp_path, output_file="out"),
     )
     run = ExecutionClient(DirectBackend).create_run(spec)
-    assert sessions == []
+    assert operations == []
     assert not hasattr(run, "_file_session")
     assert run.files.stdout.local_path == str(tmp_path / "out")
     result = getattr(run, operation)()
@@ -107,6 +112,5 @@ def test_direct_client_opens_file_session_only_for_execution(tmp_path, operation
         run.close()
     assert not hasattr(run, "_file_session")
     assert run._submission_mapping is None
-    assert len(sessions) == 2 * int(operation == "run")
-    assert all(session() is None for session in sessions)
+    assert operations == (["stage", "collect"] if operation == "run" else [])
     assert run.spec is spec

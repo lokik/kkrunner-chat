@@ -35,13 +35,26 @@ def dated_id(name=None, created_at=None):
     return f"{created.date().isoformat().replace('-', '')}-{name or uuid4().hex}"
 
 
+def file_fixture(target, files):
+    from types import SimpleNamespace
+    from kkrunner.client.file_session import _validated_manifest
+
+    return SimpleNamespace(target=target, files=_validated_manifest(files))
+
+
+def attached_file_fixture(target, files):
+    from kkrunner.client.file_session import validate_collection
+
+    return file_fixture(target, validate_collection(target, files))
+
+
 def mapped_file_session(client, plan):
     """Prepare a mapped manifest for direct staging and collection tests."""
-    from kkrunner.client.file_session import FileSession, map_submission
+    from kkrunner.client.file_session import map_submission
 
     directory, files = client._submission_files(plan)
     directory, files = map_submission(client.target, files, directory, plan.mapping.canonicalized(client.target))
-    return directory, FileSession(client.target, files)
+    return directory, file_fixture(client.target, files)
 
 
 def native_run(execution, files=None, *, client=None, record=None, initial_status=None,
@@ -58,10 +71,8 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
         client = ExecutionClient()
     if files is None and record is None:
         spec = ExecutionSpec(("true",)) if spec is None else spec
-        from kkrunner.client.file_session import FileSession
-
         directory, manifest = client._submission_files(spec.file_plan)
-        files = directory, FileSession(client.target, manifest)
+        files = directory, file_fixture(client.target, manifest)
     if record is None:
         directory, files = files
         record = RunRecord.new(
@@ -82,11 +93,9 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
 
 def create_native_run_parts(client, spec, *, submission_key=None):
     from kkrunner.client.backend_execution import ExecutionBinding
-    from kkrunner.client.file_session import FileSession
-
     directory, manifest = client._submission_files(spec.file_plan)
     execution = ExecutionBinding(client.backend, client.target)
-    files = FileSession(client.target, manifest)
+    files = file_fixture(client.target, manifest)
     return native_run(execution, client=client, files=(directory, files), spec=spec, submission_key=submission_key,
                       detached=client.default_detached), files
 
@@ -120,7 +129,7 @@ def open_native_run(endpoint, record, **options):
 
 
 def local_execution_request(spec):
-    """Prepare a local wire request from the same manifest as FileSession."""
+    """Prepare a local wire request from the same manifest as staging."""
     from kkrunner.client.execution_request import target_request
     from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
@@ -170,7 +179,24 @@ def drive_native(job, *, request=None, submit_only=False):
     return job.record
 
 
-def discover_and_collect(session, status, **kwargs):
-    """Exercise both filesystem phases in tests without a persisted RunRecord."""
-    session.discover(status)
-    return session.finalize(status, **kwargs)
+def discover_fixture(fixture, status):
+    from kkrunner.client.file_session import discover_results
+
+    fixture.files, error = discover_results(fixture.target, fixture.files, status)
+    if error is not None:
+        raise error
+    return fixture.files
+
+
+def collect_fixture(fixture, status, **kwargs):
+    from kkrunner.client.file_session import collect_results
+
+    fixture.files, error = collect_results(fixture.target, fixture.files, status, **kwargs)
+    if error is not None:
+        raise error
+    return fixture.files
+
+
+def discover_and_collect(fixture, status, **kwargs):
+    discover_fixture(fixture, status)
+    return collect_fixture(fixture, status, **kwargs)

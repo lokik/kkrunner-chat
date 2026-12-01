@@ -3,6 +3,7 @@
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
+from ._helpers import attached_file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
 import asyncio
@@ -69,8 +70,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert spec.file_plan.input_sync == spec.file_plan.output_sync == "never"
     staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    from kkrunner.client.file_session import FileSession
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
     assert request["input_file"] == str(remote / "in")
     assert request["output_file"] == str(remote / "stdout")
@@ -179,8 +179,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
     )
     staging_directory, session = mapped_file_session(ExecutionClient(target=SharedMount()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    from kkrunner.client.file_session import FileSession
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     with pytest.raises(FileNotFoundError, match="Published output file is missing"):
         discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
 

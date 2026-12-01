@@ -1,3 +1,4 @@
+import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputDeclarations
 """The execution outcome and client file lifecycle are independent."""
 
@@ -452,17 +453,15 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
         tracked=manager, process_result=(lambda outcome: outcome) if process else None,
     )
 
-    from kkrunner.client.file_session import FileSession
 
-    def finalize(session, status, **kwargs):
+    def finalize(target, files, status, **kwargs):
         # A collection policy can skip an output even when a local path exists.
         assert not hasattr(run, "_file_session")
-        session._files = capture_result_files(
-            session.files.publish_results(availability={str(output): ("skipped", None)}), require_outputs=False,
-        )
-        return session.files
+        return capture_result_files(
+            files.publish_results(availability={str(output): ("skipped", None)}), require_outputs=False,
+        ), None
 
-    monkeypatch.setattr(FileSession, "finalize", finalize)
+    monkeypatch.setattr(file_session_module, "collect_results", finalize)
     result = run.run()
     assert result.state == RunState.FINISHED
     assert result.return_code == 0
@@ -520,8 +519,6 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("tracked", [False, True])
 def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeypatch):
-    import weakref
-    from kkrunner.client.file_session import FileSession
 
     manager = RunManager(MemoryRunStore()) if tracked else False
     spec = ExecutionSpec(
@@ -530,27 +527,27 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     )
     run = ExecutionClient(DirectBackend).create_run(spec, tracked=manager, detached=True)
     assert not hasattr(run, "_file_session")
-    sessions = []
-    original_init = FileSession.__init__
+    staged = []
+    prepare = file_session_module.prepare_submission
 
-    def initialize(session, *args, **kwargs):
-        original_init(session, *args, **kwargs)
-        sessions.append(weakref.ref(session))
+    def initialize(*args, **kwargs):
+        staged.append(True)
+        return prepare(*args, **kwargs)
 
-    monkeypatch.setattr(FileSession, "__init__", initialize)
+    monkeypatch.setattr(file_session_module, "prepare_submission", initialize)
     run.submit()
     assert not hasattr(run, "_file_session")
-    assert len(sessions) == 1 and sessions[0]() is None
+    assert staged == [True]
     assert run.spec is spec
     opened = []
-    original = FileSession.from_attachment
+    original = file_session_module.validate_collection
 
     def open_session(*args):
         assert run.state.is_terminal
         opened.append(run.files)
         return original(*args)
 
-    monkeypatch.setattr(FileSession, "from_attachment", staticmethod(open_session))
+    monkeypatch.setattr(file_session_module, "validate_collection", open_session)
     assert run.wait().return_code == 0
     assert len(opened) == 1
     assert not hasattr(run, "_file_session")
@@ -561,7 +558,6 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
 
 
 def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileEntry, FileSpec
 
     first = RunManager(MemoryRunStore())
@@ -587,11 +583,11 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     )))
     saved = save_snapshot(
         run.record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.COLLECTING, files=manifest,
+        file_state=RunFileState.COLLECTING, files=manifest.freeze_outputs(),
     )
     assert not hasattr(run, "_file_session")
     opened = []
-    original_open = FileSession.from_attachment
+    original_open = file_session_module.validate_collection
 
     def open_session(target, files):
         assert files == saved.files
@@ -599,7 +595,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
         opened.append(files)
         return original_open(target, files)
 
-    monkeypatch.setattr(FileSession, "from_attachment", staticmethod(open_session))
+    monkeypatch.setattr(file_session_module, "validate_collection", open_session)
     with open(unrelated, "w") as stream:
         stream.write("not part of this collection")
     run.wait()
@@ -614,7 +610,6 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
 @pytest.mark.parametrize("pending", [False, True])
 def test_manager_cancel_records_publication_without_collecting_files(tmp_path, monkeypatch, remote, pending):
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileEntry, FileManifest, FileMapping
     from kkrunner.execution import ExecutionStatus
     from kkrunner.targets import LocalTarget, SshTarget
@@ -644,7 +639,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
 
     monkeypatch.setattr(type(target), "call", cancel)
     monkeypatch.setattr(manager, "client_for", lambda _: pytest.fail("No client is needed"))
-    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
     cancelled = manager.cancel(record.id)
     assert cancelled.state == RunState.CANCELLED
@@ -945,7 +940,6 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
 
 @pytest.mark.parametrize("decision", ["publication_error", "launch_failure", "captured"])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.runs.processing import collect_result_files
@@ -967,7 +961,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
 
     def unexpected(*args, **kwargs):
         pytest.fail("The committed producer decision needs no filesystem collection")
-    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     fields, error = collect_result_files(record)
     assert error is None
     if decision == "publication_error":
@@ -1039,7 +1033,6 @@ def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
 @pytest.mark.parametrize("durable", [False, True])
 def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monkeypatch, durable):
     from kkrunner.targets import SshTarget
-    from kkrunner.client.file_session import FileSession
 
     store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
     manager = RunManager(store)
@@ -1053,7 +1046,7 @@ def test_deferred_remote_collection_needs_no_history_transaction(tmp_path, monke
         pytest.fail("Unchanged collection must not open a session or update history")
 
     monkeypatch.setattr(store, "update", unexpected)
-    monkeypatch.setattr(FileSession, "from_attachment", unexpected)
+    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     with manager._try_file_ownership(record, required=True) as (current, owned):
         assert owned
         assert manager._apply_file_observation(current) is current
@@ -1095,19 +1088,18 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
 
 @pytest.mark.parametrize("tracking", ["none", "memory", "disk"])
 def test_live_collection_uses_record_owner_durability(tmp_path, monkeypatch, tracking):
-    from kkrunner.client.file_session import FileSession
 
     store = None if tracking == "none" else (
         MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "runs")
     )
-    finalize = FileSession.finalize
+    finalize = file_session_module.collect_results
     calls = []
 
-    def observe(session, status, *, sync=True, **kwargs):
+    def observe(target, files, status, *, sync=True, **kwargs):
         calls.append(sync)
-        return finalize(session, status, sync=sync, **kwargs)
+        return finalize(target, files, status, sync=sync, **kwargs)
 
-    monkeypatch.setattr(FileSession, "finalize", observe)
+    monkeypatch.setattr(file_session_module, "collect_results", observe)
     run = ExecutionClient(DirectBackend).create_run(
         ExecutionSpec((sys.executable, "-c", "pass"), file_plan=FilePlan(directory=tmp_path)),
         tracked=False if store is None else RunManager(store),
@@ -1195,7 +1187,6 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
 
 
 def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, monkeypatch):
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs.processing import collect_result_files
 
@@ -1207,11 +1198,10 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     progress = files.publish_results(availability={str(path): ("available", None)})
     saved = []
 
-    def interrupted(session, status, **kwargs):
-        session._files = progress
-        raise asyncio.CancelledError("collection interrupted")
+    def interrupted(target, files, status, **kwargs):
+        return progress, asyncio.CancelledError("collection interrupted")
 
-    monkeypatch.setattr(FileSession, "finalize", interrupted)
+    monkeypatch.setattr(file_session_module, "collect_results", interrupted)
     with pytest.raises(asyncio.CancelledError, match="collection interrupted"):
         collect_result_files(record, publish_progress=lambda **fields: saved.append(fields))
     assert saved == [dict(files=progress, file_state=RunFileState.COLLECTING)]
@@ -1220,7 +1210,6 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
 @pytest.mark.parametrize("detached", [False, True])
 @pytest.mark.parametrize("tracked", [False, True])
 def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monkeypatch, detached, tracked):
-    from kkrunner.client.file_session import FileSession
 
     manager = RunManager(MemoryRunStore()) if tracked else False
     output = tmp_path / "out"
@@ -1235,13 +1224,12 @@ def test_interrupted_collection_publishes_progress_before_failure(tmp_path, monk
         run.submit()
         assert not hasattr(run, "_file_session")
 
-    def interrupted(session, status, **kwargs):
+    def interrupted(target, files, status, **kwargs):
         assert not hasattr(run, "_file_session")
         assert status.state is RunState.FINISHED
-        session._files = session.files.publish_results(availability={str(output): ("available", None)})
-        raise asyncio.CancelledError("collection interrupted")
+        return files.publish_results(availability={str(output): ("available", None)}), asyncio.CancelledError("collection interrupted")
 
-    monkeypatch.setattr(FileSession, "finalize", interrupted)
+    monkeypatch.setattr(file_session_module, "collect_results", interrupted)
     original = run._set_file_state
 
     def persist(file_state, **fields):
@@ -1273,7 +1261,6 @@ def test_collection_rejects_nonterminal_record(tmp_path):
 
 @pytest.mark.parametrize("mode", ["local", "shared", "remote"])
 def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monkeypatch, mode):
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files.manifest import FileManifest, FileMapping
     from kkrunner.runs.processing import collect_result_files
     from kkrunner.targets import LocalTarget, SshTarget
@@ -1288,19 +1275,16 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     events = []
 
-    class Session:
-        def __init__(self):
-            self.files = files
+    def discover(target, files, status):
+        events.append("discover")
+        return files, OSError("discovery started")
 
-        def discover(self, status):
-            events.append("discover")
-            raise OSError("discovery started")
-
-    def restore(*args):
+    def restore(target, files):
         events.append("restore")
-        return Session()
+        return files
 
-    monkeypatch.setattr(FileSession, "from_attachment", restore)
+    monkeypatch.setattr(file_session_module, "validate_collection", restore)
+    monkeypatch.setattr(file_session_module, "discover_results", discover)
     fields, error = collect_result_files(
         record, retrieve_ended=False,
     )

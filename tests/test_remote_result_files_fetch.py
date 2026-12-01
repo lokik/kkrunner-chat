@@ -1,4 +1,5 @@
 from kkrunner.files import InputFiles, OutputFiles, OutputDeclarations
+from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
 from ._helpers import use_test_client
 
 import asyncio
@@ -13,7 +14,6 @@ from kkrunner import RunState
 from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
 from kkrunner.files.manifest import FileMapping
 from kkrunner.client import ExecutionClient, FileAccess, SshTarget, LocalTarget
-from kkrunner.client.file_session import FileSession
 from kkrunner.runs.processing import collect_result_files
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
 
@@ -103,8 +103,8 @@ def _download_resolved(access, entry, *, source_directory, expected_digest=None)
 def _freeze_historical_outputs(record):
     from kkrunner.execution import ExecutionStatus
 
-    session = FileSession.from_attachment(record.execution.target, record.files)
-    return session.discover(ExecutionStatus(RunState.CANCELLED))
+    session = attached_file_fixture(record.execution.target, record.files)
+    return discover_fixture(session, ExecutionStatus(RunState.CANCELLED))
 
 
 def _download_discovered(access, run, paths):
@@ -1337,11 +1337,11 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
 
     session = None
     if not via_client:
-        session = FileSession.from_attachment(target, record.files)
+        session = attached_file_fixture(target, record.files)
         with pytest.raises(RuntimeError, match="confirmed uncaptured producer output"):
-            session.finalize(status)
+            collect_fixture(session, status)
         assert session.files == files
-    monkeypatch.setattr(FileSession, "finalize", lambda *args, **kwargs: pytest.fail("No collection needed"))
+    monkeypatch.setattr(file_session_module, "collect_results", lambda *args, **kwargs: pytest.fail("No collection needed"))
     fields, error = collect_result_files(record)
     finalized = fields["files"]
     assert fields["file_state"] is RunFileState.FAILED
@@ -2267,8 +2267,8 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
             mapping=FileMapping(local, remote), output_sync="always",
         ),
     ))
-    session = FileSession.from_attachment(target, record.files)
-    frozen = session.discover(ExecutionStatus(RunState.FINISHED, return_code=0))
+    session = attached_file_fixture(target, record.files)
+    frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
     assert {entry.local_path for entry in frozen.outputs if not entry.is_pattern()} == expected
     record = manager.store.update(record, lambda current: replace(current, files=frozen, state=RunState.FINISHED, file_state=RunFileState.COLLECTING))
@@ -2368,8 +2368,8 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
                            availability_state="pending"),)),
         mapping=FileMapping(local, remote), output_sync="always",
     )
-    session = FileSession(_OperationLoopbackTransport(), files)
-    frozen = session.discover(ExecutionStatus(RunState.FINISHED, return_code=0))
+    session = file_fixture(_OperationLoopbackTransport(), files)
+    frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert len(frozen.outputs) == 2
     assert all(entry.availability_state == "pending" for entry in frozen.outputs)
     assert all(entry.optional == optional for entry in frozen.outputs)
@@ -2377,7 +2377,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     if published:
         first.write_text(first.name)
         versions = {str(first): FileVersion.capture(first, require_digest=True)}
-        session._files = frozen.publish_results(availability={
+        session.files = frozen.publish_results(availability={
             str(first): ("available", None),
         }, versions=versions)
     else:
@@ -2386,17 +2386,17 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     (remote / "result-later.dat").write_text("not selected")
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if optional:
-        result = session.finalize(status, sync=False)
+        result = collect_fixture(session, status, sync=False)
         assert result.captured_at is not None
         assert result.outputs[-1].availability_state == "skipped"
     else:
         with pytest.raises(FileNotFoundError, match="disappeared"):
-            session.finalize(status, sync=False)
+            collect_fixture(session, status, sync=False)
         assert session.files.captured_at is None
         assert session.files.outputs[-1].availability_state == "failed"
-        session._files = session.files.retry_failed_files()
+        session.files = session.files.retry_failed_files()
         with pytest.raises(FileNotFoundError, match="disappeared"):
-            session.finalize(status, sync=False)
+            collect_fixture(session, status, sync=False)
     assert session.files.outputs[0].availability_state == (
         "available" if published else "skipped" if optional else "failed"
     )

@@ -1,3 +1,4 @@
+from ._helpers import attached_file_fixture, discover_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
@@ -7,7 +8,7 @@ import pytest
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient, SshTarget
 from kkrunner.files import FileMapping, OutputDeclarations
-from kkrunner.client.file_session import FileSession, map_submission
+from kkrunner.client.file_session import map_submission
 from kkrunner.files.manifest import FileManifest, FileMapping
 
 
@@ -78,7 +79,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
     async def status(*args, **kwargs):
         return {"state": "running"}
 
-    runner = FileSession.from_attachment(endpoint.target, run.files)
+    runner = attached_file_fixture(endpoint.target, run.files)
     assert not hasattr(runner, "working_directory")
     assert runner.files is files
     assert runner.files.caches[0].remote_baseline is None
@@ -163,7 +164,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
         processing_required=True,
     )
 
-    session = FileSession.from_attachment(endpoint.target, run.files)
+    session = attached_file_fixture(endpoint.target, run.files)
     assert not stdout.exists()
     assert not stderr.exists()
 
@@ -287,9 +288,9 @@ def test_recorded_mapping_does_not_resolve_target_root_again(tmp_path, monkeypat
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
     local = tmp_path.resolve()
     mapping = FileMapping(local, "/remote")
-    session = FileSession.from_attachment(SshTarget("cluster"), FileManifest(mapping=mapping))
+    session = attached_file_fixture(SshTarget("cluster"), FileManifest(mapping=mapping))
     assert session.files.mapping is mapping
-    assert session.local_root == local
+    assert session.files.mapping.local_root == str(local)
 
 
 def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
@@ -304,7 +305,7 @@ def test_attachment_rejects_retargeted_recorded_mapping(tmp_path):
     root.rmdir()
     root.symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
-        FileSession.from_attachment(target, FileManifest(mapping=mapping))
+        attached_file_fixture(target, FileManifest(mapping=mapping))
     # A new staging request may intentionally choose the same alias.
     assert FileMapping(local_root=root).canonicalized(target).local_root == str(outside.resolve())
 
@@ -316,14 +317,14 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     target = SshTarget("cluster")
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "out", "/remote/out")))
     with pytest.raises(ValueError, match="requires a committed file mapping"):
-        FileSession.from_attachment(target, files)
+        attached_file_fixture(target, files)
     from dataclasses import replace
 
     files = replace(files, mapping=FileMapping(tmp_path, "/remote"))
-    session = FileSession.from_attachment(target, files)
+    session = attached_file_fixture(target, files)
     assert not hasattr(session, "working_directory")
     # An exact declaration needs no pattern discovery or working directory.
-    assert session.discover(ExecutionStatus(RunState.FINISHED, return_code=0)) is files
+    assert discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0)) == files.freeze_outputs()
 
 
 def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
@@ -340,11 +341,11 @@ def test_collector_uses_committed_mapping_without_staging(tmp_path):
     target = SshTarget("cluster")
     mapping = FileMapping(tmp_path, "/remote")
     files = FileManifest(mapping=mapping, input_sync="missing", output_sync="always")
-    session = FileSession.from_attachment(target, files)
+    session = attached_file_fixture(target, files)
     assert session.files is files
     assert session.target is target
     assert not hasattr(session, "_mapping")
-    assert session.output_policy.value == "always"
+    assert session.files.output_sync == "always"
     assert not hasattr(session, "context")
 
 

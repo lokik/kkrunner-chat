@@ -1,6 +1,7 @@
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import InputFiles, OutputDeclarations
 from kkrunner import FilePlan
+from ._helpers import attached_file_fixture, file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
 import asyncio
@@ -18,7 +19,6 @@ from kkrunner.files.queries import query_files as _query_files
 from kkrunner.backends import SupervisedBackend
 from kkrunner.client import ExecutionClient, SshTarget, LocalTarget
 from kkrunner.files import FileMapping
-from kkrunner.client.file_session import FileSession
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
 from kkrunner.runs.run import Run
 
@@ -152,7 +152,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     target_cache = _expose_shared_input(remote, "cache.dat", b"old cache")
     staging_directory, part_files = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
-    part_files = FileSession.from_attachment(part_files.target, staged_files)
+    part_files = attached_file_fixture(part_files.target, staged_files)
     version = part_files.files.input_version(local / "input.txt")
     assert version.digest == file_digest(target_input)
     assert not version.is_current()
@@ -1002,7 +1002,7 @@ def test_always_output_sync_reuses_published_identity(tmp_path, monkeypatch, rew
     )
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     for name in ("exact.dat", "part-1.dat", "part-2.dat"):
         (local / name).write_text("old")
         (remote / name).write_text("new " + name)
@@ -1057,7 +1057,7 @@ def test_retained_output_versions_reuse_only_unchanged_fingerprints(tmp_path, mo
     )
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     for name in names:
         (local / name).write_text(name)
         (remote / name).write_text(name)
@@ -1109,7 +1109,7 @@ def test_different_size_outputs_skip_local_comparison_hash(tmp_path, monkeypatch
     )
     staging_directory, session = mapped_file_session(client, spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     for name in names:
         (local / name).write_text("old")
         (remote / name).write_text("new content")
@@ -1163,7 +1163,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     assert directory.target == str(remote)
     assert manifest.mapping.remote_root == str(remote)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     (remote / "result-one.dat").write_text("result")
     (remote / "cache-one.dat").write_text("cache")
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -1368,7 +1368,7 @@ def test_cache_tree_baselines_follow_path_components_and_overlap(tmp_path):
         ),
     )
     directory, session = mapped_file_session(_executor(_OperationLoopbackTransport()), spec.file_plan)
-    _, captured = session.prepare_submission(directory, spec=spec, sync=False)
+    _, captured = file_session_module.prepare_submission(session.target, session.files, directory, spec=spec, sync=False)
     assert {entry.remote_path: entry.remote_baseline for entry in captured.caches
             if entry.remote_baseline is not None} == {
         **{str(remote / name): ("directory",) for name in ("tree", "tree/nested")},
@@ -1481,7 +1481,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
     files = FileManifest(inputs=(entry,) if role == "input" else (),
                          outputs=OutputDeclarations((entry,) if role == "output" else ()), mapping=mapping,
                          input_sync="always", output_sync="always")
-    session = FileSession(LoopbackFileTransfer(), files)
+    session = file_fixture(LoopbackFileTransfer(), files)
     with pytest.raises(ValueError, match="directory"):
         if role == "input":
             file_session_module._resolve_inputs(session.target, files)
@@ -1769,7 +1769,7 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
         outputs=OutputDeclarations((FileEntry(destination, alias),)),
         mapping=FileMapping(local, remote), output_sync="always",
     )
-    session = FileSession(target, files)
+    session = file_fixture(target, files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if inside:
         result = discover_and_collect(session, status, sync=False)
@@ -1800,7 +1800,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
         outputs=OutputDeclarations((FileEntry(destination, remote / "alias" / "tree", kind="tree"),)),
         mapping=FileMapping(local, remote), output_sync="always",
     )
-    session = FileSession(_OperationLoopbackTransport(), files)
+    session = file_fixture(_OperationLoopbackTransport(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     if inside:
         result = discover_and_collect(session, status, sync=False)
@@ -1847,7 +1847,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
         return ensure(paths, root=root, create=create)
 
     monkeypatch.setattr(file_session, "ensure_directories", observe)
-    session = FileSession(_OperationLoopbackTransport(), files)
+    session = file_fixture(_OperationLoopbackTransport(), files)
     discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
     if policy == "never":
         assert calls == [((str(local),), False)]
@@ -1885,7 +1885,7 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
     files = FileManifest(outputs=OutputDeclarations(caches=bind_cache_baselines((*caches, *initial))), mapping=mapping)
     (remote / "changed").write_text("new and longer")
     target = _OperationLoopbackTransport()
-    session = FileSession(target, files)
+    session = file_fixture(target, files)
     discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
     assert transfer_log.downloads == [(remote / "changed", local / "changed")]
     assert all(entry.remote_baseline is None for entry in session.files.caches)
@@ -1964,7 +1964,7 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     files = FileManifest(outputs=OutputDeclarations((FileEntry(
         local / "tree", source / "tree" if remote_run else None, kind="tree",
     ),)), mapping=mapping)
-    session = FileSession(target, files)
+    session = file_fixture(target, files)
     result = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0),
                                                 sync=False)
     expected = {local / "tree" / name for name in (".hidden", "changed")}
@@ -2199,7 +2199,7 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
     )
     staging_directory, session = mapped_file_session(_executor(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    session = FileSession.from_attachment(session.target, staged_files)
+    session = attached_file_fixture(session.target, staged_files)
     names = ("result.dat", "part-one.dat")
     for name in names:
         (remote / name).write_text(name)

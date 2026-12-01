@@ -1,9 +1,9 @@
 """Primary output files use ordinary terminal synchronization policies."""
 
 import pytest
+from ._helpers import collect_fixture, file_fixture
 from kkrunner.files import OutputDeclarations
 
-from kkrunner.client.file_session import FileSession
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.model import WorkingDirectory
 from kkrunner.execution import ExecutionStatus, RunState
@@ -24,9 +24,9 @@ def _session(tmp_path, *, stdout=b"same", stderr=b"error"):
         outputs=OutputDeclarations(stdout=FileEntry(str(local_out), str(remote_out), availability_state="pending"), stderr=FileEntry(str(local_err), str(remote_err), availability_state="pending")),
         mapping=FileMapping(tmp_path, tmp_path),
     )
-    session = FileSession(
+    session = file_fixture(
         LoopbackFileTransfer(),
-        manifest, WorkingDirectory(tmp_path, tmp_path),
+        manifest.freeze_outputs(),
     )
     return session, local_out, local_err, remote_out, remote_err
 
@@ -38,7 +38,7 @@ def test_equal_size_stale_output_is_replaced(tmp_path, channel):
         stdout=b"bad!" if channel == "stdout" else b"same",
         stderr=b"wrong" if channel == "stderr" else b"error",
     )
-    session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
+    collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert getattr(session.files, channel).availability_state == "available"
     assert local_out.read_bytes() == b"same"
     assert local_err.read_bytes() == b"error"
@@ -49,7 +49,7 @@ def test_missing_authoritative_stream_is_not_accepted(tmp_path, channel):
     session, _, _, remote_out, remote_err = _session(tmp_path)
     (remote_out if channel == "stdout" else remote_err).unlink()
     with pytest.raises(FileNotFoundError, match="was not created"):
-        session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
+        collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert getattr(session.files, channel).availability_state == "failed"
 
 
@@ -59,11 +59,10 @@ def test_matching_output_is_not_rewritten(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Matching remote output requires no asynchronous transfer")
 
-    monkeypatch.setattr(file_transport, "run_on_client_loop_sync", unexpected)
     monkeypatch.setattr(LoopbackFileTransfer, "call_async", unexpected)
     session, local_out, local_err, _, _ = _session(tmp_path)
     before = (local_out.stat(), local_err.stat())
-    session.finalize(ExecutionStatus(RunState.FINISHED, return_code=0))
+    collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert local_out.stat().st_mtime_ns == before[0].st_mtime_ns
     assert local_err.stat().st_mtime_ns == before[1].st_mtime_ns
     assert session.files.failed_files == ()

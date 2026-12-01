@@ -3,6 +3,7 @@
 Tests do not require SSH, PSI/J, Slurm, or a background server.
 """
 
+from ._helpers import file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
@@ -270,7 +271,6 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
     if isinstance(files, _Files):
         from dataclasses import replace
         from types import SimpleNamespace
-        from kkrunner.client.file_session import FileSession
 
         handle = SimpleNamespace(name=files.files.stdout.local_path, flush=lambda: None, close=files.close)
         spec = replace(spec, file_plan=replace(spec.file_plan, output_file=handle))
@@ -322,20 +322,29 @@ def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
 
 
 def _restore_fake_files(monkeypatch, run, staging, tmp_path):
-    from kkrunner.client.file_session import FileSession
-
-    def restore(cls, target, manifest):
+    def validate(target, manifest):
         assert not hasattr(run, "_file_session")
         assert target is run.execution.target
         assert run.execution.directory == staging.working_directory
-        assert manifest == run.record.files
-        assert manifest == staging.files
+        assert manifest == run.record.files == staging.files
+        staging.events.append("restore")
+        return manifest
+
+    def discover(target, manifest, status):
+        return manifest.freeze_outputs(), None
+
+    def collect(target, manifest, status, **kwargs):
         collected = _Files(tmp_path, staging.events, error=staging.error)
         collected.files = manifest
-        staging.events.append("restore")
-        return collected
+        try:
+            collected.finalize(status, **kwargs)
+        except Exception as exc:
+            return collected.files, exc
+        return collected.files, None
 
-    monkeypatch.setattr(FileSession, "from_attachment", classmethod(restore))
+    monkeypatch.setattr(file_session_module, "validate_collection", validate)
+    monkeypatch.setattr(file_session_module, "discover_results", discover)
+    monkeypatch.setattr(file_session_module, "collect_results", collect)
 
 
 def test_run_synchronizes_before_postprocessing(tmp_path, monkeypatch):
@@ -485,7 +494,6 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
             pytest.fail("Stopping observation must not invoke a native operation")
 
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.file_session import FileSession
     from kkrunner.files import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
@@ -493,7 +501,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     # The original producer may have been attached; this historical observer
     # never owns that process lifetime.
     execution = ExecutionBinding(BackendConfig("kkrunner"), target)
-    files = WorkingDirectory(str(tmp_path)), FileSession(target, FileManifest())
+    files = WorkingDirectory(str(tmp_path)), file_fixture(target, FileManifest())
     job = native_run(execution, client=ExecutionClient(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -1161,18 +1169,21 @@ def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
 def test_local_successful_collection_releases_staging_before_launch(tmp_path, monkeypatch, process):
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.file_session import FileSession
 
-    import weakref
+    operations = []
+    stage = file_session_module.prepare_submission
+    collect = file_session_module.collect_results
 
-    sessions = []
-    initialize = FileSession.__init__
+    def prepare(*args, **kwargs):
+        operations.append("stage")
+        return stage(*args, **kwargs)
 
-    def counted(session, *args, **kwargs):
-        initialize(session, *args, **kwargs)
-        sessions.append(weakref.ref(session))
+    def finalize(*args, **kwargs):
+        operations.append("collect")
+        return collect(*args, **kwargs)
 
-    monkeypatch.setattr(FileSession, "__init__", counted)
+    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
+    monkeypatch.setattr(file_session_module, "collect_results", finalize)
 
     def postprocess(outcome):
         assert not hasattr(run, "_file_session")
@@ -1186,11 +1197,11 @@ def test_local_successful_collection_releases_staging_before_launch(tmp_path, mo
         process_result=postprocess if process else None,
     )
     observed = []
-    assert run.run(on_submitted=lambda run: observed.append(sessions[0]())).return_code == 0
-    assert observed == [None]
+    assert run.run(on_submitted=lambda run: observed.append(tuple(operations))).return_code == 0
+    assert observed == [("stage",)]
     assert not hasattr(run, "_file_session")
     assert not hasattr(run, "_output_handles")
-    assert len(sessions) == 2
+    assert operations == ["stage", "collect"]
     assert (tmp_path / "out").read_text() == "output\n"
 
 

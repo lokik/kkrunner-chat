@@ -1,3 +1,4 @@
+from ._helpers import collect_fixture, file_fixture
 from kkrunner.files import OutputDeclarations, OutputFiles
 """The same result declaration policy applies before local or remote capture."""
 from pathlib import Path
@@ -119,14 +120,13 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
 
 @pytest.mark.parametrize("kind", ["file", "pattern"])
 def test_collection_and_capture_require_materialized_outputs(tmp_path, monkeypatch, kind):
-    from kkrunner.client.file_session import FileSession
     from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.targets import LocalTarget
 
     entry = FileEntry(tmp_path / "result", kind=kind)
     files = FileManifest(outputs=OutputDeclarations((entry,)))
-    session = FileSession(LocalTarget(), files)
+    session = file_fixture(LocalTarget(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
     def unexpected(*args, **kwargs):
@@ -134,7 +134,7 @@ def test_collection_and_capture_require_materialized_outputs(tmp_path, monkeypat
 
     monkeypatch.setattr(FileManifest, "freeze_outputs", unexpected)
     with pytest.raises(ValueError, match="materialized output membership"):
-        session.finalize(status)
+        collect_fixture(session, status)
     with pytest.raises(ValueError, match="materialized output membership"):
         snapshot_result_files(files, sync=False)
     assert session.files is files
