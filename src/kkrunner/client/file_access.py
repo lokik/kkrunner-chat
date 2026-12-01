@@ -11,6 +11,7 @@ from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
+from kkrunner.support.durability import sync_file_data, fsync_directory
 
 
 def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
@@ -53,7 +54,7 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
 
 
 def download_result_files(target, transfers, *, source_directory, destination_directory,
-                          overwrite, mark, digest=True, best_effort=False):
+                          overwrite, mark, digest=True, best_effort=False, sync=False):
     """Publish transport-verified receipts, including interrupted batches."""
     if not transfers:
         return
@@ -73,6 +74,30 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             raise
         batch_error = str(exc)
     finally:
+        if sync:
+            # The batch has published its completed receipts. Synchronize their
+            # verified identities, then each affected parent, before reporting
+            # availability. A failed barrier affects only its own receipts.
+            parents = {}
+            for destination, receipt in received.items():
+                if not isinstance(receipt, FileVersion):
+                    continue
+                try:
+                    if receipt.fingerprint is None:
+                        raise FileVersionCaptureError(f"Missing publication fingerprint: {destination}")
+                    sync_file_data(destination, receipt.fingerprint)
+                except (OSError, ValueError) as exc:
+                    received[destination] = str(exc)
+                else:
+                    parents.setdefault(os.path.dirname(destination), None)
+            for parent in parents:
+                try:
+                    fsync_directory(parent)
+                except OSError as exc:
+                    parents[parent] = str(exc)
+            for destination, receipt in received.items():
+                if isinstance(receipt, FileVersion) and (failure := parents[os.path.dirname(destination)]) is not None:
+                    received[destination] = failure
         for destination, (_, _, aliases) in transfers.items():
             if destination not in received and batch_error is None:
                 continue
