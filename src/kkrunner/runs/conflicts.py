@@ -33,39 +33,33 @@ class FileReference:
 
 @dataclass(frozen=True)
 class FileReservation:
-    """Process-local read/write footprint, independent of calculation files."""
+    """Read/write footprint; only scoped operations retain it between scans."""
 
-    local_reads: frozenset[FileReference] = frozenset()
-    local_writes: frozenset[FileReference] = frozenset()
-    remote_reads: frozenset[FileReference] = frozenset()
-    remote_writes: frozenset[FileReference] = frozenset()
-    target_namespace: tuple | None = None
-    id: str = field(default_factory=lambda: uuid4().hex)
-
-    @property
-    def key(self):
-        return ("file-reservation", self.id)
+    local: tuple[frozenset[FileReference], frozenset[FileReference]] = (frozenset(), frozenset())
+    target: tuple[frozenset[FileReference], frozenset[FileReference]] | None = None
+    namespace: tuple = ("local",)
+    key: tuple = field(default_factory=lambda: ("file-reservation", uuid4().hex))
 
     @classmethod
     def from_plan(cls, plan):
-        """Save-only preprocessing uses real file declarations."""
         directory = WorkingDirectory(os.path.abspath(os.fspath(plan.directory)))
-        reads, writes = _manifest_accesses(
-            FileManifest.from_plan(plan, directory=directory.local),
-            directory, remote=False,
-        )
-        return cls(local_reads=frozenset(reads), local_writes=frozenset(writes))
+        return cls(local=tuple(map(frozenset, _manifest_accesses(
+            FileManifest.from_plan(plan, directory=directory.local), directory, remote=False,
+        ))))
+
+    @classmethod
+    def from_record(cls, record, *, other_namespace=None):
+        namespace = filesystem_namespace(record)
+        target = (tuple(map(frozenset, _record_accesses(record, remote=True)))
+                  if record.execution.directory.remote is not None
+                  and (other_namespace is None or _same_namespace(namespace, other_namespace)) else None)
+        return cls(tuple(map(frozenset, _record_accesses(record, remote=False))),
+                   target, namespace, record.key)
 
 
 def reservation_references(entries, directory, *, remote):
     """Project explicit operation paths without inferring the other side."""
     return frozenset(ref for _, ref in _entry_references(entries, directory, remote=remote))
-
-
-def _remote_reservation(record):
-    if isinstance(record, FileReservation):
-        return record.target_namespace is not None
-    return record.execution.directory.remote is not None
 
 
 def _entry_references(entries, directory, *, remote, local_root=None):
@@ -135,21 +129,13 @@ def _local_references(references, identities):
             for ref in references for path in identities(ref.path)}
 
 
-def _reservation_accesses(record, *, remote=None):
-    """Reserve the accesses of the current file phase, not historical references."""
-    if remote is None:
-        remote = _remote_reservation(record)
-    if isinstance(record, FileReservation):
-        reads, writes = ((record.remote_reads, record.remote_writes) if remote
-                         else (record.local_reads, record.local_writes))
-    else:
-        reads, writes = _record_accesses(record, remote=remote)
-    if remote:
-        return reads, writes
+def _same_namespace(first, second):
+    return first == second or ("unknown",) in (first, second)
 
-    # Resolve each distinct lexical path once per scan, across both access roles.
-    identities = lru_cache(maxsize=None)(local_path_identities)
-    return _local_references(reads, identities), _local_references(writes, identities)
+
+def _reservation(record, *, other_namespace=None):
+    return (FileReservation.from_record(record, other_namespace=other_namespace)
+            if isinstance(record, RunRecord) else record)
 
 
 def _record_accesses(record, *, remote):
@@ -184,8 +170,6 @@ def _record_accesses(record, *, remote):
 
 def filesystem_namespace(record):
     """Identity of the execution filesystem, shared by reservations and cleanup."""
-    if isinstance(record, FileReservation):
-        return record.target_namespace or ("local",)
     transport = record.execution.target
     if isinstance(transport, LocalTarget):
         return ("local",)
@@ -252,34 +236,33 @@ def _conflicting_accesses(first, second, namespace):
                     yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
 
-def _candidate_conflicts(left_local, left_target, left_namespace, right):
-    right_local = _reservation_accesses(right, remote=False)
+def _candidate_conflicts(left, right, left_local, right_local):
     yield from _conflicting_accesses(left_local, right_local, "local")
-    right_remote = _remote_reservation(right)
-    if left_target is not None or right_remote:
-        right_namespace = filesystem_namespace(right)
-        if left_namespace == right_namespace or ("unknown",) in (left_namespace, right_namespace):
-            right_target = _reservation_accesses(right, remote=True) if right_remote else right_local
-            yield from _conflicting_accesses(
-                left_local if left_target is None else left_target, right_target, "target",
-            )
+    if (left.target is not None or right.target is not None) and (
+            _same_namespace(left.namespace, right.namespace)):
+        yield from _conflicting_accesses(
+            left_local if left.target is None else left.target,
+            right_local if right.target is None else right.target, "target",
+        )
 
 
 def conflicting_runs(left, candidates, *, all_details=False):
-    """Compare one reservation with many, resolving its namespace once per scan.
-
-    Return each conflicting record and either the first collision or all
-    sorted collision details. The projection is local to this invocation.
-    """
-    left_local = _reservation_accesses(left, remote=False)
-    left_target = _reservation_accesses(left, remote=True) if _remote_reservation(left) else None
-    # Empty footprints must not consume the candidate iterable (which can load history).
-    if not any(left_local) and not (left_target is not None and any(left_target)):
+    """Compare actual accesses, independent of the reservation's source."""
+    left = _reservation(left)
+    if not any(left.local) and not (left.target and any(left.target)):
         return
 
-    left_namespace = filesystem_namespace(left)
+    # Alias resolution is scan-local, not part of a persistent footprint.
+    identities = lru_cache(maxsize=None)(local_path_identities)
+    left_local = None
     for right in candidates:
-        matches = _candidate_conflicts(left_local, left_target, left_namespace, right)
+        footprint = _reservation(right, other_namespace=left.namespace)
+        if not any(footprint.local) and not (footprint.target and any(footprint.target)):
+            continue
+        if left_local is None:
+            left_local = tuple(_local_references(refs, identities) for refs in left.local)
+        right_local = tuple(_local_references(refs, identities) for refs in footprint.local)
+        matches = _candidate_conflicts(left, footprint, left_local, right_local)
         if all_details:
             details = tuple(sorted(set(matches), key=lambda item: (
                 item.namespace, item.first_access != "write", item.second_access != "write",

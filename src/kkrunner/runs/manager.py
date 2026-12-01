@@ -84,9 +84,9 @@ class RunManager:
         """Restore missing results, verifying captured digests before replacement."""
         def reserve(record, destinations, sources):
             scope = FileReservation(
-                local_writes=frozenset(map(FileReference, destinations)),
-                remote_reads=frozenset(map(FileReference, sources)),
-                target_namespace=filesystem_namespace(record),
+                local=(frozenset(), frozenset(map(FileReference, destinations))),
+                target=(frozenset(map(FileReference, sources)), frozenset()),
+                namespace=filesystem_namespace(record),
             )
             return self._scoped_reservation(scope, conflict_stores=(record.store,))
 
@@ -269,7 +269,7 @@ class RunManager:
                    or not os.path.isabs(entry.local_path) for entry in entries):
                 raise ValueError("File mutation requires absolute local paths")
             scope = FileReservation(
-                local_writes=reservation_references(entries, None, remote=False),
+                local=(frozenset(), reservation_references(entries, None, remote=False)),
             )
             conflict_stores = ()
         else:
@@ -282,8 +282,8 @@ class RunManager:
             if execution.directory.remote is None and any(not os.path.isabs(entry.remote_path) for entry in entries):
                 raise ValueError("Relative remote file mutation requires a target working directory")
             scope = FileReservation(
-                remote_writes=reservation_references(entries, execution.directory.remote, remote=True),
-                target_namespace=filesystem_namespace(remote_of),
+                target=(frozenset(), reservation_references(entries, execution.directory.remote, remote=True)),
+                namespace=filesystem_namespace(remote_of),
             )
             store = self._store_for(remote_of)
             conflict_stores = () if store is None else (store,)
