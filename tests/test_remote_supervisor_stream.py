@@ -1168,47 +1168,60 @@ def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path,
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("partial_frame", [False, True])
-@pytest.mark.parametrize("finished", [False, True])
-def test_supervisor_disconnect_replays_only_confirmed_completed_output(tmp_path, monkeypatch, partial_frame, finished):
-    import io
+@pytest.mark.parametrize("finished, scenario", [
+    (False, "named"), (False, "partial"),
+    (True, "named"), (True, "partial"),
+    (True, "mixed"), (True, "no_greeting"), (True, "greeting_only"),
+])
+def test_supervisor_disconnect_recovers_only_available_output(tmp_path, monkeypatch, finished, scenario):
     from kkrunner.backends.implementations.supervised import backend
     from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
 
     output = tmp_path / "out"
-    output.write_bytes(b"firstsecond")
+    named = scenario in ("named", "partial", "mixed")
+    if named:
+        output.write_bytes(b"saved" if scenario == "mixed" else b"firstsecond")
     facts = {"state": "finished" if finished else "running", "return_code": 0 if finished else None}
     monkeypatch.setattr(backend, "_status", lambda handle: facts)
+    wire = {
+        "named": STREAM_MAGIC + encode_frame("out", b"first", offset=0),
+        "partial": STREAM_MAGIC + encode_frame("out", b"first", offset=0)
+                   + encode_frame("out", b"second", offset=5)[:-2],
+        "mixed": STREAM_MAGIC + encode_frame("err", b"live", offset=10),
+        "no_greeting": b"",
+        "greeting_only": STREAM_MAGIC,
+    }[scenario]
 
     async def check():
-        socket_path = str(tmp_path / "socket")
-        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": socket_path})
+        path = str(tmp_path / "socket")
+        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
 
         async def interrupted(reader, writer):
             try:
                 await reader.readline()
-                writer.write(STREAM_MAGIC + encode_frame("out", b"first", offset=0))
-                if partial_frame:
-                    writer.write(encode_frame("out", b"second", offset=5)[:-2])
+                writer.write(wire)
                 await writer.drain()
             finally:
                 writer.close()
                 await writer.wait_closed()
 
-        sink = io.BytesIO()
-        server = await asyncio.start_unix_server(interrupted, socket_path)
-        async with server:
+        stdout, stderr = io.BytesIO(), io.BytesIO()
+        async with await asyncio.start_unix_server(interrupted, path):
             observation = backend.SupervisedBackend.follow(
-                "unused", sink, io.BytesIO(), stdout_path=str(output),
+                "unused", stdout, stderr, stdout_path=str(output) if named else None,
                 stdout_offset=0, stderr_offset=None,
             )
-            if finished:
-                assert await asyncio.wait_for(observation, 2) == facts
-                assert sink.getvalue() == b"firstsecond"
-            else:
+            if not named:
+                with pytest.raises(ValueError, match="Live-only output cannot be recovered"):
+                    await asyncio.wait_for(observation, 2)
+            elif not finished:
                 with pytest.raises(SupervisorConnectionError):
                     await asyncio.wait_for(observation, 2)
-                assert sink.getvalue() == b"first"
+                assert stdout.getvalue() == b"first"
+            else:
+                assert await asyncio.wait_for(observation, 2) == facts
+                assert stdout.getvalue() == (b"saved" if scenario == "mixed" else b"firstsecond")
+            assert stderr.getvalue() == (b"live" if scenario == "mixed" else b"")
 
     asyncio.run(check())
 
@@ -1408,72 +1421,6 @@ def test_supervisor_stop_request_is_directly_waitable_and_idempotent():
         assert done == {signal}
         assert not pending
         assert signal.result() is True
-
-    asyncio.run(check())
-
-
-def test_live_only_subscription_does_not_require_replay_of_delivered_bytes(tmp_path, monkeypatch):
-    import io
-    from kkrunner.backends.implementations.supervised import backend
-
-
-    output = tmp_path / "out"
-    output.write_bytes(b"saved")
-    facts = {"state": "finished", "return_code": 0}
-    monkeypatch.setattr(backend, "_status", lambda handle: facts)
-
-    async def check():
-        path = str(tmp_path / "socket")
-        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
-
-        async def interrupted(reader, writer):
-            try:
-                await reader.readline()
-                writer.write(STREAM_MAGIC + encode_frame("err", b"live", offset=10))
-                await writer.drain()
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-        stdout, stderr = io.BytesIO(), io.BytesIO()
-        async with await asyncio.start_unix_server(interrupted, path):
-            reply = await asyncio.wait_for(backend.SupervisedBackend.follow(
-                "unused", stdout, stderr, stdout_path=str(output),
-                stdout_offset=0, stderr_offset=None,
-            ), 2)
-        assert reply == facts
-        assert stdout.getvalue() == b"saved"
-        assert stderr.getvalue() == b"live"
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize("greeting", [b"", STREAM_MAGIC])
-def test_finished_live_only_stream_cannot_be_replayed(tmp_path, monkeypatch, greeting):
-    import io
-    from kkrunner.backends.implementations.supervised import backend
-
-    monkeypatch.setattr(backend, "_status", lambda handle: {"state": "finished", "return_code": 0})
-
-    async def check():
-        path = str(tmp_path / "socket")
-        monkeypatch.setattr(backend, "decode_handle", lambda *args, **kwargs: {"socket_path": path})
-
-        async def close_connection(reader, writer):
-            try:
-                await reader.readline()
-                writer.write(greeting)
-                await writer.drain()
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-        async with await asyncio.start_unix_server(close_connection, path):
-            with pytest.raises(ValueError, match="Live-only output cannot be recovered"):
-                await asyncio.wait_for(backend.SupervisedBackend.follow(
-                    "unused", io.BytesIO(), io.BytesIO(),
-                    stdout_offset=0, stderr_offset=None,
-                ), 2)
 
     asyncio.run(check())
 

@@ -491,23 +491,10 @@ def test_remote_cleanup_rejects_missing_remote_identity(tmp_path, monkeypatch):
         inspect_remote_files(record, (None,))
 
 
-def test_directory_cleanup_checks_nested_changes_before_removal(tmp_path):
-    root = tmp_path / "tree"
-    nested = root / "nested"
-    nested.mkdir(parents=True)
-    (nested / "original").write_text("data")
-    kinds = {str(root): "directory"}
-    preview, = remote_file_cleanup((str(root),), kinds=kinds)
-    # The root's own metadata is unchanged by a new grandchild.
-    (nested / "new").write_text("unreviewed data")
-    reply, = remote_file_cleanup((str(root),), kinds=kinds,
-                                 expected={str(root): preview})
-    assert reply["status"] == "changed"
-    assert (nested / "new").read_text() == "unreviewed data"
-
-
-def test_directory_cleanup_does_not_repeat_confirmed_tree_scan(tmp_path, monkeypatch):
+@pytest.mark.parametrize("changed", [False, True])
+def test_directory_cleanup_confirms_nested_contents_once(tmp_path, monkeypatch, changed):
     import os
+    import shutil
 
     root = tmp_path / "tree"
     nested = root / "nested"
@@ -515,23 +502,31 @@ def test_directory_cleanup_does_not_repeat_confirmed_tree_scan(tmp_path, monkeyp
     (nested / "original").write_text("data")
     kinds = {str(root): "directory"}
     preview, = remote_file_cleanup((str(root),), kinds=kinds)
+    if changed:
+        # The root's own metadata is unchanged by a new grandchild.
+        (nested / "new").write_text("unreviewed data")
     scandir = os.scandir
     visits = []
+    removed = []
+
     def observe(path):
         if isinstance(path, (str, bytes, os.PathLike)):
             visits.append(os.fsdecode(path))
         return scandir(path)
 
     # Separate the confirmation scan from shutil.rmtree's own traversal.
-    import shutil
-    removed = []
     monkeypatch.setattr(shutil, "rmtree", lambda path: removed.append(path))
     monkeypatch.setattr(os, "scandir", observe)
     reply, = remote_file_cleanup((str(root),), kinds=kinds,
                                  expected={str(root): preview})
-    assert reply["status"] == "deleted"
-    assert visits == [str(root), str(nested)]
-    assert removed == [str(root)]
+    if changed:
+        assert reply["status"] == "changed"
+        assert not removed
+        assert (nested / "new").read_text() == "unreviewed data"
+    else:
+        assert reply["status"] == "deleted"
+        assert visits == [str(root), str(nested)]
+        assert removed == [str(root)]
 
 
 def test_directory_cleanup_rejects_incomplete_tree_and_preserves_link_identity(tmp_path, monkeypatch):
