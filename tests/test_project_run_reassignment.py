@@ -3,7 +3,7 @@ from __future__ import annotations
 from kkrunner.files import OutputDeclarations
 
 from kkrunner import FilePlan
-from ._helpers import save_snapshot
+from ._helpers import dated_id, save_snapshot
 from kkrunner.execution import ExecutionStatus
 
 from dataclasses import replace
@@ -120,7 +120,7 @@ def test_move_missing_run_reports_missing_record_and_releases_lock(tmp_path):
     original = _run(store, tmp_path, project_id=first.id)
 
     with pytest.raises(FileNotFoundError):
-        projects.reassign_runs((original.id, "missing"), second.id)
+        projects.reassign_runs((original.id, dated_id("missing")), second.id)
     assert store.get(original.id).project_id == first.id
     moved, = projects.reassign_runs((original.id,), second.id)
     assert moved.project_id == second.id
@@ -218,14 +218,14 @@ def test_historical_retry_after_project_move_uses_current_membership(tmp_path, m
         execution=record.execution.submitted("native"),
         files=capture_result_files(record.files),
     )
-    reserve = manager._reserve
+    reserve = manager._reactivate_file_reservation
 
-    def move_before_reserve(snapshot, activate, **kwargs):
+    def move_before_reserve(snapshot, file_state, **kwargs):
         projects.reassign_runs((snapshot.id,), second.id)
         projects.delete(first.id, expected_generation=first.generation)
-        return reserve(snapshot, activate, **kwargs)
+        return reserve(snapshot, file_state, **kwargs)
 
-    monkeypatch.setattr(manager, "_reserve", move_before_reserve)
+    monkeypatch.setattr(manager, "_reactivate_file_reservation", move_before_reserve)
     assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
     current = manager.store.get(failed.id)
     assert current.project_id == second.id
