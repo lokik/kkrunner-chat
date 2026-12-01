@@ -99,15 +99,16 @@ class ExecutionStatus:
     return_code: Optional[int] = None
     failure_phase: Optional[FailurePhase] = None
     message: Optional[str] = None
-    # Native producer has exited, but its output is not yet safe to collect.
-    output_pending: bool = False
+    # True: pending publication; False: final decision; None: unobserved.
+    output_pending: Optional[bool] = False
     file_error: Optional[str] = None
 
     def __post_init__(self):
         state = RunState(self.state)
         object.__setattr__(self, "state", state)
-        if type(self.output_pending) is not bool or (self.output_pending and not state.is_terminal):
-            raise ValueError("Pending output requires a confirmed native exit")
+        if (self.output_pending is not None and type(self.output_pending) is not bool
+                or self.output_pending is not False and not state.is_terminal):
+            raise ValueError("Pending or unobserved output requires a confirmed native exit")
         if self.message is not None and not isinstance(self.message, str):
             raise TypeError("ExecutionStatus.message must be a string or None")
         if self.file_error is not None and not isinstance(self.file_error, str):
@@ -120,7 +121,7 @@ class ExecutionStatus:
     @property
     def publication_observed(self):
         """Whether this reply supplies a final publication decision or error."""
-        return not self.output_pending and (self.state.is_terminal or self.file_error is not None)
+        return self.output_pending is False and (self.state.is_terminal or self.file_error is not None)
 
 
 @dataclass(frozen=True)

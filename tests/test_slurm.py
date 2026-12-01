@@ -361,9 +361,9 @@ def test_mixed_activity_keeps_one_batch_for_all_waiters(monkeypatch):
 def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output):
     path = tmp_path / "stdout"
     path.write_bytes(b"hello\n")
-    async def wait(target, identity, *, recent_output=None):
-        return status_reply(RunState.FINISHED, 0)
-    monkeypatch.setattr(waits, "wait_slurm", wait)
+    async def status(target, operation, ids):
+        return [status_reply(RunState.FINISHED, 0) for _ in ids]
+    monkeypatch.setattr(LocalTarget, "call_async", status)
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), handle(), backend=BackendConfig("slurm")),
@@ -838,12 +838,12 @@ def test_slurm_file_observation_is_standalone_portable_rpc(monkeypatch, tmp_path
     target = SshTarget("loopback", python_command=(sys.executable, "-I", "-S"))
     observed = []
 
-    async def wait(actual_target, identity, *, recent_output=None):
+    async def status(actual_target, operation, identities):
         assert actual_target is target
-        observed.append(identity)
-        return status_reply(RunState.FINISHED, 0)
+        observed.extend(identities)
+        return [status_reply(RunState.FINISHED, 0) for _ in identities]
 
-    monkeypatch.setattr(waits, "wait_slurm", wait)
+    monkeypatch.setattr(SshTarget, "call_async", status)
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         ExecutionMetadata(target, WorkingDirectory(str(tmp_path), str(tmp_path)), handle(), backend=BackendConfig("slurm")),
@@ -956,23 +956,19 @@ def test_accounting_equal_latest_attempts_keep_conflict_and_skip_older_facts(mon
     ]
 
 
-def test_failed_slurm_observation_setup_does_not_start_native_wait(monkeypatch):
-    async def wait(*args, **kwargs):
-        pytest.fail("Native wait must be owned by an established observation")
-
-    monkeypatch.setattr(waits, "wait_slurm", wait)
-
+@pytest.mark.parametrize("fail_after_exit", [False, True])
+def test_slurm_native_wait_is_independent_of_reader_failure(fail_after_exit):
     class Target:
-        async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
-            assert subscription is None
-            assert callable(completion)
-            await asyncio.sleep(0)
-            raise OSError("cannot open observation")
+        async def call_async(self, operation, ids):
+            return [status_reply(RunState.FAILED, 7) for _ in ids]
 
-    with pytest.raises(OSError, match="cannot open observation"):
-        run_on_client_loop_sync(waits.follow_slurm,
-            Target(), handle(), lambda *_: None, stdout_path="stdout",
-        )
+        async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
+            if fail_after_exit:
+                await asyncio.wait((completion,))
+            raise OSError("cannot observe output")
+
+    facts = asyncio.run(waits.follow_slurm(Target(), handle(), lambda *_: None, stdout_path="out"))
+    assert facts == dict(status_reply(RunState.FAILED, 7), output_error="cannot observe output")
 
 
 def test_explicit_slurm_status_returns_first_unknown_without_waiting(monkeypatch):
@@ -1151,3 +1147,17 @@ def test_slurm_status_groups_clusters_and_validates_entire_batch_before_query(mo
         ({("1", name("1"))}, "b"),
     ]
 
+
+def test_slurm_reader_cancellation_does_not_consume_confirmed_scheduler_result():
+    class Target:
+        async def call_async(self, operation, ids):
+            return [status_reply(RunState.FAILED, 7) for _ in ids]
+
+        async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
+            await asyncio.wait((completion,))
+            raise asyncio.CancelledError()
+
+    facts = asyncio.run(waits.follow_slurm(Target(), handle(), lambda *_: None, stdout_path="out"))
+    assert facts["state"] == "failed"
+    assert facts["return_code"] == 7
+    assert "output_error" in facts

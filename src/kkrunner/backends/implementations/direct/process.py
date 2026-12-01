@@ -139,7 +139,7 @@ def observe_process(remote_id):
 def direct_status(remote_id: str):
     """Observe termination of the whole job, without asserting success."""
     state, error = observe_process(remote_id)
-    return status_reply(state, error=error)
+    return status_reply(state, error=error, output_pending=None if state == "finished" else False)
 
 
 @portable

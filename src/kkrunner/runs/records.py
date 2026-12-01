@@ -213,8 +213,8 @@ class RunRecord:
             validate_update(self, updated)
         return updated
 
-    def update_native(self, status, *, before=None, backend_id=None):
-        """Merge native facts; None status confirms identity without observing state."""
+    def update_native(self, status, *, before=None, backend_id=None, recover_unobserved=False):
+        """Merge native facts; a file owner may recover unobserved publication best effort."""
         observed = self if before is None else before
 
         def update(latest):
@@ -236,13 +236,13 @@ class RunRecord:
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.
                 if native.is_terminal:
-                    if status.publication_observed:
+                    if status.publication_observed or (recover_unobserved and status.output_pending is None):
                         changes.update(
                             file_state=RunFileState.DISCOVERING,
                             file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
                             file_message=status.file_error,
                         )
-                    elif status.output_pending:
+                    elif status.output_pending is not False:
                         changes.update(file_state=RunFileState.WAITING,
                                        file_failure_phase=None, file_message=None)
                 elif (status.file_error is not None

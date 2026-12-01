@@ -72,6 +72,7 @@ def test_direct_status_is_independent_of_live_session(process):
     finished = DirectBackend.status([ref])[0]
     assert finished["state"] == "finished"
     assert finished["return_code"] is None
+    assert finished["output_pending"] is None
     assert "exit code unavailable" in finished["error"]
 
 

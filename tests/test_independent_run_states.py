@@ -1409,3 +1409,26 @@ def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, mon
         (FailurePhase.DOWNLOAD if target_kind == "remote" else FailurePhase.FILES) if failed else None
     )
     assert fields["files"].outputs.stdout.availability_state == ("failed" if failed else "skipped")
+
+
+@pytest.mark.parametrize("publication", [None, False, True])
+def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monkeypatch, publication):
+    from kkrunner.backends.config import BackendConfig
+
+    manager = RunManager(MemoryRunStore())
+    record = RunRecord.new(directory=tmp_path, backend=BackendConfig("direct"))
+    record = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
+    record = manager.store.save(record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="job"))
+    status = ExecutionStatus(RunState.FINISHED, output_pending=publication)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: (status,))
+    lock = manager.store.observation_lock(record)
+    assert lock.acquire(blocking=False)
+    try:
+        observed, = manager.refresh((record,))
+        assert observed.state == RunState.FINISHED
+        assert observed.file_state == (RunFileState.DISCOVERING if publication is False else RunFileState.WAITING)
+    finally:
+        lock.release()
+    recovered, = manager.refresh((observed,))
+    assert recovered.file_state == (RunFileState.WAITING if publication is True else RunFileState.DONE)
+    assert recovered.return_code is None

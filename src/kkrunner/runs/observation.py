@@ -102,18 +102,25 @@ def follow_record(record, on_output, *, from_start=False):
     )
 
 
-def apply_file_observation(record, *, collect=False, retrieve_ended=False, publish=None):
-    """Settle confirmed files, claiming stored ownership only when needed."""
-    if not record.file_completion_pending:
+def apply_file_observation(record, *, status=None, before=None, collect=False,
+                            retrieve_ended=False, publish=None):
+    """Merge independent facts and settle files; recover unobserved publication under ownership."""
+    before = record if before is None else before
+    if status is not None and (status.output_pending is not None or record.store is None):
+        record = record.update_native(status, before=before, recover_unobserved=record.store is None)
+        status = None
+    if status is None and not record.file_completion_pending:
         return record
     if record.store is None:
         return finish_observed_files(
             record, collect=collect, retrieve_ended=retrieve_ended, publish=publish,
         )
     with ExitStack() as ownership:
-        latest, owned = ownership.enter_context(try_file_ownership(record, read_busy=False))
+        latest, owned = ownership.enter_context(try_file_ownership(record, read_busy=status is not None))
+        if status is not None:
+            latest = latest.update_native(status, before=before, recover_unobserved=owned is not None)
         if owned is None:
-            return record
+            return record if latest is None else latest
         if not latest.file_completion_pending:
             return latest
         return finish_observed_files(
@@ -151,7 +158,7 @@ def _recover_submission_owned(record):
             status = decode_job_status(observation)
     finally:
         # Persist a valid identity before ACK or any further backend query.
-        recovered = record.update_native(status, backend_id=backend_id)
+        recovered = record.update_native(status, backend_id=backend_id, recover_unobserved=True)
         run_files.acknowledge_receipts(recovered, submission=True)
     return recovered, status is None
 
@@ -228,7 +235,7 @@ def refresh_records(records, *, already_read=False, retrieve_ended=False):
         )
         for key, status in zip(group, statuses):
             current[key] = apply_file_observation(
-                current[key].update_native(status), collect=True,
+                current[key], status=status, collect=True,
                 retrieve_ended=retrieve_ended,
             )
     return tuple(current[key] for key in keys if key in current)

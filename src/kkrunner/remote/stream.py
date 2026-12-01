@@ -49,6 +49,21 @@ class StreamProtocolError(RuntimeError):
     """Malformed or unsupported remote stream protocol data."""
 
 
+def confirmed_response(facts):
+    """A completed native operation or an independent reader's delivery receipt."""
+    if not isinstance(facts, dict):
+        return False
+    if "state" not in facts:
+        return (type(facts.get("output_drained")) is bool
+                and facts.keys() <= {"output_drained", "output_error"}
+                and ("output_error" not in facts or isinstance(facts["output_error"], str)))
+    from kkrunner.backends.contracts import decode_job_status
+    try:
+        return decode_job_status(facts).state.is_terminal
+    except (TypeError, ValueError):
+        return False
+
+
 async def read_frames(source):
     """Decode common frames; leave I/O errors and stream lifetime to the caller."""
     try:
@@ -82,10 +97,14 @@ async def read_frames(source):
                 raise StreamProtocolError("Invalid status frame JSON") from exc
             if not isinstance(outcome, dict):
                 raise StreamProtocolError("Invalid terminal frame outcome")
-            try:
-                RunState(outcome.get("state"))
-            except (TypeError, ValueError) as exc:
-                raise StreamProtocolError("Invalid terminal frame outcome") from exc
+            if kind == "terminal" and "state" not in outcome:
+                if not confirmed_response(outcome):
+                    raise StreamProtocolError("Invalid terminal frame outcome")
+            else:
+                try:
+                    RunState(outcome.get("state"))
+                except (TypeError, ValueError) as exc:
+                    raise StreamProtocolError("Invalid terminal frame outcome") from exc
             yield kind, offset, outcome
             if kind == "terminal":
                 return

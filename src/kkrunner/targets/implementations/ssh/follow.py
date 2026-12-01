@@ -2,12 +2,9 @@
 
 import asyncio
 import inspect
-import logging
 from contextlib import suppress
 
-from kkrunner.backends.contracts import decode_job_status
-from kkrunner.execution import RunState
-from kkrunner.remote.stream import StreamProtocolError, read_stream_frames
+from kkrunner.remote.stream import StreamProtocolError, confirmed_response, read_stream_frames
 
 
 def open_framed_call(process, on_output, *, observe_only=False, output=True, submitting=True):
@@ -31,14 +28,8 @@ def open_framed_call(process, on_output, *, observe_only=False, output=True, sub
             await asyncio.wait((task,), timeout=3)
 
     async def invoke(started, receive):
-        try:
-            return await follow_framed_command(process, receive, on_started=started,
-                                               receipt=receipt)
-        except Exception as exc:
-            if not receipt.done():
-                raise
-            logging.getLogger(__name__).warning("SSH transport failed after native receipt: %s", exc)
-            return receipt.result()
+        return await follow_framed_command(process, receive, on_started=started,
+                                           receipt=receipt)
 
     return Call(invoke, send, on_output=on_output, retire=retire, receipt=receipt, observe_only=observe_only,
                 output=output, submitting=submitting)
@@ -62,7 +53,7 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
         async for kind, data in read_stream_frames(process.stdout):
             if kind == "terminal":
                 terminal = data
-                if receipt is not None and decode_job_status(data).state.is_terminal:
+                if receipt is not None and confirmed_response(data):
                     receipt.set_result(data)
             elif kind == "started":
                 if on_started is None:
@@ -90,7 +81,7 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
         # FIRST_EXCEPTION returns before all tasks finish only on failure.
         # Retrieve completed results in the same order as error precedence.
         terminal, _, code = (task.result() if task in done else None for task in tasks)
-        if code and not RunState(terminal["state"]).is_terminal:
+        if code and not confirmed_response(terminal):
             raise StreamProtocolError(f"Remote stream helper exited with status {code}")
         # A valid terminal backend receipt remains authoritative even if the
         # SSH/helper process subsequently exits unsuccessfully during cleanup.
