@@ -15,6 +15,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
+from contextlib import suppress
 
 from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
@@ -85,31 +86,22 @@ class _Session:
 
     def abort(self):
         """Interrupt a blocked request; never reuse this interpreter."""
-        try:
+        with suppress(ProcessLookupError):
             self.process.kill()
-        except ProcessLookupError:
-            pass
 
     def close(self):
         process = self.process
-        if process.poll() is None:
-            try:
-                process.stdin.close()
-            except (OSError, ValueError):
-                pass
-            try:
-                process.wait(timeout=0.5)
-            except subprocess.TimeoutExpired:
-                self.abort()
-                process.wait()
-        else:
+        with suppress(OSError, ValueError):
+            process.stdin.close()
+        try:
+            process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            self.abort()
             process.wait()
-        for stream in (process.stdin, process.stdout, process.stderr):
-            if stream is not None:
-                try:
+        finally:
+            for stream in (process.stdout, process.stderr):
+                with suppress(OSError, ValueError):
                     stream.close()
-                except (OSError, ValueError):
-                    pass
 
 _CANCELLED = object()
 
@@ -210,9 +202,7 @@ class SshSessionPool:
 
     def _cancel(self, token):
         """Cancel one request under the registry lock, without releasing its lease."""
-        if token not in self._pending:
-            return
-        session = self._pending[token]
+        session = self._pending.get(token, _CANCELLED)
         if session is _CANCELLED:
             return
         self._pending[token] = _CANCELLED
