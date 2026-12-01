@@ -100,14 +100,9 @@ def validate_request(request):
             raise ValueError("Target file paths must be canonical absolute paths")
 
     path(request["directory"])
-    def command(value):
-        validate_command(value)
-        if not value or not value[0]:
-            raise ValueError("Execution commands must not be empty")
-
-    command(request["argv"])
+    validate_command(request["argv"])
     if request.get("mpi_argv") is not None:
-        command(request["mpi_argv"])
+        validate_command(request["mpi_argv"])
     validate_mpi_options(**request.get("mpi", {}))
     for name in ("mpi_uses_stdin", "detached"):
         if name in request and type(request[name]) is not bool:

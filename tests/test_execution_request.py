@@ -1,4 +1,4 @@
-from tests._helpers import project_request, stage_request
+from tests._helpers import project_request
 from kkrunner.files.availability import materialize_inputs
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
@@ -402,7 +402,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     spec = ExecutionSpec.from_declarations(
         ("true",),directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,))
     staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    request, _ = stage_request(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
+    request, _ = file_session_module.prepare_submission(session.record, spec=spec)
     assert str(main) in request["protected_files"]
     assert not request["protected_patterns"]
     prepare_target_outputs(request)
@@ -545,11 +545,16 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
     for field in ("stdin", "output_file", "error_file"):
         spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{field: io.BytesIO()})
         files = spec.files
+        from kkrunner.backends.config import BackendConfig
+        from kkrunner.runs.records import RunRecord
+
+        record = RunRecord.new(target=target, files=files, directory=directory,
+                               backend=BackendConfig("kkrunner"))
         with pytest.raises(ValueError, match="A named file or path is required"):
-            file_session_module.prepare_submission(target, files, directory, spec=spec, sync=False)
-        file_session_module.prepare_submission(
-            target, files, directory, spec=spec, sync=False, allow_live_streams=True,
-        )
+            file_session_module.prepare_submission(record, spec=spec, sync=False)
+        record = RunRecord.new(target=target, files=files, directory=directory,
+                               backend=BackendConfig("direct"))
+        file_session_module.prepare_submission(record, spec=spec, sync=False)
         with pytest.raises(ValueError, match="Remote execution requires named files"):
             mapped_file_session(execution_configuration(target=SshTarget("cluster")), spec)
 
@@ -736,7 +741,7 @@ def test_explicit_input_wins_over_discovered_member(tmp_path, explicit_first):
     staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     plan, input_targets = materialize_inputs(session.files)
     assert not plan[str(path)].optional
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert input_targets == {str(path)}
     entry, = staged_files.inputs
     assert (staged_files.input_declarations is None)
@@ -760,7 +765,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     spec = ExecutionSpec.from_declarations(
         ("program", first.name),directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",))
     staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec, sync=False)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     member, = staged_files.inputs
     assert (staged_files.input_declarations is None)
     assert member.local_path == str(first)
@@ -937,7 +942,7 @@ def test_materialized_empty_inputs_discard_optional_declarations(tmp_path):
     declared = session.files
     assert declared.inputs
     assert declared.input_declarations is not None
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert session.files is declared
     assert (staged_files.input_declarations is None)
     assert tuple(staged_files.inputs) == ()
@@ -986,7 +991,7 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     declared = session.files
     assert declared.input is declared.stdin is declared.inputs[0]
     assert len(declared.inputs) == 1
-    request, files = stage_request(session.target, session.files, directory, spec=spec, sync=False)
+    request, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert request["stdin"] == str(source)
     assert session.files is declared
     assert (files.input_declarations is None)
@@ -1014,8 +1019,8 @@ def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
         cache_files=("cache-*.dat",), output_files=("*.dat",),
     )
     directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    request, captured = stage_request(
-        session.target, session.files, directory, spec=spec, sync=False,
+    request, captured = file_session_module.prepare_submission(
+        session.record, spec=spec, sync=False,
     )
     late_input = tmp_path / "input-late.dat"
     late_cache = tmp_path / "cache-late.dat"

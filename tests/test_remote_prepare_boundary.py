@@ -1,4 +1,3 @@
-from tests._helpers import stage_request
 """Staging and persistence contracts at the backend submission boundary."""
 
 from tests._helpers import ordinary_outputs
@@ -138,7 +137,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
     client = execution_configuration("kkrunner", target=NoTransferTransport("cluster"))
     staging_directory, session = mapped_file_session(client, spec)
-    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     assert request["output_declarations"] == [
         [str(remote / "work" / "one.dat"), "file"],
         [str(remote / "work" / "cut-*.dat"), "pattern"],
@@ -165,10 +164,9 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     )
     expected_directory = WorkingDirectory(tmp_path, "/remote" if remote else None)
 
-    def rejected(endpoint, manifest, directory, **kwargs):
-        snapshot = run.record
-        assert snapshot.execution.directory == directory == expected_directory
-        assert snapshot.files is manifest
+    def rejected(record, **kwargs):
+        assert record is run.record
+        assert record.execution.directory == expected_directory
         raise failure
 
     def unexpected_submit(*args, **kwargs):
@@ -344,13 +342,11 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     monkeypatch.setattr(file_session_module, "map_submission", mapped)
     prepare = file_session_module.prepare_submission
 
-    def stage(endpoint, manifest, directory, **kwargs):
-        record = run.record
-        assert endpoint is record.execution.target is client.target
-        assert manifest is record.files
-        assert directory is record.execution.directory
-        assert manifest is not calls[0][1]  # Store reconstructed the reservation.
-        return prepare(endpoint, manifest, directory, **kwargs)
+    def stage(record, **kwargs):
+        assert record is run.record
+        assert record.execution.target is client.target
+        assert record.files is not calls[0][1]  # Store reconstructed the reservation.
+        return prepare(record, **kwargs)
 
     monkeypatch.setattr(file_session_module, "prepare_submission", stage)
 
@@ -384,7 +380,10 @@ def test_remote_staging_requires_committed_mapping(tmp_path):
     session = file_fixture(SshTarget("cluster"), FileManifest())
     spec = ExecutionSpec.from_declarations(("unused",),directory=tmp_path)
     with pytest.raises(SubmissionNotStarted, match="committed file mapping"):
-        file_session_module.prepare_submission(session.target, session.files, WorkingDirectory(tmp_path), spec=spec)
+        from kkrunner.runs.records import RunRecord
+
+        record = RunRecord.new(target=session.target, files=session.files, directory=tmp_path)
+        file_session_module.prepare_submission(record, spec=spec)
 
 
 
@@ -478,7 +477,8 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
 
     # Supply a prepared diagnostic to exercise rejection after the mapping
     # has been committed and the remote staging session released.
-    def prepare(endpoint, manifest, directory, **kwargs):
+    def prepare(record, **kwargs):
+        manifest = record.files
         return {}, manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "existing file failure")))
 
     def reject(*args, **kwargs):
@@ -573,7 +573,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
     staging_directory, session = mapped_file_session(client, spec)
-    request, _ = stage_request(session.target, session.files, staging_directory, spec=spec)
+    request, _ = file_session_module.prepare_submission(session.record, spec=spec)
     assert request["directory"] == "/home/user"
     assert commands == [("sh", "-c", 'printf "%s" "$HOME"'),
                         ("mkdir", "-p", "--", "/home/user")]

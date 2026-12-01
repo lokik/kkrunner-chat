@@ -420,24 +420,10 @@ class Run:
                     raise asyncio.CancelledError("Run was cancelled before staging")
             # Stage exclusively from the adopted namespace, not the proposal.
             record = self._record
-            execution = record.execution
-            selected, files = prepare_submission(
-                execution.target, record.files, execution.directory, spec=self._spec,
-                allow_live_streams=execution.backend.implementation.accepts_local_io,
-                sync=record.durable,
+            request, files = prepare_submission(
+                record, spec=self._spec, sync=record.durable,
                 digest_inputs=record.requires_file_digests or validate_inputs is not None,
             )
-            try:
-                request = self._spec.to_request(
-                    execution.directory, record.files, selected=selected,
-                    backend_options=execution.backend.options,
-                    submission_key=execution.submission_key, detached=record.detached,
-                )
-            except Exception as exc:
-                if execution.target.is_local and not isinstance(exc, OSError):
-                    raise
-                raise SubmissionNotStarted(str(exc)) from exc
-            del selected
             self._set_file_state(RunFileState.PREPROCESSING, files=files)
 
             if self.state == RunState.CANCELLED:

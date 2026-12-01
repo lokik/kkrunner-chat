@@ -115,7 +115,7 @@ def test_local_alias_and_canonical_wildcard_conflict(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     def record(path, *, output):
         return RunRecord.new(store=manager.store, directory=tmp_path, files=ExecutionSpec.from_declarations(
-                argv=(),directory=tmp_path, **({"output_files": (path,)} if output else {"input_files": (path,)})).files)
+                argv=("unused",),directory=tmp_path, **({"output_files": (path,)} if output else {"input_files": (path,)})).files)
     assert submission_conflicts(record(alias / "*.dat", output=True),
                                 record(actual / "result.dat", output=False))
 

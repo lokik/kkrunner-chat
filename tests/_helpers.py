@@ -86,12 +86,14 @@ def attached_file_fixture(target, files):
 
 def mapped_file_session(client, spec):
     """Prepare a mapped manifest for direct staging and collection tests."""
-    from kkrunner import ExecutionSpec
+    from dataclasses import replace
     from kkrunner.client.file_session import map_submission
 
     run = configured_run(client, spec)
     directory, files = map_submission(client.target, run.record.files, run.record.execution.directory, run._submission_mapping)
-    return directory, file_fixture(client.target, files)
+    session = file_fixture(client.target, files)
+    session.record = replace(run.record, files=files, execution=replace(run.record.execution, directory=directory))
+    return directory, session
 
 
 def native_run(operations=None, files=None, *, client=None, record=None, initial_status=None,
@@ -150,18 +152,11 @@ def prepare_native_submission(job, request):
 
 def project_request(spec, directory, files, *, selected, backend=None, detached=False, submission_key=None):
     """Project a complete request for a direct native-boundary test."""
-    return spec.to_request(directory, files, selected=selected,
-                           backend_options=() if backend is None else backend.options,
+    from kkrunner.runs.records import RunRecord
+
+    record = RunRecord.new(directory=directory, files=files, backend=backend,
                            submission_key=submission_key, detached=detached)
-
-
-def stage_request(endpoint, manifest, directory, *, spec, backend=None, detached=False,
-                  submission_key=None, **options):
-    from kkrunner.client.file_session import prepare_submission
-
-    selected, captured = prepare_submission(endpoint, manifest, directory, spec=spec, **options)
-    return project_request(spec, directory, manifest, selected=selected, backend=backend,
-                           detached=detached, submission_key=submission_key), captured
+    return spec.to_request(record, selected=selected)
 
 
 def local_execution_request(spec):

@@ -17,7 +17,7 @@ from kkrunner.runs import records as records_module
 def _record(store, directory, name, state, created):
     record = RunRecord.new(store=store,
         directory=directory,
-        files=ExecutionSpec.from_declarations(argv=(),directory=directory, output_file=name + ".out").files,
+        files=ExecutionSpec.from_declarations(argv=("unused",),directory=directory, output_file=name + ".out").files,
     )
     return replace(record, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING,
                    id=dated_id(name, created), created_at=created, updated_at=created)

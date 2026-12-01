@@ -194,7 +194,13 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
     assert spec.argv == ("serial", "input.inp")
 
 
-def test_execution_spec_requires_command_but_allows_empty_argv(tmp_path):
-    with pytest.raises(ValueError, match="requires a command"):
-        ExecutionSpec.from_declarations(argv=None,directory=tmp_path)
-    assert local_execution_request(ExecutionSpec.from_declarations(argv=(),directory=tmp_path))["argv"] == []
+@pytest.mark.parametrize("argv", [None, (), ("",)])
+def test_execution_spec_requires_nonempty_command(tmp_path, argv):
+    with pytest.raises(ValueError, match="requires a command|commands must not be empty"):
+        ExecutionSpec.from_declarations(argv=argv, directory=tmp_path)
+
+
+@pytest.mark.parametrize("mpi_argv", [(), ("",)])
+def test_execution_spec_requires_nonempty_parallel_command(tmp_path, mpi_argv):
+    with pytest.raises(ValueError, match="commands must not be empty"):
+        ExecutionSpec.from_declarations(argv=("true",), mpi_argv=mpi_argv, directory=tmp_path)

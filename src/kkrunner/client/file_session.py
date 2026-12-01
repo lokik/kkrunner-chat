@@ -290,8 +290,10 @@ def _flush_declared_handles(spec):
         value.flush()
 
 
-def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
-    """Stage input files and return the concrete selection and captured manifest."""
+def prepare_submission(record, *, spec, sync=True, digest_inputs=True):
+    """Prepare the native request and capture inputs in the adopted namespace."""
+    execution, manifest = record.execution, record.files
+    endpoint, directory = execution.target, execution.directory
     # The caller has reserved the paths and owns the output handles.
     if manifest.mapping is not None:
         manifest.mapping.validate()
@@ -299,7 +301,7 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
         if not endpoint.is_local and (directory.remote is None or manifest.mapping is None):
             raise ValueError("Submission requires a committed file mapping")
         if endpoint.is_local:
-            spec.require_named_files(manifest, allow_live_streams=allow_live_streams)
+            spec.require_named_files(manifest, allow_live_streams=execution.backend.implementation.accepts_local_io)
         elif (manifest.outputs.stdout is not None and manifest.outputs.stderr is not None
                 and manifest.outputs.stdout.local_path == manifest.outputs.stderr.local_path):
             raise ValueError("Remote stdout and stderr must have distinct output files")
@@ -315,7 +317,7 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
             endpoint, manifest, plan, input_targets,
             sync=sync, digest_inputs=digest_inputs,
         )
-        return plan, captured
+        return spec.to_request(record, selected=plan), captured
     except Exception as exc:
         # Preserve local validation errors; remote preparation reports
         # failure before a native calculation has been launched.

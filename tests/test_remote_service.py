@@ -585,7 +585,7 @@ def test_remote_cleanup_preserves_cache_matches_while_removing_stale_outputs(tmp
     for file in (cache, stale, stdout, input_file):
         file.write_text(file.name)
     spec = ExecutionSpec.from_declarations(
-        argv=(),
+        argv=("unused",),
         directory=str(work),
         input_file="main.inp",
         output_file="run.log",
@@ -617,7 +617,7 @@ def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
     cache.write_text("restart")
     stale.write_text("old")
     spec = ExecutionSpec.from_declarations(
-        argv=(),
+        argv=("unused",),
         directory=str(work),
         input_file=None,
         output_file=None,

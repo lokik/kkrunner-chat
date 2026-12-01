@@ -261,11 +261,11 @@ def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_pa
         (sys.executable, "-c", "pass"),directory=tmp_path, input_files=(FileSpec("input", write=True),)), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
     prepare = file_session_module.prepare_submission
 
-    def observe(endpoint, manifest, directory, **kwargs):
-        assert manifest == run.record.files
+    def observe(record, **kwargs):
+        assert record is run.record
         assert run.record.file_state == RunFileState.PREPROCESSING
         assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
-        return prepare(endpoint, manifest, directory, **kwargs)
+        return prepare(record, **kwargs)
 
     monkeypatch.setattr(file_session_module, "prepare_submission", observe)
     run.run()
@@ -278,7 +278,7 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     spec = ExecutionSpec.from_declarations(
-        argv=(),directory=tmp_path, input_files=(FileSpec("input", write=True),))
+        argv=("unused",),directory=tmp_path, input_files=(FileSpec("input", write=True),))
     record = RunRecord.new(store=manager.store, directory=tmp_path, files=spec.files)
     proposed = RunRecord.new(store=manager.store, directory=tmp_path, files=record.files)
     with store.observation_lock(record):
@@ -303,8 +303,8 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(execution_configuration(), ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path), tracked=manager)
 
-    def reject(endpoint, manifest, directory, **kwargs):
-        assert manifest == run.record.files
+    def reject(record, **kwargs):
+        assert record is run.record
         assert run.record.file_state == RunFileState.PREPROCESSING
         raise OSError("staging failed")
     monkeypatch.setattr(file_session_module, "prepare_submission", reject)
@@ -336,7 +336,7 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
 def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
     with (tmp_path / "input").open("w+") as handle:
         spec = ExecutionSpec.from_declarations(
-            argv=(),
+            argv=("unused",),
             directory=tmp_path,
             input_file=handle,
             stdin=handle,
@@ -357,7 +357,7 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
     path = tmp_path / "shared"
     path.write_text("original")
     manager = RunManager(RunStore(tmp_path / "runs"))
-    reserved = RunRecord.new(store=manager.store, directory=tmp_path, files=ExecutionSpec.from_declarations(argv=(),directory=tmp_path, input_file="shared").files)
+    reserved = RunRecord.new(store=manager.store, directory=tmp_path, files=ExecutionSpec.from_declarations(argv=("unused",),directory=tmp_path, input_file="shared").files)
     with path.open("r+") as stream:
         stream.write("buffered")
         with manager.store.observation_lock(reserved):
@@ -380,7 +380,7 @@ def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_s
     saved = RunRecord.new(store=manager.store, directory=tmp_path)
     disk.save(saved)
     spec = ExecutionSpec.from_declarations(
-        argv=(),directory=tmp_path, input_files=(FileSpec("input", write=True),))
+        argv=("unused",),directory=tmp_path, input_files=(FileSpec("input", write=True),))
     with RunManager().preprocessing_reservation(spec.files, local_root=spec.mapping.local_root):
         records = manager.file_reference_records()
         assert records == (saved,)

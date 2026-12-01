@@ -452,7 +452,8 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
     monkeypatch.chdir(second)
     opened = []
 
-    def prepare(endpoint, manifest, mapped, **kwargs):
+    def prepare(record, **kwargs):
+        manifest, mapped = record.files, record.execution.directory
         assert mapped.local == directory.local
         assert manifest.mapping.local_root == str(first.resolve())
         assert mapped.remote == "/remote/work"

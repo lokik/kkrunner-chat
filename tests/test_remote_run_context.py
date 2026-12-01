@@ -1,4 +1,3 @@
-from tests._helpers import stage_request
 from tests._helpers import selected_outputs
 from tests._helpers import named_outputs
 from tests._helpers import execution_configuration
@@ -232,7 +231,7 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
         mapping=FileMapping(local_root=tmp_path / "unrelated", remote_root="/remote"),
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     assert request["directory"] == str(directory)
     assert request["output_file"] == str(directory / "stdout.txt")
     assert request["output_declarations"] == [[str(directory / "result-*.dat"), "pattern"]]

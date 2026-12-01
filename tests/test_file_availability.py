@@ -374,7 +374,7 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
         input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
     )
     staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=sync)
+    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=sync)
     assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (literal,)
 
 

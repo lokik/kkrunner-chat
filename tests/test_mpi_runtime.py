@@ -258,3 +258,19 @@ def test_scheduler_payload_uses_shared_selection(mpi, parallel, use_stdin):
     assert argv is (request["argv"] if use_stdin else parallel)
     assert stdin == ("/work/input" if use_stdin else None)
     assert active is (None if use_stdin else request["mpi"])
+
+
+def test_direct_ignored_stdin_remains_protected(tmp_path):
+    from kkrunner.backends import DirectBackend
+
+    source = tmp_path / "input.dat"
+    source.write_text("original")
+    command = (sys.executable, "-c", "import sys; assert sys.stdin.read() == ''")
+    launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
+    spec = ExecutionSpec.from_declarations(
+        command, directory=tmp_path, stdin=source, output_files=("*.dat",),
+        mpi_argv=command, mpi=launcher, mpi_uses_stdin=False,
+    )
+    result = configured_run(execution_configuration(DirectBackend), spec, detached=False).run()
+    assert result.return_code == 0
+    assert source.read_text() == "original"
