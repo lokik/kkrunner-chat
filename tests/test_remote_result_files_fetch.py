@@ -1,6 +1,6 @@
 from tests._helpers import execution_configuration
 
-from kkrunner.files import InputFiles, OutputFiles, OutputDeclarations
+from kkrunner.files import InputFiles, OutputFiles
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
 from ._helpers import use_test_native
 
@@ -263,7 +263,7 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
             target, WorkingDirectory(str(local_root), str(remote_root)), "backend-id"
         ),
         files=FileManifest(
-            outputs=OutputDeclarations((FileEntry(str(local_path), str(remote_path) if explicit_remote else None),)),
+            outputs=OutputFiles((FileEntry(str(local_path), str(remote_path) if explicit_remote else None),)),
             mapping=FileMapping(str(local_root), str(remote_root)),
         ),
         metadata={"example": {"task": "DOS".upper()}},
@@ -297,7 +297,7 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
         (remote / auxiliary.name).write_bytes(b"auxiliary output")
     manifest = FileManifest(
         outputs=OutputFiles((FileEntry(str(auxiliary), str(remote / auxiliary.name), optional=True, version=versions[0]),),
-                            captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(main), str(remote / main.name), version=versions[1])),
+                            captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(main), str(remote / main.name), version=versions[1]), materialized=True),
         mapping=FileMapping(str(tmp_path), str(remote)),
     )
     record = RunRecord(
@@ -392,7 +392,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         target=client.target, backend=client.backend,
         files=FileManifest(
             mapping=FileMapping(str(work), str(remote)),
-            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(path), str(source), version=version)),
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(path), str(source), version=version), materialized=True),
         ),
     ))
     record = save_snapshot(
@@ -418,7 +418,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             unrelated = tmp_path / "unrelated" / "result.out"
             entry = FileEntry(str(unrelated), str(source))
             files = FileManifest(
-                outputs=OutputDeclarations((entry,) if concurrent == "remote_writer" else ()),
+                outputs=OutputFiles((entry,) if concurrent == "remote_writer" else ()),
                 inputs=(entry,) if concurrent == "remote_reader" else (),
                 mapping=FileMapping(str(unrelated.parent), str(remote)), input_sync="never",
             )
@@ -437,7 +437,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
                 other.reserve(proposed)
             return
         target = work / "unrelated.out" if concurrent in ("unrelated", "mismatch") else path
-        proposed = other.new_record(directory=work, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(target)))))
+        proposed = other.new_record(directory=work, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(target)))))
         if concurrent == "active":
             with pytest.raises(DuplicateSubmissionError):
                 other.reserve(proposed)
@@ -455,7 +455,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             # sees the internal reservation. Neither application store owns it.
             independent = RunManager(RunStore(tmp_path / "independent"))
             proposed = independent.new_record(directory=work, files=FileManifest(
-                outputs=OutputDeclarations(stdout=FileEntry(str(path))),
+                outputs=OutputFiles(stdout=FileEntry(str(path))),
             ))
             (reservation,) = independent.conflicts(proposed)
             assert manager.conflicts(proposed) == (reservation,)
@@ -508,7 +508,7 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
         directory=local, project_id=project_id, target=client.target, backend=client.backend,
         remote_directory=remote,
         files=FileManifest(
-            outputs=OutputDeclarations((FileEntry(str(pattern), str(remote_pattern), kind="pattern"),)),
+            outputs=OutputFiles((FileEntry(str(pattern), str(remote_pattern), kind="pattern"),)),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -554,7 +554,7 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path), str(remote / path.name))),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(path), str(remote / path.name))),
                            mapping=FileMapping(str(work), str(remote))),
     ))
     record = save_snapshot(
@@ -616,7 +616,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path, m
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend, files=FileManifest(
-            outputs=OutputDeclarations((FileEntry(str(local / "alias" / "*.dat"), str(remote / "actual" / "*.dat"), kind="pattern"),)),
+            outputs=OutputFiles((FileEntry(str(local / "alias" / "*.dat"), str(remote / "actual" / "*.dat"), kind="pattern"),)),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -629,7 +629,7 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path, m
     )
     path = local / "actual" / "result.dat"
     proposed = manager.new_record(directory=local, files=FileManifest(
-        outputs=OutputDeclarations(stdout=FileEntry(str(path))),
+        outputs=OutputFiles(stdout=FileEntry(str(path))),
     ))
     with manager.store.observation_lock(proposed):
         active = manager.reserve(proposed, preprocessing=True)
@@ -660,7 +660,7 @@ def test_historical_retrieval_never_replaces_existing_destination(tmp_path, exis
     record = manager.new_record(
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend, files=FileManifest(
-            outputs=OutputDeclarations((FileEntry(str(destination), str(remote / destination.name)),)),
+            outputs=OutputFiles((FileEntry(str(destination), str(remote / destination.name)),)),
             mapping=FileMapping(str(local), str(remote)),
         ),
     )
@@ -705,7 +705,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
         files=FileManifest(
             inputs=(FileEntry(str(local / "input-tree"), str(remote / "input-tree"),
                               kind="directory"),),
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(str(local / "output-tree"), str(remote / "output-tree"),
                           kind="directory", availability_state="pending"),
                 FileEntry(str(local / "part-*.dat"), str(remote / "part-*.dat"), kind="pattern"),
@@ -768,7 +768,7 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
         files=FileManifest(
             outputs=OutputFiles(tuple(FileEntry(str(v.path), str(remote / v.path.name), version=v)
                                       for v in captured),
-                                captured_at="2026-10-13T08:00:00+00:00"),
+                                captured_at="2026-10-13T08:00:00+00:00", materialized=True),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -852,7 +852,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
         backend=client.backend,
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(pattern, str(remote / "*.dat"), kind="pattern"),
                 FileEntry(str(local / "scratch.dat"), str(remote / "scratch.dat"), collect=False),
             )),
@@ -897,7 +897,7 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         files=FileManifest(
             inputs=(InputFiles((FileEntry(str(source), str(remote / source.name), version=version),))
                     if captured else (FileEntry(str(source), str(remote / source.name)),)),
-            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00") if captured else OutputDeclarations(),
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", materialized=True) if captured else OutputFiles(),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -934,7 +934,7 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            outputs=OutputDeclarations((FileEntry(str(output), str(remote / output.name)),)),
+            outputs=OutputFiles((FileEntry(str(output), str(remote / output.name)),)),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -977,7 +977,7 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         backend=BackendConfig("removed-backend"),
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(str(path), str(source))),
+            outputs=OutputFiles(stdout=FileEntry(str(path), str(source))),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -1012,7 +1012,7 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
             inputs=(entry("input.dat"), entry("protected", kind="tree")),
-            outputs=OutputDeclarations((entry("**/*.dat", kind="pattern"),), caches=(entry("cache.dat"),)),
+            outputs=OutputFiles((entry("**/*.dat", kind="pattern"),), caches=(entry("cache.dat"),)),
         ),
     )
     frozen = _freeze_historical_outputs(run)
@@ -1042,7 +1042,7 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             inputs=InputFiles((FileEntry(original, remote / original.name, version=version),)),
-            outputs=OutputDeclarations((FileEntry(str(local / "output.dat"), str(remote / "output.dat")),)),
+            outputs=OutputFiles((FileEntry(str(local / "output.dat"), str(remote / "output.dat")),)),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -1086,7 +1086,7 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(str(local / "actual" / "result[1].dat"), str(remote / "actual" / "result[1].dat")),
                 FileEntry(str(alias), str(remote / "actual" / "result[1].dat"), version=version),
                 FileEntry(str(local / "actual" / "second.dat"), str(remote / "actual" / "second.dat")),
@@ -1144,7 +1144,7 @@ def test_history_does_not_claim_file_created_during_retrieval(tmp_path, monkeypa
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(output), str(source), version=version)),
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(output), str(source), version=version), materialized=True),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))
@@ -1196,7 +1196,7 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"), stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending")),
+            outputs=OutputFiles(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"), stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending")),
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -1248,7 +1248,7 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
         directory=local, remote_directory=remote, target=client.target,
         backend=BackendConfig("unavailable-test-backend"),
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
+            outputs=OutputFiles(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
             mapping=FileMapping(local, remote),
         ),
     )
@@ -1272,7 +1272,7 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
         directory=local, target=target,
         remote_directory=remote,
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
+            outputs=OutputFiles(stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
         ),
     )
 
@@ -1306,7 +1306,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
         files=FileManifest(
             outputs=OutputFiles((
                 FileEntry(local / "missing.dat", remote / "missing.dat", optional=True, availability_state="failed"),
-            )),
+            ), materialized=True),
             mapping=FileMapping(local, remote),
         ),
     )
@@ -1337,7 +1337,7 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     (remote / "new.dat").write_text("another run's new output")
     pattern = local / "*.dat"
     files = capture_result_files(FileManifest(
-        outputs=OutputDeclarations((
+        outputs=OutputFiles((
             FileEntry(output, remote / output.name,
                       availability_state="available"),
         ), stdout=FileEntry(local / "stdout", remote / "stdout",
@@ -1397,7 +1397,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations(caches=tuple(FileEntry(local / name, remote / name, availability_state="pending")
+            outputs=OutputFiles(caches=tuple(FileEntry(local / name, remote / name, availability_state="pending")
                          for name in ("first.cache", "second.cache"))),
             mapping=FileMapping(local, remote), output_sync=policy,
         ),
@@ -1452,7 +1452,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
     declarations = tuple(FileEntry(local / pattern, remote / pattern, kind="pattern", availability_state="pending")
                          for pattern in patterns)
     files = FileManifest(
-        outputs=OutputDeclarations(declarations if kind == "output" else (), caches=declarations if kind == "cache" else ()),
+        outputs=OutputFiles(declarations if kind == "output" else (), caches=declarations if kind == "cache" else ()),
         mapping=FileMapping(local, remote), output_sync="always",
     )
     record = RunManager().new_record(
@@ -1538,7 +1538,7 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(local / "tree.dat", remote / "tree.dat", kind="directory",
                           availability_state="available"),
                 FileEntry(local / "*.dat", remote / "*.dat", kind="pattern", availability_state="pending"),
@@ -1573,7 +1573,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations((FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
+            outputs=OutputFiles((FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
                      FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending")) if fail_kind == "output"
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),), caches=((FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
                     if fail_kind == "cache" else ()) + initial, stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
@@ -1641,7 +1641,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
         directory=local, remote_directory=remote, target=target,
         backend=client.backend,
         files=FileManifest(
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),
                 FileEntry(local / "second*.dat", remote / "second*.dat", kind="pattern", availability_state="pending"),
                 FileEntry(local / "empty*.dat", remote / "empty*.dat", kind="pattern", optional=True, availability_state="pending"),
@@ -1705,7 +1705,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     remote.mkdir()
     pattern = local / "*.dat"
     declared = FileManifest(
-        outputs=OutputDeclarations((FileEntry(pattern, remote / "*.dat", kind="pattern", availability_state="pending"),)),
+        outputs=OutputFiles((FileEntry(pattern, remote / "*.dat", kind="pattern", availability_state="pending"),)),
         mapping=FileMapping(local, remote),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -1716,7 +1716,7 @@ def test_frozen_plan_survives_stale_status_and_local_capture(tmp_path):
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     concrete = local / "original.dat"
-    frozen = replace(declared, outputs=OutputDeclarations((
+    frozen = replace(declared, outputs=OutputFiles((
         FileEntry(concrete, remote / concrete.name, "pending"),
     )).freeze())
     stale = record
@@ -1750,7 +1750,7 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations((FileEntry(local / "*.dat", remote / "*.dat", kind="pattern", availability_state="pending"),)),
+            outputs=OutputFiles((FileEntry(local / "*.dat", remote / "*.dat", kind="pattern", availability_state="pending"),)),
             mapping=FileMapping(local, remote), output_sync="never",
         ),
     )
@@ -1805,8 +1805,8 @@ def test_historical_retrieval_uses_literal_discovered_paths(tmp_path, role):
                        version=version if role in ("output", "captured_without_identity") else None)
     manifest = FileManifest(
         inputs=InputFiles((FileEntry(original, remote / original.name, version=version),)) if role == "input" else (),
-        outputs=OutputFiles((member,), captured_at="2026-10-13T08:00:00+00:00")
-        if role in ("output", "captured_without_identity") else OutputDeclarations(() if role == "input" else (member,)),
+        outputs=OutputFiles((member,), captured_at="2026-10-13T08:00:00+00:00", materialized=True)
+        if role in ("output", "captured_without_identity") else OutputFiles(() if role == "input" else (member,)),
 
         mapping=FileMapping(local, remote),
     )
@@ -1852,7 +1852,7 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
     monkeypatch.setattr(file_transport, "get_files", observe_download)
     manifest = FileManifest(
         outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
-                            captured_at="2026-10-13T08:00:00+00:00"),
+                            captured_at="2026-10-13T08:00:00+00:00", materialized=True),
 
         mapping=FileMapping(local, remote),
     )
@@ -1896,7 +1896,7 @@ def test_uncaptured_stream_history_restores_literal_name(tmp_path, role):
     manifest = FileManifest(
         inputs=(entry,) if role == "stdin" else (),
         stdin_path=path if role == "stdin" else None,
-        outputs=OutputDeclarations(stdout=entry if role in ("stdout", "merged") else None,
+        outputs=OutputFiles(stdout=entry if role in ("stdout", "merged") else None,
                                    stderr=entry if role in ("stderr", "merged") else None),
         mapping=FileMapping(local, remote),
     )
@@ -1930,7 +1930,7 @@ def test_historical_retrieval_with_literal_mapped_root(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(output, remote / output.name)),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output, remote / output.name)),
                            mapping=FileMapping(local, remote)),
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
@@ -1968,7 +1968,7 @@ def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypa
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations(tuple(FileEntry(local / name, remote / name) for name in ("first", "second"))),
+            outputs=OutputFiles(tuple(FileEntry(local / name, remote / name) for name in ("first", "second"))),
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -2019,7 +2019,7 @@ def test_historical_resolution_maps_literal_names_without_observation(tmp_path, 
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
         files=FileManifest(
-            outputs=OutputDeclarations(tuple(FileEntry(local / name, remote / name) for name in names)),
+            outputs=OutputFiles(tuple(FileEntry(local / name, remote / name) for name in names)),
             mapping=FileMapping(local, remote),
         ),
     )
@@ -2059,7 +2059,7 @@ def test_historical_version_paths_are_literal(tmp_path, role):
         files=FileManifest(
             mapping=FileMapping(local, remote),
             inputs=InputFiles((FileEntry(path, remote / path.name, version=version),)) if role == "input" else (),
-            outputs=OutputDeclarations((FileEntry(path, remote / path.name, version=version),) if role == "output" else ()),
+            outputs=OutputFiles((FileEntry(path, remote / path.name, version=version),) if role == "output" else ()),
         ),
     )
     transfers, errors = plan_result_downloads(record.files.mapping, {path: str(remote / path.name)}, {})
@@ -2089,7 +2089,7 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             outputs=OutputFiles((FileEntry(path, final_source, version=after),),
-                                captured_at="2026-10-13T08:00:00+00:00"),
+                                captured_at="2026-10-13T08:00:00+00:00", materialized=True),
             inputs=InputFiles((FileEntry(path, remote / path.name, version=before),)),
             mapping=FileMapping(local, remote),
         ),
@@ -2130,7 +2130,7 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path, remote_cont
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
             outputs=OutputFiles(tuple(FileEntry(v.path, source, version=v) for v in versions),
-                                captured_at="2026-10-13T08:00:00+00:00"),
+                                captured_at="2026-10-13T08:00:00+00:00", materialized=True),
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -2157,7 +2157,7 @@ def test_historical_aliases_map_same_literal_magic_name_without_query(tmp_path, 
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations(tuple(FileEntry(path, member) for path in aliases)),
+            outputs=OutputFiles(tuple(FileEntry(path, member) for path in aliases)),
             mapping=FileMapping(local, remote),
         ),
     )
@@ -2187,7 +2187,7 @@ def test_historical_existence_probe_reuses_input_and_output_path(tmp_path, monke
         path.unlink()
     files = FileManifest(
         inputs=InputFiles((FileEntry(path, version=before),)),
-        outputs=OutputFiles((FileEntry(path, version=after),), captured_at="2026-10-13T08:00:00+00:00"),
+        outputs=OutputFiles((FileEntry(path, version=after),), captured_at="2026-10-13T08:00:00+00:00", materialized=True),
     )
     original_stat = os.stat
     calls = []
@@ -2217,7 +2217,7 @@ def test_historical_declared_paths_observed_once_across_distinct_entries(
         path.unlink()
     files = FileManifest(
         inputs=InputFiles(tuple(FileEntry(v.path, version=v) for v in versions)),
-        outputs=OutputDeclarations((FileEntry(path, optional=True),), stdout=FileEntry(path, "/remote/stdout"), stderr=FileEntry(path, "/remote/stderr")),
+        outputs=OutputFiles((FileEntry(path, optional=True),), stdout=FileEntry(path, "/remote/stdout"), stderr=FileEntry(path, "/remote/stderr")),
     )
     original = os.stat
     calls = []
@@ -2246,8 +2246,8 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
     result.unlink()
     files = FileManifest(
         inputs=InputFiles((source_entry, FileEntry(unused))),
-        outputs=OutputFiles((result_entry, FileEntry(pending)), captured_at="2026-11-30T12:00:00+00:00")
-        if captured else OutputDeclarations((result_entry, FileEntry(pending))),
+        outputs=OutputFiles((result_entry, FileEntry(pending)), captured_at="2026-11-30T12:00:00+00:00", materialized=True)
+        if captured else OutputFiles((result_entry, FileEntry(pending))),
     )
 
     expected = [str(source)]
@@ -2270,7 +2270,7 @@ def test_history_publication_selection_contains_only_missing_result_paths(tmp_pa
     files = FileManifest(
         inputs=InputFiles(tuple(FileEntry(path, version=FileVersion.capture(path))
                                 for path in (cache, ignored))),
-        outputs=OutputDeclarations(
+        outputs=OutputFiles(
             (FileEntry(present), FileEntry(missing), FileEntry(ignored, collect=False)),
             caches=(FileEntry(cache),),
         ),
@@ -2293,7 +2293,7 @@ def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path
         inputs=InputFiles((FileEntry("input", version=FileVersion.capture("input")),)),
         outputs=OutputFiles(tuple(FileEntry(name, version=FileVersion.capture(name))
                                   for name in ("z", "a")),
-                            captured_at="2026-11-30T12:00:00+00:00"),
+                            captured_at="2026-11-30T12:00:00+00:00", materialized=True),
     )
     assert tuple(_historical_files(files)[0]) == tuple(str(tmp_path / name)
                                                  for name in ("input", "a", "z"))
@@ -2315,7 +2315,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations(tuple(FileEntry(local / name, remote / name, availability_state="pending",
+            outputs=OutputFiles(tuple(FileEntry(local / name, remote / name, availability_state="pending",
                                     kind="pattern" if "*" in name else "file")
                           for name in ("result.dat", "*.dat", "result*.dat"))),
             mapping=FileMapping(local, remote), output_sync="always",
@@ -2365,7 +2365,7 @@ def test_historical_retrieval_never_discovers_unfrozen_patterns(tmp_path, monkey
 
     pattern = FileEntry(str(tmp_path / "*.dat"), kind="pattern")
     files = (FileManifest(inputs=(pattern,)) if role == "input" else
-             FileManifest(outputs=OutputDeclarations((pattern,))))
+             FileManifest(outputs=OutputFiles((pattern,))))
 
     def unexpected(*args, **kwargs):
         pytest.fail("Historical retrieval must not inspect an unresolved pattern")
@@ -2388,7 +2388,7 @@ def test_history_transfer_rechecks_source_confinement_after_resolution(tmp_path,
     target = SshTarget("loopback")
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(destination, source)),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(destination, source)),
                            mapping=FileMapping(local, remote)),
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
@@ -2421,7 +2421,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     for path in (first, second):
         (remote / path.name).write_text(path.name)
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry(pattern, remote / pattern.name, kind="pattern", optional=optional,
+        outputs=OutputFiles((FileEntry(pattern, remote / pattern.name, kind="pattern", optional=optional,
                            availability_state="pending"),)),
         mapping=FileMapping(local, remote), output_sync="always",
     )
@@ -2476,7 +2476,7 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     record = RunManager().new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(local / skipped, remote / skipped, optional=True,
                           availability_state="pending"),
                 FileEntry(local / pending, remote / pending, availability_state="pending"),
@@ -2520,7 +2520,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     target = SshTarget("loopback")
     out = FileEntry(local / "out", remote / "out", availability_state="pending")
     missing = FileEntry(local / "err", remote / "err", availability_state="pending")
-    files = FileManifest( outputs=OutputFiles((out,), caches=(out,), stdout=out, stderr=missing), mapping=FileMapping(local, remote), output_sync="always")
+    files = FileManifest( outputs=OutputFiles((out,), caches=(out,), stdout=out, stderr=missing, materialized=True), mapping=FileMapping(local, remote), output_sync="always")
     record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
     record = record.update_native(ExecutionStatus(RunState.CANCELLED))
     from dataclasses import replace
@@ -2568,7 +2568,7 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     declaration = FileEntry(local / path, kind="pattern", collect=False)
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
-        files=FileManifest( outputs=OutputFiles(caches=(declaration,), stdout=stream),
+        files=FileManifest( outputs=OutputFiles(caches=(declaration,), stdout=stream, materialized=True),
                            mapping=FileMapping(local, remote), output_sync="always"),
     )
     record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
@@ -2601,7 +2601,7 @@ def test_collection_rejects_changed_receipt_without_losing_other_publications(tm
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"), stderr=FileEntry(second, remote / second.name, availability_state="pending")),
+            outputs=OutputFiles(stdout=FileEntry(first, remote / first.name, version=original, availability_state="available"), stderr=FileEntry(second, remote / second.name, availability_state="pending"), materialized=True),
             mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
@@ -2655,7 +2655,7 @@ def test_historical_mapping_uses_literal_member_not_same_spelling_expression(tmp
         updated_at="2026-10-13T08:00:00+00:00",
         execution=ExecutionMetadata(target, WorkingDirectory(str(local), str(remote)), "native"),
         files=FileManifest(
-            inputs=InputFiles((literal,)), outputs=OutputDeclarations((expression,)),
+            inputs=InputFiles((literal,)), outputs=OutputFiles((expression,)),
             mapping=FileMapping(local, remote),
         ),
     )
@@ -2684,7 +2684,7 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(path, remote / path.name, version=original, availability_state="available")),
+            outputs=OutputFiles(stdout=FileEntry(path, remote / path.name, version=original, availability_state="available"), materialized=True),
             mapping=FileMapping(local, remote), output_sync="always",
         ),
     )
@@ -2731,7 +2731,7 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
         backend=client.backend,
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
-            outputs=OutputFiles(tuple(entries), captured_at="2026-10-13T08:00:00+00:00"),
+            outputs=OutputFiles(tuple(entries), captured_at="2026-10-13T08:00:00+00:00", materialized=True),
         ),
     ))
     record = save_snapshot(
@@ -2787,14 +2787,14 @@ def test_interrupted_historical_restore_releases_reserved_files_without_blocking
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
         files=FileManifest(
             mapping=FileMapping(str(work), str(remote)),
-            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(path), str(source), version=version)),
+            outputs=OutputFiles(captured_at="2026-10-13T08:00:00+00:00", stdout=FileEntry(str(path), str(source), version=version), materialized=True),
         ),
     ))
     record = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
         execution=record.execution.submitted("historical"), file_state=RunFileState.DONE,
     )
-    proposed = manager.new_record(directory=work, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(path)))))
+    proposed = manager.new_record(directory=work, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(path)))))
     entered, release = Event(), Event()
     check = manager._check_conflicts
 
@@ -2874,7 +2874,7 @@ def test_historical_restore_validates_all_mappings_before_transfer(tmp_path, mon
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations((
+            outputs=OutputFiles((
                 FileEntry(first, remote / first.name),
                 FileEntry(second, tmp_path / "outside" / second.name),
             )),
@@ -2906,7 +2906,7 @@ def test_excluded_output_evidence_still_protects_historical_input(tmp_path):
     files = FileManifest(
         inputs=InputFiles((FileEntry(path, "/remote/input", version=before),)),
         outputs=OutputFiles((FileEntry(path, "/remote/output", version=final),),
-                            captured_at="2026-11-30T12:00:00+00:00"),
+                            captured_at="2026-11-30T12:00:00+00:00", materialized=True),
     )
     missing, versions, result_paths = _historical_files(files, include_outputs=False)
     assert missing == {str(path): "/remote/input"}
@@ -2933,7 +2933,7 @@ def test_captured_history_selects_final_source_without_reordering_inputs(tmp_pat
             FileEntry(last, "/remote/other", version=FileVersion.capture(last)),
             FileEntry(shared, "/remote/unpublished"),
         ), stdout=FileEntry(shared, "/remote/stream", version=before),
-            captured_at="2026-11-30T12:00:00+00:00"),
+            captured_at="2026-11-30T12:00:00+00:00", materialized=True),
     )
     missing, versions, result_paths = _historical_files(files)
     assert list(missing.items()) == [

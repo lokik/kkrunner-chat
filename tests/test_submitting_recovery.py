@@ -2,7 +2,7 @@ from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import recover_submission
 
 import pytest
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
@@ -43,7 +43,7 @@ class _RecoveringExecutor:
 def _record(manager, client, tmp_path):
     return manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "shared.out")))),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "shared.out")))),
         submission_key="submission-key",
     )
 
@@ -237,7 +237,7 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_native(monkeypatch, client)
     files = FileManifest(
-        outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"), stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err")),
+        outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"), stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err")),
         mapping=FileMapping(str(tmp_path), "/scratch/case"),
     )
     record = manager.reserve(manager.new_record(
@@ -335,7 +335,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
         target=client.target, backend=client.backend,
         submission_key="submission-key",
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(output, "/remote/job/out")),
+            outputs=OutputFiles(stdout=FileEntry(output, "/remote/job/out")),
             mapping=FileMapping(tmp_path, "/remote/job"),
         ),
     ))

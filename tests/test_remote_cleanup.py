@@ -1,4 +1,4 @@
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 """Guarded remote deletion operates on exact persisted files, without a remote install."""
 from kkrunner import FilePlan
 import asyncio
@@ -117,7 +117,7 @@ def test_file_access_cleanup_rejects_paths_not_in_manifest(tmp_path, backend_nam
             directory=WorkingDirectory(str(tmp_path), str(root)),
             backend=BackendConfig(backend_name),
         ),
-        files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=str(path)),))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(remote_path=str(path)),))),
     )
     with pytest.raises(ValueError, match="declared remote manifest"):
         inspect_remote_files(record, (str(rogue),))
@@ -152,7 +152,7 @@ def test_manifest_file_in_nested_or_external_tau_directory_is_deletable(tmp_path
             directory=WorkingDirectory(str(tmp_path), str(workdir)),
             backend=BackendConfig(),
         ),
-        files=FileManifest(outputs=OutputDeclarations((
+        files=FileManifest(outputs=OutputFiles((
             FileEntry(remote_path=str(nested)),
             FileEntry(remote_path=str(taufile)),
         ))),
@@ -256,7 +256,7 @@ def test_ssh_endpoint_deletes_recorded_directory_recursively(tmp_path):
             directory=WorkingDirectory(str(local), str(work)),
             backend=BackendConfig(),
         ),
-        files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=str(taudir), kind="directory"),))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(remote_path=str(taudir), kind="directory"),))),
     )
     preview = inspect_remote_files(record, (str(taudir),))
     assert preview[0]["kind"] == "directory"
@@ -318,7 +318,7 @@ def test_endpoint_requires_declared_kind_not_actual_filesystem_type(tmp_path):
             directory=WorkingDirectory(str(tmp_path), str(root)),
             backend=BackendConfig(),
         ),
-        files=FileManifest(outputs=OutputDeclarations((
+        files=FileManifest(outputs=OutputFiles((
             FileEntry(remote_path=str(declared_file), kind="file"),
             FileEntry(remote_path=str(declared_directory), kind="directory"),
         ))),
@@ -368,7 +368,7 @@ def test_endpoint_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch
     monkeypatch.setattr(LoopbackSshTransport, "home_directory", no_home_query)
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputDeclarations((
+        files=FileManifest(outputs=OutputFiles((
             FileEntry(remote_path=symbolic),
             FileEntry(remote_path=absolute, kind="directory"),
         ))),
@@ -390,7 +390,7 @@ def test_endpoint_cleanup_does_not_normalize_away_parent_traversal(tmp_path):
     transport = LoopbackSshTransport()
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=declared),))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(remote_path=declared),))),
     )
     preview = inspect_remote_files(record, (declared,))
     assert preview[0]["status"] == "skipped"
@@ -429,7 +429,7 @@ def test_remote_cleanup_distinguishes_pattern_from_concrete_member(tmp_path):
             directory=WorkingDirectory(str(local), str(remote)),
             backend=BackendConfig(),
         ),
-        files=FileManifest(outputs=OutputDeclarations((declaration, concrete))),
+        files=FileManifest(outputs=OutputFiles((declaration, concrete))),
     )
     with pytest.raises(ValueError, match="declared remote manifest"):
         inspect_remote_files(record, (str(pattern),))
@@ -466,7 +466,7 @@ def test_remote_cleanup_checks_kinds_of_selected_paths_only(tmp_path):
     transport = LoopbackSshTransport()
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputDeclarations((
+        files=FileManifest(outputs=OutputFiles((
             FileEntry(remote_path=str(path)),
             FileEntry(remote_path=unrelated),
             FileEntry(remote_path=unrelated, kind="directory"),
@@ -483,7 +483,7 @@ def test_remote_cleanup_rejects_missing_remote_identity(tmp_path, monkeypatch):
     transport = LoopbackSshTransport()
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "local-only")),))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "local-only")),))),
     )
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Invalid cleanup needs no event loop"))
@@ -570,7 +570,7 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
     for path in (stream, scratch, cache):
         path.write_text("result")
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry(scratch, scratch, collect=False),), caches=(FileEntry(remote_path=cache),), stdout=FileEntry(stream, stream)),
+        outputs=OutputFiles((FileEntry(scratch, scratch, collect=False),), caches=(FileEntry(remote_path=cache),), stdout=FileEntry(stream, stream)),
     )
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
     paths = tuple(map(str, (stream, scratch, cache)))
@@ -591,7 +591,7 @@ def test_remote_cleanup_uses_synchronous_transport_timeout(tmp_path, monkeypatch
     path.write_text("result")
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=str(path)),))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(remote_path=str(path)),))),
     )
     from kkrunner.support import client_loop
 
@@ -617,7 +617,7 @@ def test_remote_delete_timeout_does_not_invent_result_or_retry(tmp_path, monkeyp
     path.write_text("result")
     record = SimpleNamespace(
         execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputDeclarations((FileEntry(remote_path=str(path)),))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(remote_path=str(path)),))),
     )
     preview, = inspect_remote_files(record, (str(path),))
     original = transport.call

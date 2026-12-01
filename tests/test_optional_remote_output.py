@@ -1,7 +1,7 @@
 """Focused tests for optional remote file availability."""
 
 from ._helpers import collect_fixture, discover_fixture, file_fixture
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 
 import asyncio
 
@@ -17,7 +17,7 @@ def _runner(tmp_path):
     local = str(tmp_path / "local-optional.out")
     remote = str(tmp_path / "remote-optional.out")
     manifest = FileManifest(
-        outputs=OutputDeclarations((FileEntry(local_path=local, remote_path=remote, availability_state="pending"),)),
+        outputs=OutputFiles((FileEntry(local_path=local, remote_path=remote, availability_state="pending"),)),
         mapping=FileMapping(tmp_path, tmp_path),
     )
     runner = file_fixture(_OperationLoopbackTransport(), manifest)

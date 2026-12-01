@@ -9,7 +9,7 @@ import pytest
 
 from kkrunner import RunFileState
 from kkrunner.targets import SshTarget
-from kkrunner.files import FileMapping, OutputDeclarations
+from kkrunner.files import FileMapping, OutputFiles
 from kkrunner.client.file_session import map_submission
 from kkrunner.files.manifest import FileManifest, FileMapping
 
@@ -49,7 +49,7 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path):
         return FileEntry(str(local / name), str(remote / name), **kwargs)
 
     files = FileManifest(
-        outputs=OutputDeclarations((
+        outputs=OutputFiles((
             entry("exact.out"),
             entry("data-*.out", kind="pattern"),
             entry("data-a.out"),
@@ -159,7 +159,7 @@ def test_attach_does_not_open_or_create_output_paths(tmp_path):
         execution=ExecutionMetadata(endpoint.target, WorkingDirectory(str(local), str(remote)), "remote-id"),
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
-            outputs=OutputDeclarations(stdout=FileEntry(str(stdout), str(remote / "stdout.txt")), stderr=FileEntry(str(stderr), str(remote / "stderr.txt"))),
+            outputs=OutputFiles(stdout=FileEntry(str(stdout), str(remote / "stdout.txt")), stderr=FileEntry(str(stderr), str(remote / "stderr.txt"))),
         ),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
@@ -316,7 +316,7 @@ def test_remote_collection_requires_committed_mapping_not_working_directory(tmp_
     from kkrunner.execution import ExecutionStatus, RunState
 
     target = SshTarget("cluster")
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "out", "/remote/out")))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(tmp_path / "out", "/remote/out")))
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         attached_file_fixture(target, files)
     from dataclasses import replace

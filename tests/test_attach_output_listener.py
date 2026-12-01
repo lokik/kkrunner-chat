@@ -3,7 +3,7 @@
 from tests._helpers import execution_configuration
 
 from tests._helpers import open_native_run_parts, drive_native
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 
 import asyncio
 from dataclasses import replace
@@ -28,7 +28,7 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
         client.target, WorkingDirectory(str(tmp_path)),
         backend_id, backend=client.backend,
     )
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "run.out"))))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "run.out"))))
 
     def status(identities):
         assert identities == [backend_id]

@@ -504,7 +504,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
 
 @pytest.mark.parametrize("files", [
     FileManifest(inputs=InputFiles()),
-    FileManifest(outputs=OutputFiles()),
+    FileManifest(outputs=OutputFiles(materialized=True)),
 ])
 def test_submission_cannot_remap_materialized_files(tmp_path, files, monkeypatch):
     def unexpected(*args, **kwargs):

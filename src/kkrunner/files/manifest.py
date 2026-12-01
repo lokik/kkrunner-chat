@@ -229,8 +229,8 @@ class InputFiles:
 
 
 @dataclass(frozen=True)
-class OutputDeclarations:
-    """Mapped output/cache declarations before terminal discovery."""
+class OutputFiles:
+    """Output roles and cache membership, frozen once terminal discovery succeeds."""
 
     entries: tuple[FileEntry, ...] = ()
     caches: tuple[FileEntry, ...] = ()
@@ -239,7 +239,8 @@ class OutputDeclarations:
     failed_declarations: tuple[FileEntry, ...] = field(default=(), kw_only=True)
     # Pre-launch remote observations, independent of declaration and alias identity.
     cache_baselines: tuple[tuple[str, tuple], ...] = field(default=(), kw_only=True)
-    captured_at = None
+    materialized: bool = field(default=False, kw_only=True)
+    captured_at: Optional[str] = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if type(self.cache_baselines) is not tuple or any(
@@ -247,17 +248,25 @@ class OutputDeclarations:
                 or type(item[1]) is not tuple for item in self.cache_baselines):
             raise TypeError("Cache baselines must be a tuple of pathname/signature tuples")
         if type(self.failed_declarations) is not tuple:
-            raise TypeError("OutputDeclarations.failed_declarations must be a tuple")
+            raise TypeError("OutputFiles.failed_declarations must be a tuple")
         if any(entry.kind not in ("pattern", "tree")
                or entry.availability_state != "failed" or not entry.collect
                for entry in self.failed_declarations):
             raise ValueError("Failed declarations require failed collectable expansions")
         if type(self.entries) is not tuple or type(self.caches) is not tuple:
             raise TypeError("Output collections must be tuples")
+        if type(self.materialized) is not bool:
+            raise TypeError("OutputFiles.materialized must be a bool")
+        if self.materialized:
+            if any(entry.collect and entry.kind not in ("file", "directory")
+                   for entry in chain(self.entries, self.caches)):
+                raise ValueError("File collection requires a concrete result manifest")
+        elif self.captured_at is not None:
+            raise ValueError("Final capture requires materialized outputs")
         for name in ("stdout", "stderr"):
             entry = getattr(self, name)
             if entry is not None and not isinstance(entry, FileEntry):
-                raise TypeError(f"OutputDeclarations.{name} must be a FileEntry or None")
+                raise TypeError(f"OutputFiles.{name} must be a FileEntry or None")
             if entry is not None:
                 if entry.kind != "file":
                     raise ValueError(f"{name} must identify a literal file")
@@ -296,10 +305,7 @@ class OutputDeclarations:
 
     def freeze(self):
         """Freeze concrete membership without observing the filesystem again."""
-        if isinstance(self, OutputFiles):
-            return self
-        return OutputFiles(self.entries, self.caches, stdout=self.stdout, stderr=self.stderr,
-                           failed_declarations=self.failed_declarations, cache_baselines=self.cache_baselines)
+        return self if self.materialized else replace(self, materialized=True)
 
     @property
     def first_failed_file(self):
@@ -347,7 +353,7 @@ class OutputDeclarations:
 
     def _map_results(self, transform, *, captured_at=None, retire_failed=False):
         """Update results and their lifecycle facts in one reconstruction."""
-        diagnostics = [] if retire_failed and not isinstance(self, OutputFiles) else None
+        diagnostics = [] if retire_failed and not self.materialized else None
         baselines = dict(self.cache_baselines) if diagnostics is not None else {}
 
         def mapped(entry, role):
@@ -397,7 +403,7 @@ class OutputDeclarations:
         identities and retiring all cache baselines in the same update.
         Cache entries never acquire output content identities.
         """
-        if captured_at is not None and (versions is None or not isinstance(self, OutputFiles)):
+        if captured_at is not None and (versions is None or not self.materialized):
             raise ValueError("Final capture requires materialized outputs and versions")
         if not availability and not versions and captured_at is None:
             return self
@@ -449,26 +455,13 @@ class OutputDeclarations:
 
 
 @dataclass(frozen=True)
-class OutputFiles(OutputDeclarations):
-    """Frozen output and cache membership, independent of local publication."""
-
-    captured_at: Optional[str] = None
-
-    def __post_init__(self):
-        super().__post_init__()
-        if any(entry.collect and entry.kind not in ("file", "directory")
-               for entry in chain(self.entries, self.caches)):
-            raise ValueError("File collection requires a concrete result manifest")
-
-
-@dataclass(frozen=True)
 class FileManifest:
     """All paths and cache baselines required for transfer and reconnect."""
 
     # One active input representation. All declarations, including named input
     # roles, are replaced by InputFiles at staging.
     inputs: tuple[FileEntry, ...] | InputFiles = ()
-    outputs: OutputDeclarations | OutputFiles = OutputDeclarations()
+    outputs: OutputFiles = OutputFiles()
     mapping: Optional[FileMapping] = None
     input_sync: str = FileSyncPolicy.CHANGED.value
     output_sync: str = FileSyncPolicy.CHANGED.value
@@ -580,7 +573,7 @@ class FileManifest:
             input_path=named.get("primary", (None, False))[0],
             stdin_path=named.get("stdin", (None, False))[0],
             inputs=tuple(inputs[key] for key in keys),
-            outputs=OutputDeclarations(tuple(outputs.values()), tuple(caches.values()),
+            outputs=OutputFiles(tuple(outputs.values()), tuple(caches.values()),
                                        stdout=stdout, stderr=stderr),
             input_sync=plan.input_sync, output_sync=plan.output_sync,
         )
@@ -606,7 +599,6 @@ class FileManifest:
                 fields["inputs"] = entries(inputs)
         if "outputs" in fields:
             outputs = dict(fields["outputs"])
-            output_type = OutputFiles if "captured_at" in outputs else OutputDeclarations
             for name in ("entries", "caches", "failed_declarations"):
                 if name in outputs:
                     outputs[name] = entries(outputs[name])
@@ -620,7 +612,7 @@ class FileManifest:
             for name in ("stdout", "stderr"):
                 if outputs.get(name) is not None:
                     outputs[name] = entry(outputs[name])
-            fields["outputs"] = output_type(**outputs)
+            fields["outputs"] = OutputFiles(**outputs)
         if fields.get("mapping") is not None:
             fields["mapping"] = FileMapping(**fields["mapping"])
         return cls(**fields)
@@ -628,8 +620,8 @@ class FileManifest:
     def __post_init__(self):
         if type(self.inputs) is not tuple and not isinstance(self.inputs, InputFiles):
             raise TypeError("FileManifest.inputs must be a tuple or InputFiles")
-        if not isinstance(self.outputs, OutputDeclarations):
-            raise TypeError("FileManifest.outputs must be OutputDeclarations or OutputFiles")
+        if not isinstance(self.outputs, OutputFiles):
+            raise TypeError("FileManifest.outputs must be OutputFiles")
         for name in ("input_path", "stdin_path"):
             path = getattr(self, name)
             if path is not None:

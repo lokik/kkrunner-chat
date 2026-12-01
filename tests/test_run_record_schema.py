@@ -1,4 +1,4 @@
-from kkrunner.files import InputFiles, OutputFiles, OutputDeclarations
+from kkrunner.files import InputFiles, OutputFiles
 import json
 from dataclasses import replace
 
@@ -66,7 +66,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     baselines = ((cache.remote_path, (1, 2, 3, 4, 5, 6)),)
     record = replace(record, files=FileManifest(
         inputs=InputFiles((FileEntry(path, version=FileVersion.capture(path)),)),
-        outputs=OutputDeclarations(caches=(cache,), cache_baselines=baselines),
+        outputs=OutputFiles(caches=(cache,), cache_baselines=baselines),
     ))
     saved = store.save(record)
     data = saved.to_dict()
@@ -214,7 +214,7 @@ def test_dated_history_lookup_and_order(tmp_path):
 def test_failed_declarations_round_trip_as_diagnostics(tmp_path):
     declaration = FileEntry(tmp_path / "*.out", kind="pattern",
                             availability_state="failed", availability_message="not created")
-    manifest = FileManifest(outputs=OutputDeclarations(failed_declarations=(declaration,)))
+    manifest = FileManifest(outputs=OutputFiles(failed_declarations=(declaration,)))
     from dataclasses import asdict
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
     assert restored == manifest
@@ -243,17 +243,18 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
 def test_output_membership_round_trips_independently_of_publication(entries):
     from dataclasses import asdict
 
-    files = FileManifest(outputs=OutputDeclarations(entries))
+    files = FileManifest(outputs=OutputFiles(entries))
     frozen = files.with_outputs(files.outputs.freeze())
-    assert frozen.outputs == OutputFiles(entries)
+    assert frozen.outputs == OutputFiles(entries, materialized=True)
     assert frozen.outputs.captured_at is None
     data = asdict(frozen)
-    assert set(data["outputs"]) == {"entries", "caches", "stdout", "stderr", "captured_at", "failed_declarations"}
+    assert data["outputs"]["materialized"] is True
     assert data["outputs"]["captured_at"] is None
     restored = FileManifest.from_dict(json.loads(json.dumps(data)))
     assert restored == frozen
     assert restored.with_outputs(restored.outputs.freeze()) is restored
-    assert type(files.outputs) is OutputDeclarations
+    assert not files.outputs.materialized
+    assert not FileManifest.from_dict(json.loads(json.dumps(asdict(files)))).outputs.materialized
     captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
     data = json.loads(json.dumps(asdict(captured)))
     assert "captured_at" not in data
@@ -262,12 +263,21 @@ def test_output_membership_round_trips_independently_of_publication(entries):
 
 
 
+def test_unmaterialized_output_cannot_be_captured_on_decode():
+    from dataclasses import asdict
+
+    data = asdict(FileManifest())
+    data["outputs"]["captured_at"] = "captured"
+    with pytest.raises(ValueError, match="Final capture requires materialized outputs"):
+        FileManifest.from_dict(data)
+
+
 def test_materialized_output_rejects_unexpanded_cache_on_decode(tmp_path):
     from dataclasses import asdict
 
-    files = FileManifest(outputs=OutputDeclarations(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),)))
+    files = FileManifest(outputs=OutputFiles(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),)))
     data = asdict(files)
-    data["outputs"]["captured_at"] = None
+    data["outputs"]["materialized"] = True
     with pytest.raises(ValueError, match="concrete result manifest"):
         FileManifest.from_dict(json.loads(json.dumps(data)))
 
@@ -279,13 +289,13 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     cache = FileEntry(tmp_path / "cache", "/remote/cache")
     baselines = ((cache.remote_path, (1, 2)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    declared = FileManifest(outputs=OutputDeclarations((output,), (cache,), stdout=stream, stderr=stream,
+    declared = FileManifest(outputs=OutputFiles((output,), (cache,), stdout=stream, stderr=stream,
                                                      cache_baselines=baselines))
     data = asdict(declared)
     assert "stdout" not in data and "stderr" not in data
     assert FileManifest.from_dict(json.loads(json.dumps(data))) == declared
     frozen = declared.with_outputs(declared.outputs.freeze())
-    assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines)
+    assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines, materialized=True)
     assert frozen.outputs.cache_baselines == baselines
     with pytest.raises(TypeError):
         FileManifest(stdout=stream)

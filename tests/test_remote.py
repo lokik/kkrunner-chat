@@ -1,7 +1,7 @@
 from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner.files import InputFiles, OutputDeclarations
+from kkrunner.files import InputFiles, OutputFiles
 from kkrunner import FilePlan
 from ._helpers import attached_file_fixture, file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
@@ -1495,7 +1495,7 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
     mapping = FileMapping(tmp_path, tmp_path)
     entry = FileEntry(local, remote, kind="tree")
     files = FileManifest(inputs=(entry,) if role == "input" else (),
-                         outputs=OutputDeclarations((entry,) if role == "output" else ()), mapping=mapping,
+                         outputs=OutputFiles((entry,) if role == "output" else ()), mapping=mapping,
                          input_sync="always", output_sync="always")
     session = file_fixture(LoopbackFileTransfer(), files)
     with pytest.raises(ValueError, match="directory"):
@@ -1781,7 +1781,7 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
     destination = local / alias.name
     target = _OperationLoopbackTransport()
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry(destination, alias),)),
+        outputs=OutputFiles((FileEntry(destination, alias),)),
         mapping=FileMapping(local, remote), output_sync="always",
     )
     session = file_fixture(target, files)
@@ -1812,7 +1812,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
     (remote / "alias").symlink_to(parent, target_is_directory=True)
     destination = local / "tree"
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry(destination, remote / "alias" / "tree", kind="tree"),)),
+        outputs=OutputFiles((FileEntry(destination, remote / "alias" / "tree", kind="tree"),)),
         mapping=FileMapping(local, remote), output_sync="always",
     )
     session = file_fixture(_OperationLoopbackTransport(), files)
@@ -1853,7 +1853,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
         (remote / "data").write_bytes(b"changed cache")
     from kkrunner.files.availability import retain_cache_members
 
-    files = FileManifest(outputs=OutputDeclarations(caches=retain_cache_members(caches, baselines),
+    files = FileManifest(outputs=OutputFiles(caches=retain_cache_members(caches, baselines),
                                                     cache_baselines=tuple(baselines.items())), mapping=mapping, output_sync=policy)
     calls = []
     ensure = file_session.ensure_directories
@@ -1895,7 +1895,7 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
                     for name in ("same", "changed")}}
     from kkrunner.files.availability import retain_cache_members
 
-    files = FileManifest(outputs=OutputDeclarations(caches=retain_cache_members(caches, baselines),
+    files = FileManifest(outputs=OutputFiles(caches=retain_cache_members(caches, baselines),
                                                     cache_baselines=tuple(baselines.items())), mapping=mapping)
     (remote / "changed").write_text("new and longer")
     target = _OperationLoopbackTransport()
@@ -1975,7 +1975,7 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     (local / "tree" / "extra").write_bytes(b"preserve")
     target = _OperationLoopbackTransport() if remote_run else LocalTarget()
     mapping = FileMapping(local, remote) if remote_run else None
-    files = FileManifest(outputs=OutputDeclarations((FileEntry(
+    files = FileManifest(outputs=OutputFiles((FileEntry(
         local / "tree", source / "tree" if remote_run else None, kind="tree",
     ),)), mapping=mapping)
     session = file_fixture(target, files)

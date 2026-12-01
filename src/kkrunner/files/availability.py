@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from itertools import chain
 from functools import cache
 
-from kkrunner.files.manifest import OutputFiles
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import fsync_directory, sync_file_data
 from kkrunner.files.paths import directory_entry_path, discovered_paths
@@ -289,11 +288,12 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
 
     caches = resolved_entries("cache", files.outputs.caches)
     outputs = tuple(resolved_entries("output", files.outputs.entries))
-    return replace(files, outputs=OutputFiles(outputs,
-                                              retain_cache_members(caches, dict(files.outputs.cache_baselines)) if remote else tuple(caches),
-                                              stdout=files.outputs.stdout, stderr=files.outputs.stderr,
-                                              failed_declarations=(*files.outputs.failed_declarations, *diagnostics),
-                                              cache_baselines=files.outputs.cache_baselines))
+    return replace(files, outputs=replace(
+        files.outputs, entries=outputs,
+        caches=retain_cache_members(caches, dict(files.outputs.cache_baselines)) if remote else tuple(caches),
+        failed_declarations=(*files.outputs.failed_declarations, *diagnostics),
+        materialized=True,
+    ))
 
 
 def observe_members(requests, *, target=None, root=None, reject_file_aliases=False):
@@ -418,7 +418,7 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
     outputs = result_files.outputs
     if outputs.captured_at is not None or outputs.first_failed_file is not None:
         return result_files
-    if not isinstance(outputs, OutputFiles):
+    if not outputs.materialized:
         raise ValueError("File capture requires materialized output membership")
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.

@@ -3,7 +3,7 @@
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 from kkrunner.targets import LocalTarget
 from kkrunner.backends.config import BackendConfig
 import sys
@@ -67,7 +67,7 @@ def test_local_status_preserves_native_facts_and_projects_stream_availability(
 ):
     output = tmp_path / "run.out"
     output.write_bytes(b"partial output")
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output), availability_state="pending")))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output), availability_state="pending")))
     facts = {
         "state": state.value,
         "return_code": 0 if state == RunState.FINISHED else 7,

@@ -1,5 +1,5 @@
 from ._helpers import collect_fixture, file_fixture
-from kkrunner.files import OutputDeclarations, OutputFiles
+from kkrunner.files import OutputFiles
 """The same result declaration policy applies before local or remote capture."""
 from pathlib import Path
 
@@ -23,7 +23,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
     name = "missing*" if kind == "pattern" else "missing-dir"
     missing = FileEntry(local / name, target / name, kind=kind,
                         optional=optional, availability_state="pending")
-    files = FileManifest(outputs=OutputDeclarations((first, missing) if role == "output" else (first,), caches=(missing,) if role == "cache" else ()),)
+    files = FileManifest(outputs=OutputFiles((first, missing) if role == "output" else (first,), caches=(missing,) if role == "cache" else ()),)
     observations = [
         ("output", first, [(str((target if remote else local) / "first-one.dat"), "file")]),
         (role, missing, []),
@@ -43,7 +43,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
 
     result = record_result_patterns(files, observations, remote_to_local=mapping,
                                     require_outputs=require_outputs)
-    assert isinstance(result.outputs, OutputFiles)
+    assert result.outputs.materialized
     assert result.with_outputs(result.outputs.freeze()) is result
     member, = [entry for entry in result.outputs.entries if entry.local_path == str(local / "first-one.dat")]
     assert member.kind == "file"
@@ -71,7 +71,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     excluded = FileEntry(local / "scratch", target / "scratch", kind="tree", collect=False)
     done = FileEntry(local / "done", target / "done", availability_state="available")
     remote_only = FileEntry(remote_path=target / "cache")
-    files = FileManifest( outputs=OutputDeclarations((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
+    files = FileManifest( outputs=OutputFiles((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
 
     exact, expansions, requests = result_discovery_plan(files.outputs, remote=remote)
     assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])
@@ -92,7 +92,7 @@ def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, rem
     local, target = tmp_path / "local", tmp_path / "remote"
     tree = FileEntry(local / "tree", target / "tree", kind="tree")
     literal = FileEntry(local / "tree" / "member", target / "tree" / "member", kind="directory")
-    files = FileManifest(outputs=OutputDeclarations((tree, literal)))
+    files = FileManifest(outputs=OutputFiles((tree, literal)))
     root = target if remote else local
     matches = [(str(root / "tree"), "directory"), (str(root / "tree" / "member"), "file")]
     mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
@@ -107,7 +107,7 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
     declaration = FileEntry(local / "part*", target / "part*", kind="pattern")
     known = FileEntry(local / "part-one", target / "part-one", optional=True,
                       availability_state="available", write=True)
-    files = FileManifest(outputs=OutputDeclarations((known, declaration)))
+    files = FileManifest(outputs=OutputFiles((known, declaration)))
     match = str((target if remote else local) / "part-one")
     mapping = (lambda path: local / Path(path).name) if remote else None
     result = record_result_patterns(files, [("output", declaration, [(match, "file")])],
@@ -127,7 +127,7 @@ def test_collection_and_capture_require_materialized_outputs(tmp_path, kind):
     from kkrunner.targets import LocalTarget
 
     entry = FileEntry(tmp_path / "result", kind=kind)
-    files = FileManifest(outputs=OutputDeclarations((entry,)))
+    files = FileManifest(outputs=OutputFiles((entry,)))
     session = file_fixture(LocalTarget(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
 
@@ -145,7 +145,7 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
 
     entry = FileEntry(tmp_path / "result", collect=kind != "uncollected")
     files = FileManifest(
-        outputs=OutputDeclarations(
+        outputs=OutputFiles(
             (entry,) if kind in ("output", "uncollected") else (),
             caches=(entry,) if kind == "cache" else (FileEntry(remote_path="/remote/cache"),) if kind == "remote_only" else (),
             failed_declarations=(FileEntry(tmp_path / "*.dat", kind="pattern", availability_state="failed"),) if kind == "failed" else (),
@@ -173,14 +173,14 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
     (source / "literal.dat").write_text("literal")
     files = FileManifest(
         mapping=FileMapping(local, target) if remote else None,
-        outputs=OutputDeclarations((
+        outputs=OutputFiles((
             FileEntry(local / "part-*.dat", target / "part-*.dat" if remote else None, kind="pattern"),
             FileEntry(local / "literal.dat", target / "literal.dat" if remote else None),
         )),
     )
     endpoint = _OperationLoopbackTransport() if remote else None
     frozen = discover_result_files(files, remote_target=endpoint)
-    assert isinstance(frozen.outputs, OutputFiles)
+    assert frozen.outputs.materialized
     literal, member = frozen.outputs.entries
     assert literal.local_path == str(local / "literal.dat")
     assert literal.availability_state == (None if remote else "available")

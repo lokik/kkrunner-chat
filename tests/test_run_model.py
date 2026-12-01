@@ -6,7 +6,7 @@ import pytest
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FilePlan, OutputDeclarations
+from kkrunner.files import FilePlan, OutputFiles
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileAvailabilityState,
@@ -47,7 +47,7 @@ def test_local_working_directory_does_not_need_remote_copy():
 def test_manifest_roundtrip_includes_streams_and_cache_baseline():
     original = FileManifest(
         inputs=(FileEntry("/local/input", "/remote/input"),),
-        outputs=OutputDeclarations((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/out", "/remote/out"), stderr=FileEntry("/local/err", "/remote/err")),
+        outputs=OutputFiles((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/out", "/remote/out"), stderr=FileEntry("/local/err", "/remote/err")),
     )
     import json
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(original))))
@@ -66,7 +66,7 @@ def test_manifest_versions_and_availability_roundtrip():
     manifest = FileManifest(
         input_path="/local/in",
         inputs=(FileEntry("/local/in", "/remote/in"),),
-        outputs=OutputDeclarations((FileEntry("/local/data", "/remote/data", availability_state="pending"),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
+        outputs=OutputFiles((FileEntry("/local/data", "/remote/data", availability_state="pending"),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
     )
     restored = FileManifest.from_dict(asdict(manifest))
     assert restored == manifest
@@ -82,7 +82,7 @@ def test_manifest_versions_and_availability_roundtrip():
 
 def test_each_artifact_tracks_its_own_transfer_outcome():
     manifest = FileManifest(
-        outputs=OutputDeclarations((FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")), caches=(FileEntry("/local/cache", "/remote/cache", "pending"),)),
+        outputs=OutputFiles((FileEntry("/local/one", "/remote/one", "pending"), FileEntry("/local/two", "/remote/two", "pending")), caches=(FileEntry("/local/cache", "/remote/cache", "pending"),)),
     )
     manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={
         "/local/one": ("available", None),
@@ -99,7 +99,7 @@ def test_each_artifact_tracks_its_own_transfer_outcome():
 
 
 def test_individual_wildcard_matches_are_recorded_separately():
-    manifest = FileManifest(outputs=OutputDeclarations((
+    manifest = FileManifest(outputs=OutputFiles((
         FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),
         FileEntry("/local/one.dat", "/remote/one.dat", "available"),
         FileEntry("/local/two.dat", "/remote/two.dat", "failed", "I/O error"),
@@ -112,7 +112,7 @@ def test_individual_wildcard_matches_are_recorded_separately():
 
 def test_merged_stdout_stderr_publishes_both_role_entries():
     manifest = FileManifest(
-        outputs=OutputDeclarations(stdout=FileEntry("/local/combined", "/remote/combined", "pending"), stderr=FileEntry("/local/combined", "/remote/combined", "pending")),
+        outputs=OutputFiles(stdout=FileEntry("/local/combined", "/remote/combined", "pending"), stderr=FileEntry("/local/combined", "/remote/combined", "pending")),
     )
     manifest = manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/combined": ("available", None)}))
     assert manifest.outputs.stdout.availability_state == "available"
@@ -121,7 +121,7 @@ def test_merged_stdout_stderr_publishes_both_role_entries():
 
 
 def test_unresolved_pattern_reports_failure_separately_from_concrete_files():
-    manifest = FileManifest(outputs=OutputDeclarations((FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),)))
+    manifest = FileManifest(outputs=OutputFiles((FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern"),)))
     manifest = replace(manifest, outputs=replace(manifest.outputs, entries=(
         *manifest.outputs.entries, FileEntry("/local/one.dat", "/remote/one.dat", "pending"),
     )))
@@ -144,7 +144,7 @@ def test_successful_pattern_is_replaced_before_collection():
     from kkrunner.files.availability import record_result_patterns
 
     declaration = FileEntry("/local/*.dat", "/remote/*.dat", "pending", kind="pattern")
-    manifest = FileManifest(outputs=OutputDeclarations((declaration,)))
+    manifest = FileManifest(outputs=OutputFiles((declaration,)))
     manifest = record_result_patterns(
         manifest, (("output", declaration, (("/remote/one.dat", "file"), ("/remote/two.dat", "file"))),),
         remote_to_local=lambda path: path.replace("/remote/", "/local/", 1),
@@ -169,7 +169,7 @@ def test_unresolved_declarations_cannot_be_available(kind):
      (FileAvailabilityState.PENDING, "error", "error belongs")],
 )
 def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
-    manifest = FileManifest(outputs=OutputDeclarations((FileEntry("/local/result"),)))
+    manifest = FileManifest(outputs=OutputFiles((FileEntry("/local/result"),)))
     with pytest.raises(ValueError, match=error):
         manifest.with_outputs(manifest.outputs.publish_results(availability={"/local/result": (state, message)}))
     with pytest.raises(ValueError, match=error):
@@ -216,7 +216,7 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
 
 def test_legacy_duplicate_stderr_declaration_is_updated_together():
     path = "/local/stderr"
-    files = FileManifest( outputs=OutputDeclarations((FileEntry(path, availability_state="pending"),), stderr=FileEntry(path, availability_state="pending")))
+    files = FileManifest( outputs=OutputFiles((FileEntry(path, availability_state="pending"),), stderr=FileEntry(path, availability_state="pending")))
     updated = files.with_outputs(files.outputs.publish_results(availability={path: ("available", None)}))
     assert updated.outputs.stderr.availability_state == "available"
     assert updated.outputs.entries[0].availability_state == "available"
@@ -593,13 +593,13 @@ def test_directory_output_conflicts_with_named_stream(tmp_path):
 ])
 def test_availability_uses_all_role_entries(first, second, expected):
     path = "/local/combined"
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state=first), stderr=FileEntry(path, availability_state=second)))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state=first), stderr=FileEntry(path, availability_state=second)))
     assert files.outputs.availability_state == expected
 
 
 def test_availability_ignores_remote_only_and_uncollected_entries():
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry("/local/scratch", collect=False),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),), stdout=FileEntry("/local/out", availability_state="available")),
+        outputs=OutputFiles((FileEntry("/local/scratch", collect=False),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),), stdout=FileEntry("/local/out", availability_state="available")),
     )
     assert files.outputs.availability_state == "available"
     assert files.outputs.availability_message is None
@@ -607,7 +607,7 @@ def test_availability_ignores_remote_only_and_uncollected_entries():
 
 def test_first_failed_role_controls_message_even_when_message_is_absent():
     files = FileManifest(
-        outputs=OutputDeclarations(stdout=FileEntry("/local/out", availability_state="failed"), stderr=FileEntry("/local/out", availability_state="failed", availability_message="later failure")),
+        outputs=OutputFiles(stdout=FileEntry("/local/out", availability_state="failed"), stderr=FileEntry("/local/out", availability_state="failed", availability_message="later failure")),
     )
     assert files.outputs.availability_state == "failed"
     assert files.outputs.availability_message is None
@@ -617,7 +617,7 @@ def test_first_failed_role_controls_message_even_when_message_is_absent():
 def test_retired_expansion_diagnostic_contributes_to_availability():
     declaration = FileEntry("/local/*.dat", kind="pattern", availability_state="failed",
                             availability_message="missing output")
-    files = FileManifest(outputs=OutputDeclarations(failed_declarations=(declaration,)))
+    files = FileManifest(outputs=OutputFiles(failed_declarations=(declaration,)))
     assert files.outputs.availability_state == "failed"
     assert files.outputs.availability_message == "missing output"
 

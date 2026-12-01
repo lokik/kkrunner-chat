@@ -15,7 +15,7 @@ from kkrunner.client.file_access import snapshot_file
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-from kkrunner.files import transport as file_transport, OutputDeclarations
+from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.runs import RunManager
 
 from .test_transport import _LoopbackSshTransport
@@ -45,7 +45,7 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
         mapping = None
     manager = RunManager(RunStore(tmp_path / "history"))
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry(str(local / output), str(target / output) if remote else None, kind=output_kind),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
+        outputs=OutputFiles((FileEntry(str(local / output), str(target / output) if remote else None, kind=output_kind),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
         inputs=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
         mapping=mapping,
     )
@@ -202,7 +202,7 @@ def test_snapshot_destination_cannot_overwrite_declared_directory_contents(tmp_p
     from kkrunner.files.snapshots import check_destination
     source = tmp_path / "output.dat"
     tree = tmp_path / "TAUDIR"
-    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(source))), inputs=(
+    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(source))), inputs=(
         FileEntry(str(tree), kind="directory"),))
     for destination in (tree / "file.dat", tree / ".hidden" / "file.dat"):
         with pytest.raises(ValueError, match="overlaps"):
@@ -259,7 +259,7 @@ def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
     entry = run.files.outputs.entries[0]
     if not explicit_remote:
         entry = replace(entry, remote_path=None)
-    files = replace(run.files, outputs=OutputDeclarations((entry,)), mapping=replace(run.files.mapping, shared_filesystem=shared))
+    files = replace(run.files, outputs=OutputFiles((entry,)), mapping=replace(run.files.mapping, shared_filesystem=shared))
     run = manager.store.update(run, lambda latest: replace(latest, files=files))
     with pytest.raises(ValueError, match="outside mapped root"):
         snapshot_file(run, "result.dat")
@@ -344,7 +344,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
         snapshot_file(run, name)
     member = FileEntry(local / name, source_root / name if remote else None)
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=OutputDeclarations((declaration, member))),
+        latest, files=replace(latest.files, outputs=OutputFiles((declaration, member))),
     ))
 
     assert snapshot_file(run, name) == b"literal"
@@ -363,7 +363,7 @@ def test_discovered_member_is_not_a_snapshot_declaration(tmp_path):
     from kkrunner.files.snapshots import matching_file
 
     member = FileEntry(tmp_path / "result[1].dat")
-    manifest = FileManifest(outputs=OutputDeclarations((member,)))
+    manifest = FileManifest(outputs=OutputFiles((member,)))
     assert matching_file(manifest, member.local_path) == member
     assert matching_file(manifest, tmp_path / "result1.dat") is None
 
@@ -407,7 +407,7 @@ def test_snapshot_destination_uses_literal_file_and_directory_identity(tmp_path)
     stream = tmp_path / "stream[1].log"
     tree = tmp_path / "tree[1]"
     manifest = FileManifest(
-        outputs=OutputDeclarations((FileEntry(source),), caches=(FileEntry(tree, kind="directory"),), stdout=FileEntry(stream)),
+        outputs=OutputFiles((FileEntry(source),), caches=(FileEntry(tree, kind="directory"),), stdout=FileEntry(stream)),
     )
     for forbidden in (stream, tree, tree / ".hidden" / "data"):
         with pytest.raises(ValueError, match="overlaps"):
@@ -437,7 +437,7 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
 
     manifest = FileManifest(
         inputs=(FileEntry(tmp_path / "input.dat"),),
-        outputs=OutputDeclarations((FileEntry(tmp_path / "unrelated*.txt", kind="pattern"), FileEntry(tmp_path / "*.dat", kind="pattern"),
+        outputs=OutputFiles((FileEntry(tmp_path / "unrelated*.txt", kind="pattern"), FileEntry(tmp_path / "*.dat", kind="pattern"),
                  FileEntry(tmp_path / "*.*", kind="pattern")), caches=(FileEntry(tmp_path / "cache*.dat", kind="pattern"),)),
     )
     assert matching_file(manifest, tmp_path / "input.dat") is None
@@ -456,7 +456,7 @@ def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path)
     actual.write_bytes(b"output")
     source = tmp_path / "result.dat"
     source.symlink_to(actual)
-    manifest = FileManifest(outputs=OutputDeclarations((FileEntry(tmp_path / "result*.dat", kind="pattern"),)))
+    manifest = FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "result*.dat", kind="pattern"),)))
     with pytest.raises(ValueError, match="overlaps"):
         check_destination(manifest, source, actual)
     assert actual.read_bytes() == b"output"
@@ -472,7 +472,7 @@ def test_snapshot_prefers_exact_declarations_over_earlier_patterns(tmp_path):
     cached = FileEntry(tmp_path / "cached.dat")
     cache_pattern = FileEntry(tmp_path / "cache-*.dat", kind="pattern")
     ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern", collect=False)
-    manifest = FileManifest( outputs=OutputDeclarations((pattern, exact, skipped, ignored_pattern), caches=(cache_pattern, cached,
+    manifest = FileManifest( outputs=OutputFiles((pattern, exact, skipped, ignored_pattern), caches=(cache_pattern, cached,
                 FileEntry(remote_path="/remote/only")), stdout=stream),
     )
     assert matching_file(manifest, stream.local_path) is stream
@@ -522,7 +522,7 @@ def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
         source = outside
     entry = replace(run.files.outputs.entries[0], remote_path=str(source))
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=OutputDeclarations((entry,))),
+        latest, files=replace(latest.files, outputs=OutputFiles((entry,))),
     ))
     destination = tmp_path / "snapshot"
     destination.write_bytes(b"previous")
@@ -558,7 +558,7 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatc
     recorded.write_bytes(b"recorded")
     entry = replace(run.files.outputs.entries[0], remote_path=str(recorded))
     run = manager.store.update(run, lambda latest: replace(
-        latest, files=replace(latest.files, outputs=OutputDeclarations((entry,))),
+        latest, files=replace(latest.files, outputs=OutputFiles((entry,))),
     ))
     from threading import get_ident
     caller = get_ident()
@@ -601,7 +601,7 @@ def test_snapshot_literal_member_wins_over_same_spelling_pattern(tmp_path, role)
     path = tmp_path / "result[1].dat"
     expression = FileEntry(path, kind="pattern")
     member = FileEntry(path, remote_path="/remote/literal")
-    outputs = OutputDeclarations(
+    outputs = OutputFiles(
         (expression, member) if role == "output" else (expression,),
         caches=(member,) if role == "cache" else (),
     )
@@ -609,7 +609,7 @@ def test_snapshot_literal_member_wins_over_same_spelling_pattern(tmp_path, role)
     assert matching_file(files, path) is member
     assert snapshot_request(files, tmp_path, path, None) == (str(path), member, None)
     with pytest.raises(ValueError, match="concrete file"):
-        snapshot_request(FileManifest(outputs=OutputDeclarations((expression,))),
+        snapshot_request(FileManifest(outputs=OutputFiles((expression,))),
                          tmp_path, path, None)
 
 
@@ -618,14 +618,14 @@ def test_snapshot_lookup_traverses_result_groups_once(tmp_path, monkeypatch):
 
     pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
     cache = FileEntry(tmp_path / "cache*.dat", kind="pattern")
-    files = FileManifest(outputs=OutputDeclarations((pattern,), caches=(cache,)))
-    original = OutputDeclarations.result_groups
+    files = FileManifest(outputs=OutputFiles((pattern,), caches=(cache,)))
+    original = OutputFiles.result_groups
     calls = []
 
     def groups(self, **kwargs):
         calls.append(self)
         return original(self, **kwargs)
 
-    monkeypatch.setattr(OutputDeclarations, "result_groups", groups)
+    monkeypatch.setattr(OutputFiles, "result_groups", groups)
     assert matching_file(files, tmp_path / "cache1.dat") is cache
     assert len(calls) == 1

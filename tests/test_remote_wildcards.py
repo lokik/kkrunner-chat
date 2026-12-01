@@ -9,7 +9,7 @@ import asyncio
 import pytest
 
 from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.files import transport as file_transport, OutputDeclarations
+from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
 
@@ -144,7 +144,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
             return super().call(operation, *args, **kwargs)
 
     files = FileManifest(
-        outputs=OutputDeclarations((
+        outputs=OutputFiles((
             FileEntry(local / "exact.dat", remote / "exact.dat"),
             FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
             FileEntry(local / "tree", remote / "tree", kind="tree"),
@@ -415,7 +415,7 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     # A previous attempt froze membership but failed to retrieve the old
     # child. A retry must not substitute a newly created remote member.
     files = FileManifest(
-        outputs=OutputDeclarations((
+        outputs=OutputFiles((
             FileEntry(str(stale), str(remote / stale.name), optional=True,
                       availability_state="pending"),
             FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"), optional=True, availability_state="pending"),
@@ -675,7 +675,7 @@ def test_mapped_output_aliases_share_one_remote_pattern_observation(tmp_path, pr
                 calls.append(tuple(path for path, _ in args[0]))
             return super().call(operation, *args, **kwargs)
 
-    files = FileManifest(outputs=OutputDeclarations(tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
+    files = FileManifest(outputs=OutputFiles(tuple(FileEntry(path, pattern, kind="pattern", optional=index == 0, availability_state="pending")
                                        for index, path in enumerate(declarations))),
                          mapping=FileMapping(str(local), str(remote)))
     session = file_fixture(Observed(), files)
@@ -746,7 +746,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     stream = FileEntry(local / "stdout[1].log", remote / "stdout[1].log")
     output = FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern")
     cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat", kind="pattern")
-    files = FileManifest( outputs=OutputDeclarations((
+    files = FileManifest( outputs=OutputFiles((
         output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern", collect=False),
         FileEntry(local / "unmapped-*.dat", kind="pattern"),
     ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
@@ -803,7 +803,7 @@ def test_remote_collection_requires_concrete_manifest(tmp_path, tree):
     parent = remote / "tree" if tree else remote
     parent.mkdir(exist_ok=True)
     (parent / "part-first.dat").write_text("first")
-    files = FileManifest(outputs=OutputDeclarations((FileEntry(local / name, remote / name,
+    files = FileManifest(outputs=OutputFiles((FileEntry(local / name, remote / name,
                                             kind="tree" if tree else "pattern"),)),
                          mapping=FileMapping(local, remote), output_sync="always")
     session = file_fixture(_OperationLoopbackTransport(),

@@ -12,7 +12,7 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FileEntry, FileManifest, FileState, OutputFiles, OutputDeclarations
+from kkrunner.files import FileEntry, FileManifest, FileState, OutputFiles
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.targets.implementations.unavailable import UnavailableTarget
 
@@ -44,7 +44,7 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     current = tmp_path / "artifact-new.dat"
     wildcard = tmp_path / "artifact-*.dat"
     current.write_text("new run")
-    manifest = discover_result_files(FileManifest(outputs=OutputDeclarations((
+    manifest = discover_result_files(FileManifest(outputs=OutputFiles((
         FileEntry(local_path=str(wildcard), kind="pattern", availability_state="pending"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
     ))))
@@ -62,7 +62,7 @@ def test_capture_still_discovers_pending_local_outputs(tmp_path):
 
     output = tmp_path / "locally-generated.out"
     output.write_text("current")
-    captured = capture_result_files(FileManifest(outputs=OutputDeclarations((
+    captured = capture_result_files(FileManifest(outputs=OutputFiles((
         FileEntry(local_path=str(output), availability_state="pending"),
     ))))
     assert tuple(str(version.path) for version in captured.outputs.versions_by_path().values()) == (str(output),)
@@ -125,7 +125,7 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
 
     output = tmp_path / "output"
     output.write_text("result")
-    files = capture_result_files(FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))))
+    files = capture_result_files(FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))))
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = manager.store.save(manager.new_record(directory=tmp_path, target=LocalTarget(), files=files))
@@ -164,7 +164,7 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         record = manager.new_record(
             directory=tmp_path, remote_directory=None if mapping is None else "/work",
             target=target,
-            files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(destination))), mapping=mapping),
+            files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(destination))), mapping=mapping),
         )
         record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                          execution=record.execution.submitted("native"))
@@ -182,7 +182,7 @@ def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monke
     untouched.write_bytes(b"other")
     versions = tuple(FileVersion.capture(path) for path in (overwritten, untouched))
     manifest = FileManifest(outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
-                                                captured_at="2026-01-01T00:00:00+00:00"))
+                                                captured_at="2026-01-01T00:00:00+00:00", materialized=True))
     overwritten.write_bytes(b"new content")
     original_state = FileVersion.state
 

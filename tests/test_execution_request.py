@@ -4,7 +4,7 @@ from tests._helpers import execution_configuration, configured_run
 
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
-from kkrunner.files import InputFiles, OutputDeclarations
+from kkrunner.files import InputFiles, OutputFiles
 from kkrunner import FilePlan
 import asyncio
 import io
@@ -508,7 +508,7 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     with pytest.raises(TypeError, match="FileManifest.inputs"):
         FileManifest(inputs={"entries": []})
     with pytest.raises(TypeError, match="Output collections"):
-        OutputDeclarations(entries=[])
+        OutputFiles(entries=[])
     with pytest.raises(TypeError, match="FileEntry.version"):
         FileEntry(tmp_path / "input", version={"path": str(tmp_path / "input"), "fingerprint": None})
 
@@ -521,7 +521,7 @@ def test_result_groups_preserve_roles_and_select_local_destinations(tmp_path):
     cache = FileEntry(tmp_path / "cache")
     replacement = FileEntry(stream.local_path, availability_state="available")
     manifest = FileManifest(
-        outputs=OutputDeclarations((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
+        outputs=OutputFiles((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
                  FileEntry(remote_path="/remote/only")), caches=(cache,), stdout=stream, stderr=stream),
     )
     assert tuple((role, tuple(entries)) for role, entries in manifest.outputs.result_groups()) == (

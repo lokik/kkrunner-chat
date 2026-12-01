@@ -16,7 +16,7 @@ from ._helpers import save_snapshot
 from kkrunner import RunFileState
 from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.files.transport import query_target_files
-from kkrunner.files import transport as file_transport, OutputDeclarations
+from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.targets import LocalTarget, SshTarget
 
 
@@ -1008,7 +1008,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest(
-            outputs=OutputDeclarations(tuple(FileEntry(str(path), str(remote / path.name)) for path in (bad, good))),
+            outputs=OutputFiles(tuple(FileEntry(str(path), str(remote / path.name)) for path in (bad, good))),
             mapping=FileMapping(str(local), str(remote)),
         ),
     ))

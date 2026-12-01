@@ -4,7 +4,7 @@ from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 from ._helpers import attached_file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
@@ -198,7 +198,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     use_test_native(monkeypatch, client)
     output = tmp_path / "result.out"
     files = FileManifest(
-        outputs=OutputDeclarations(stdout=FileEntry(str(output), "/work/result.out")),
+        outputs=OutputFiles(stdout=FileEntry(str(output), "/work/result.out")),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     )
     record = manager.store.save(manager.new_record(
@@ -261,7 +261,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
     output = tmp_path / "result.out"
     output.write_text("shared result")
     files = capture_result_files(FileManifest(
-        outputs=OutputDeclarations(stdout=FileEntry(str(output), "/work/result.out")),
+        outputs=OutputFiles(stdout=FileEntry(str(output), "/work/result.out")),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     ))
     manager = RunManager(RunStore(tmp_path / "runs"))

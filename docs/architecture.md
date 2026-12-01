@@ -253,15 +253,15 @@ with an immutable InputFiles containing only the selected literal members.
 An empty InputFiles is a materialized empty set, not an unresolved declaration.
 The persisted manifest is decoded at the history boundary; runtime collections
 contain typed immutable entries and are not re-decoded during publication.
-Output discovery likewise replaces the active output declarations with OutputFiles.
+OutputFiles owns the declared roles and explicitly records whether discovery has
+materialized their membership.
 Collection and capture consume this committed membership; they cannot freeze
 an unresolved declaration set implicitly.
 Collected members are literal paths; uncollected expressions remain only as
 footprint entries. Availability and captured versions can change without
 reopening discovery. The capture timestamp belongs to OutputFiles; an
 unresolved output declaration cannot represent a captured result.
-OutputDeclarations and OutputFiles own their named stdout/stderr roles and cache
-entries directly. FileManifest has no separate stream or cache fields. Streams
+OutputFiles owns named stdout/stderr roles and cache entries directly. FileManifest has no separate stream or cache fields. Streams
 remain literal named files, including when both roles identify the same path.
 Cache declarations and observations use one collection:
 exact paths own their pre-launch baselines immediately; remote-only observations

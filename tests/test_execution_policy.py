@@ -1,7 +1,7 @@
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 import asyncio
 import sys
 
@@ -164,7 +164,7 @@ def test_file_availability_failure_does_not_change_finished_state(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
         directory=tmp_path,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "out")))),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "out")))),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
