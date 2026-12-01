@@ -67,25 +67,28 @@ def _record(tmp_path, monkeypatch, executor, state=RunState.RUNNING):
     return manager, record
 
 
-def test_refresh_maps_raw_success_to_postprocessing(tmp_path, monkeypatch):
-    executor = _Executor(RunState.FINISHED)
+@pytest.mark.parametrize("remote, state, phase, file_state", [
+    (False, RunState.FINISHED, None, RunFileState.READY),
+    (False, RunState.FAILED, FailurePhase.EXECUTION, RunFileState.READY),
+    (True, RunState.FINISHED, None, RunFileState.DISCOVERING),
+    (True, RunState.CANCELLED, None, RunFileState.DISCOVERING),
+    (True, RunState.FAILED, FailurePhase.EXECUTION, RunFileState.DISCOVERING),
+    (True, RunState.FAILED, FailurePhase.PREPROCESSING, RunFileState.DONE),
+    (True, RunState.FAILED, FailurePhase.SUBMISSION, RunFileState.DONE),
+    (True, RunState.FAILED, FailurePhase.LAUNCH, RunFileState.DONE),
+])
+def test_refresh_preserves_native_outcome_and_selects_file_progress(
+    tmp_path, monkeypatch, remote, state, phase, file_state,
+):
+    executor = _Executor(state, remote=remote, failure_phase=phase)
     manager, record = _record(tmp_path, monkeypatch, executor)
     (refreshed,) = manager.refresh((record,))
-    assert refreshed.state == RunState.FINISHED
-    assert refreshed.file_state == RunFileState.READY
-    assert refreshed.return_code == 0
-    assert refreshed in manager.store.runs(active=True)
-
-
-def test_refresh_keeps_raw_execution_failure_terminal(tmp_path, monkeypatch):
-    executor = _Executor(RunState.FAILED)
-    manager, record = _record(tmp_path, monkeypatch, executor)
-    (refreshed,) = manager.refresh((record,))
-    assert refreshed.state == RunState.FAILED
-    assert refreshed.failure_phase == FailurePhase.EXECUTION
-    assert refreshed.return_code == 1
-    assert refreshed.file_state == RunFileState.READY
-    assert refreshed in manager.store.runs(active=True)
+    assert refreshed.state == state
+    assert refreshed.failure_phase == phase
+    if state == RunState.FINISHED or not remote:
+        assert refreshed.return_code == (0 if state == RunState.FINISHED else 1)
+    assert refreshed.file_state == file_state
+    assert refreshed in manager.store.runs(active=not file_state.is_terminal)
 
 
 def test_postprocessing_is_observable_until_processor_finishes(tmp_path):
@@ -135,40 +138,6 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
     assert run.failure_phase is None
     assert run.failure_message == "original execution failure"
     assert str(run.exception) == "original execution failure"
-
-
-def test_manager_refresh_owns_remote_transfer_boundary(tmp_path, monkeypatch):
-    executor = _Executor(RunState.FINISHED, remote=True)
-    manager, record = _record(tmp_path, monkeypatch, executor)
-    (refreshed,) = manager.refresh((record,))
-    assert refreshed.state == RunState.FINISHED
-    assert refreshed.file_state == RunFileState.DISCOVERING
-    assert refreshed.return_code == 0
-    assert refreshed in manager.store.runs(active=True)
-
-
-@pytest.mark.parametrize("phase,expected_state", (
-    (FailurePhase.EXECUTION, RunFileState.DISCOVERING),
-    (FailurePhase.PREPROCESSING, RunFileState.DONE),
-    (FailurePhase.SUBMISSION, RunFileState.DONE),
-    (FailurePhase.LAUNCH, RunFileState.DONE),
-))
-def test_remote_failure_only_downloads_after_execution_started(tmp_path, phase, expected_state, monkeypatch):
-    executor = _Executor(RunState.FAILED, remote=True, failure_phase=phase)
-    manager, record = _record(tmp_path, monkeypatch, executor)
-    (refreshed,) = manager.refresh((record,))
-    assert refreshed.state == RunState.FAILED
-    assert refreshed.file_state == expected_state
-    assert refreshed in manager.store.runs(active=not expected_state.is_terminal)
-
-
-def test_cancelled_remote_job_keeps_transfer_reservation(tmp_path, monkeypatch):
-    executor = _Executor(RunState.CANCELLED, remote=True)
-    manager, record = _record(tmp_path, monkeypatch, executor)
-    (refreshed,) = manager.refresh((record,))
-    assert refreshed.state == RunState.CANCELLED
-    assert refreshed.file_state == RunFileState.DISCOVERING
-    assert refreshed in manager.store.runs(active=True)
 
 
 @pytest.mark.parametrize("transfer_error", [None, OSError("remote stream unavailable")])

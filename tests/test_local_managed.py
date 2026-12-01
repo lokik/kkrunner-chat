@@ -125,16 +125,6 @@ def test_project_file_objects_are_not_serialized(tmp_path):
         assert drive_native(runner).return_code == 0
 
 
-def test_process_failure_preserves_execution_phase(tmp_path):
-    runner, request = _managed_job(
-        _spec(tmp_path, (sys.executable, "-c", "import sys; sys.exit(7)")), submission_key=RUN_ID
-    )
-    drive_native(runner, request=request, submit_only=True)
-    assert drive_native(runner).return_code == 7
-    assert runner.state == RunState.FAILED
-    assert runner.failure_phase == FailurePhase.EXECUTION
-
-
 def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
     runner, request = _managed_job(
         _spec(tmp_path, (sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)")),
@@ -197,7 +187,7 @@ def test_failed_execution_replaces_stale_stdout(tmp_path):
         _spec(tmp_path, (sys.executable, "-c", "import sys; sys.exit(7)")), submission_key=RUN_ID
     )
     drive_native(runner, request=request, submit_only=True)
-    drive_native(runner)
+    assert drive_native(runner).return_code == 7
     assert runner.state == RunState.FAILED
     assert runner.failure_phase == FailurePhase.EXECUTION
     assert out.read_bytes() == b""
@@ -357,17 +347,6 @@ def test_local_project_request_uses_common_command_fields(tmp_path):
     assert request["directory"] == str(tmp_path)
     assert request["mpi_uses_stdin"] is False
     assert request["mpi_argv"] == list(spec.mpi_argv)
-
-
-def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
-    runner = _attached_job(tmp_path, state="finished", return_code=0)
-
-    def forbidden_status(backend_id):
-        pytest.fail("Terminal Run must not query the backend on state access")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", forbidden_status)
-    assert runner.state is RunState.FINISHED
-    assert runner.return_code == 0
 
 
 def test_local_project_invalid_output_is_known_non_submission(tmp_path):

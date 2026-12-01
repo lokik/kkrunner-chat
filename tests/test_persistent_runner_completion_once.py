@@ -308,31 +308,23 @@ def test_live_native_exit_is_immediately_visible_in_record(tmp_path, monkeypatch
     assert run.wait().return_code == 0
 
 
-def test_refresh_does_not_overwrite_native_exit_committed_during_query(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_refresh_preserves_concurrent_native_exit_and_confirmed_cancellation(tmp_path, monkeypatch, cancelled):
     run, job, manager, _ = _run(tmp_path, monkeypatch)
 
     def refresh(records):
+        if cancelled:
+            records = (save_snapshot(records[0], state=RunState.CANCELLED, return_code=None),)
         job.finish(RunState.FINISHED)
         return records
 
     monkeypatch.setattr(manager, "refresh", refresh)
-    assert run.refresh() == RunState.FINISHED
+    expected = RunState.CANCELLED if cancelled else RunState.FINISHED
+    assert run.refresh() == expected
     assert run.record.return_code == 0
-    assert run.wait().return_code == 0
-
-
-def test_live_exit_code_refines_confirmed_cancellation(tmp_path, monkeypatch):
-    run, job, manager, _ = _run(tmp_path, monkeypatch)
-
-    def refresh(records):
-        saved = save_snapshot(records[0], state=RunState.CANCELLED, return_code=None)
-        job.finish(RunState.FINISHED)
-        return (saved,)
-
-    monkeypatch.setattr(manager, "refresh", refresh)
-    assert run.refresh() == RunState.CANCELLED
-    assert run.return_code == 0
-    assert run.wait().state == RunState.CANCELLED
+    result = run.wait()
+    assert result.state == expected
+    assert result.return_code == 0
     assert manager.store.get(run.id).return_code == 0
 
 
