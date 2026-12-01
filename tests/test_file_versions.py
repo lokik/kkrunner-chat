@@ -24,15 +24,15 @@ def test_version_tracks_content_through_metadata_replacement_rewrite_and_removal
         path,
         ns=(original.st_atime_ns, original.st_mtime_ns + 1_000_000_000),
     )
-    assert version.current() == version
+    assert FileVersion.capture(version) == version
     assert version.state() is FileState.CURRENT
 
     # Replacing the inode with identical bytes also retains that identity.
     replacement = tmp_path / "replacement.dat"
     replacement.write_bytes(original_content)
     os.replace(replacement, path)
-    assert version.current() == version
-    assert len({version, version.current()}) == 1
+    assert FileVersion.capture(version) == version
+    assert len({version, FileVersion.capture(version)}) == 1
     assert version.state() is FileState.CURRENT
 
     # A same-size rewrite remains distinguishable even if mtime is restored.
@@ -42,7 +42,7 @@ def test_version_tracks_content_through_metadata_replacement_rewrite_and_removal
     path.write_bytes(changed_content)
     os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
     assert version.state() is FileState.OVERWRITTEN
-    assert version.current() != version
+    assert FileVersion.capture(version) != version
 
     # A missing file takes precedence over its previous content identity.
     path.unlink()
@@ -91,6 +91,10 @@ def test_strict_capture_cannot_disable_digest(tmp_path):
     assert FileVersion.capture(path, require_digest=True).available
     with pytest.raises(ValueError, match="strict capture"):
         FileVersion.capture(path, before=FileVersion.capture(path, digest=False).fingerprint)
+    version = FileVersion.capture(path, require_digest=True)
+    with pytest.raises(ValueError, match="strict capture of a path"):
+        FileVersion.capture(version, before=version.fingerprint, require_digest=True)
+    assert FileVersion.capture(version, digest=False).digest is None
 
 
 def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
@@ -113,27 +117,27 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
     monkeypatch.setattr(os, "stat", inspect)
-    assert original.current() is original
+    assert FileVersion.capture(original) is original
     assert not calls
     assert len(stats) == 1
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
 
     stats.clear()
-    refreshed = original.current()
+    refreshed = FileVersion.capture(original)
     assert len(stats) == 2  # initial pathname observation and final verification
     assert refreshed == original
     assert refreshed.fingerprint != original.fingerprint
     assert calls == [str(path)]
     calls.clear()
     stats.clear()
-    assert refreshed.current() is refreshed
+    assert FileVersion.capture(refreshed) is refreshed
     assert not calls
     assert len(stats) == 1
 
     path.write_bytes(b"new contents")
     stats.clear()
-    refreshed = refreshed.current()
+    refreshed = FileVersion.capture(refreshed)
     assert len(stats) == 2
     assert refreshed.available
     assert refreshed != original
