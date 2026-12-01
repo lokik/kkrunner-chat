@@ -225,14 +225,11 @@ class Run:
     def file_message(self):
         return self._record.file_message
 
-    def _set_file_state(self, file_state, *, files=None, file_failure_phase=None, file_message=None):
-        """Commit file facts; reconcile an uncertain write before returning or raising."""
+    def _commit_record(self, operation, *args, **kwargs):
+        """Adopt a record transition; reconcile an uncertain store publication."""
         with self._lock:
             try:
-                self._record = self._record.update_files(
-                    files=files, file_state=file_state,
-                    file_failure_phase=file_failure_phase, file_message=file_message,
-                )
+                self._record = operation(self._record, *args, **kwargs)
             except BaseException:
                 if self._record.store is not None:
                     try:
@@ -242,10 +239,14 @@ class Run:
                 raise
             return self._record
 
+    def _set_file_state(self, file_state, *, files=None, file_failure_phase=None, file_message=None):
+        return self._commit_record(
+            RunRecord.update_files, files=files, file_state=file_state,
+            file_failure_phase=file_failure_phase, file_message=file_message,
+        )
+
     def _record_native(self, status, *, before=None, backend_id=None):
-        with self._lock:
-            self._record = self._record.update_native(status, before=before, backend_id=backend_id)
-            return self._record
+        return self._commit_record(RunRecord.update_native, status, before=before, backend_id=backend_id)
 
     def _configure_observation(self, *, starting=False):
         record = self._record
@@ -961,7 +962,7 @@ class Run:
         with self._lock:
             if self.state == RunState.CANCELLED:
                 raise SubmissionNotStarted("Run was cancelled before submission")
-            self._record = self._record.begin_submission()
+            self._commit_record(RunRecord.begin_submission)
 
     def _publish_cancellation(self, status, before):
         with self._lock:
