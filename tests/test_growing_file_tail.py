@@ -765,6 +765,41 @@ def test_named_replay_reports_delivery_error_without_changing_native_facts(tmp_p
     asyncio.run(check())
 
 
+def test_subscription_retains_delivery_error_after_successful_retry(tmp_path):
+    import io
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    path = tmp_path / "out"
+    path.write_bytes(b"output")
+
+    async def check():
+        facts = {"state": "finished", "return_code": 0}
+        completion = asyncio.get_running_loop().create_future()
+        control = asyncio.StreamReader()
+
+        class Sink(io.BytesIO):
+            def write(self, data):
+                if not failed.is_set():
+                    failed.set()
+                    control.feed_data(b"unfollow\nfollow\n")
+                    raise OSError("receiver unavailable")
+                written = super().write(data)
+                completion.set_result(facts)
+                return written
+
+        failed = asyncio.Event()
+        sink = Sink()
+        reply = await asyncio.wait_for(controlled_named_files(
+            completion, sink, None, stdout_path=path, control=control,
+        ), 2)
+        assert failed.is_set()
+        assert sink.getvalue() == b"output"
+        assert reply == dict(facts, output_drained=True, output_error="receiver unavailable")
+        assert facts == {"state": "finished", "return_code": 0}
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("controlled", [False, True])
 def test_completed_replay_freezes_range_before_first_delivery(tmp_path, monkeypatch, notification_mode, controlled):
     import io
