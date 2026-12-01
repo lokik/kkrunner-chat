@@ -8,7 +8,8 @@ from kkrunner.client.file_session import _file_pair_evidence
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
-from kkrunner.targets import SshTarget
+from kkrunner.files.transport import query_target_files
+from kkrunner.targets import LocalTarget, SshTarget
 
 
 @pytest.mark.parametrize("role", ["output", "cache"])
@@ -26,7 +27,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
 
     def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
-        return query_files(paths, digest=digest)
+        return query_target_files(LocalTarget(), paths, digest=digest)
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     from dataclasses import replace
@@ -82,7 +83,7 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
         local.write_text("longer" if case == "unequal-size" else
                          "diff" if case == "unequal-content" else "data")
     info = local.stat() if local.exists() and policy != FileSyncPolicy.ALWAYS else None
-    observation, = query_files([str(remote)], digest=(
+    observation, = query_target_files(LocalTarget(), [str(remote)], digest=(
         info is not None and info.st_size == 4
     ))
     if case == "disappeared":
@@ -154,7 +155,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(
 
     def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
-        result = query_files(paths, digest=digest)
+        result = query_target_files(LocalTarget(), paths, digest=digest)
         if len(calls) == 1:
             for path in sources:
                 from pathlib import Path
@@ -176,7 +177,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
                      (list(entries), True)]
     assert local_reads == list(sources) * 3
-    assert digests == {item["path"]: item["digest"] for item in query_files(list(entries), digest=True)}
+    assert digests == {item["path"]: item["digest"] for item in query_target_files(LocalTarget(), list(entries), digest=True)}
 
 
 @pytest.mark.parametrize("required", [False, True])
@@ -186,7 +187,7 @@ def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monke
     entry = FileEntry(source, remote, optional=not required)
 
     def observe(target, paths, *, digest=False):
-        result = query_files(paths, digest=digest)
+        result = query_target_files(LocalTarget(), paths, digest=digest)
         source.unlink()
         return result
 
@@ -230,7 +231,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
         return opened
 
     def observe(target, paths, *, digest=False):
-        return query_files(paths, digest=digest)
+        return query_target_files(LocalTarget(), paths, digest=digest)
 
     def upload(target, pairs, *, source_directory, destination_directory, digest):
         assert pairs == [(str(local), str(remote))]
@@ -266,7 +267,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
 
     def observe(target, paths, *, digest=False):
         calls.append(("query", list(paths), digest))
-        return query_files(paths, digest=digest)
+        return query_target_files(LocalTarget(), paths, digest=digest)
 
     def upload(target, pairs, *, source_directory, destination_directory, digest):
         calls.append(("upload", pairs, digest))
@@ -288,7 +289,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
          destinations),
     ]
     assert group == {path: entry for path, entry in original_group.items() if path != absent}
-    assert digests == {retained: query_files([retained], digest=True)[0]["digest"],
+    assert digests == {retained: query_target_files(LocalTarget(), [retained], digest=True)[0]["digest"],
                        **dict.fromkeys(destinations, "new-digest")}
 
 
@@ -304,7 +305,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     path = str(remote)
 
     def observe(target, paths, *, digest=False):
-        return query_files(paths, digest=digest)
+        return query_target_files(LocalTarget(), paths, digest=digest)
 
     def unexpected_upload(*args, **kwargs):
         pytest.fail("An absent local source must not be uploaded")
@@ -318,7 +319,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
     if remote_kind == "empty":
         assert plan == {path: entry}
-        assert digests == {path: query_files([path], digest=True)[0]["digest"]}
+        assert digests == {path: query_target_files(LocalTarget(), [path], digest=True)[0]["digest"]}
     else:
         assert not plan
         assert not digests
@@ -415,7 +416,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     assert calls == [query_files]
     assert [entry.remote_path for entry in captured.inputs.entries] == [first, second]
     assert [entry.version.digest for entry in captured.inputs.entries] == [
-        item["digest"] for item in query_files([first, second], digest=True)
+        item["digest"] for item in query_target_files(LocalTarget(), [first, second], digest=True)
     ]
     assert all(entry.availability_state == "available" for entry in captured.inputs.entries)
     assert list(plan) == [first, second, cache]
@@ -454,11 +455,11 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     member, = captured.inputs.entries
     assert member.remote_path == present
     if digest_inputs:
-        assert member.version.digest == query_files([present], digest=True)[0]["digest"]
+        assert member.version.digest == query_target_files(LocalTarget(), [present], digest=True)[0]["digest"]
     else:
         assert member.version is None
     if with_cache:
-        assert dict(captured.outputs.cache_baselines) == {cache: tuple(query_files([cache])[0]["fingerprint"])}
+        assert dict(captured.outputs.cache_baselines) == {cache: tuple(query_target_files(LocalTarget(), [cache])[0]["fingerprint"])}
     else:
         assert captured.outputs.caches == ()
 

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 
-from kkrunner.files.fingerprints import stat_identity
+from kkrunner.files.fingerprints import FileFingerprint, stat_identity
 from kkrunner.files.paths import open_regular_file
 from kkrunner.support.decorators import depends_on, portable
 
@@ -106,7 +106,7 @@ def expand_file_patterns(sources, *, root=None):
 
 
 @portable
-@depends_on(_sources, file_digest, _file_kind, stat_identity, expand_file_patterns)
+@depends_on(_sources, file_digest, stat_identity, expand_file_patterns)
 def query_files(sources, *, root=None, digest=False, additional_sources=None):
     """Return one JSON-safe observation per distinct path, in first-seen order.
 
@@ -120,6 +120,7 @@ def query_files(sources, *, root=None, digest=False, additional_sources=None):
     indicating membership in the primary sources, independent of overlap.
     """
     import os
+    import stat
     from pathlib import Path
 
     sources = _sources(sources)
@@ -152,15 +153,13 @@ def query_files(sources, *, root=None, digest=False, additional_sources=None):
                     resolved.relative_to(real_root)
                 except ValueError as exc:
                     raise ValueError(f"Expanded file {resolved} is outside source root {root}") from exc
-            kind = _file_kind(info.st_mode)
             fingerprint = stat_identity(info)
-            item = {"path": path, "status": "ok", "type": kind,
-                    "fingerprint": list(fingerprint)}
+            item = {"path": path, "status": "ok", "fingerprint": list(fingerprint)}
             needs_digest = (
                 path in digest and (digest[path] is None or digest[path] == info.st_size)
                 if isinstance(digest, dict) else digest
             )
-            if needs_digest and kind == "file":
+            if needs_digest and stat.S_ISREG(info.st_mode):
                 item["digest"] = file_digest(path, before=fingerprint)
         except FileNotFoundError:
             item = {"path": path, "status": "missing"}
@@ -379,11 +378,13 @@ def ensure_directories(paths, *, root, create=True):
 
 
 def checked_files(results):
-    """Raise genuine filesystem errors, leaving missing entries explicit."""
+    """Decode target fingerprints and raise filesystem errors, keeping missing entries."""
     for item in results:
         if item["status"] == "error":
             error = item["error"]
             raise OSError(error.get("errno") or errno.EIO, error["message"], item["path"])
+        if item["status"] == "ok":
+            item["fingerprint"] = FileFingerprint(*item["fingerprint"])
     return results
 
 

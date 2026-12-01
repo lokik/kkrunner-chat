@@ -17,7 +17,7 @@ import sys
 
 import pytest
 
-from kkrunner.files import queries
+from kkrunner.files import FileFingerprint, queries
 from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget
 
@@ -28,7 +28,7 @@ from .transfer_helpers import local_query_files
 def _matching_paths(target, sources, root):
     items = query_target_files(target, sources, root=root)
     return tuple(sorted(item["path"] for item in items
-                        if item["status"] == "ok" and item["type"] == "file"))
+                        if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode)))
 
 
 def test_directory_members_covers_dotfiles_and_empty_directories(tmp_path):
@@ -311,12 +311,11 @@ def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
         "path": str(regular),
         "status": "ok",
         "fingerprint": list(queries.stat_identity(regular.stat())),
-        "type": "file",
         "digest": hashlib.sha256(b"contents").hexdigest(),
     }
     assert results[0]["fingerprint"][3:5] == [8, regular.stat().st_mtime_ns]
-    assert results[1]["type"] == "directory"
-    assert results[2]["type"] == "file"  # stat follows links
+    assert stat.S_ISDIR(results[1]["fingerprint"][2])
+    assert stat.S_ISREG(results[2]["fingerprint"][2])  # stat follows links
     assert results[3:] == [{"path": str(path), "status": "missing"} for path in paths[3:]]
     assert queries.query_files([]) == []
 
@@ -357,7 +356,7 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         transport = factory()
         results = query_target_files(transport, paths)
         assert [item["path"] for item in results] == list(map(str, paths))
-        assert all(item["status"] == "ok" and item["fingerprint"][3] == 4 for item in results)
+        assert all(item["status"] == "ok" and item["fingerprint"].size == 4 for item in results)
         for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
             assert query_target_files(transport, source) == results[:1]
         assert query_target_files(transport, iter(paths)) == results
@@ -368,8 +367,9 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
             transport, [tmp_path / "missing", tmp_path / "directory.dat", paths[0]], digest=True,
         )
         assert missing["status"] == "missing" and "digest" not in missing
-        assert directory["type"] == "directory" and "digest" not in directory
-        assert regular["fingerprint"][3:5] == [4, paths[0].stat().st_mtime_ns]
+        assert stat.S_ISDIR(directory["fingerprint"].mode) and "digest" not in directory
+        assert isinstance(regular["fingerprint"], FileFingerprint)
+        assert regular["fingerprint"] == FileFingerprint.from_stat(paths[0].stat())
         assert regular["digest"] == hashlib.sha256(b"data").hexdigest()
 
     check()
@@ -387,7 +387,7 @@ def test_ssh_combines_globs_and_metadata_in_one_request(tmp_path):
 
     items = query_target_files(Observed(), ["*.dat", "*.txt"], root=tmp_path)
     assert len(items) == 3
-    assert all(item["fingerprint"][4] == os.stat(item["path"]).st_mtime_ns for item in items)
+    assert all(item["fingerprint"].mtime_ns == os.stat(item["path"]).st_mtime_ns for item in items)
     assert len(calls) == 1
     assert calls[0][1] == "-c"
     from kkrunner.targets.implementations.ssh.source import portable_bundle
@@ -436,7 +436,8 @@ def test_special_file_metadata_does_not_open_fifo(tmp_path):
     path = tmp_path / "fifo"
     os.mkfifo(path)
     assert stat.S_ISFIFO(path.stat().st_mode)
-    assert queries.query_files([path], digest=True)[0]["type"] == "other"
+    item, = queries.query_files([path], digest=True)
+    assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
 
 
 def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
@@ -798,7 +799,7 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
 
     # Generic rooted discovery still permits aliases inside the root.
     items = queries.query_files(pattern, root=root)
-    assert len(items) == 1 and items[0]["type"] == "file"
+    assert len(items) == 1 and stat.S_ISREG(items[0]["fingerprint"][2])
 
     with pytest.raises(ValueError, match="symbolic-link alias"):
         queries.discover_members([(pattern, "pattern")], root=root, reject_file_aliases=True)

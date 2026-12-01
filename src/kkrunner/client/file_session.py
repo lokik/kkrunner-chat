@@ -79,9 +79,9 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
             needed = list(dict.fromkeys(
                 remote for entry in entries
                 for remote, info in ((entry.remote_path, local_info[entry.local_path]),)
-                if observed[remote]["status"] == "ok" and observed[remote]["type"] == "file"
+                if observed[remote]["status"] == "ok" and stat.S_ISREG(observed[remote]["fingerprint"].mode)
                 and info is not None and "digest" not in observed[remote]
-                and (not stat.S_ISREG(info.st_mode) or info.st_size == FileFingerprint(*observed[remote]["fingerprint"]).size)
+                and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["fingerprint"].size)
             ))
             if not needed:
                 break
@@ -93,9 +93,8 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
 def _file_pair_evidence(local, remote, info):
     """Return comparable local/remote identities and any captured local version."""
     local_value = None if info is None else info.st_size
-    remote_value = (FileFingerprint(*remote["fingerprint"]).size
-                    if remote is not None and remote["status"] == "ok"
-                    and remote["type"] == "file" else None)
+    remote_value = (remote["fingerprint"].size if remote is not None and remote["status"] == "ok"
+                    and stat.S_ISREG(remote["fingerprint"].mode) else None)
     version = None
     if local_value is not None and remote_value is not None and (
             local_value == remote_value or not stat.S_ISREG(info.st_mode)):
@@ -338,17 +337,18 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_pa
     for item in observations:
         if item["status"] != "ok":
             continue
-        path, kind = item["path"], item["type"]
+        path, fingerprint = item["path"], item["fingerprint"]
+        regular = stat.S_ISREG(fingerprint.mode)
         if observation_paths:
-            if kind == "file":
+            if regular:
                 present.add(path)
             if "digest" in item:
                 digests[path] = item["digest"]
         if not capture_caches or not item["matched"]:
             continue
-        if kind == "file":
-            signatures[path] = tuple(item["fingerprint"])
-        elif kind == "directory" and path in tree_directories:
+        if regular:
+            signatures[path] = tuple(fingerprint)
+        elif stat.S_ISDIR(fingerprint.mode) and path in tree_directories:
             signatures[path] = ("directory",)
     outputs = manifest.outputs
     if capture_caches:
@@ -528,7 +528,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
         for entry in regular.values():
             item = observed.get(entry.remote_path)
             if (not entry.optional and item is not None
-                    and (item["status"] != "ok" or item["type"] != "file")):
+                    and (item["status"] != "ok" or not stat.S_ISREG(item["fingerprint"].mode))):
                 message = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
                 mark(entry.local_path, "failed", message)
                 failure = failure or message
@@ -561,7 +561,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
             available = transfer or version is not None
         else:
             signature = (tuple(item["fingerprint"])
-                         if item["status"] == "ok" and item["type"] == "file" else None)
+                         if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
             available = transfer = signature is not None and signature != baselines.get(remote)
         if transfer:
             downloads[local] = remote

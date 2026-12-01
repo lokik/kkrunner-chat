@@ -455,7 +455,7 @@ def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeyp
     item = {"path": path, "status": status}
     if status == "ok":
         import stat
-        item.update(type="file", fingerprint=[1, 2, stat.S_IFREG | 0o644, 10,
+        item.update(fingerprint=[1, 2, stat.S_IFREG | 0o644, 10,
                                               1729000000250000000, 1729000000250000000])
         if digest:
             item["digest"] = "1234abcd"
@@ -476,7 +476,11 @@ def test_ssh_file_queries_distinguish_absence_and_errors(digest, status, monkeyp
         with pytest.raises(PermissionError):
             query()
     else:
-        assert query() == [item]
+        expected = dict(item)
+        if status == "ok":
+            from kkrunner.files import FileFingerprint
+            expected["fingerprint"] = FileFingerprint(*item["fingerprint"])
+        assert query() == [expected]
     assert len(calls) == 1
     command, payload, checked = calls[0]
     assert command[:2] == (sys.executable, "-c")
