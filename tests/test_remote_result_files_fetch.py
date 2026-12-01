@@ -2666,6 +2666,63 @@ def test_collection_checks_previous_digest_before_recreating_missing_output(tmp_
         assert files.captured_at is not None
 
 
+def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):
+    from kkrunner import RunStore
+    from kkrunner.files import transfer
+    from kkrunner.runs import RunManager
+
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    entries = []
+    for name in ("result[1].dat", "result[2].dat"):
+        path, source = local / name, remote / name
+        path.write_text(name)
+        source.write_text(name)
+        version = FileVersion.capture(path, require_digest=True)
+        path.unlink()
+        entries.append(FileEntry(str(path), str(source), version=version))
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = ExecutionClient(target=SshTarget("loopback"))
+    record = manager.store.save(manager.new_record(
+        directory=local, remote_directory=remote, target=client.target,
+        backend=client.backend,
+        files=FileManifest(
+            mapping=FileMapping(str(local), str(remote)),
+            outputs=OutputFiles(tuple(entries), captured_at="2026-10-13T08:00:00+00:00"),
+        ),
+    ))
+    record = save_snapshot(
+        record, state=RunState.FINISHED, return_code=0,
+        execution=record.execution.submitted("historical"), file_state=RunFileState.DONE,
+    )
+    publish = transfer._publish_staged_file
+    published = []
+
+    def interrupt_second(temporary, destination, **kwargs):
+        if published:
+            raise KeyboardInterrupt
+        result = publish(temporary, destination, **kwargs)
+        published.append(str(destination))
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transfer, "_publish_staged_file", interrupt_second)
+        with pytest.raises(KeyboardInterrupt):
+            manager.retrieve_result_files(record)
+    assert len(published) == 1
+    current = manager.store.get(record.id)
+    for entry in current.files.outputs:
+        complete = entry.local_path in published
+        assert (entry.availability_state == "available") == complete
+        assert (local / entry.local_path).exists() == complete
+        if complete:
+            assert (local / entry.local_path).read_text() == (local / entry.local_path).name
+    restored = manager.retrieve_result_files(current)
+    assert all(entry.availability_state == "available" for entry in restored.files.outputs)
+    assert [entry.version for entry in restored.files.outputs] == [entry.version for entry in entries]
+
+
 def test_interrupted_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
