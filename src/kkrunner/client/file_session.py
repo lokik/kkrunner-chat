@@ -28,6 +28,7 @@ from kkrunner.files.paths import discovered_paths, rooted_literal_pattern
 from kkrunner.files.queries import (
     discover_members, ensure_directories,
 )
+from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
@@ -101,7 +102,8 @@ def _file_pair_evidence(local, remote, info):
             local_value == remote_value or not stat.S_ISREG(info.st_mode)):
         remote_value = remote["digest"]
         try:
-            version = FileVersion.capture(local, require_digest=True)
+            before = FileFingerprint.from_stat(info) if stat.S_ISREG(info.st_mode) else None
+            version = FileVersion.capture(local, require_digest=True, before=before)
         except FileNotFoundError:
             pass
         local_value = None if version is None else version.digest

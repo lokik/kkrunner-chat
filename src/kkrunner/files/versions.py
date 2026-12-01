@@ -77,24 +77,29 @@ class FileVersion:
         *,
         digest: bool = True,
         require_digest: bool = False,
+        before: FileFingerprint | None = None,
     ) -> "FileVersion":
         """Capture *path*, optionally requiring a stable content digest.
 
         A digest is never associated with metadata observed before or after a
         concurrent rewrite. Strict callers such as persistent-history capture
         retry once on unstable observations, but fail on I/O errors or
-        nonregular filesystem objects.
+        nonregular filesystem objects. Strict capture can reuse a prior
+        regular-file fingerprint; the opened file and final path must still
+        agree with the captured identity before a digest is returned.
         """
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
+        if before is not None and not require_digest:
+            raise ValueError("Reusing an observed fingerprint requires strict capture")
         return cls._capture(Path(normalized_local_path(path)),
-                            digest=digest, require_digest=require_digest)
+                            digest=digest, require_digest=require_digest, fingerprint=before)
 
     @classmethod
-    def _capture(cls, resolved, *, digest=True, require_digest=False, previous=None):
-        fingerprint = None
+    def _capture(cls, resolved, *, digest=True, require_digest=False, previous=None, fingerprint=None):
         try:
-            fingerprint = file_fingerprint(resolved)
+            if fingerprint is None:
+                fingerprint = file_fingerprint(resolved)
             if not stat_module.S_ISREG(fingerprint.mode):
                 if require_digest:
                     raise FileVersionCaptureError(f"Expected file at {resolved}")
