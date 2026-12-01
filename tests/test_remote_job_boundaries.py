@@ -36,7 +36,7 @@ def _fake_run(monkeypatch, execution, *args, **kwargs):
 def _refresh(job):
     """Refresh through the owning Run and inspect committed native facts."""
     job.refresh()
-    return job.record.observed_status()
+    return job.record
 
 
 class _BackendExecution:
@@ -109,13 +109,13 @@ def test_inflight_submission_reports_one_client_status(tmp_path, monkeypatch):
         task = asyncio.create_task(asyncio.to_thread(job._execute_native, request=request, submit_only=True))
         assert await asyncio.to_thread(entered.wait, 5)
         try:
-            assert job.state == job.record.observed_status().state == RunState.SUBMITTING
-            assert job.record.observed_status().return_code is None
+            assert job.state == job.record.state == RunState.SUBMITTING
+            assert job.record.return_code is None
             assert job.backend_id is None
         finally:
             release.set()
             await task
-        assert job.state == job.record.observed_status().state == RunState.QUEUED
+        assert job.state == job.record.state == RunState.QUEUED
         assert job.backend_id == "opaque-job"
 
     from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -133,7 +133,7 @@ def test_backend_job_status_excludes_download_and_processing(tmp_path, monkeypat
     assert result.return_code == 0
     assert job.backend_id == "opaque-job"
     # The committed record is passive; Run.refresh() invokes the backend.
-    status = job.record.observed_status()
+    status = job.record
     assert status.state is RunState.FINISHED
     assert status.return_code == 0
     assert execution.status_calls == 0
@@ -500,7 +500,7 @@ def test_interrupted_observer_does_not_publish_loss_after_native_completion(term
     execution = _BackendExecution()
     job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
-                                     if terminal else ExecutionStatus(RunState.RUNNING)))
+                                     if terminal else ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")))
     lost = job._observation_lost
     publications = []
 
@@ -517,6 +517,9 @@ def test_interrupted_observer_does_not_publish_loss_after_native_completion(term
         drive_native(job)
     assert publications == ([] if terminal else [True])
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
+    if not terminal:
+        assert job.record.file_failure_phase == FailurePhase.OUTPUT
+        assert job.record.file_message == "publisher disconnected"
 
 
 @pytest.mark.parametrize("error_type", [OSError, asyncio.CancelledError, SystemExit])
@@ -551,7 +554,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
     assert job.return_code == (0 if terminal else None)
     if not terminal:
-        assert job.record.observed_status().message == str(error)
+        assert job.record.message == str(error)
     assert job._native_scope is None
 
 
@@ -629,7 +632,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path, monkeypa
         release_query.set()
         query.join(5)
     assert not query.is_alive()
-    assert refreshed == [ExecutionStatus(RunState.FAILED, return_code=7)]
+    assert [(record.state, record.return_code) for record in refreshed] == [(RunState.FAILED, 7)]
     assert job.state == RunState.FAILED
 
 
@@ -779,7 +782,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         status, error, interrupted = await cancellation
         assert error is interrupted is None
         assert status.state == RunState.RUNNING
-        assert _refresh(job) == job.record.observed_status()
+        assert _refresh(job) == job.record
         assert job.record.return_code == 0
 
     from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -908,7 +911,8 @@ def test_confirmed_terminal_status_survives_weaker_observer_reply(tmp_path, monk
         future = pool.submit(drive_native, job)
         try:
             assert entered.wait(5)
-            assert _refresh(job) == ExecutionStatus(RunState.FINISHED, return_code=0)
+            refreshed = _refresh(job)
+            assert (refreshed.state, refreshed.return_code) == (RunState.FINISHED, 0)
         finally:
             release.set()
         record = future.result(timeout=5)
@@ -930,15 +934,16 @@ def test_output_publication_cannot_replace_known_exit(tmp_path, final, monkeypat
 
     execution.status = status
     job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    before = job.record.observed_status()
+    before = job.record
     observed = _refresh(job)
     assert observed.state == RunState.FINISHED
     assert observed.return_code == 0
-    assert not observed.output_pending
-    assert observed.file_error == final.file_error
-    assert before.output_pending
-    assert before.file_error is None
-    assert job.record.observed_status() == observed
+    assert observed.file_state == RunFileState.DISCOVERING
+    assert observed.file_message == final.file_error
+    assert observed.file_failure_phase == (FailurePhase.OUTPUT if final.file_error else None)
+    assert before.file_state == RunFileState.WAITING
+    assert before.file_message is None
+    assert job.record == observed
     assert job.state == observed.state
 
 
@@ -966,7 +971,8 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path, mon
     execution.cancel = cancel
     job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
     assert job.cancel().return_code == 0
-    assert job.record.observed_status() == ExecutionStatus(RunState.FINISHED, return_code=0)
+    assert (job.record.state, job.record.return_code) == (RunState.FINISHED, 0)
+    assert job.record.failure_phase is None
 
 
 def test_cancelled_job_keeps_outcome_when_observer_supplies_code(tmp_path, monkeypatch):

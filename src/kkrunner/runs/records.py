@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from kkrunner.runs.stores import RunStoreProtocol
 
 from kkrunner.files.manifest import FileManifest
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
+from kkrunner.execution import FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.runs.metadata import freeze_metadata
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.support.durability import (
@@ -247,14 +247,6 @@ class RunRecord:
     def native_observation_pending(self):
         """Whether native exit or producer publication is still unconfirmed."""
         return not self.state.is_terminal or self.file_state in (RunFileState.NEW, RunFileState.WAITING)
-
-    def observed_status(self):
-        """Project the committed native outcome and producer publication evidence."""
-        return ExecutionStatus.from_record(
-            self,
-            output_pending=self.state.is_terminal and self.file_state == RunFileState.WAITING,
-            file_error=self.file_message if self.file_failure_phase == FailurePhase.OUTPUT else None,
-        )
 
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
                      file_message=None):

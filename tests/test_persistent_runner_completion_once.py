@@ -261,7 +261,7 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
     assert run.state == states[-1]
     assert manager.store.get(run.id).state == states[-1]
     if stale:
-        assert run.failure_message == job.record.observed_status().message == "requeued"
+        assert run.failure_message == job.record.message == "requeued"
 
 
 def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):

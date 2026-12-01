@@ -179,19 +179,11 @@ def test_file_failure_preserves_recorded_execution_facts(tmp_path):
     )
     failed = manager.mark_failed(collecting, message="download failed")
     assert failed.file_state == RunFileState.FAILED
-    assert ExecutionStatus.from_record(failed) == ExecutionStatus.from_record(collecting)
-    assert ExecutionStatus.from_record(failed) == ExecutionStatus(
-        RunState.FINISHED, return_code=0, message="complete",
-    )
-    # Live observation flags remain independent of stored file lifecycle facts.
-    assert ExecutionStatus.from_record(collecting, output_pending=True) == ExecutionStatus(
-        RunState.FINISHED, return_code=0, message="complete",
-        output_pending=True,
-    )
-    assert ExecutionStatus.from_record(failed, file_error="publisher disconnected") == ExecutionStatus(
-        RunState.FINISHED, return_code=0, message="complete",
-        file_error="publisher disconnected",
-    )
+    assert failed.state == collecting.state == RunState.FINISHED
+    assert failed.return_code == collecting.return_code == 0
+    assert failed.message == collecting.message == "complete"
+    assert failed.failure_phase == collecting.failure_phase is None
+    assert failed.file_message == "download failed"
 
 
 @pytest.mark.parametrize("repeat_identity", [False, True])
@@ -639,8 +631,9 @@ def test_producer_decision_survives_owner_exit_without_requery(tmp_path, storage
         assert decided.file_state == RunFileState.DISCOVERING
         assert decided.is_active and decided.finished_at is None
         assert decided.files == running.files
-        assert decided.observed_status().file_error == error
-        assert not decided.observed_status().output_pending
+        assert decided.file_message == error
+        assert decided.file_failure_phase == (FailurePhase.OUTPUT if error else None)
+        assert not decided.native_observation_pending
         assert pending.update_native(ExecutionStatus(RunState.FINISHED, output_pending=True)) == decided
         # A late contrary publication decision must not replace the first final decision.
         assert pending.update_native(ExecutionStatus(RunState.FINISHED, file_error=None if error else "late error")) == decided

@@ -180,7 +180,10 @@ def test_cancel_during_submit_is_dispatched_after_submission(submit_only, monkey
         try:
             assert execution.entered.wait(5)
             assert job.state == RunState.SUBMITTING
-            assert job.record.observed_status() == ExecutionStatus(RunState.SUBMITTING)
+            assert job.record.state == RunState.SUBMITTING
+            assert job.record.return_code is None
+            assert job.record.failure_phase is None
+            assert job.record.message is None
             cancellation = _queued_cancel(pool, job, monkeypatch)
             assert not cancellation.done()
         finally:
