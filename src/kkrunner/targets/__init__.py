@@ -20,6 +20,19 @@ def __dir__():
     return sorted(set(globals()) | set(__all__))
 
 
+def configured_target(target=None):
+    """Select an available target, retaining an explicitly provided instance."""
+    if target is None:
+        from kkrunner.targets import LocalTarget
+        target = LocalTarget()
+    elif isinstance(target, str):
+        from kkrunner.targets import SshTarget
+        target = SshTarget(target)
+    if not target.available:
+        raise ValueError(f"Unsupported transport {target.kind!r}; only local history is available")
+    return target
+
+
 def require_persistable_target(transport):
     """Accept built-in targets and read-only unsupported transport settings."""
     from .implementations.local.target import LocalTarget

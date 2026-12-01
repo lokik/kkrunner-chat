@@ -7,7 +7,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner.client.backend_execution import (
     acknowledge_native, cancel_native, recover_submission, status_executions,
 )
-from kkrunner.files.manifest import FileMapping, FileSyncPolicy
+from kkrunner.targets import configured_target
 
 
 class ExecutionClient:
@@ -19,123 +19,19 @@ class ExecutionClient:
 
     def __init__(self, backend=None, *, target=None, backend_options=None):
         self.backend = configured_backend(backend, options=backend_options)
-        if target is None:
-            from kkrunner.targets import LocalTarget
-            target = LocalTarget()
-        elif isinstance(target, str):
-            from kkrunner.targets import SshTarget
-            target = SshTarget(target)
-        self.target = target
-        if not self.target.available:
-            raise ValueError(f"Unsupported transport {self.target.kind!r}; only local history is available")
+        self.target = configured_target(target)
 
-    def create_run(
-        self, spec, *, tracked=False, detached=None, process_result=None,
-        callback=None, output_listener=None, preprocess=None,
-        metadata=None, processing_required=None, run_id=None, project_id=None,
-    ):
-        """Create an unstarted Run using this configured client."""
-        from uuid import uuid4
-
-        from kkrunner.client.execution_request import require_named_files
-        from kkrunner.files.manifest import FileManifest
-        from kkrunner.runs.base import ExecutionSpec
-        from kkrunner.runs.manager import RunManager
-        from kkrunner.runs.model import WorkingDirectory
-        from kkrunner.runs.records import RunRecord
+    def create_run(self, spec, **options):
+        """Create an unstarted Run with this configuration."""
         from kkrunner.runs.run import Run
-        from kkrunner.targets import require_persistable_target
 
-        if not isinstance(spec, ExecutionSpec):
-            spec = ExecutionSpec(spec)
+        return Run.create(spec, backend=self.backend, target=self.target, **options)
 
-        if isinstance(tracked, RunManager):
-            manager = tracked
-        elif tracked is True:
-            manager = RunManager.get_default()
-        elif tracked is False:
-            manager = None
-        else:
-            raise TypeError("tracked must be bool or a RunManager")
+    def run(self, argv, **options):
+        """Run a command with this configuration and wait for completion."""
+        from kkrunner._convenience import run
 
-        if detached is None:
-            detached = self.default_detached
-        if type(detached) is not bool:
-            raise TypeError("detached must be None or bool")
-        if (detached != self.default_detached
-                and not self.backend.implementation.flexible_detachment):
-            raise ValueError("Detached policy is fixed by the selected backend")
-
-        if manager is not None:
-            if manager.store is None:
-                raise ValueError("A tracked Run requires a RunManager with a store")
-            require_persistable_target(self.target)
-        elif project_id is not None:
-            raise ValueError("Project membership requires a tracked Run")
-        if processing_required is False and process_result is not None:
-            raise ValueError("A result callback requires processing_required=True")
-
-        submission_key = uuid4().hex if manager is not None else None
-
-        plan = spec.file_plan
-        directory = WorkingDirectory(plan.directory)
-        files = FileManifest.from_plan(plan, directory=directory.local)
-        if not self.target.is_local:
-            require_named_files(plan, files, message="Remote execution requires named files")
-        mapping = plan.mapping.canonicalized(self.target)
-        record = RunRecord.new(
-            files=files, metadata=metadata,
-            processing_required=process_result is not None if processing_required is None else processing_required,
-            directory=directory, target=self.target, backend=self.backend,
-            run_id=run_id, project_id=project_id, submission_key=submission_key,
-            detached=detached,
-        )
-        return Run(
-            manager=manager, record=record, spec=spec,
-            submission_mapping=mapping,
-            process_result=process_result, callback=callback,
-            preprocess=preprocess,
-            output_listener=output_listener,
-        )
-
-    def run(
-        self, argv, *, directory=".", input_file=None, output_file=None,
-        stdin=None, error_file=None, input_files=(), output_files=(), cache_files=(),
-        mpi_argv=None, mpi=None, mapping=FileMapping(),
-        input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED, mpi_uses_stdin=True,
-        tracked=False, detached=None, project_id=None, process_result=None, output_listener=None,
-    ):
-        """Run a command and wait; Direct attached displays unredirected output."""
-        import sys
-
-        from kkrunner.files.plan import FilePlan
-        from kkrunner.runs.base import ExecutionSpec
-
-        plan = FilePlan(
-            directory=directory, input_file=input_file, output_file=output_file,
-            stdin=stdin, error_file=error_file, input_files=input_files,
-            output_files=output_files, cache_files=cache_files,
-            mapping=mapping, input_sync=input_sync, output_sync=output_sync,
-        )
-        spec = ExecutionSpec(argv, file_plan=plan, mpi_argv=mpi_argv,
-                             mpi=mpi, mpi_uses_stdin=mpi_uses_stdin)
-        # Managed jobs and detached Direct do not implicitly subscribe to
-        # files. Only a native attached Direct session has console streams.
-        effective_detached = self.backend.implementation.default_detached if detached is None else detached
-        if (output_listener is None and self.backend.name == "direct"
-                and not effective_detached and (plan.output_file is None or plan.error_file is None)):
-            def output_listener(text, kind):
-                if kind == "out" and plan.output_file is None:
-                    sys.stdout.write(text)
-                    sys.stdout.flush()
-                elif kind == "err" and plan.error_file is None:
-                    sys.stderr.write(text)
-                    sys.stderr.flush()
-
-        return self.create_run(
-            spec, tracked=tracked, detached=detached, project_id=project_id,
-            process_result=process_result, output_listener=output_listener,
-        ).run()
+        return run(argv, backend=self.backend, target=self.target, **options)
 
     @classmethod
     def from_config(cls, target, backend):

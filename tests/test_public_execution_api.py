@@ -14,7 +14,11 @@ from kkrunner import (
 )
 
 
-def test_one_shot_run_displays_available_unredirected_output(capsys):
+def test_one_shot_run_displays_available_unredirected_output(capsys, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("One-shot execution must not construct an ExecutionClient")
+
+    monkeypatch.setattr(ExecutionClient, "__init__", unexpected)
     result = kkrunner.run([sys.executable, "-c", "import sys; print(42); print('err', file=sys.stderr)"])
     assert result.return_code == 0
     captured = capsys.readouterr()
@@ -85,7 +89,11 @@ print(42)
     assert manager.store.get(job.id).state == kkrunner.RunState.FINISHED
 
 
-def test_create_without_explicit_client():
+def test_create_without_explicit_client(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Run creation must not construct an ExecutionClient")
+
+    monkeypatch.setattr(ExecutionClient, "__init__", unexpected)
     run = Run.create(sys.executable)
     assert run.spec.argv == (sys.executable,)
     assert isinstance(run.execution.target, LocalTarget)
