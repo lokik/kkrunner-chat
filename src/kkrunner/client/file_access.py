@@ -69,7 +69,7 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                                       if expected is not None)
     if best_effort:
         options["best_effort"] = True
-    error = None
+    error = batch_error = None
     try:
         transport.get_files(
             target, [(remote, path) for path, (remote, _, _) in transfers.items()],
@@ -79,23 +79,24 @@ def download_result_files(target, transfers, *, source_directory, destination_di
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:
             raise
-        for path in transfers:
-            received.setdefault(path, str(exc))
+        batch_error = str(exc)
     finally:
         for destination, (_, _, aliases) in transfers.items():
-            if destination not in received:
+            if destination not in received and batch_error is None:
                 continue
-            result = received[destination]
+            result = received.get(destination, batch_error)
             for path in aliases:
                 try:
                     if isinstance(result, FileVersion):
                         mark(path, "available", version=result)
                     else:
                         mark(path, "failed", result)
-                        error = error or OSError(result)
+                        if not best_effort and error is None:
+                            error = OSError(result)
                 except FileVersionCaptureError as exc:
                     mark(path, "failed", str(exc))
-                    error = error or exc
+                    if not best_effort and error is None:
+                        error = exc
     if error is not None and not best_effort:
         raise error
 
