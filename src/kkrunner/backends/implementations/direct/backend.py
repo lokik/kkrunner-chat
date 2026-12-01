@@ -227,20 +227,19 @@ class DirectBackend(Backend):
                     stop()
 
                 async def read_control(stop_requested):
-                    nonlocal cancelled, output
+                    nonlocal output
                     # Only attached Direct owns native pipes and lifetime.
                     try:
                         while line := await control.readline():
                             command = line.strip()
                             if command == b"cancel":
-                                cancelled = True
-                                stop_requested.set_result(None)
+                                stop_requested.set_result(True)
                                 return
                             if command in (b"follow", b"unfollow"):
                                 output = command == b"follow"
                     finally:
                         if child.returncode is None and not stop_requested.done():
-                            stop_requested.set_result(None)
+                            stop_requested.set_result(False)
 
                 async def wait_native():
                     code = await wait_detached_process(child)
@@ -339,7 +338,7 @@ class DirectBackend(Backend):
                         owns_pipes = True
                         facts = await collect_piped_process(
                             child, exited, stop_requested, emit,
-                            on_exit=lambda code, stopped: process_exit_reply(code, cancelled=cancelled and stopped),
+                            on_exit=lambda code, cancelled: process_exit_reply(code, cancelled=cancelled),
                         )
                         if control_task.done():
                             control_task.result()
