@@ -269,9 +269,18 @@ class RunRecord:
         if files is not None and self.files.outputs.captured_at is None:
             changes["files"] = files
         if file_state is not None:
-            if file_state == RunFileState.POSTPROCESSING and self.state == RunState.CANCELLED:
-                # The claim observes the latest native facts inside the transaction.
-                file_state = RunFileState.DONE
+            if file_state == RunFileState.POSTPROCESSING:
+                if not self.processing_required or not self.state.is_terminal:
+                    raise ValueError("Processing requires an ended calculation and a declared processor")
+                if not (self.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                        or (self.file_state == RunFileState.FAILED
+                            and self.file_failure_phase == FailurePhase.POSTPROCESSING)):
+                    raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
+                if self.files.outputs.captured_at is None:
+                    raise ValueError("Postprocessing requires captured artifacts")
+                if self.state == RunState.CANCELLED:
+                    # Cancellation may have been confirmed after the caller resolved the record.
+                    file_state = RunFileState.DONE
             changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
                            file_message=file_message)
             if not file_state.is_terminal:

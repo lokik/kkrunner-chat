@@ -395,7 +395,8 @@ def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memor
         file_state=RunFileState.READY,
         files=capture_result_files(record.files),
     ))
-    completed = ready.update_files(file_state=RunFileState.FAILED)
+    completed = ready.update_files(file_state=RunFileState.FAILED,
+                                   file_failure_phase=FailurePhase.POSTPROCESSING)
     current = completed.update_files(file_state=RunFileState.POSTPROCESSING)
     get = store.get
     reads = []

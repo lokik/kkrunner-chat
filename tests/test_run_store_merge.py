@@ -548,13 +548,15 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
     from kkrunner import MemoryRunStore
     from kkrunner.runs.records import RunRecord
     from kkrunner.execution import FailurePhase
+    from kkrunner.files.availability import capture_result_files
 
-    record = RunRecord.new(directory=tmp_path)
+    record = RunRecord.new(directory=tmp_path, processing_required=True)
     if storage != "local":
         store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
         record = store.save(record)
     ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    failed = ended.update_files(file_state=RunFileState.FAILED,
+    ready = ended.update_files(files=capture_result_files(ended.files), file_state=RunFileState.READY)
+    failed = ready.update_files(file_state=RunFileState.FAILED,
                                 file_failure_phase=FailurePhase.POSTPROCESSING,
                                 file_message="parser error")
     assert failed.finished_at is not None
