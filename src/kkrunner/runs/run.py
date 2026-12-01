@@ -59,11 +59,15 @@ class Run:
         self, *, record, manager=None, spec=None,
         process_result=None, callback=None,
         preprocess=None,
-        output_listener=None, submission_mapping=None,
+        output_listener=None,
     ):
         if process_result is not None and not record.processing_required:
             raise ValueError("Result processing was not declared in RunRecord")
-        self._submission_mapping = submission_mapping
+        # Only a pending remote submission needs a frozen local mapping root.
+        target = record.execution.target
+        self._submission_mapping = (spec.mapping.canonicalized(target)
+                                    if spec is not None and record.store is None and not target.is_local
+                                    else None)
         self._spec = spec
         self._owns_execution = spec is not None
         self.manager = manager
@@ -144,7 +148,6 @@ class Run:
         directory = WorkingDirectory(spec.directory)
         if not target.is_local:
             spec.require_named_files(files, message="Remote execution requires named files")
-        mapping = spec.mapping.canonicalized(target)
         record = RunRecord.new(
             files=files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
@@ -154,7 +157,6 @@ class Run:
         )
         return Run(
             manager=manager, record=record, spec=spec,
-            submission_mapping=mapping,
             process_result=process_result, callback=callback,
             preprocess=preprocess,
             output_listener=output_listener,
@@ -360,7 +362,7 @@ class Run:
                 or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
             raise RuntimeError(f"Run is already {record.state.value}")
         mapping = self._submission_mapping
-        if mapping is None:
+        if not record.execution.target.is_local and mapping is None:
             raise RuntimeError("Run has no submission declaration")
         self._submission_mapping = None
         manager = self.manager

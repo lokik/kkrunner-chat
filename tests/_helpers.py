@@ -122,10 +122,9 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
                              execution=record.execution.submitted(backend_id))
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
-    mapping = None if spec is None else spec.mapping.canonicalized(client.target)
     if initial_status is not None:
         record = record.update_native(initial_status)
-    run = Run(record=record, spec=spec, submission_mapping=mapping, **options)
+    run = Run(record=record, spec=spec, **options)
     if operations is not None:
         inject_native_operations(run, operations)
     return run
