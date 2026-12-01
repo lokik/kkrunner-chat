@@ -2240,6 +2240,30 @@ def test_history_checks_entry_paths_without_version_projections(tmp_path, monkey
     assert result_paths == set(expected) - {str(source)}
 
 
+def test_history_publication_selection_contains_only_missing_result_paths(tmp_path):
+    from kkrunner.runs.files import _historical_files
+
+    present, missing, cache, ignored = (tmp_path / name for name in
+                                        ("present", "missing", "cache", "ignored"))
+    present.write_text("present")
+    files = FileManifest(
+        inputs=InputFiles(tuple(FileEntry(path, version=FileVersion.capture(path))
+                                for path in (cache, ignored))),
+        outputs=OutputDeclarations(
+            (FileEntry(present), FileEntry(missing), FileEntry(ignored, collect=False)),
+            caches=(FileEntry(cache),),
+        ),
+    )
+    paths, _, results = _historical_files(files)
+    assert set(paths) == {str(missing), str(cache), str(ignored)}
+    assert results == {str(missing), str(cache)}
+    for path in (missing, cache, ignored):
+        path.touch()
+    paths, _, results = _historical_files(files)
+    assert paths == {}
+    assert results == set()
+
+
 def test_history_captured_paths_keep_absolute_spelling_and_output_order(tmp_path, monkeypatch):
     from kkrunner.runs.files import _historical_files
 
