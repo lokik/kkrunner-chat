@@ -194,11 +194,13 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
     completed = completion is None or completion.done()
     with (nullcontext() if completed else output_notifications(paths)) as changed:
         limits = None
-        if active() and completed:
-            if completion is not None:
-                completion.result()  # Propagate native failure without copying its result.
-            limits = output_sizes(paths, sources)
         while active():
+            if limits is None and (completion is None or completion.done()):
+                if completion is not None:
+                    completion.result()
+                limits = output_sizes(paths, sources)
+                if not active():
+                    return False
             copied = False
             for kind, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
                 if not active():
@@ -207,23 +209,17 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
                 if inspect.isawaitable(pending):
                     await pending
                 copied = True
-            just_completed = limits is None and completion is not None and completion.done()
-            if just_completed:
-                completion.result()
-                if active():
-                    limits = output_sizes(paths, sources)
-            if limits is not None or just_completed:
-                if not active() or limits is None:
-                    return False
+            if not active():
+                return False
+            if limits is not None:
                 if all(size == 0 or offsets[kind] is not None and offsets[kind] >= size
                        for kind, size in limits.items()):
                     return True
                 if not copied:
-                    # Bytes may have appeared since the preceding read. Try the
-                    # newly frozen range once before declaring it undeliverable.
-                    if just_completed:
-                        continue
                     return False
+            elif completion.done():
+                # Freeze the terminal range before another read or await.
+                continue
             if copied:
                 await asyncio.sleep(0)
             else:

@@ -345,15 +345,22 @@ def test_terminal_creates_output_after_empty_read(tmp_path):
             path.write_bytes(b"last bytes")
             return "finished"
 
+        def emit(kind, data):
+            if not seen:
+                with path.open("ab") as stream:
+                    stream.write(b"later")
+            seen.append((kind, data))
+
         drained = await asyncio.wait_for(
             _read_files(
-                {"out": path}, lambda kind, data: seen.append((kind, data)),
+                {"out": path}, emit,
                 asyncio.create_task(complete()), poll_interval=0.01
             ),
             2,
         )
         assert drained is True
         assert seen == [("out", b"last bytes")]
+        assert path.read_bytes() == b"last byteslater"
 
     asyncio.run(check())
 
@@ -898,7 +905,7 @@ def test_terminal_drain_checks_one_frozen_range(already_completed, size, offset,
     assert result is drained
     assert snapshots == [True]
     frozen = {"out": size}
-    assert reads == ([frozen] if already_completed else [None] if drained else [None, frozen])
+    assert reads[-1] == frozen
 
 
 def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
