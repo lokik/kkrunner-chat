@@ -32,7 +32,7 @@ def test_independent_staging_declarations_share_target(tmp_path):
     assert second.input_sync == "missing"
 
 
-def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkeypatch):
+def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path):
     from kkrunner import RunState
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -53,16 +53,13 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
             entry("data-a.out"),
             FileEntry(str(local / "local-only.out")),
         ), caches=(
-            entry("cache.dat"),
+            entry("cache.dat", remote_baseline=(2, 3)),
             entry("restart-*.pot", kind="pattern"),
             entry("restart-a.pot"),
             FileEntry(str(local / "local-only-cache.dat")),
+            FileEntry(remote_path=remote / "remote-only.dat", remote_baseline=(5, 7)),
         ), stdout=entry("stdout.txt")),
         mapping=FileMapping(str(local), str(remote)),
-        initial_caches=(
-            FileEntry(remote_path=remote / "cache.dat", remote_baseline=(2, 3)),
-            FileEntry(remote_path=remote / "remote-only.dat", remote_baseline=(5, 7)),
-        ),
     )
     endpoint = ExecutionClient(target=SshTarget("cluster"))
     run = RunRecord(
@@ -76,15 +73,17 @@ def test_attach_restores_typed_manifest_without_sync_dictionary(tmp_path, monkey
         processing_required=True,
     )
 
-    async def status(*args, **kwargs):
-        return {"state": "running"}
+    import json
 
-    runner = attached_file_fixture(endpoint.target, run.files)
+    restored = RunRecord.from_dict(json.loads(json.dumps(run.to_dict())))
+    assert restored.files == files
+    runner = attached_file_fixture(endpoint.target, restored.files)
     assert not hasattr(runner, "working_directory")
-    assert runner.files is files
-    assert runner.files.caches[0].remote_baseline is None
-    assert runner.files.initial_caches[0].remote_baseline == (2, 3)
-    assert runner.files.initial_caches[1].remote_baseline == (5, 7)
+    assert runner.files is restored.files
+    assert runner.files.caches[0].remote_baseline == (2, 3)
+    assert runner.files.caches[1].remote_baseline is None
+    assert runner.files.caches[-1].local_path is None
+    assert runner.files.caches[-1].remote_baseline == (5, 7)
 
 
 def test_absolute_remote_root_needs_no_remote_home_query(tmp_path, monkeypatch):
