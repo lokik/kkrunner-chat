@@ -805,23 +805,28 @@ def test_target_runtime_cache_is_not_persisted_and_close_clears_observations():
     assert target.runtime_cache == {}
 
 
-def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch):
+@pytest.mark.parametrize("codec, local_supported", [("zstd", True), ("xz", False)])
+def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch, codec, local_supported):
     from kkrunner.files import transport as module
 
     def local_probe(candidates):
-        assert candidates == ("zstd",)
-        return ["zstd"]
+        assert candidates == (codec,)
+        return [codec] if local_supported else []
 
     monkeypatch.setattr(module, "archive_compressions", local_probe)
+    probes = []
 
     class Target(_LoopbackSshTransport):
         def call(self, operation, *args, **kwargs):
+            assert local_supported, "No remote probe needed for unsupported local codec"
             assert operation.function is local_probe
-            assert args == (["zstd"],)
+            assert args == ([codec],)
+            probes.append(codec)
             return []
 
-    with pytest.raises(ValueError, match="zstd.*not supported"):
-        module.archive_compression(Target(compression="zstd"))
+    with pytest.raises(ValueError, match=f"{codec}.*not supported"):
+        module.archive_compression(Target(compression=codec))
+    assert probes == ([codec] if local_supported else [])
 
 
 @pytest.mark.parametrize("version,expected,imports", [
@@ -850,23 +855,6 @@ def test_archive_compressions_uses_module_availability(monkeypatch, version, exp
         result = archive_compressions(("zstd", "gz", "xz"))
     assert result == expected
     assert observed == imports
-
-
-def test_locally_unavailable_compression_needs_no_remote_probe(monkeypatch):
-    from kkrunner.files import transport as module
-
-    def local_probe(candidates):
-        assert candidates == ("xz",)
-        return []
-
-    monkeypatch.setattr(module, "archive_compressions", local_probe)
-
-    class Target(_LoopbackSshTransport):
-        def call(self, operation, *args, **kwargs):
-            pytest.fail("No remote codec can make a locally unsupported codec usable")
-
-    with pytest.raises(ValueError, match="xz.*not supported"):
-        module.archive_compression(Target(compression="xz"))
 
 
 @pytest.mark.parametrize("compression", ["", "gz", "bz2", "xz", "zst"])
@@ -1716,7 +1704,8 @@ def test_archive_reports_member_failures_without_blocking_other_publications(tmp
     assert not list(destination.glob(".*.tmp"))
 
 
-def test_archive_member_failures_are_not_reported_from_invalid_archive(tmp_path):
+@pytest.mark.parametrize("failure", ["source", "destination"])
+def test_invalid_archive_never_publishes_partial_member_results(tmp_path, failure):
     from io import BytesIO
     from kkrunner.files.transfer import send_archive, receive_archive
 
@@ -1724,12 +1713,20 @@ def test_archive_member_failures_are_not_reported_from_invalid_archive(tmp_path)
     source.mkdir()
     destination.mkdir()
     (source / "valid").write_bytes(b"valid")
+    if failure == "source":
+        members = {"valid": "valid", "missing": "missing"}
+    else:
+        (source / "bad").write_bytes(b"x" * 32768)
+        (destination / "blocked").write_text("keep")
+        members = {"blocked/bad": "bad", "valid": "valid"}
     archive = BytesIO()
-    send_archive(source, stream=archive, files={"valid": "valid", "missing": "missing"}, allow_member_errors=True)
+    send_archive(source, stream=archive, files=members, allow_member_errors=failure == "source")
     with pytest.raises(ValueError):
         receive_archive(destination, stream=BytesIO(archive.getvalue() + b"x"),
-                        names=["valid", "missing"], best_effort=True)
-    assert not list(destination.iterdir())
+                        names=list(members), best_effort=True)
+    assert list(destination.iterdir()) == ([destination / "blocked"] if failure == "destination" else [])
+    if failure == "destination":
+        assert (destination / "blocked").read_text() == "keep"
 
 
 def test_get_files_batches_independently_verified_destinations(tmp_path):
@@ -1826,25 +1823,6 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
         assert (destination / "good").read_text() == "good"
     assert not list(destination.rglob(".*.tmp"))
     assert not (destination / "blocked" / "bad").exists()
-
-
-def test_local_staging_failure_does_not_hide_invalid_archive(tmp_path):
-    from io import BytesIO
-    from kkrunner.files.transfer import send_archive, receive_archive
-
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
-    (source / "bad").write_bytes(b"x" * 32768)
-    (source / "good").write_bytes(b"good")
-    (destination / "blocked").write_text("keep")
-    archive = BytesIO()
-    send_archive(source, stream=archive,
-                 files={"blocked/bad": "bad", "good": "good"})
-    with pytest.raises(ValueError):
-        receive_archive(destination, stream=BytesIO(archive.getvalue() + b"x"),
-                        names=["blocked/bad", "good"], best_effort=True)
-    assert list(destination.iterdir()) == [destination / "blocked"]
 
 
 def test_archive_read_error_is_not_a_member_staging_failure(tmp_path):
