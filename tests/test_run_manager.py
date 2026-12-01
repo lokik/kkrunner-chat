@@ -15,7 +15,7 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 from kkrunner.execution import ExecutionStatus
-from kkrunner import ExecutionOutcome, RunState, RunStore
+from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
 
 from kkrunner import ExecutionSpec
@@ -26,16 +26,12 @@ class _RawRunner:
     def __init__(self, on_submit=None):
         self.on_submit = on_submit
         self.state = RunState.NEW
-        self.result = ExecutionOutcome(return_code=None)
+        self.return_code = None
         self.exception = None
 
         self.failure_phase = None
         self.failure_message = None
         self._done = Event()
-
-    @property
-    def return_code(self):
-        return self.result.return_code
 
     def status(self, backend_id):
         return ExecutionStatus(self.state, return_code=self.return_code,
@@ -55,7 +51,7 @@ class _RawRunner:
         return None, None
 
     def finish(self, return_code=0):
-        self.result.return_code = return_code
+        self.return_code = return_code
         if return_code == 0:
             self.state = RunState.FINISHED
             self.failure_phase = None
