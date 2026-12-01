@@ -791,6 +791,53 @@ def test_native_close_interrupt_does_not_replace_submission_failure(
     owner.release()
 
 
+@pytest.mark.parametrize("operation", ["run", "submit"])
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_rejection_publication_settles_without_resubmitting(
+    tmp_path, monkeypatch, operation, committed,
+):
+    from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
+    from kkrunner.runs.records import RunRecord
+
+    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file="out")
+    failure = SubmissionNotStarted("confirmed submission rejection")
+    submit = Mock(side_effect=failure)
+    monkeypatch.setattr(run._binding, "submit", submit)
+    update_native = RunRecord.update_native
+    attempts = []
+
+    def interrupted(record, status, **facts):
+        assert status.state is RunState.FAILED
+        assert status.failure_phase is FailurePhase.SUBMISSION
+        attempts.append(status)
+        if len(attempts) == 1:
+            if committed:
+                saved = update_native(record, status, **facts)
+                assert saved.state is RunState.FAILED
+            raise KeyboardInterrupt("interrupted rejection publication")
+        return update_native(record, status, **facts)
+
+    monkeypatch.setattr(RunRecord, "update_native", interrupted)
+    with pytest.raises(SubmissionNotStarted) as caught:
+        getattr(run, operation)()
+    assert caught.value is failure
+    submit.assert_called_once()
+    assert len(attempts) == 2 and attempts[0] is attempts[1]
+    saved = manager.store.get(run.id)
+    assert saved == run.record
+    assert saved.state is RunState.FAILED
+    assert saved.failure_phase is FailurePhase.SUBMISSION
+    assert saved.message == str(failure)
+    assert saved.execution.backend_id is None
+    assert saved.file_state is RunFileState.DONE
+    assert saved.files.stdout.availability_state == "skipped"
+    assert not saved.is_active
+    assert run._native_scope is None
+    owner = manager.store.observation_lock(saved)
+    assert owner.acquire(blocking=False)
+    owner.release()
+
+
 @pytest.mark.parametrize("operation", ["download", "processing"])
 def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation):
     from kkrunner import MemoryRunStore
