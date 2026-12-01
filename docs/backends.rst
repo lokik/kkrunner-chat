@@ -162,6 +162,16 @@ Never automatically retry after uncertain connection loss.
 Local and scheduler execution
 -------------------------------
 
+Attached Direct owns the process group while its invocation is alive and
+stops it on control-channel EOF or normal invocation retirement. This is not
+a guarantee against SIGKILL or a crash of the local Python process: the
+operating system does not generally kill a process group when its parent
+dies. Use attached ``SupervisedBackend`` when execution must stop after the
+client disappears; the existing independent supervisor owns that lifetime
+and detects loss of the inherited socket. This also keeps descendant
+termination under one group owner. Detached execution intentionally survives
+observer loss.
+
 Use ``Run.create(spec, backend=DirectBackend)`` for an untracked run. Use
 ``Run.create(spec, backend='kkrunner', tracked=True)`` for durable local
 supervision; the execution mode does not depend on whether a submission key
@@ -228,10 +238,10 @@ Recovery capabilities
 All supported backends implement native batch status, cancellation and reattachment.
 The optional native ``recover()`` operation provides submission discovery without a
 known job ID. Slurm and Supervised implement it; PSI/J and Direct do not.
-The backend implementation's ``independent_outcome`` property distinguishes
-backends with terminal outcomes independent of the original observer from
-liveness-only status (Direct). ``flexible_detachment`` permits changing the default
-detachment policy. Use ``BackendConfig.cancel_unavailable_reason()`` and
+Direct independent status observes process-group liveness, not a retained
+exit receipt. ``stream_accepts_cancel`` identifies a live invocation that
+accepts an in-band native cancellation command. ``flexible_detachment`` permits
+changing the default detachment policy. Use ``BackendConfig.cancel_unavailable_reason()`` and
 ``BackendConfig.reattach_unavailable_reason()`` for advisory eligibility of a saved
 identity; neither checks target liveness or guarantees success.
 
@@ -337,7 +347,7 @@ KKRunner is installed on the target.
 
 ``Run`` owns the transfer-resource handoff and failed attachment cleanup. Supervised execution retains an independent
 supervisor for receipts and recovery. A new supervised Run uses
-``submit_and_follow``: the launching operation creates a socketpair and passes
+``stream``: the launching operation creates a socketpair and passes
 one endpoint to the supervisor. The initial follower is installed before the
 program starts, without waiting for a later connection. The submission receipt
 is still persisted before releasing the supervisor. Local and SSH clients use
