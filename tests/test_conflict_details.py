@@ -730,30 +730,39 @@ def test_scoped_mutation_conflicts_with_tracked_access_in_both_directions(tmp_pa
 
 
 @pytest.mark.parametrize("materialized", [False, True])
-def test_processing_reserves_only_selected_content_and_directory_members(tmp_path, materialized):
+@pytest.mark.parametrize("filesystem", ["local", "separate", "shared"])
+def test_processing_reserves_only_selected_content_and_directory_members(tmp_path, materialized, filesystem):
     from dataclasses import replace
     from kkrunner import RunFileState, RunState
     from kkrunner.files.versions import FileVersion
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
+
+    def entry(name, **kwargs):
+        return FileEntry(tmp_path / name, "/work/" + name if filesystem != "local" else None, **kwargs)
 
     def versioned(name, **kwargs):
-        path = tmp_path / name
-        return FileEntry(path, version=FileVersion(path, None), **kwargs)
+        return entry(name, version=FileVersion(tmp_path / name, None), **kwargs)
 
-    inputs = (versioned("input"), FileEntry(tmp_path / "input-dir", kind="directory",
-                                            availability_state="available"),
-              FileEntry(tmp_path / "unused"))
+    inputs = (versioned("input"), entry("input-dir", kind="directory", availability_state="available"),
+              entry("unused"))
     files = FileManifest(
         inputs=InputFiles(inputs) if materialized else inputs,
         outputs=OutputFiles(
             (versioned("output"), versioned("scratch", collect=False),
-             FileEntry(tmp_path / "missing-dir", kind="directory", availability_state="skipped")),
-            caches=(FileEntry(tmp_path / "cache-dir", kind="directory"),
+             entry("missing-dir", kind="directory", availability_state="skipped")),
+            caches=(entry("cache-dir", kind="directory"),
                     FileEntry(remote_path="/remote/only")),
             stdout=versioned("stdout"), captured_at="2026-12-01T12:00:00+00:00", materialized=True,
         ),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = replace(manager.new_record(directory=tmp_path, files=files, processing_required=True),
+    execution = {}
+    if filesystem != "local":
+        execution = dict(target=SshTarget("cluster"), remote_directory="/work")
+        files = replace(files, mapping=FileMapping(tmp_path, "/work", filesystem_id="fs",
+                                                   shared_filesystem=filesystem == "shared"))
+    record = replace(manager.new_record(directory=tmp_path, files=files, processing_required=True, **execution),
                      state=RunState.FINISHED, file_state=RunFileState.READY)
     for name, expected in (("input", materialized), ("input-dir/child", True), ("unused", False),
                            ("output", True), ("stdout", True), ("scratch", False),
@@ -762,6 +771,17 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
                                     files=FileManifest(outputs=OutputFiles(stdout=FileEntry(tmp_path / name))))
         assert submission_conflicts(record, writer) is expected
         assert submission_conflicts(writer, record) is expected
+        if filesystem != "local":
+            remote_writer = manager.new_record(
+                directory=tmp_path / "other", target=SshTarget("peer"), remote_directory="/work",
+                files=FileManifest(
+                    outputs=OutputFiles((FileEntry(remote_path="/work/" + name),)),
+                    mapping=FileMapping(tmp_path / "other", "/work", filesystem_id="fs"),
+                ),
+            )
+            remote_expected = expected and filesystem == "shared"
+            assert submission_conflicts(record, remote_writer) is remote_expected
+            assert submission_conflicts(remote_writer, record) is remote_expected
 
 
 @pytest.mark.parametrize("preprocessing", [False, True])
