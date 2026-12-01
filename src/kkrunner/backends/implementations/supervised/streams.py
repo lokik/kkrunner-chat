@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from kkrunner.backends.contracts import decode_job_status
 from kkrunner.files.streams import _close_distinct, deliver_output, open_new_output, validate_offsets
 from kkrunner.support.durability import fsync_directory
 from kkrunner.support.growing_file_tail import read_output_chunks
@@ -322,7 +324,7 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
     except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError,
             ConnectionAbortedError, BrokenPipeError) as exc:
         raise SupervisorConnectionError(str(exc)) from exc
-    relay = None
+    relay = terminal = None
     try:
         if connection is None:
             try:
@@ -359,7 +361,8 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
                 if kind == "terminal":
                     if control is None:
                         data.pop("output_drained", None)
-                    return data
+                    terminal = data
+                    return terminal
                 previous = offsets[kind]
                 if (previous is not None and offset != previous
                         and not (control is not None and paths[kind] is None and offset > previous)):
@@ -371,12 +374,18 @@ async def follow_socket(path, offsets, stdout, stderr, *, paths,
     finally:
         if relay is not None:
             relay.cancel()
-            await asyncio.gather(relay, return_exceptions=True)
-        if not writer.is_closing():
-            writer.close()
+        # Observation has ended. Pending subscription commands have no
+        # consumer; do not wait for the peer to drain them before closing.
+        writer.transport.abort()
         try:
+            if relay is not None:
+                await asyncio.gather(relay, return_exceptions=True)
             await writer.wait_closed()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            # Cleanup must preserve a received terminal result or the original
-            # protocol/delivery failure when the supervisor closes its socket.
             pass
+        except OSError:
+            logging.getLogger(__name__).warning("Supervisor socket cleanup failed", exc_info=True)
+        except asyncio.CancelledError:
+            if terminal is None or not decode_job_status(terminal).state.is_terminal:
+                raise
+            logging.getLogger(__name__).warning("Supervisor socket cleanup interrupted after native receipt")

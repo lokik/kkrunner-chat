@@ -223,3 +223,25 @@ def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
     observers.finish_bytes()
     observers.finish_bytes()
     assert seen == [("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
+
+
+@pytest.mark.parametrize("offset", [0, 7, None])
+def test_client_cursor_commits_only_after_receiver_accepts_chunk(offset):
+    from kkrunner.client.backend_execution import output_receiver
+    from kkrunner.targets.calls import OutputSink
+
+    options = dict(stdout_offset=offset, stderr_offset=13)
+    accepted = []
+
+    def receive(data, kind):
+        if data == b"failed":
+            raise OSError("receiver rejected chunk")
+        accepted.append((data, kind))
+
+    sink = OutputSink(output_receiver(receive, options), "out")
+    with pytest.raises(OSError, match="receiver rejected chunk"):
+        sink.write(b"failed")
+    assert options == dict(stdout_offset=offset, stderr_offset=13)
+    assert sink.write(b"ok") == 2
+    assert options == dict(stdout_offset=None if offset is None else offset + 2, stderr_offset=13)
+    assert accepted == [(b"ok", "out")]

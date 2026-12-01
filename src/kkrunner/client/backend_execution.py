@@ -148,9 +148,9 @@ def output_receiver(on_output, follow_options):
     def receive(data, kind):
         key = f"std{kind}_offset"
         offset = follow_options[key]
+        on_output(data, kind)
         if offset is not None:
             follow_options[key] = offset + len(data)
-        on_output(data, kind)
     return receive
 
 

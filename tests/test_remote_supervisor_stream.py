@@ -1553,3 +1553,50 @@ def test_follow_socket_uses_relay_outcome_for_disconnect(_socket_path, reason):
             await asyncio.wait_for(peer_closed.wait(), 2)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("cleanup_error", [OSError, asyncio.CancelledError])
+@pytest.mark.parametrize("terminal", [True, False])
+def test_supervisor_follow_cleanup_preserves_received_facts(_socket_path, monkeypatch, cleanup_error, terminal):
+    from kkrunner.backends.implementations.supervised.streams import SupervisorConnectionError
+
+    async def check():
+        path = _socket_path()
+        closed = asyncio.Event()
+        open_connection = asyncio.open_unix_connection
+
+        async def open_with_failing_cleanup(*args, **kwargs):
+            reader, writer = await open_connection(*args, **kwargs)
+            wait_closed = writer.wait_closed
+
+            async def fail_cleanup():
+                await wait_closed()
+                raise cleanup_error("cleanup interrupted")
+
+            monkeypatch.setattr(writer, "wait_closed", fail_cleanup)
+            return reader, writer
+
+        async def send(reader, writer):
+            try:
+                await reader.readline()
+                writer.write(STREAM_MAGIC)
+                if terminal:
+                    writer.write(encode_frame("terminal", {"state": "finished", "return_code": 0}))
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+                closed.set()
+
+        async with await asyncio.start_unix_server(send, path):
+            monkeypatch.setattr(asyncio, "open_unix_connection", open_with_failing_cleanup)
+            observation = follow_socket(path, {"out": 0}, io.BytesIO(), None, paths={"out": "saved"})
+            if terminal:
+                assert await asyncio.wait_for(observation, 2) == {"state": "finished", "return_code": 0}
+            else:
+                expected = asyncio.CancelledError if cleanup_error is asyncio.CancelledError else SupervisorConnectionError
+                with pytest.raises(expected):
+                    await asyncio.wait_for(observation, 2)
+            await asyncio.wait_for(closed.wait(), 2)
+
+    asyncio.run(check())
