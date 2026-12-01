@@ -618,3 +618,26 @@ def test_retired_expansion_diagnostic_contributes_to_availability():
     files = FileManifest(failed_declarations=(declaration,))
     assert files.availability_state == "failed"
     assert files.availability_message == "missing output"
+
+
+def test_result_declarations_share_collision_namespace_without_conflating_globs(tmp_path):
+    from kkrunner import FilePlan, FileSpec
+
+    stream = tmp_path / "out[1]"
+    cache = tmp_path / "cache[1]"
+    plan = FilePlan(directory=tmp_path, output_file=stream,
+                    output_files=(FileSpec(stream), FileSpec(stream, kind="pattern"),
+                                  FileSpec(cache, collect=False)),
+                    cache_files=(FileSpec(cache, kind="pattern"),))
+    files = FileManifest.from_plan(plan)
+    assert files.outputs.stdout.local_path == str(stream)
+    assert [(entry.local_path, entry.kind, entry.collect) for entry in files.outputs] == [
+        (str(stream), "pattern", True), (str(cache), "file", False),
+    ]
+    assert [(entry.local_path, entry.kind) for entry in files.outputs.caches] == [(str(cache), "pattern")]
+
+    from dataclasses import replace
+    with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
+        FileManifest.from_plan(replace(plan, cache_files=(FileSpec(cache),)))
+    with pytest.raises(ValueError, match="input/output collision"):
+        FileManifest.from_plan(replace(plan, stdin=cache))
