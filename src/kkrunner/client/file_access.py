@@ -64,9 +64,6 @@ def download_result_files(target, transfers, *, source_directory, destination_di
     options = dict(results=received, digest=digest)
     if conditions:
         options["conditions"] = conditions
-        if not digest:
-            options["digest"] = tuple(path for path, (_, expected) in conditions.items()
-                                      if expected is not None)
     if best_effort:
         options["best_effort"] = True
     error = batch_error = None

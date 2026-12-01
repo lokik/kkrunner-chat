@@ -1545,12 +1545,26 @@ def test_ssh_metadata_only_download_does_not_hash_contents(tmp_path, monkeypatch
         assert version.path.read_bytes() == b"payload"
 
 
-def test_ssh_verified_download_cannot_disable_digest(tmp_path):
-    with pytest.raises(ValueError, match="Expected digest requires"):
-        _download_one(_LoopbackSshTransport(),
-            tmp_path / "source", tmp_path / "destination",
-            expected_digest="0" * 64, digest=False,
-        )
+@pytest.mark.parametrize("matches", [True, False])
+def test_expected_digest_requires_hashing_even_without_optional_digests(tmp_path, matches):
+    from .transfer_helpers import LoopbackFileTransfer
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir()
+    (source / "file").write_bytes(b"payload")
+    expected = hashlib.sha256(b"payload").hexdigest()
+    results = file_transport.get_files(
+        LoopbackFileTransfer(), [("file", "verified"), ("file", "unchecked")],
+        source, destination, digest=False, best_effort=True,
+        conditions={"verified": (False, expected if matches else "0" * 64)},
+    )
+    assert results[str(destination / "unchecked")].digest is None
+    if matches:
+        assert results[str(destination / "verified")].digest == expected
+        assert (destination / "verified").read_bytes() == b"payload"
+    else:
+        assert "overwritten" in results[str(destination / "verified")]
+        assert not (destination / "verified").exists()
 
 
 @pytest.mark.parametrize("selection", [False, True, "subset"])
