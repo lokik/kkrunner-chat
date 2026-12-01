@@ -1390,8 +1390,9 @@ def test_file_observer_only_reads_control_while_observing(client_completion):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("resolved_future", [False, True])
 @pytest.mark.parametrize("output", [False, True])
-def test_known_uncontrolled_replay_needs_no_tasks_or_futures(tmp_path, monkeypatch, output):
+def test_known_uncontrolled_replay_needs_no_tasks_or_futures(tmp_path, monkeypatch, output, resolved_future):
     import io
     from kkrunner.support.growing_file_tail import controlled_named_files
 
@@ -1404,17 +1405,45 @@ def test_known_uncontrolled_replay_needs_no_tasks_or_futures(tmp_path, monkeypat
         pytest.fail("Known replay requires no task, future, or live watch")
 
     async def check():
+        completion = _completed(facts) if resolved_future else facts
         sink = io.BytesIO()
         with monkeypatch.context() as patch:
             patch.setattr(asyncio, "create_task", unexpected)
             patch.setattr(asyncio.get_running_loop(), "create_future", unexpected)
             patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
             observed = await controlled_named_files(
-                facts, sink, None, stdout_path=path,
+                completion, sink, None, stdout_path=path,
                 output=output, poll_interval=.2,
             )
         assert observed is facts
         assert sink.getvalue() == (data if output else b"")
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("output", [False, True])
+def test_uncontrolled_native_wait_without_output_needs_no_wait_set(tmp_path, monkeypatch, output):
+    from kkrunner.support.growing_file_tail import controlled_named_files
+
+    async def check():
+        loop = asyncio.get_running_loop()
+        completion = loop.create_future()
+        facts = {"state": "finished", "return_code": 0}
+        loop.call_soon(completion.set_result, facts)
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("A single native completion needs no wait set or reader")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "wait", unexpected)
+            patch.setattr(asyncio, "create_task", unexpected)
+            patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
+            observed = await controlled_named_files(
+                completion, None, None,
+                stdout_path=None if output else tmp_path / "out",
+                output=output,
+            )
+        assert observed is facts
 
     asyncio.run(check())
 
