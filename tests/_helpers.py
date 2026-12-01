@@ -165,40 +165,6 @@ def local_execution_request(spec):
     return target_request(spec, directory, files, selected_entries=plan.values())
 
 
-def use_test_native(monkeypatch, client):
-    """Inject native operation fakes for one saved backend/target configuration."""
-    from kkrunner.client import backend_execution as native
-
-    def matches(execution):
-        return execution.target == client.target and execution.backend == client.backend
-
-    status, recover, acknowledge = native.status_executions, native.recover_submission, native.acknowledge_native
-
-    def query(*executions):
-        if hasattr(client, "status") and executions and all(matches(execution) for execution in executions):
-            return client.status(*executions)
-        return status(*executions)
-
-    def recovery(execution, **options):
-        if (hasattr(client, "recover_submission") and matches(execution) and execution.available
-                and execution.submission_key is not None
-                and hasattr(execution.backend.implementation, "recover")):
-            return client.recover_submission(execution, **options)
-        return recover(execution, **options)
-
-    def receipt(execution, operation):
-        if hasattr(client, operation) and matches(execution):
-            identity = execution.submission_key if operation == "acknowledge_submission" else execution.backend_id
-            if identity is None or not execution.available or not hasattr(execution.backend.implementation, operation):
-                return False
-            return getattr(client, operation)(execution)
-        return acknowledge(execution, operation)
-
-    monkeypatch.setattr(native, "status_executions", query)
-    monkeypatch.setattr(native, "recover_submission", recovery)
-    monkeypatch.setattr(native, "acknowledge_native", receipt)
-
-
 def save_snapshot(record, **fields):
     """Prepare a saved test fixture without exercising calculation orchestration."""
     from dataclasses import replace

@@ -513,8 +513,6 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     backend = SupervisedBackend if stale_submission else DirectBackend
     client = execution_configuration(backend)
     manager = RunManager(MemoryRunStore())
-    from ._helpers import use_test_native
-    use_test_native(monkeypatch, client)
     spec = ExecutionSpec(
         (sys.executable, "-c", "print('new')"),
         file_plan=FilePlan(directory=tmp_path, output_file="out"),

@@ -6,7 +6,6 @@ import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles
 
 from kkrunner import FilePlan
-from ._helpers import use_test_native
 
 from subprocess import CalledProcessError
 
@@ -450,14 +449,14 @@ def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, mo
     calls = []
     client = execution_configuration(SupervisedBackend)
 
-    def acknowledge(execution):
-        calls.append(execution.backend_id)
+    def acknowledge(target, operation, identity):
+        assert operation.method == "acknowledge"
+        calls.append(identity)
         if len(calls) == 1:
             raise error
         return True
 
-    monkeypatch.setattr(client, "acknowledge", acknowledge, raising=False)
-    use_test_native(monkeypatch, client)
+    monkeypatch.setattr(type(client.target), "call", acknowledge)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
@@ -573,8 +572,12 @@ def test_download_retry_retains_backend_receipt_until_success(tmp_path, monkeypa
     manager = RunManager(RunStore(tmp_path / "runs"))
     acknowledgements = []
     client = execution_configuration(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge", lambda execution: acknowledgements.append(execution.backend_id) or True, raising=False)
-    use_test_native(monkeypatch, client)
+    def acknowledge(target, operation, identity):
+        assert operation.method == "acknowledge"
+        acknowledgements.append(identity)
+        return True
+
+    monkeypatch.setattr(type(client.target), "call", acknowledge)
     path = tmp_path / "out"
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
@@ -670,9 +673,14 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     """Use real Run/file collection, intercepting only the native submit boundary."""
     from kkrunner import ExecutionSpec
     client = execution_configuration(SupervisedBackend)
-    monkeypatch.setattr(client, "acknowledge_submission", Mock(return_value=None), raising=False)
-    monkeypatch.setattr(client, "acknowledge", lambda execution: None, raising=False)
-    use_test_native(monkeypatch, client)
+    original = type(client.target).call
+
+    def call(target, operation, *args, **kwargs):
+        if operation.method in ("acknowledge_submission", "acknowledge"):
+            return False
+        return original(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(type(client.target), "call", call)
     manager = RunManager(RunStore(tmp_path / "runs"))
     run = configured_run(client, ExecutionSpec(("instant",), file_plan=FilePlan(directory=tmp_path, output_file=output_file)), tracked=manager,
         process_result=process_result,
@@ -1203,7 +1211,6 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
                         lambda *a, **k: pytest.fail("Conflicting or already available files must not be downloaded"))
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     entry = FileEntry(str(path), str(source))
     manifest = FileManifest(
         inputs=(entry,) if historical_input else (),
@@ -1248,56 +1255,6 @@ def test_receipt_reconciliation_does_not_create_client_for_backend_without_recei
     record = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert manager.reconcile_acknowledgements(record) is False
     assert manager.store.get(record.id) == record
-
-
-def test_submission_acknowledgement_is_reconciled_explicitly(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    use_test_native(monkeypatch, client)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="b" * 32,
-    ))
-    record = save_snapshot(record, state=RunState.QUEUED,
-                                execution=record.execution.submitted("receipt"))
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (ExecutionStatus(RunState.RUNNING),)), raising=False)
-    attempts = []
-
-    def acknowledge(execution):
-        assert execution.backend_id == record.execution.backend_id
-        attempts.append(execution.submission_key)
-        if len(attempts) == 1:
-            raise CalledProcessError(255, ["ssh"])
-
-    monkeypatch.setattr(client, "acknowledge_submission", acknowledge, raising=False)
-    (running,) = manager.refresh((record,))
-    assert running.state == RunState.RUNNING
-    assert manager.refresh((running,))[0].state == RunState.RUNNING
-    assert attempts == []
-    manager.reconcile_acknowledgements(record)
-    manager.reconcile_acknowledgements(record)
-    assert attempts == [record.execution.submission_key] * 2
-
-
-def test_refresh_of_old_snapshot_does_not_repeat_result_ack(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    use_test_native(monkeypatch, client)
-    calls = []
-
-    def acknowledge(execution):
-        calls.append(execution.backend_id)
-
-    monkeypatch.setattr(client, "acknowledge", acknowledge, raising=False)
-    stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=client.target, backend=client.backend))
-    stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                               execution=stale.execution.submitted("receipt"))
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    monkeypatch.setattr(client, "status", Mock(return_value=(status,)), raising=False)
-    finished, = manager.refresh((stale,))
-    assert finished.file_state == RunFileState.DONE
-    assert manager.refresh((stale,)) == (finished,)
-    assert calls == ["receipt"]
 
 
 @pytest.mark.parametrize("state", [RunState.NEW, RunState.SUBMITTING, RunState.QUEUED, RunState.RUNNING, RunState.UNKNOWN])

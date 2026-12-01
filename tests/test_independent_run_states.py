@@ -845,27 +845,28 @@ def test_group_refresh_batches_status_before_acknowledging_completed_receipts(tm
 
     acknowledgements = []
 
-    def status(*executions):
-        assert tuple(e.backend_id for e in executions) == ("first", "second")
-        return tuple(ExecutionStatus(RunState.FINISHED, return_code=0) for _ in executions)
+    calls = []
 
-    def acknowledge(execution):
-        record = next(r for r in records if r.execution == execution)
+    def invoke(target, operation, identity):
+        calls.append(operation.method)
+        if operation.method == "status":
+            assert identity == ["first", "second"]
+            return [{"state": "finished", "return_code": 0} for _ in identity]
+        assert operation.method == "acknowledge"
+        record = next(r for r in records if r.execution.backend_id == identity)
         assert manager.store.get(record.id).file_state == RunFileState.DONE
         lock = manager.store.observation_lock(record)
         assert lock.acquire(blocking=False)
         lock.release()
-        acknowledgements.append(execution.backend_id)
+        acknowledgements.append(identity)
         return True
 
-    from ._helpers import use_test_native
-    use_test_native(monkeypatch, client)
-    monkeypatch.setattr(client, "status", status, raising=False)
-    monkeypatch.setattr(client, "acknowledge", acknowledge, raising=False)
+    monkeypatch.setattr(type(client.target), "call", invoke)
 
     completed = manager.refresh(records)
     assert all(r.file_state == RunFileState.DONE for r in completed)
     assert acknowledgements == ["first", "second"]
+    assert calls == ["status", "acknowledge", "acknowledge"]
 
 
 @pytest.mark.parametrize("processing_required", [False, True])

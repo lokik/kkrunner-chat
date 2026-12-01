@@ -259,8 +259,6 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(target=SshTarget("cluster"))
-    from ._helpers import use_test_native
-    use_test_native(monkeypatch, client)
     output = tmp_path / "result.out"
     files = FileManifest(
         outputs=OutputFiles((FileEntry(str(output), "/work/result.out"),), stdout_index=0),
@@ -274,10 +272,14 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
         record, state=RunState.RUNNING,
         execution=record.execution.submitted("shared-job"),
     )
-    from unittest.mock import Mock
-    monkeypatch.setattr(client, "status", Mock(return_value=(
-        ExecutionStatus(RunState.FINISHED, return_code=0),
-    )), raising=False)
+    def call(target, operation, identity):
+        if operation.method == "status":
+            assert identity == ["shared-job"]
+            return [{"state": "finished", "return_code": 0}]
+        assert operation.method == "acknowledge" and identity == "shared-job"
+        return True
+
+    monkeypatch.setattr(SshTarget, "call", call)
     from kkrunner.client.file_access import snapshot_file
     from kkrunner.files import transport
     def unexpected_transfer(*args, **kwargs):
@@ -285,7 +287,6 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
     monkeypatch.setattr(transport, "get_files", unexpected_transfer)
     monkeypatch.setattr(transport, "put_files", unexpected_transfer)
-    monkeypatch.setattr(client, "acknowledge", lambda *args: None, raising=False)
 
     output.write_text("shared result")
     finished = manager.refresh((record,))[0]

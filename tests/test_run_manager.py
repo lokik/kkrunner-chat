@@ -4,7 +4,6 @@ from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
-from ._helpers import use_test_native
 
 from subprocess import CalledProcessError
 from threading import Event
@@ -75,7 +74,6 @@ class _Executor:
     def __init__(self):
         self.__dict__.update(vars(execution_configuration(SupervisedBackend)))
         self.runners = []
-        self.status_calls = []
         self.on_submit = None
 
     def create_run(self, spec, **kwargs):
@@ -86,15 +84,6 @@ class _Executor:
         inject_native_operations(run, runner)
         return run
 
-    def acknowledge_submission(self, execution):
-        pass
-
-    def acknowledge(self, record):
-        pass
-
-    def status(self, *runs):
-        self.status_calls.append(runs)
-        return tuple(ExecutionStatus(RunState.RUNNING) for run in runs)
 
 def _spec(tmp_path, *, dataset="case"):
     return ExecutionSpec(
@@ -331,71 +320,48 @@ def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
         assert calls == ["status"]
 
 
-def test_refresh_reclassifies_saved_new_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage, busy", [
+    ("new", False), ("preprocessing", False), ("submitting", False), ("submitting", True),
+])
+def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeypatch, stage, busy):
     manager = _manager(tmp_path)
-    executor = _Executor()
-    use_test_native(monkeypatch, executor)
-    stale = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=executor.target, backend=executor.backend,
-    ))
-    current = stale.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
-    refreshed, = manager.refresh((stale,))
-    assert refreshed.state == RunState.RUNNING
-    assert executor.status_calls == [(current.execution,)]
+    client = execution_configuration(SupervisedBackend)
+    record = RunRecord.new(store=manager.store, directory=tmp_path, target=client.target, backend=client.backend)
+    if stage == "new":
+        stale = manager.store.save(record)
+        current = stale.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
+    else:
+        preprocessing = manager.reserve(record)
+        with manager.store.observation_lock(preprocessing):
+            submitting = preprocessing.begin_submission()
+        stale = preprocessing if stage == "preprocessing" else submitting
+        current = submitting.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
+    other = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path / "other",
+                                            target=client.target, backend=client.backend))
+    other = other.update_native(ExecutionStatus(RunState.QUEUED), backend_id="other")
+    calls = []
 
+    def query(target, operation, identities):
+        assert target == client.target and operation.method == "status"
+        calls.append(identities)
+        return [{"state": "running"} for _ in identities]
 
-def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path, monkeypatch):
-    manager = _manager(tmp_path)
-    executor = _Executor()
-    use_test_native(monkeypatch, executor)
-    record = RunRecord.new(store=manager.store,
-        directory=tmp_path, target=executor.target, backend=executor.backend,
-    )
-    stale = manager.reserve(record)
-    with manager.store.observation_lock(stale):
-        submitting = stale.begin_submission()
-    queued = submitting.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
-
-    refreshed, = manager.refresh((stale,))
-    assert refreshed.state == RunState.RUNNING
-    assert executor.status_calls == [(queued.execution,)]
-
-@pytest.mark.parametrize("busy", [False, True])
-def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeypatch, busy):
-    manager = _manager(tmp_path)
-    executor = _Executor()
-    use_test_native(monkeypatch, executor)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=executor.target, backend=executor.backend,
-    ))
-    stale = save_snapshot(record, state=RunState.SUBMITTING)
-    current = save_snapshot(stale, state=RunState.QUEUED,
-                                 execution=stale.execution.submitted("native"))
-    other = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path / "other", target=executor.target, backend=executor.backend,
-    ))
-    other = save_snapshot(other, state=RunState.QUEUED, execution=other.execution.submitted("other"))
-    reads = []
-    get = manager.store.get
-
-    def read(run_id):
-        reads.append(run_id)
-        return get(run_id)
-
-    monkeypatch.setattr(manager.store, "get", read)
-    owner = manager.store.observation_lock(stale)
+    monkeypatch.setattr(type(client.target), "call", query)
+    owner = manager.store.observation_lock(current)
     if busy:
         assert owner.acquire(blocking=False)
     try:
-        refreshed = manager.refresh((stale, other))
-        assert [item.state for item in refreshed] == [RunState.RUNNING, RunState.RUNNING]
-        assert executor.status_calls == [(current.execution, other.execution)]
-        assert reads == [stale.id]
+        refreshed = manager.refresh((stale, other, stale))
+        assert [item.state for item in refreshed] == [RunState.RUNNING] * 3
+        assert refreshed[0] == refreshed[2] == manager.store.get(stale.id)
+        assert refreshed[1] == manager.store.get(other.id)
+        assert calls == [["native", "other"]]
     finally:
         if busy:
             owner.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
 
 @pytest.mark.parametrize("memory", [False, True])
 @pytest.mark.parametrize("source", ["history", "processing", "completed"])
@@ -436,7 +402,6 @@ def test_refresh_reads_processing_records_only_once(tmp_path, monkeypatch, memor
 def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     executor = _Executor()
-    use_test_native(monkeypatch, executor)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=executor.target, backend=executor.backend,
         processing_required=True,
@@ -450,22 +415,24 @@ def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path,
         return_code=0,
         files=capture_result_files(stale.files),
     )
-    status = executor.status
     get = manager.store.get
     reads = []
+    calls = []
 
     def read(run_id):
         reads.append(run_id)
         return get(run_id)
 
-    def query(*attachments):
+    def query(target, operation, identities):
         assert not reads
-        return status(*attachments)
+        assert operation.method == "status"
+        calls.append(identities)
+        return [{"state": "running"}]
 
     monkeypatch.setattr(manager.store, "get", read)
-    monkeypatch.setattr(executor, "status", query)
+    monkeypatch.setattr(type(executor.target), "call", query)
     assert manager.refresh((stale,)) == (current,)
-    assert executor.status_calls == [(stale.execution,)]
+    assert calls == [["native"]]
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -610,7 +577,6 @@ def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypa
     target = SshTarget("cluster") if remote else LocalTarget()
     manager = RunManager(MemoryRunStore())
     client = execution_configuration(SupervisedBackend, target=target)
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=target, backend=client.backend,
         remote_directory="/work" if remote else None,
@@ -757,7 +723,6 @@ def test_settles_cancelled_processing_only_after_owner_releases(
 def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path, monkeypatch, phase):
     manager = _manager(tmp_path)
     client = _Executor()
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         processing_required=True,
@@ -767,21 +732,20 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     captured = capture_result_files(stale.files)
     calls = []
 
-    def status(*executions):
-        assert executions == (stale.execution,)
-        calls.append(executions)
+    def status(target, operation, identities):
+        assert operation.method == "status" and identities == ["native"]
+        calls.append(identities)
         # Another owner can complete capture while the native status query
         # is in flight. Its liveness-only exit can subsequently be refined.
         with manager.store.observation_lock(stale):
             ended = stale.update_native(ExecutionStatus(RunState.FINISHED))
             ended.update_files(files=captured, file_state=phase)
-        return (ExecutionStatus(RunState.CANCELLED),)
+        return [{"state": "cancelled"}]
 
     def unexpected(*args, **kwargs):
         pytest.fail("Captured cancellation needs no collection, processing or receipt retry")
 
-    monkeypatch.setattr(client, "status", status, raising=False)
-    monkeypatch.setattr(client, "acknowledge", unexpected, raising=False)
+    monkeypatch.setattr(type(client.target), "call", status)
     monkeypatch.setattr("kkrunner.client.file_session.validate_collection", unexpected)
     monkeypatch.setattr("kkrunner.runs.processing.verify_processing_files", unexpected)
     settled, = manager.refresh((stale,))

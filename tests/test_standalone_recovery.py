@@ -5,7 +5,6 @@ from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
-from ._helpers import use_test_native
 
 from ._helpers import save_snapshot
 
@@ -306,7 +305,6 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(DirectBackend)
-    use_test_native(monkeypatch, client)
     output = tmp_path / "stdout.txt"
     output.write_text("42")
     record = manager.store.save(RunRecord.new(store=manager.store,
@@ -320,7 +318,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.DISCOVERING
     assert pending.files.outputs.captured_at is None
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (status,)), raising=False)
+    monkeypatch.setattr(type(client.target), "call", lambda *a, **k: pytest.fail("Confirmed collection must not query the backend"))
     (completed,) = manager.refresh((pending,))
     assert completed.state == RunState.FINISHED
     assert completed.files.outputs.captured_at is not None
