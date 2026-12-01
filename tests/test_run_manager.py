@@ -266,26 +266,58 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
     assert refreshed[2].return_code == 0
     assert queries == [["first", "unreachable", "last"]]
 
-def test_failed_status_query_does_not_replace_a_newer_observation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("unsupported", [False, True])
+@pytest.mark.parametrize("newer", [None, RunState.RUNNING, RunState.FINISHED])
+def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
+    tmp_path, monkeypatch, unsupported, newer,
+):
+    from kkrunner.backends.contracts import UnsupportedCapability
+
     manager = _manager(tmp_path)
     client = execution_configuration(SupervisedBackend)
-    use_test_native(monkeypatch, client)
     record = manager.store.save(manager.new_record(
         directory=tmp_path, target=client.target, backend=client.backend,
     ))
-    record = save_snapshot(record, state=RunState.QUEUED,
-                                execution=record.execution.submitted("native"))
+    record = record.update_native(ExecutionStatus(RunState.QUEUED), backend_id="native")
+    calls = []
 
-    def invoke(self, operation, identities):
+    def invoke(self, operation, identity):
+        calls.append(operation.method)
+        if operation.method == "acknowledge":
+            assert newer == RunState.FINISHED
+            assert identity == "native"
+            saved = manager.store.get(record.id)
+            assert saved.file_state == RunFileState.DONE
+            owner = manager.store.observation_lock(saved)
+            assert owner.acquire(blocking=False)
+            owner.release()
+            return True
         assert operation.method == "status"
-        assert identities == ["native"]
-        record.update_native(ExecutionStatus(RunState.RUNNING))
+        assert identity == ["native"]
+        if newer is not None:
+            record.update_native(ExecutionStatus(
+                newer, return_code=0 if newer == RunState.FINISHED else None,
+            ))
+        if unsupported:
+            raise UnsupportedCapability("No independent status query")
         raise OSError("connection lost")
 
     monkeypatch.setattr(type(client.target), "call", invoke)
     (refreshed,) = manager.refresh((record,))
-    assert refreshed.state == RunState.RUNNING
-    assert refreshed.message is None
+    assert refreshed == manager.store.get(record.id)
+    assert refreshed.state == (newer or RunState.UNKNOWN)
+    if newer is None:
+        assert ("No independent status query" if unsupported else "connection lost") in refreshed.message
+    else:
+        assert refreshed.message is None
+    if newer == RunState.FINISHED:
+        assert refreshed.return_code == 0
+        assert refreshed.file_state == RunFileState.DONE
+        assert refreshed.files.outputs.captured_at is not None
+        assert calls == ["status", "acknowledge"]
+    else:
+        assert calls == ["status"]
+
 
 def test_refresh_observes_job_submitted_after_preprocessing_snapshot(tmp_path, monkeypatch):
     manager = _manager(tmp_path)

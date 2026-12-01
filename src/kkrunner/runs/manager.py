@@ -451,9 +451,7 @@ class RunManager:
                 )
             except UnsupportedCapability as exc:
                 status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
-                for key in group:
-                    current[key] = current[key].update_native(status)
-                continue
+                statuses = (status,) * len(group)
             if len(statuses) != len(group):
                 raise RuntimeError("Target returned wrong number of run statuses")
             for key, status in zip(group, statuses):
