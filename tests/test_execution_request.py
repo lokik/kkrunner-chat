@@ -559,22 +559,29 @@ def test_execution_spec_normalizes_single_pass_declarations(tmp_path):
 
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
     from kkrunner.files.manifest import FileManifest
-    from kkrunner.targets import SshTarget
+    from kkrunner.client import ExecutionClient
+    from kkrunner.targets import LocalTarget, SshTarget
+
+    target = LocalTarget()
+    directory = WorkingDirectory(tmp_path)
 
     for field in ("stdin", "output_file", "error_file"):
         spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, **{field: io.BytesIO()}))
         files = FileManifest.from_plan(spec.file_plan)
         with pytest.raises(ValueError, match="A named file or path is required"):
-            target_request(spec, WorkingDirectory(tmp_path), files, selected_entries=())
-        target_request(spec, WorkingDirectory(tmp_path), files, selected_entries=(), allow_live_streams=True)
+            file_session_module.prepare_submission(target, files, directory, spec=spec, sync=False)
+        file_session_module.prepare_submission(
+            target, files, directory, spec=spec, sync=False, allow_live_streams=True,
+        )
         with pytest.raises(ValueError, match="Remote execution requires named files"):
-            from kkrunner.client import ExecutionClient
             mapped_file_session(ExecutionClient(target=SshTarget("cluster")), spec.file_plan)
 
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, input_file=io.BytesIO()))
     files = FileManifest.from_plan(spec.file_plan)
     with pytest.raises(ValueError, match="A named file or path is required"):
-        target_request(spec, WorkingDirectory(tmp_path), files, selected_entries=(), allow_live_streams=True)
+        file_session_module.prepare_submission(
+            target, files, directory, spec=spec, sync=False, allow_live_streams=True,
+        )
 
 
 def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path, monkeypatch):
@@ -828,7 +835,7 @@ def test_native_driver_borrows_local_streams_without_staging_session(tmp_path, m
     stream = io.BytesIO()
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=stream))
     run = ExecutionClient(DirectBackend).create_run(spec)
-    request = target_request(spec, run.execution.directory, run.files, selected_entries=(), allow_live_streams=True)
+    request = target_request(spec, run.execution.directory, run.files, selected_entries=())
 
     def execute(*, request, submit_only, local_io, follow_options):
         assert local_io() == ({"out": stream}, None)

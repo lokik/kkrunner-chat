@@ -131,7 +131,7 @@ def open_native_run(endpoint, record, **options):
 
 def local_execution_request(spec):
     """Prepare a local wire request from the same manifest as staging."""
-    from kkrunner.client.execution_request import target_request
+    from kkrunner.client.execution_request import require_named_files, target_request
     from kkrunner.files.manifest import FileManifest
     from kkrunner.runs.model import WorkingDirectory
 
@@ -140,6 +140,7 @@ def local_execution_request(spec):
 
     directory = WorkingDirectory(spec.file_plan.directory)
     files = FileManifest.from_plan(spec.file_plan, directory=directory.local)
+    require_named_files(spec.file_plan, files)
     plan, _ = _resolve_inputs(LocalTarget(), files)
     return target_request(spec, directory, files, selected_entries=plan.values())
 

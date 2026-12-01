@@ -454,7 +454,6 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
         request = target_request(
             spec, directory, manifest,
             selected_entries=plan.values(),
-            allow_live_streams=allow_live_streams,
         )
         return request, captured
     except Exception as exc:
