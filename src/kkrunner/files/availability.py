@@ -27,7 +27,7 @@ def output_exclusion(files, *, remote=False):
 
     exact, other = set(), []
     for entry in chain(files.inputs, files.outputs.caches,
-                       (entry for entry in files.outputs if not entry.collect)):
+                       (entry for entry in files.outputs.entries if not entry.collect)):
         declared = entry.remote_path if remote else entry.local_path
         if declared is None:
             continue
@@ -301,7 +301,7 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             yield entry
 
     caches = resolved_entries("cache", files.outputs.caches)
-    outputs = tuple(resolved_entries("output", files.outputs))
+    outputs = tuple(resolved_entries("output", files.outputs.entries))
     return replace(files, outputs=OutputFiles(outputs,
                                               bind_cache_baselines(caches) if remote else tuple(caches),
                                               stdout=files.outputs.stdout, stderr=files.outputs.stderr,

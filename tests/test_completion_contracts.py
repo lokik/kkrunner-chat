@@ -1064,7 +1064,7 @@ def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, mes
                        file_state=RunFileState.COLLECTING)
     fields = collection_fields(observed)
     if launch_failed:
-        assert fields["files"].outputs[2].availability_state == "skipped"
+        assert fields["files"].outputs.entries[2].availability_state == "skipped"
     with manager.store.observation_lock(record):
         from kkrunner.runs.processing import publish_completion
         _, run.result, run._exception = publish_completion(

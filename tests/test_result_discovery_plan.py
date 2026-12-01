@@ -37,7 +37,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
             record_result_patterns(files, observations, remote_to_local=mapping,
                                    require_outputs=require_outputs)
         # No successful prefix of a failed remote discovery becomes a plan.
-        assert files.outputs[0] == first
+        assert files.outputs.entries[0] == first
         assert all(entry.kind in ("pattern", "tree") for _, entries in files.outputs.result_groups() for entry in entries)
         return
 
@@ -45,7 +45,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
                                     require_outputs=require_outputs)
     assert isinstance(result.outputs, OutputFiles)
     assert result.with_outputs(result.outputs.freeze()) is result
-    member, = [entry for entry in result.outputs if entry.local_path == str(local / "first-one.dat")]
+    member, = [entry for entry in result.outputs.entries if entry.local_path == str(local / "first-one.dat")]
     assert member.kind == "file"
     assert member.availability_state == ("pending" if remote else "available")
     assert (result.outputs.first_failed_file is not None) == required
@@ -111,7 +111,7 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
     mapping = (lambda path: local / Path(path).name) if remote else None
     result = record_result_patterns(files, [("output", declaration, [(match, "file")])],
                                     remote_to_local=mapping)
-    member, = result.outputs
+    member, = result.outputs.entries
     assert member.local_path == known.local_path
     assert member.remote_path == known.remote_path
     assert member.write

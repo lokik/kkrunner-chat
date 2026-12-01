@@ -164,7 +164,7 @@ def test_wildcards_track_concrete_file_availability(tmp_path):
     files = FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
     status = ExecutionStatus(RunState.FINISHED)
     updated = local_manifest(files, status)
-    member, = updated.outputs
+    member, = updated.outputs.entries
     assert member.local_path == str(tmp_path / "one.dat")
     assert member.kind == "file"
     assert member.availability_state == "available"

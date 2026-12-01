@@ -439,7 +439,7 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
         "available" if generated_value is not None
         and (download or local_value == generated_value) else "skipped"
     )
-    entry = next(x for x in runner.files.outputs if x.local_path == str(artifact))
+    entry = next(x for x in runner.files.outputs.entries if x.local_path == str(artifact))
     assert entry.availability_state == state
 
 
@@ -463,7 +463,7 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path, policy):
         runner.run()
     assert not remote_artifact.exists()
     assert artifact.read_text() == "old local result"
-    entry = next(x for x in runner.files.outputs if x.local_path == str(artifact))
+    entry = next(x for x in runner.files.outputs.entries if x.local_path == str(artifact))
     assert entry.availability_state == "failed"
 
 
@@ -509,7 +509,7 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
     else:
         assert (local / "value.dat").read_text() == expected
     assert ((remote / "value.dat", local / "value.dat") in transfer_log.downloads) == transfer
-    entry = next(x for x in runner.files.outputs if x.local_path == str(local))
+    entry = next(x for x in runner.files.outputs.entries if x.local_path == str(local))
     assert entry.availability_state == state
 
 
@@ -1471,7 +1471,7 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
     assert observed == ([first, True] if len(copy) == len("remote") else [first])
     assert artifact.read_text() == copy
     assert all(destination != artifact for _, destination in transfer_log.downloads)
-    entry = next(entry for entry in runner.files.outputs if entry.local_path == str(artifact))
+    entry = next(entry for entry in runner.files.outputs.entries if entry.local_path == str(artifact))
     assert entry.availability_state == "skipped"
 
 
@@ -1792,12 +1792,12 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
     if inside:
         result = discover_and_collect(session, status, sync=False)
         assert destination.read_bytes() == b"payload"
-        assert result.outputs[0].availability_state == "available"
+        assert result.outputs.entries[0].availability_state == "available"
     else:
         with pytest.raises(ValueError):
             discover_and_collect(session, status, sync=False)
         assert not destination.exists()
-        assert session.files.outputs[0].availability_state == "failed"
+        assert session.files.outputs.entries[0].availability_state == "failed"
     assert source.read_bytes() == b"payload"
 
 
@@ -1823,7 +1823,7 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
     if inside:
         result = discover_and_collect(session, status, sync=False)
         assert (destination / "data").read_bytes() == b"payload"
-        assert result.outputs[0].availability_state == "available"
+        assert result.outputs.entries[0].availability_state == "available"
     else:
         with pytest.raises(ValueError):
             discover_and_collect(session, status, sync=False)

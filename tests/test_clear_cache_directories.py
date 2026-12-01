@@ -44,9 +44,9 @@ def test_directory_discovery_recognizes_optional_output(tmp_path):
     directory = tmp_path / "Fe.tau.dir"
     declaration = FileEntry(local_path=str(directory), kind="directory", optional=True)
     manifest = FileManifest(outputs=OutputDeclarations((declaration,)))
-    assert discover_local_files(manifest).outputs[0].availability_state == "skipped"
+    assert discover_local_files(manifest).outputs.entries[0].availability_state == "skipped"
     directory.mkdir()
-    assert discover_local_files(manifest).outputs[0].availability_state == "available"
+    assert discover_local_files(manifest).outputs.entries[0].availability_state == "available"
 
 
 def test_directory_reservation_conflicts_with_child_file(tmp_path):

@@ -180,8 +180,8 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
         retried = manager.store.get(record.id)
         assert manifest == retried.files
         assert retried.files.outputs.stdout.availability_state == "available"
-        assert retried.files.outputs[0].availability_state == "pending"
-        assert retried.files.outputs[0].availability_message is None
+        assert retried.files.outputs.entries[0].availability_state == "pending"
+        assert retried.files.outputs.entries[0].availability_message is None
         output.write_text("already available")
         other.write_text("retrieved")
         from kkrunner.files.availability import snapshot_result_files

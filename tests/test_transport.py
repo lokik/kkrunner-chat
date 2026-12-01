@@ -1013,7 +1013,7 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
     restored = manager.retrieve_result_files(record)
     assert len(batches) == 1
     assert not bad.exists()
-    failed, available = restored.files.outputs
+    failed, available = restored.files.outputs.entries
     assert failed.availability_state == "failed"
     if transport_failure:
         assert not good.exists()

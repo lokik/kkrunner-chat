@@ -67,7 +67,7 @@ def test_snapshot_growing_file_does_not_change_record_or_canonical_file(tmp_path
     source = source_root / "result.dat"
     source.write_bytes(b"partial\x00")
     assert snapshot_file(manager.store.get(run.id), "result.dat") == b"partial\x00"
-    assert snapshot_file(run, run.files.outputs[0]) == b"partial\x00"
+    assert snapshot_file(run, run.files.outputs.entries[0]) == b"partial\x00"
     destination = tmp_path / "observed.bin"
     assert snapshot_file(run, "result.dat", destination=destination) == destination
     source.write_bytes(b"partial\x00more")
@@ -215,7 +215,7 @@ def test_file_access_snapshot_respects_manifest_and_preserves_run_files(tmp_path
     (source_root / "input.dat").write_bytes(b"input")
     (source_root / "unknown.dat").write_bytes(b"undeclared")
     assert snapshot_file(run, "result.dat") == b"result"
-    assert snapshot_file(run, run.files.outputs[0]) == b"result"
+    assert snapshot_file(run, run.files.outputs.entries[0]) == b"result"
 
     for forbidden in ("input.dat", "unknown.dat"):
         with pytest.raises(ValueError, match="declared output"):
@@ -253,7 +253,7 @@ def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
     outside.write_bytes(b"outside")
     source = local / "result.dat"
     source.symlink_to(outside)
-    entry = run.files.outputs[0]
+    entry = run.files.outputs.entries[0]
     if not explicit_remote:
         entry = replace(entry, remote_path=None)
     files = replace(run.files, outputs=OutputDeclarations((entry,)), mapping=replace(run.files.mapping, shared_filesystem=shared))
@@ -272,7 +272,7 @@ def test_snapshot_recorded_remote_name_is_absolute_and_resolved_on_target(tmp_pa
     _, record, _, remote = running_run(tmp_path, remote=True)
     (remote / "result.dat").write_bytes(b"recorded")
     name = "result.dat" if relative else str(remote / "unused" / ".." / "result.dat")
-    entry = replace(record.files.outputs[0], remote_path=name)
+    entry = replace(record.files.outputs.entries[0], remote_path=name)
     record = replace(record, files=replace(record.files, outputs=replace(
         record.files.outputs, entries=(entry,),
     )))
@@ -292,7 +292,7 @@ def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
     alias_source = alias / local.name / source.name
     files = replace(
         run.files, outputs=replace(run.files.outputs, entries=(
-            replace(run.files.outputs[0], local_path=str(alias_source)),
+            replace(run.files.outputs.entries[0], local_path=str(alias_source)),
         )),
         mapping=replace(run.files.mapping, shared_filesystem=True),
     )
@@ -337,7 +337,7 @@ def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
     name = "result[1].dat"
     (source_root / name).write_bytes(b"literal")
     (source_root / "result1.dat").write_bytes(b"other")
-    declaration = run.files.outputs[0]
+    declaration = run.files.outputs.entries[0]
     # A glob match alone cannot establish a literal name containing magic.
     with pytest.raises(ValueError, match="concrete file"):
         snapshot_file(run, name)
@@ -441,11 +441,11 @@ def test_snapshot_wildcard_excludes_inputs_but_allows_declared_cache(tmp_path):
     )
     assert matching_file(manifest, tmp_path / "input.dat") is None
     assert matching_file(manifest, tmp_path / "cache-1.dat") == manifest.outputs.caches[0]
-    assert matching_file(manifest, tmp_path / "result.dat") == manifest.outputs[1]
+    assert matching_file(manifest, tmp_path / "result.dat") == manifest.outputs.entries[1]
     # A cache still takes precedence over all matching output patterns when
     # its namespace excludes those outputs, including later output patterns.
     assert matching_file(manifest, tmp_path / "cache-2.dat") is manifest.outputs.caches[0]
-    assert matching_file(manifest, tmp_path / "another.txt") is manifest.outputs[2]
+    assert matching_file(manifest, tmp_path / "another.txt") is manifest.outputs.entries[2]
 
 
 def test_snapshot_destination_rejects_resolved_source_outside_wildcard(tmp_path):
@@ -519,7 +519,7 @@ def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
         source.symlink_to(outside)
     else:
         source = outside
-    entry = replace(run.files.outputs[0], remote_path=str(source))
+    entry = replace(run.files.outputs.entries[0], remote_path=str(source))
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=OutputDeclarations((entry,))),
     ))
@@ -555,7 +555,7 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatc
     (remote / "result.dat").write_bytes(b"derived")
     recorded = remote / "renamed.dat"
     recorded.write_bytes(b"recorded")
-    entry = replace(run.files.outputs[0], remote_path=str(recorded))
+    entry = replace(run.files.outputs.entries[0], remote_path=str(recorded))
     run = manager.store.update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=OutputDeclarations((entry,))),
     ))

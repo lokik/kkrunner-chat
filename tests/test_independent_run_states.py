@@ -889,7 +889,7 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
     recovered = manager.collect_files(record)
     assert recovered.file_state == live.file_state
     assert recovered.file_failure_phase == live.file_failure_phase
-    assert recovered.files.outputs[0].availability_state == live.record.files.outputs[0].availability_state
+    assert recovered.files.outputs.entries[0].availability_state == live.record.files.outputs.entries[0].availability_state
     assert recovered.state == live.state == RunState.FINISHED
     assert recovered.return_code == live.return_code == 0
     assert bool(recovered.files.outputs.captured_at) == bool(live.record.files.outputs.captured_at)

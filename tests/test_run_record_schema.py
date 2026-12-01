@@ -282,13 +282,9 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     assert FileManifest.from_dict(json.loads(json.dumps(data))) == declared
     frozen = declared.with_outputs(declared.outputs.freeze())
     assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream)
-    assert frozen.stdout is frozen.outputs.stdout
-    assert frozen.stderr is frozen.outputs.stderr
-    assert frozen.output_files == (stream.local_path, output.local_path)
     assert frozen.outputs.caches[0].remote_baseline == (1, 2)
     with pytest.raises(TypeError):
         FileManifest(stdout=stream)
-    assert frozen.caches is frozen.outputs.caches
     assert "caches" not in asdict(frozen)
     assert FileManifest.from_dict(json.loads(json.dumps(asdict(frozen)))) == frozen
 

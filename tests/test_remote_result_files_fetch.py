@@ -354,8 +354,8 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     assert main.read_bytes() == b"main output"
     assert not auxiliary.exists()
     assert restored.files.outputs.stdout.availability_state == "available"
-    assert restored.files.outputs[0].availability_state == "failed"
-    assert ("cannot retrieve auxiliary" if transfer_error else "not retrieved") in restored.files.outputs[0].availability_message
+    assert restored.files.outputs.entries[0].availability_state == "failed"
+    assert ("cannot retrieve auxiliary" if transfer_error else "not retrieved") in restored.files.outputs.entries[0].availability_message
     assert transfers == [caller]
 
 
@@ -733,7 +733,7 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     assert downloaded == [str(remote / "exact.out")]
     assert (local / "exact.out").read_text() == "exact"
     assert not (local / "part-result.dat").exists()
-    assert restored.files.outputs[0] == record.files.outputs[0]
+    assert restored.files.outputs.entries[0] == record.files.outputs.entries[0]
     assert restored.files.inputs == record.files.inputs
     assert (local / "output-tree").exists() == local_directory_exists
 
@@ -788,14 +788,14 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
     monkeypatch.setattr(queries, "open_regular_file", observe)
     restored = manager.retrieve_result_files(record)
     assert existing.read_text() == "existing"
-    assert restored.files.outputs[0] == record.files.outputs[0]
+    assert restored.files.outputs.entries[0] == record.files.outputs.entries[0]
     if remote_content == "original":
         assert missing.read_text() == "original"
-        assert restored.files.outputs[1].availability_state == "available"
+        assert restored.files.outputs.entries[1].availability_state == "available"
     else:
         assert not missing.exists()
-        assert restored.files.outputs[1].availability_state == "failed"
-        assert "overwritten" in restored.files.outputs[1].availability_message
+        assert restored.files.outputs.entries[1].availability_state == "failed"
+        assert "overwritten" in restored.files.outputs.entries[1].availability_message
 
 
 def test_exact_history_fetch_verifies_before_publication(tmp_path):
@@ -948,7 +948,7 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
     def fail_history_write(candidate, updater):
         if candidate.id == record.id:
             updated = updater(candidate)
-            assert updated.files.outputs[0].availability_state == "available"
+            assert updated.files.outputs.entries[0].availability_state == "available"
             raise OSError("history is read-only")
         return update(candidate, updater)
 
@@ -1014,7 +1014,7 @@ def test_collection_glob_excludes_input_and_cache_namespaces(tmp_path):
         ),
     )
     frozen = _freeze_historical_outputs(run)
-    assert [entry.local_path for entry in frozen.outputs if entry.kind == "file"] == [
+    assert [entry.local_path for entry in frozen.outputs.entries if entry.kind == "file"] == [
         str(local / "result.dat"),
     ]
 
@@ -1054,7 +1054,7 @@ def test_restore_captured_inputs_without_captured_outputs(tmp_path, changed):
     assert (local / "input-two.dat").read_text() == "another local input"
     assert (local / "output.dat").read_text() == "diagnostic"
     assert restored.files.inputs.versions == (version,)
-    assert restored.files.outputs[0].availability_state == "available"
+    assert restored.files.outputs.entries[0].availability_state == "available"
 
 
 @pytest.mark.parametrize("remote_content", ["original", "changed"])
@@ -1112,7 +1112,7 @@ def test_overlapping_historical_aliases_share_captured_digest(tmp_path, monkeypa
     assert (local / "actual" / "second.dat").read_text() == "second result"
     assert attempts.count(str(local / "actual" / "result[1].dat")) == 1
     assert len(attempts) == 2
-    first, second, unrelated = restored.files.outputs
+    first, second, unrelated = restored.files.outputs.entries
     assert unrelated.availability_state == "available"
     if remote_content == "original":
         assert alias.read_text() == "original"
@@ -1314,8 +1314,8 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     fields, error = collect_result_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING))
     files = fields["files"]
     assert error is None
-    assert len(files.outputs) == 1
-    assert files.outputs[0].availability_state == "skipped"
+    assert len(files.outputs.entries) == 1
+    assert files.outputs.entries[0].availability_state == "skipped"
     assert files.outputs.captured_at is not None
 
 
@@ -1550,8 +1550,8 @@ def test_published_directory_does_not_satisfy_required_file_pattern(tmp_path, mo
     )
     files = fields["files"]
     assert isinstance(error, FileNotFoundError)
-    assert files.outputs[0].availability_state == "available"
-    assert len(files.outputs) == 1
+    assert files.outputs.entries[0].availability_state == "available"
+    assert len(files.outputs.entries) == 1
     assert files.outputs.failed_declarations[0].availability_state == "failed"
 
 
@@ -1656,7 +1656,7 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     def fail_first(self, source, destination, **kwargs):
         saved = manager.store.get(record.id)
         assert saved.file_state == RunFileState.COLLECTING
-        assert {entry.local_path for entry in saved.files.outputs if entry.kind == "file"} == {
+        assert {entry.local_path for entry in saved.files.outputs.entries if entry.kind == "file"} == {
             str(local / "first.dat"), str(local / "second.dat"),
         }
         raise OSError("connection lost")
@@ -1851,8 +1851,8 @@ def test_historical_retrieval_updates_existing_concrete_entries(tmp_path, monkey
                                 execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
     assert restored.files.outputs.versions_by_path() == manifest.outputs.versions_by_path()
-    assert len(restored.files.outputs) == 2
-    outputs = {entry.local_path: entry for entry in restored.files.outputs}
+    assert len(restored.files.outputs.entries) == 2
+    outputs = {entry.local_path: entry for entry in restored.files.outputs.entries}
     assert outputs[str(paths[0])].availability_state == "available"
     assert outputs[str(paths[1])].availability_state == "failed"
     assert outputs[str(paths[1])].availability_message
@@ -1976,11 +1976,11 @@ def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypa
         monkeypatch.setattr(SshTarget, "call_stream", download)
     restored = manager.retrieve_result_files(record)
     assert not (local / "first").exists()
-    assert restored.files.outputs[0].availability_state == "failed"
-    assert restored.files.outputs[0].availability_message == str(error)
+    assert restored.files.outputs.entries[0].availability_state == "failed"
+    assert restored.files.outputs.entries[0].availability_message == str(error)
     assert not (local / "second").exists()
-    assert restored.files.outputs[1].availability_state == "failed"
-    assert restored.files.outputs[1].availability_message == str(error)
+    assert restored.files.outputs.entries[1].availability_state == "failed"
+    assert restored.files.outputs.entries[1].availability_message == str(error)
     assert not list(local.glob(".*.tmp"))
     assert manager.store.get(record.id) == restored
 
@@ -2080,10 +2080,10 @@ def test_historical_retrieval_prefers_final_version_of_same_path(tmp_path, remot
     restored = manager.retrieve_result_files(record)
     if remote_content == "output":
         assert path.read_text() == "output"
-        assert restored.files.outputs[0].availability_state == "available"
+        assert restored.files.outputs.entries[0].availability_state == "available"
     else:
         assert not path.exists()
-        assert restored.files.outputs[0].availability_state == "failed"
+        assert restored.files.outputs.entries[0].availability_state == "failed"
 
 
 @pytest.mark.parametrize("remote_content", ("original", "changed"))
@@ -2305,7 +2305,7 @@ def test_frozen_concrete_results_survive_reload(tmp_path, monkeypatch):
     session = attached_file_fixture(target, record.files)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     expected = {str(local / name) for name in ("other.dat", "result-1.dat", "result.dat")}
-    assert {entry.local_path for entry in frozen.outputs if not entry.is_pattern()} == expected
+    assert {entry.local_path for entry in frozen.outputs.entries if not entry.is_pattern()} == expected
     record = manager.store.update(record, lambda current: replace(current, files=frozen, state=RunState.FINISHED, file_state=RunFileState.COLLECTING))
     record = manager.store.get(record.id)
     assert record.files == frozen
@@ -2408,9 +2408,9 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     )
     session = file_fixture(_OperationLoopbackTransport(), files)
     frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert len(frozen.outputs) == 2
-    assert all(entry.availability_state == "pending" for entry in frozen.outputs)
-    assert all(entry.optional == optional for entry in frozen.outputs)
+    assert len(frozen.outputs.entries) == 2
+    assert all(entry.availability_state == "pending" for entry in frozen.outputs.entries)
+    assert all(entry.optional == optional for entry in frozen.outputs.entries)
     versions = {}
     if published:
         first.write_text(first.name)
@@ -2426,16 +2426,16 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     if optional:
         result = collect_fixture(session, status, sync=False)
         assert result.outputs.captured_at is not None
-        assert result.outputs[-1].availability_state == "skipped"
+        assert result.outputs.entries[-1].availability_state == "skipped"
     else:
         with pytest.raises(FileNotFoundError, match="disappeared"):
             collect_fixture(session, status, sync=False)
         assert session.files.outputs.captured_at is None
-        assert session.files.outputs[-1].availability_state == "failed"
+        assert session.files.outputs.entries[-1].availability_state == "failed"
         session.files = session.files.with_outputs(session.files.outputs.retry_failed_files())
         with pytest.raises(FileNotFoundError, match="disappeared"):
             collect_fixture(session, status, sync=False)
-    assert session.files.outputs[0].availability_state == (
+    assert session.files.outputs.entries[0].availability_state == (
         "available" if published else "skipped" if optional else "failed"
     )
     assert session.files.outputs.versions_by_path() == versions
@@ -2479,7 +2479,7 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     fields, error = collect_result_files(record.update_native(status))
     partial = fields["files"]
     assert isinstance(error, OSError)
-    assert [entry.availability_state for entry in partial.outputs] == ["skipped", "failed"]
+    assert [entry.availability_state for entry in partial.outputs.entries] == ["skipped", "failed"]
     (remote / skipped).write_text("later file")
     fail = False
     fields, error = collect_result_files(
@@ -2487,7 +2487,7 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     )
     assert error is None
     assert attempts == [str(remote / pending)] * 2
-    assert [entry.availability_state for entry in fields["files"].outputs] == ["skipped", "available"]
+    assert [entry.availability_state for entry in fields["files"].outputs.entries] == ["skipped", "available"]
     assert not (local / skipped).exists()
 
 
@@ -2526,7 +2526,7 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     assert str(error) == "second transfer failed"
     partial = fields["files"]
     assert partial.outputs.stdout.availability_state == "available"
-    assert partial.outputs.stdout.version is partial.outputs[0].version
+    assert partial.outputs.stdout.version is partial.outputs.entries[0].version
     assert partial.outputs.stdout.version.is_current()
     assert partial.outputs.stderr.availability_state == "failed"
     assert partial.outputs.stderr.version is None
@@ -2735,15 +2735,15 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
             manager.retrieve_result_files(record)
     assert len(published) == 1
     current = manager.store.get(record.id)
-    for entry in current.files.outputs:
+    for entry in current.files.outputs.entries:
         complete = entry.local_path in published
         assert (entry.availability_state == "available") == complete
         assert (local / entry.local_path).exists() == complete
         if complete:
             assert (local / entry.local_path).read_text() == (local / entry.local_path).name
     restored = manager.retrieve_result_files(current)
-    assert all(entry.availability_state == "available" for entry in restored.files.outputs)
-    assert [entry.version for entry in restored.files.outputs] == [entry.version for entry in entries]
+    assert all(entry.availability_state == "available" for entry in restored.files.outputs.entries)
+    assert [entry.version for entry in restored.files.outputs.entries] == [entry.version for entry in entries]
 
 
 def test_interrupted_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):

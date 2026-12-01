@@ -439,9 +439,9 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
     assert entries[0].local_path == entries[1].local_path == str(path)
     manifest = FileManifest(outputs=OutputFiles(entries))
     result = snapshot_result_files(manifest, sync=False)
-    assert result.outputs[0].version is result.outputs[1].version is current
-    assert result.outputs[2].version is None
-    assert manifest.outputs[2].version is unused_version
+    assert result.outputs.entries[0].version is result.outputs.entries[1].version is current
+    assert result.outputs.entries[2].version is None
+    assert manifest.outputs.entries[2].version is unused_version
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
@@ -491,9 +491,9 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     refreshed = files.with_outputs(files.outputs.publish_results(versions={str(path): updated}))
-    assert refreshed.outputs.stdout.version is refreshed.outputs[0].version is updated
-    assert refreshed.outputs[1] is scratch
-    assert refreshed.outputs[2] is other
+    assert refreshed.outputs.stdout.version is refreshed.outputs.entries[0].version is updated
+    assert refreshed.outputs.entries[1] is scratch
+    assert refreshed.outputs.entries[2] is other
     assert refreshed.outputs.caches[0] is cache
     assert refreshed.with_outputs(refreshed.outputs.publish_results(versions={str(path): updated})) is refreshed
     assert refreshed.with_outputs(refreshed.outputs.publish_results(availability={str(path): ("available", None)})) is refreshed
@@ -516,7 +516,7 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     assert published.outputs.stdout.availability_state == "available"
     assert published.outputs.caches[0].availability_state == "available"
     assert published.outputs.caches[0].version is None
-    assert published.outputs[0] is scratch
+    assert published.outputs.entries[0] is scratch
     assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("available", None)},
                                      versions={str(path): version})) is published
     assert published.with_outputs(published.outputs.publish_results(availability={str(path): ("failed", "error")})).outputs.stdout.version is version
@@ -564,12 +564,12 @@ def test_final_capture_publishes_versions_and_retires_baselines_in_one_update(tm
     captured = snapshot_result_files(files, sync=False)
     assert updates == [OutputFiles, FileManifest]
     assert captured.outputs.captured_at is not None
-    assert captured.outputs[0].version.is_current()
+    assert captured.outputs.entries[0].version.is_current()
     assert captured.outputs.caches[0].remote_baseline is None
     assert captured.outputs.caches[0].remote_path == remote_cache.remote_path
     assert captured.outputs.caches[1] is unchanged
     assert files.outputs.caches[0] is remote_cache
-    assert files.outputs[0] is output
+    assert files.outputs.entries[0] is output
     assert files.outputs.captured_at is None
 
 

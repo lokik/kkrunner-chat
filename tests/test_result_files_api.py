@@ -50,8 +50,8 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     stale.write_text("older run")
     captured = capture_result_files(manifest)
     assert tuple(str(version.path) for version in captured.outputs.versions_by_path().values()) == (str(current),)
-    assert captured.outputs[0].availability_state == "skipped"
-    assert captured.outputs[1].availability_state == "available"
+    assert captured.outputs.entries[0].availability_state == "skipped"
+    assert captured.outputs.entries[1].availability_state == "available"
 
 
 def test_capture_still_discovers_pending_local_outputs(tmp_path):
@@ -64,7 +64,7 @@ def test_capture_still_discovers_pending_local_outputs(tmp_path):
         FileEntry(local_path=str(output), availability_state="pending"),
     ))))
     assert tuple(str(version.path) for version in captured.outputs.versions_by_path().values()) == (str(output),)
-    assert captured.outputs[0].availability_state == "available"
+    assert captured.outputs.entries[0].availability_state == "available"
 
 
 def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_path):

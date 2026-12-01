@@ -478,13 +478,13 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     )
     assert error is failure
     assert result.outputs.captured_at is None
-    assert result.outputs[0].availability_state == "available"
-    assert result.outputs[0].version.is_current()
-    assert result.outputs[1].availability_state == (
+    assert result.outputs.entries[0].availability_state == "available"
+    assert result.outputs.entries[0].version.is_current()
+    assert result.outputs.entries[1].availability_state == (
         "failed" if error_type is OSError else "pending"
     )
-    assert result.outputs[1].version is None
-    assert files.outputs[0].availability_state == "pending"
+    assert result.outputs.entries[1].version is None
+    assert files.outputs.entries[0].availability_state == "pending"
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
@@ -645,7 +645,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     )
     assert error is None
     assert calls == [(str(source),)]
-    for entry in collected.outputs:
+    for entry in collected.outputs.entries:
         assert entry.availability_state == "available"
         assert entry.version.is_current()
         assert entry.version.path == Path(entry.local_path)
