@@ -429,8 +429,8 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
         store.reassign_project(ready.id, "new-project", expected_project_id=None)
         with monkeypatch.context() as patch:
             patch.setattr(store, "get", lambda *args: pytest.fail("Redundant history lookup"))
-            from kkrunner.runs.processing import begin_processing
-            claimed = begin_processing(ready, ready.update_files)
+            from kkrunner.runs.processing import processing_claim_fields
+            claimed = ready.update_files(**processing_claim_fields(ready))
         assert claimed.file_state == RunFileState.POSTPROCESSING
         assert claimed.files == ready.files
         assert claimed.project_id == "new-project"
