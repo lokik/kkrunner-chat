@@ -455,6 +455,14 @@ class Run:
                     directory, files = map_submission(self.execution.target, files, directory, mapping)
                 except Exception as exc:
                     raise SubmissionNotStarted(str(exc)) from exc
+                # Publish the resolved namespace together, even if staging fails.
+                with self._lock:
+                    self._record = replace(
+                        self._record, files=files,
+                        execution=replace(self._record.execution, directory=directory),
+                    )
+                if self.state == RunState.CANCELLED:
+                    raise asyncio.CancelledError("Run was cancelled before staging")
             # Only disk-backed history requires a durability barrier.
             allow_live_streams = not self.execution.backend.implementation.independent_outcome
             request, files = prepare_submission(
@@ -463,11 +471,6 @@ class Run:
                 sync=self._record.durable,
                 digest_inputs=self._record.requires_file_digests or validate_inputs is not None,
             )
-            if self._record.store is None:
-                with self._lock:
-                    self._record = replace(self._record, execution=replace(
-                        self._record.execution, directory=directory,
-                    ))
             self._set_file_state(RunFileState.PREPROCESSING, files=files)
             files = None
 
