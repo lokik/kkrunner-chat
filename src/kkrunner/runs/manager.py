@@ -162,10 +162,9 @@ class RunManager:
         if reservation.empty:
             yield reservation
             return
-        stores = self._reservation_stores(owner)
         try:
-            with self._reservation_locks(stores) as locks:
-                self._check_conflicts(reservation, stores, locks)
+            with self._reservation_transaction(owner) as check:
+                check(reservation)
                 _TEMPORARY_RESERVATIONS[reservation.key] = reservation
             yield reservation
         finally:
@@ -174,12 +173,26 @@ class RunManager:
                 _TEMPORARY_RESERVATIONS.pop(reservation.key, None)
 
     @contextmanager
-    def _reservation_locks(self, stores):
-        # All store locks precede the process-local reservation lock.
+    def _reservation_transaction(self, owner=None):
+        """Check one candidate and hold its reservation locks through publication."""
+        stores = self._reservation_stores(owner)
         with ExitStack() as locks:
             for store in stores:
                 locks.enter_context(store.submission_lock())
-            yield locks
+
+            def temporary():
+                # Do not hold the process lock during the tracked history scan.
+                locks.enter_context(_RESERVATION_LOCK)
+                yield from _TEMPORARY_RESERVATIONS.values()
+
+            def check(record):
+                conflicts = tuple(conflicting_runs(
+                    record, self._conflict_candidates(record, stores, temporary()), all_details=True,
+                ))
+                if conflicts:
+                    raise DuplicateSubmissionError(record, conflicts)
+
+            yield check
 
     def _conflict_candidates(self, record, stores, temporary):
         key = record.key
@@ -188,19 +201,6 @@ class RunManager:
         for other in chain(chain.from_iterable(store.runs(active=True) for store in stores), temporary):
             if other.key != key:
                 yield other
-
-    def _check_conflicts(self, record, stores, locks):
-        def temporary():
-            # Store locks protect tracked reservations; retain the process
-            # lock from the scoped scan through publication.
-            locks.enter_context(_RESERVATION_LOCK)
-            yield from _TEMPORARY_RESERVATIONS.values()
-
-        conflicts = tuple(conflicting_runs(
-            record, self._conflict_candidates(record, stores, temporary()), all_details=True,
-        ))
-        if conflicts:
-            raise DuplicateSubmissionError(record, conflicts)
 
     def conflicts(self, record, *, all_details=False):
         """Inspect observed reservations; a reservation transaction makes the atomic decision."""
@@ -228,9 +228,8 @@ class RunManager:
             raise ValueError("Only a new run can be reserved; use attach()")
         # New records are written through this manager's store even when
         # the caller's snapshot is bound to an equivalent store instance.
-        stores = self._reservation_stores()
-        with self._reservation_locks(stores) as locks:
-            self._check_conflicts(record, stores, locks)
+        with self._reservation_transaction() as check:
+            check(record)
             # Project deletion and reassignment use the same submission lock.
             # Only a new tracked run introduces a project reference.
             project_id = record.project_id
@@ -352,12 +351,10 @@ class RunManager:
 
     def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
-        stores = self._reservation_stores(record.store)
-
-        with self._reservation_locks(stores) as locks:
+        with self._reservation_transaction(record.store) as check:
             def update(latest):
                 candidate = latest._with_files(file_state=file_state, files=files)
-                self._check_conflicts(candidate, stores, locks)
+                check(candidate)
                 return candidate
 
             return record.update(update)
