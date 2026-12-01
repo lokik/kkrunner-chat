@@ -36,15 +36,6 @@ def loopback_file_transport(monkeypatch):
     from kkrunner.files.queries import discover_members
     from kkrunner.files.transfer import archive_compressions, send_archive
 
-    original = SshTarget.call_async
-
-    async def call(self, operation, *args, **kwargs):
-        if operation.resolve() in (discover_members, archive_compressions):
-            return await LocalTarget().call_async(operation, *args, **kwargs)
-        return await original(self, operation, *args, **kwargs)
-
-    monkeypatch.setattr(SshTarget, "call_async", call)
-
     original_sync = SshTarget.call
 
     def call_sync(self, operation, *args, **kwargs):
@@ -1278,11 +1269,13 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
         ),
     )
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("An incomplete committed mapping must not contact the target")
 
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(SshTarget, "call_async", unexpected)
-    monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("Incomplete mapping must not contact target"))
+    monkeypatch.setattr(file_transport, "query_target_files", unexpected)
     _, fields, error = collect_result_files(
         record.update_native(ExecutionStatus(RunState.CANCELLED)),
     )
@@ -1982,7 +1975,9 @@ def test_historical_file_error_is_recorded_for_affected_files(tmp_path, monkeypa
         def validate(self):
             raise error
 
-        monkeypatch.setattr(FileMapping, "validated", validate)
+        monkeypatch.setattr(FileMapping, "validate", validate)
+        monkeypatch.setattr(file_transport, "get_files",
+                            lambda *args, **kwargs: pytest.fail("Invalid mapping must prevent transfer"))
     else:
         from kkrunner.files.transfer import send_archive
         original = SshTarget.call_stream
