@@ -101,9 +101,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
 
         patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
         # Recovery establishes only native identity; the record owns paths.
-        recovered = asyncio.run(executor.recover_submission_async(
-            _record(tmp_path, None).execution,
-        ))
+        recovered = executor.recover_submission(_record(tmp_path, None).execution)
         assert recovered == {"remote_id": handle}
     executor.acknowledge_submission(_record(tmp_path, handle).execution)
     assert recover_submission(RUN_ID) is None
@@ -115,7 +113,7 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert seen == [("output\n", "out")]
     executor.acknowledge(_record(tmp_path, handle).execution)
     assert runner.state == RunState.FINISHED
-    assert runner.status().return_code == 0
+    assert runner.return_code == 0
 
 
 def test_project_file_objects_are_not_serialized(tmp_path):
@@ -152,20 +150,22 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
 
 
 def test_missing_ticket_keeps_submission_uncertain(tmp_path):
-    assert asyncio.run(ExecutionClient(SupervisedBackend).recover_submission_async(
+    assert ExecutionClient(SupervisedBackend).recover_submission(
         _record(tmp_path, None).execution
-    )) is None
+    ) is None
 
 
-def test_missing_supervisor_outcome_is_unknown(tmp_path):
-    handle = encode_handle(
-        {
-            "kind": "kkrunner",
-            "identity": {"pid": 9999999, "start_time": 0, "time_basis": "linux-boot"},
-            "receipt_id": "a" * 32,
-            "socket_path": "/missing/socket",
-        }
-    )
+def test_missing_supervisor_outcome_is_unknown(tmp_path, monkeypatch):
+    identity = ProcessIdentity(
+        12345, 0, "linux-ticks", "00000000-0000-0000-0000-000000000001",
+    ) if sys.platform.startswith("linux") else ProcessIdentity(12345, 0, "epoch")
+    monkeypatch.setattr(ProcessIdentity, "read", classmethod(lambda cls, pid: None))
+    handle = encode_handle({
+        "kind": "kkrunner",
+        "identity": identity.to_dict(),
+        "receipt_id": "a" * 32,
+        "socket_path": str(tmp_path / "socket"),
+    })
     assert ExecutionClient(SupervisedBackend).status(_record(tmp_path, handle).execution)[0].state == RunState.UNKNOWN
 
 
@@ -225,7 +225,7 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert attached.state == RunState.FINISHED
 
 
-def test_untracked_supervised_run_retains_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
+def test_untracked_supervised_run_acknowledges_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
     state = tmp_path / "backend-state"
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state))
     from kkrunner import ExecutionSpec, FilePlan, Run
@@ -240,7 +240,10 @@ def test_untracked_supervised_run_retains_backend_outcome_without_submission_tic
     assert job.record.store is None
     assert job.wait().return_code == 0
     assert not list((state / "remote-submissions").glob("*.json"))
-    assert SupervisedBackend.status([job.backend_id])[0]["return_code"] == 0
+    # The completed Run owns the confirmed result; its backend receipt is retired.
+    assert job.return_code == 0
+    assert SupervisedBackend.status([job.backend_id])[0]["return_code"] is None
+    assert not list((state / "remote-outcomes").glob("*.json"))
 
 
 def test_terminal_without_ticket_is_still_accessible_by_handle(tmp_path):
@@ -298,7 +301,7 @@ def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch)
 
     monkeypatch.setattr(runner.client, "status", forbidden_status)
     assert runner.state is RunState.FINISHED
-    assert runner.status().return_code == 0
+    assert runner.return_code == 0
 
 
 def test_project_request_flushes_each_declared_file_once(tmp_path):
@@ -314,12 +317,13 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
     output = NamedFile("supplement.out")
     inp = NamedFile("supplement.in")
     cache = NamedFile("restart.pot")
-    spec = replace(
-        _spec(tmp_path),
+    spec = _spec(tmp_path)
+    spec = replace(spec, file_plan=replace(
+        spec.file_plan,
         output_files=(None, output, "a.dat"),
         input_files=(None, inp, "b.inp"),
         cache_files=(None, cache),
-    )
+    ))
     part_job, part_files, request = _managed_parts(spec, submission_key=RUN_ID)
     assert request["output_declarations"] == [[output.name, "file"], [str(tmp_path / "a.dat"), "file"]]
     assert request["protected_files"] == [inp.name, str(tmp_path / "b.inp"), cache.name]
@@ -349,14 +353,13 @@ def test_submission_cleanup_uses_parsed_manifest_and_protects_caches(tmp_path):
 
 def test_local_project_request_uses_common_command_fields(tmp_path):
     from kkrunner.execution import MpiSpec
-    from kkrunner.client.execution_request import execution_request
-
     spec = replace(
         _spec(tmp_path), mpi_argv=("mpi-program", "input.inp"), mpi_uses_stdin=False, mpi=MpiSpec.from_value(3)
     )
-    part_job, part_files, request = _managed_parts(spec, submission_key=RUN_ID)
-    for key, value in execution_request(spec).items():
-        assert request[key] == __import__("json").loads(__import__("json").dumps(value))
+    _, _, request = _managed_parts(spec, submission_key=RUN_ID)
+    assert request["argv"] == list(spec.argv)
+    assert request["mpi"] == spec.mpi.to_dict()
+    assert request["directory"] == str(tmp_path)
     assert request["mpi_uses_stdin"] is False
     assert request["mpi_argv"] == list(spec.mpi_argv)
 
@@ -369,7 +372,7 @@ def test_terminal_project_runner_does_not_query_backend(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runner.client, "status", forbidden_status)
     assert runner.state is RunState.FINISHED
-    assert runner.status().return_code == 0
+    assert runner.return_code == 0
 
 
 def test_local_project_invalid_output_is_known_non_submission(tmp_path):
@@ -384,7 +387,7 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     spec = replace(spec, file_plan=replace(spec.file_plan, cache_files=(str(existing),),
                                           output_files=(str(extra),)))
     client = ExecutionClient(SupervisedBackend)
-    with pytest.raises(ValueError, match="cache collision"):
+    with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
         create_native_run_parts(client, spec, submission_key=RUN_ID)
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
@@ -441,7 +444,8 @@ assert (root / 'run.out').read_text() == '42\\n'
             [sys.executable, "-c", submit, str(tmp_path)], capture_output=True, text=True, check=True, timeout=10
         )
         run_id = submitted.stdout.strip()
-        assert len(run_id) == 32, submitted
+        from kkrunner.runs.records import validate_run_id
+        validate_run_id(run_id)
         subprocess.run([sys.executable, "-c", reconnect, str(tmp_path), run_id], check=True, timeout=25)
     finally:
         (tmp_path / "resume").touch()
@@ -486,7 +490,8 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
 
     calls = []
 
-    async def follow(job_ref, stdout, stderr, **options):
+    async def follow(job_ref, stdout, stderr, *, control, **options):
+        assert isinstance(control, asyncio.StreamReader)
         calls.append((job_ref, options))
         return {"state": "running", "return_code": None}
 
@@ -564,11 +569,11 @@ def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
     drive_native(job)
     assert job.state is RunState.FINISHED
     assert job.record.observed_status().return_code == 0
-    assert job._output_error is None
+    assert job.exception is None
     assert received == ["first", "second"]
 
 
-def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path, monkeypatch):
+def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path, monkeypatch, caplog):
     import asyncio
 
     job = _attached_job(tmp_path)
@@ -586,5 +591,5 @@ def test_native_terminal_reply_with_output_error_needs_no_status_query(tmp_path,
     assert job.record.observed_status().return_code == 0
     assert job.record.observed_status().failure_phase is None
     assert job.record.observed_status().message is None
-    assert isinstance(job._output_error, OSError)
-    assert str(job._output_error) == "cannot read stdout"
+    assert job.exception is None
+    assert any("Output delivery failed: cannot read stdout" in message for message in caplog.messages)
