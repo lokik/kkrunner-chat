@@ -152,7 +152,9 @@ exit classification. If a processing claim is interrupted, the stored state
 remains authoritative: an unpublished claim leaves the previous state intact,
 while a published claim retains its reservation in ``postprocessing``.
 The caller can explicitly retry either case without running the native job
-again. No compensating record update is attempted.
+again. An interruption during the processor likewise retains the confirmed
+claim, whereas an ordinary processor exception publishes a failed attempt.
+No compensating record update is attempted.
 
 Unknown backend names and transport kinds remain readable execution metadata.
 Their local files and captured versions can be browsed, but target operations

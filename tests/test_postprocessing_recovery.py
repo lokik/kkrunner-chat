@@ -10,6 +10,7 @@ from kkrunner import FilePlan
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 
+import asyncio
 import pytest
 
 from ._helpers import save_snapshot
@@ -350,7 +351,7 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
     assert completed.project_id == "new-project"
 
 
-@pytest.mark.parametrize("error_type", [ValueError, ProcessingPending])
+@pytest.mark.parametrize("error_type", [ValueError, ProcessingPending, KeyboardInterrupt, SystemExit, asyncio.CancelledError])
 def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, error_type):
     from kkrunner.backends import DirectBackend
 
@@ -375,10 +376,19 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         assert caught.value is error
         saved = manager.store.get(run.id)
         assert saved.state == RunState.FINISHED
-        assert saved.file_state == RunFileState.FAILED
-        assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
-        assert saved.file_message == str(error)
-        assert saved.finished_at is not None
+        assert saved.return_code == 0
+        assert saved.files == attempts[-1]
+        if isinstance(error, Exception):
+            assert saved.file_state == RunFileState.FAILED
+            assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
+            assert saved.file_message == str(error)
+            assert saved.finished_at is not None
+        else:
+            assert saved.file_state == RunFileState.POSTPROCESSING
+            assert saved.file_failure_phase is None
+            assert saved.file_message is None
+            assert saved.finished_at is None
+        assert saved.is_active == (not isinstance(error, Exception))
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert manager.retry_postprocessing(run.id, lambda outcome: None) is None
     assert manager.store.get(run.id).file_state == RunFileState.POSTPROCESSED
