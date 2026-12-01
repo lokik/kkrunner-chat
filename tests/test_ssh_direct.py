@@ -255,7 +255,7 @@ def test_direct_ssh_preparation_preserves_spec(tmp_path):
 def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
-    from kkrunner.files.queries import directory_digest
+    from kkrunner.files.fingerprints import file_fingerprint
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     for name in ("input[1]", "cache[1]"):
@@ -276,9 +276,10 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
-    cache = staged_files.caches[0]
-    assert cache.before == ("directory", directory_digest(remote / "cache[1]"))
-    assert len(staged_files.caches) == 1
+    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.caches} == {
+        str(remote / "cache[1]"): ("directory",),
+        str(remote / "cache[1]" / "data.dat"): file_fingerprint(remote / "cache[1]" / "data.dat"),
+    }
     stale = remote / "stale.dat"
     stale.write_text("stale")
     prepare_target_outputs(request)

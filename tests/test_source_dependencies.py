@@ -87,21 +87,28 @@ def test_dependency_cycles_are_rejected(monkeypatch):
 
 
 def test_conflicting_dependency_names_are_rejected():
-    def function(source, **globals):
-        namespace = dict(globals, __name__="test_dependencies")
-        exec(source, namespace)  # noqa: S102 - controlled test-only function sources
-        value = namespace[next(key for key in namespace if key not in globals
-                               and not key.startswith("__"))]
-        value.__source__ = source
-        return portable(value)
+    @portable
+    def helper(value):
+        return value + 1
 
-    left = function("def helper(value): return value + 1")
-    right = function("def helper(value): return value + 2")
-    first = depends_on(left)(function("def first(value): return helper(value)", helper=left))
-    second = depends_on(right)(function("def second(value): return helper(value)", helper=right))
-    combined = depends_on(first, second)(function(
-        "def combined(value): return first(value) + second(value)",
-        first=first, second=second,
-    ))
+    @portable
+    @depends_on(helper)
+    def first(value):
+        return helper(value)
+
+    @portable
+    def helper(value):
+        return value + 2
+
+    @portable
+    @depends_on(helper)
+    def second(value):
+        return helper(value)
+
+    @portable
+    @depends_on(first, second)
+    def combined(value):
+        return first(value) + second(value)
+
     with pytest.raises(TypeError, match="Conflicting"):
         portable_bundle(combined)
