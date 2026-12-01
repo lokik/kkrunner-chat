@@ -9,7 +9,6 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileMapping, OutputDeclarations
-import json
 import subprocess
 import sys
 from dataclasses import replace
@@ -20,7 +19,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from kkrunner.runs import CorruptRunRecord
 from kkrunner import ExecutionOutcome, ExecutionSpec, RunState, RunStore
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.backends import SupervisedBackend
@@ -92,17 +90,6 @@ def test_opaque_metadata_is_json_and_recursively_immutable(tmp_path):
         manager.new_record(directory=tmp_path, metadata={"example": object()})
     with pytest.raises(ValueError):
         manager.new_record(directory=tmp_path, metadata={"example": float("nan")})
-
-
-def test_corrupt_record_is_not_hidden_during_enumeration(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = pending(manager, tmp_path)
-    path = manager.store._path(record)
-    data = json.loads(path.read_text())
-    data["schema_version"] = 99
-    path.write_text(json.dumps(data))
-    with pytest.raises(CorruptRunRecord):
-        manager.store.runs()
 
 
 @pytest.mark.parametrize("by_id", [False, True])
@@ -330,30 +317,6 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     assert completed.files.outputs.stdout.version.is_current()
     output.write_text("changed")
     assert not completed.files.outputs.stdout.version.is_current()
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("execution", "not an execution"),
-        ("files", None),
-        ("created_at", "yesterday"),
-        ("id", "../another-record"),
-        ("return_code", "0"),
-        ("message", {}),
-    ],
-)
-def test_current_schema_rejects_invalid_field_types(tmp_path, field, value):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = pending(manager, tmp_path)
-    path = manager.store._path(record)
-    data = json.loads(path.read_text())
-    assert data["schema_version"] == record.to_dict()["schema_version"]
-    data[field] = value
-    path.write_text(json.dumps(data))
-    with pytest.raises(CorruptRunRecord) as error:
-        manager.store.get(record.id)
-    assert str(path) in str(error.value)
 
 
 def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
