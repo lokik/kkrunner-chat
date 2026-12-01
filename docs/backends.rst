@@ -170,7 +170,10 @@ dies. Use attached ``SupervisedBackend`` when execution must stop after the
 client disappears; the existing independent supervisor owns that lifetime
 and detects loss of the inherited socket. This also keeps descendant
 termination under one group owner. Detached execution intentionally survives
-observer loss.
+observer loss. The submitted program (including an MPI launcher) must finish
+its calculation and file production before returning. Process groups are
+used for cancellation and conservative independent liveness observation,
+not as a second live completion criterion.
 
 Use ``Run.create(spec, backend=DirectBackend)`` for an untracked run. Use
 ``Run.create(spec, backend='kkrunner', tracked=True)`` for durable local

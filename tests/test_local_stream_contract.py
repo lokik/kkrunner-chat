@@ -505,15 +505,20 @@ def test_attached_direct_disconnect_stops_descendants_after_leader_exit(tmp_path
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("retire", ["eof", "cancel", None])
-def test_detached_direct_explicit_stop_owns_reaping_after_observer_loss(tmp_path, monkeypatch, retire):
+@pytest.mark.parametrize("retire, failure", [
+    ("eof", None), ("cancel", None), (None, None),
+    (None, "running"), ("eof", "running"), (None, "exited"),
+])
+def test_detached_direct_explicit_stop_settlement(tmp_path, monkeypatch, retire, failure):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
 
     async def check():
-        ready, stopping, release, retired = (asyncio.Event() for _ in range(4))
+        ready, stopping, release, retired, exited = (asyncio.Event() for _ in range(5))
+        exit_file = tmp_path / "exit"
         original_stop = backend.stop_process_group
         original_wait = backend.wait_detached_process
+        original_observe = backend.controlled_named_files
         children = []
         control = asyncio.StreamReader()
         pid = None
@@ -521,18 +526,25 @@ def test_detached_direct_explicit_stop_owns_reaping_after_observer_loss(tmp_path
         async def stop(pid):
             stopping.set()
             await release.wait()
+            if failure:
+                raise PermissionError("stop denied")
             await original_stop(pid, timeout=.1)
 
         async def wait(child):
             children.append(child)
+            code = await original_wait(child)
+            exited.set()
+            return code
+
+        async def observe(*args, **kwargs):
             try:
-                return await original_wait(child)
-            except asyncio.CancelledError:
+                return await original_observe(*args, **kwargs)
+            finally:
                 retired.set()
-                raise
 
         monkeypatch.setattr(backend, "stop_process_group", stop)
         monkeypatch.setattr(backend, "wait_detached_process", wait)
+        monkeypatch.setattr(backend, "controlled_named_files", observe)
 
         class Sink(BytesIO):
             def write(self, data):
@@ -544,8 +556,11 @@ def test_detached_direct_explicit_stop_owns_reaping_after_observer_loss(tmp_path
         sink = Sink()
         task = asyncio.create_task(DirectBackend.stream(
             {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c",
-             "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-             "print(os.getpid()); time.sleep(30)"],
+             "import os, signal, time; from pathlib import Path\n"
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+             "print(os.getpid(), flush=True)\n"
+             f"while not Path({str(exit_file)!r}).exists(): time.sleep(.02)\n"
+             "raise SystemExit(7)"],
              "output_file": str(tmp_path / "out"), "detached": True},
             stdout=sink, stderr=BytesIO(), control=control,
         ))
@@ -560,13 +575,27 @@ def test_detached_direct_explicit_stop_owns_reaping_after_observer_loss(tmp_path
                 task.cancel()
             if retire is not None:
                 await asyncio.wait_for(retired.wait(), 5)
+            if failure == "exited":
+                exit_file.touch()
+                await asyncio.wait_for(exited.wait(), 5)
             release.set()
             facts = await asyncio.wait_for(asyncio.shield(task), 5)
-            assert facts["state"] == "cancelled"
-            assert facts["return_code"] == -signal.SIGKILL
-            assert bool(facts.get("output_error")) is (retire is not None)
-            with pytest.raises(ProcessLookupError):
-                os.kill(pid, 0)
+            assert len(children) == 1
+            if failure == "exited":
+                assert facts["state"] == "failed"
+                assert facts["return_code"] == 7
+                assert "stop denied" in facts["output_error"]
+            elif failure == "running":
+                assert facts["state"] == "unknown"
+                assert facts["return_code"] is None
+                assert "stop denied" in facts["error"]
+                assert children[0].poll() is None
+            else:
+                assert facts["state"] == "cancelled"
+                assert facts["return_code"] == -signal.SIGKILL
+                assert bool(facts.get("output_error")) is (retire is not None)
+                with pytest.raises(ProcessLookupError):
+                    os.kill(pid, 0)
         finally:
             release.set()
             if not task.done():
