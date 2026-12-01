@@ -14,7 +14,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, FileSpec
 from ._helpers import local_execution_request
-from kkrunner.files.availability import discover_local_files, prepare_target_outputs
+from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 from kkrunner.files.manifest import FileEntry, FileManifest, FileSyncPolicy
 from kkrunner.files.snapshots import matching_file
 from kkrunner.runs.conflicts import FileReference, _manifest_accesses
@@ -81,7 +81,7 @@ def test_uncollected_file_is_never_required_or_captured(tmp_path):
     unused = tmp_path / "unused.dos"
     unused.write_text("not a result")
     # A missing ordinary optional output must not be treated as required.
-    files = discover_local_files(files, require_outputs=True)
+    files = discover_result_files(files, require_outputs=True)
     assert files.outputs.entries[0].availability_state is None
     assert files.outputs.entries[1].availability_state == "skipped"
     captured = capture_result_files(files)

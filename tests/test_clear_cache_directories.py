@@ -4,7 +4,7 @@ from kkrunner import FilePlan
 import pytest
 
 from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
-from kkrunner.files.availability import prepare_target_outputs, discover_local_files
+from kkrunner.files.availability import prepare_target_outputs, discover_result_files
 from kkrunner.runs.conflicts import submission_conflicts
 from kkrunner.runs.manager import RunManager
 from kkrunner.runs.records import RunStore
@@ -44,9 +44,9 @@ def test_directory_discovery_recognizes_optional_output(tmp_path):
     directory = tmp_path / "Fe.tau.dir"
     declaration = FileEntry(local_path=str(directory), kind="directory", optional=True)
     manifest = FileManifest(outputs=OutputDeclarations((declaration,)))
-    assert discover_local_files(manifest).outputs.entries[0].availability_state == "skipped"
+    assert discover_result_files(manifest).outputs.entries[0].availability_state == "skipped"
     directory.mkdir()
-    assert discover_local_files(manifest).outputs.entries[0].availability_state == "available"
+    assert discover_result_files(manifest).outputs.entries[0].availability_state == "available"
 
 
 def test_directory_reservation_conflicts_with_child_file(tmp_path):
