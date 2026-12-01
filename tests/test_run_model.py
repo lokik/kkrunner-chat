@@ -182,10 +182,9 @@ def test_submitted_uses_execution_backend_id_validation():
     assert execution.backend_id is None
     assert bound.backend_id == "42"
     assert bound.submitted(42) == bound
-    with pytest.raises(ValueError, match="backend_id cannot be empty"):
-        bound.submitted("")
-    with pytest.raises(ValueError, match="Cannot replace"):
-        bound.submitted("other")
+    for replacement in ("", None, "other"):
+        with pytest.raises(ValueError, match="Cannot replace an assigned backend identity"):
+            bound.submitted(replacement)
 
 
 def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
