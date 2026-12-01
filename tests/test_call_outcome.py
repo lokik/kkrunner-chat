@@ -15,7 +15,7 @@ def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
         facts = {"state": "finished", "return_code": 0}
         failure = OSError("native failure")
 
-        async def invoke(_):
+        async def invoke(_, receive):
             await release.wait()
             waiter.cancel()
             if outcome == "pending":
@@ -67,7 +67,7 @@ def test_run_publishes_exit_received_during_owned_call_retirement():
 
     class Target(TransportTarget):
         async def open_call(self, operation, request, on_output, **options):
-            async def invoke(started):
+            async def invoke(started, receive):
                 started({"state": "running", "remote_id": "job"})
                 entered.set()
                 try:

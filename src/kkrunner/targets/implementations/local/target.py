@@ -32,7 +32,7 @@ class LocalTarget(Target):
         control = asyncio.StreamReader()
         files, stdin = (None, None) if local_io is None else local_io
 
-        async def invoke(started):
+        async def invoke(started, receive):
             io = {} if files is None else {"files": files, "stdin": stdin}
             if submitting:
                 io["started"] = started
@@ -41,14 +41,15 @@ class LocalTarget(Target):
             if not output:
                 io["output"] = False
             return await function(
-                argument, stdout=OutputSink(on_output, "out"),
-                stderr=OutputSink(on_output, "err"), control=control, **io,
+                argument, stdout=OutputSink(receive, "out"),
+                stderr=OutputSink(receive, "err"), control=control, **io,
             )
 
         async def send(command):
             control.feed_data(command + b"\n")
 
-        return Call(invoke, send, observe_only=observe_only, output=output, submitting=submitting)
+        return Call(invoke, send, on_output=on_output, observe_only=observe_only,
+                    output=output, submitting=submitting)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
         if rpc_timeout is not None:

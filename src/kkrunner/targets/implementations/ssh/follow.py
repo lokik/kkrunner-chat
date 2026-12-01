@@ -1,6 +1,7 @@
 """SSH framing, control channel and subprocess cleanup."""
 
 import asyncio
+import inspect
 import logging
 from contextlib import suppress
 
@@ -29,9 +30,9 @@ def open_framed_call(process, on_output, *, observe_only=False, output=True, sub
             # Only SSH owns the cooperative EOF grace period.
             await asyncio.wait((task,), timeout=3)
 
-    async def invoke(started):
+    async def invoke(started, receive):
         try:
-            return await follow_framed_command(process, on_output, on_started=started,
+            return await follow_framed_command(process, receive, on_started=started,
                                                receipt=receipt)
         except Exception as exc:
             if not receipt.done():
@@ -39,7 +40,7 @@ def open_framed_call(process, on_output, *, observe_only=False, output=True, sub
             logging.getLogger(__name__).warning("SSH transport failed after native receipt: %s", exc)
             return receipt.result()
 
-    return Call(invoke, send, retire=retire, receipt=receipt, observe_only=observe_only,
+    return Call(invoke, send, on_output=on_output, retire=retire, receipt=receipt, observe_only=observe_only,
                 output=output, submitting=submitting)
 
 
@@ -69,7 +70,9 @@ async def follow_framed_command(process, on_output, *, on_started=None, receipt=
                 on_started(data)
                 on_started = None
             else:
-                on_output(data, kind)
+                pending = on_output(data, kind)
+                if inspect.isawaitable(pending):
+                    await pending
         if terminal is None:
             raise StreamProtocolError("Remote stream ended without terminal frame")
         return terminal

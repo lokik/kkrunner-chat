@@ -245,3 +245,22 @@ def test_client_cursor_commits_only_after_receiver_accepts_chunk(offset):
     assert sink.write(b"ok") == 2
     assert options == dict(stdout_offset=None if offset is None else offset + 2, stderr_offset=13)
     assert accepted == [(b"ok", "out")]
+
+
+def test_listener_warning_as_error_does_not_interrupt_other_listeners(caplog):
+    import warnings
+
+    seen = []
+    observers = OutputObservers()
+
+    def broken(*args):
+        raise RuntimeError("listener failed")
+
+    observers.add(broken)
+    observers.add(lambda text, kind: seen.append((text, kind)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", OutputObserverWarning)
+        observers.emit_bytes(b"first", "out")
+        observers.emit_bytes(b"second", "out")
+    assert seen == [("first", "out"), ("second", "out")]
+    assert "listener failed" in caplog.text

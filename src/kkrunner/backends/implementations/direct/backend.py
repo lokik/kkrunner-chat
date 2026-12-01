@@ -195,7 +195,6 @@ class DirectBackend(Backend):
                 stdin = None
             prepare_target_outputs(request)
             child = stopping = exited = None
-            owns_pipes = False
             tasks = []
             with ExitStack() as resources:
                 stdin_path = request.get("stdin")
@@ -256,21 +255,15 @@ class DirectBackend(Backend):
                     return facts
 
                 async def emit(kind, data):
-                    nonlocal output, output_error
+                    nonlocal output_error
                     target = outputs.get(kind)
                     if target is not None:
                         await deliver_output(target, data)
-                    if output:
+                    if output and output_error is None:
                         try:
                             await deliver_output(stdout if kind == "out" else stderr, data)
                         except Exception as exc:
-                            # A broken observer must not discard the producer's
-                            # remaining named bytes or overwrite its exit code.
-                            if output_error is None:
-                                output_error = str(exc)
-                            output = False
-                            if not exited.done() and not stop_requested.done():
-                                stop_requested.set_result(False)
+                            output_error = str(exc) or type(exc).__name__
 
                 async def feed_input():
                     # Only attached execution can depend on the caller's feeder.
@@ -289,20 +282,9 @@ class DirectBackend(Backend):
                         child.stdin.close()
 
                 session_id = uuid4().hex
-                try:
-                    if detached:
-                        # Popen does not kill a running child when the caller
-                        # discards its handle or shuts down its event loop.
-                        child = subprocess.Popen(
-                            request["argv"], cwd=request["directory"], stdin=input_stream,
-                            stdout=outputs.get("out", subprocess.DEVNULL),
-                            stderr=outputs.get("err", subprocess.DEVNULL),
-                            start_new_session=True,
-                        )
-                    else:
-                        child, exited = await start_piped_process(
-                            request["argv"], cwd=request["directory"], stdin=input_stream,
-                        )
+
+                async def accept():
+                    nonlocal identity
                     identity = session_id
                     # A verified Linux process-group leader can be cancelled
                     # after the original SSH/client session has disappeared.
@@ -333,36 +315,47 @@ class DirectBackend(Backend):
                         notification = started(outcome(status_reply("running")))
                         if inspect.isawaitable(notification):
                             await notification
+                    if not detached:
+                        if forwarded_input is not None:
+                            tasks.append(asyncio.create_task(feed_input()))
+                        tasks.append(asyncio.create_task(read_control(stop_requested)))
+
+                try:
                     if detached:
+                        # Popen does not kill a running child when the caller
+                        # discards its handle or shuts down its event loop.
+                        child = subprocess.Popen(
+                            request["argv"], cwd=request["directory"], stdin=input_stream,
+                            stdout=outputs.get("out", subprocess.DEVNULL),
+                            stderr=outputs.get("err", subprocess.DEVNULL),
+                            start_new_session=True,
+                        )
+                        await accept()
                         facts = await controlled_named_files(
                             wait_native(), stdout, stderr,
                             stdout_path=paths["out"], stderr_path=paths["err"],
                             control=control, output=output, cancel=stop,
                         )
                     else:
-                        if forwarded_input is not None:
-                            tasks.append(asyncio.create_task(feed_input()))
                         stop_requested = asyncio.get_running_loop().create_future()
-                        tasks.append(asyncio.create_task(read_control(stop_requested)))
-                        owns_pipes = True
+                        child, exited = await start_piped_process(
+                            request["argv"], cwd=request["directory"], stdin=input_stream,
+                        )
                         facts = dict(await collect_piped_process(
-                            child, exited, stop_requested, emit, on_exit=native_exit,
+                            child, exited, stop_requested, emit, on_started=accept, on_exit=native_exit,
                         ), output_drained=True)
                         for task in reversed(tasks):
                             if task.done():
                                 task.result()
-                except BaseException:
-                    if child is not None and not detached and not owns_pipes:
-                        stop()
-                    raise
                 finally:
                     async def cleanup():
                         for task in tasks:
                             task.cancel()
-                        await asyncio.gather(*tasks, return_exceptions=True)
+                        if tasks:
+                            await asyncio.gather(*tasks, return_exceptions=True)
                         if stopping is not None:
                             await stopping
-                            if detached and child.returncode is None:
+                            if child.returncode is None:
                                 await wait_detached_process(child)
 
                     if tasks or stopping is not None:

@@ -69,7 +69,7 @@ def _validate_state(result):
         status = decode_job_status(result)
     except (TypeError, ValueError) as exc:
         raise ValueError("Invalid supervisor state") from exc
-    if status.state != RunState.RUNNING and not status.state.is_terminal:
+    if status.state not in (RunState.QUEUED, RunState.RUNNING) and not status.state.is_terminal:
         raise ValueError("Invalid supervisor state")
     if (("output_pending" in result and not status.output_pending)
             or ("file_error" in result and status.file_error is None)):

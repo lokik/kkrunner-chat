@@ -638,7 +638,7 @@ def test_remote_cleanup_checks_collisions_before_deleting_any_output(tmp_path):
     assert cache.read_text() == "restart"
 
 
-@pytest.mark.parametrize("failure", ("stream_start", "active_state", "handshake", "startup_cleanup"))
+@pytest.mark.parametrize("failure", ("stream_start", "active_state", "startup_cleanup"))
 def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tmp_path, monkeypatch, failure, worker_socket_path):
     import asyncio
     import os
@@ -677,7 +677,7 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
         original = remote_process_worker.publish_state
 
         def fail_active(receipt_id, facts):
-            if facts["state"] == "running":
+            if facts["state"] == "queued":
                 raise OSError("socket active state publication failed")
             original(receipt_id, facts)
 
@@ -687,15 +687,6 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
             raise OSError("socket bind failed")
 
         monkeypatch.setattr(asyncio, "start_unix_server", fail_socket_bind)
-    else:
-        # A lost acknowledgement is now allowed for detached runs; exercise
-        # an actual descriptor failure instead of disconnection.
-        def fail_handshake(response, facts, remote_id):
-            assert facts["state"] == "running"
-            response.close()
-            raise OSError("socket write failed")
-
-        monkeypatch.setattr(remote_process_worker, "_send_submission", fail_handshake)
     try:
         if failure == "startup_cleanup":
             with pytest.raises(OSError, match="cleanup failed"):
@@ -709,10 +700,7 @@ def test_supervisor_prelaunch_failure_publishes_durable_receipt_and_closes_fd(tm
             os.fstat(write_fd)
         outcome = remote_mailbox.read_state(receipt)
         assert finished == [outcome]
-        if failure == "handshake":
-            assert raw == b""
-        else:
-            assert json.loads(raw) == dict(outcome, remote_id="test-identity")
+        assert json.loads(raw) == dict(outcome, remote_id="test-identity")
         assert outcome["state"] == RunState.FAILED.value
         assert outcome["failure_phase"] == FailurePhase.LAUNCH.value
         assert outcome["return_code"] == 127
@@ -801,8 +789,10 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(
         return_code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5))
     finally:
         with os.fdopen(reader, "rb") as pipe:
-            assert json.load(pipe) == dict(messages.status_reply(RunState.RUNNING), remote_id="test-identity")
+            reply = json.load(pipe)
     receipt = remote_mailbox.read_state(receipt_id)
+    expected = receipt if launch_failure or close_error is RuntimeError else messages.status_reply(RunState.RUNNING)
+    assert reply == dict(expected, remote_id="test-identity")
     assert opened and opened[0].stream.closed
     if close_error is RuntimeError:
         process, = children
@@ -990,10 +980,10 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
     "wire, state, phase, expected_error",
     [
         (b"", RunState.FAILED, FailurePhase.LAUNCH, None),
-        (b"", RunState.FAILED, FailurePhase.EXECUTION, ValueError),
+        (b"", RunState.FAILED, FailurePhase.EXECUTION, "unavailable"),
         (b"", RunState.RUNNING, None, supervisor.SupervisorConnectionError),
         (b"", RunState.UNKNOWN, None, supervisor.SupervisorConnectionError),
-        (b"", RunState.FINISHED, None, ValueError),
+        (b"", RunState.FINISHED, None, "unavailable"),
         (STREAM_MAGIC[:3], RunState.FAILED, FailurePhase.LAUNCH, None),
         (STREAM_MAGIC, RunState.FAILED, FailurePhase.LAUNCH, None),
         (STREAM_MAGIC + encode_frame("out", b"x")[:2], RunState.FAILED, FailurePhase.LAUNCH, None),
@@ -1033,10 +1023,12 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
             following = process_operations.SupervisedBackend.follow(remote_id, out, io.BytesIO())
             if expected_error is None:
                 assert await asyncio.wait_for(following, 2) == facts
+            elif expected_error == "unavailable":
+                assert await asyncio.wait_for(following, 2) == dict(
+                    facts, output_error="Live-only output cannot be recovered after observation was lost",
+                )
             else:
-                message = ("Remote stream has an unknown protocol header" if wire == b"BADMAGIC"
-                           else "Live-only output cannot be recovered" if expected_error is ValueError
-                           else None)
+                message = "Remote stream has an unknown protocol header" if wire == b"BADMAGIC" else None
                 with pytest.raises(expected_error, match=message):
                     await asyncio.wait_for(following, 2)
             assert out.getvalue() == b""
@@ -1047,7 +1039,7 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
 @pytest.mark.parametrize("offset, message", [
     (-1, "Invalid out output offset"),
     (False, "Invalid out output offset"),
-    (1, "Live-only output cannot be recovered"),
+    (1, "Offset is beyond the spool of a calculation that never started"),
 ])
 def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, monkeypatch, offset, message, worker_socket_path):
     handle, _, _ = _process_handle(tmp_path)

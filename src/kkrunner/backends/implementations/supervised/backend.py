@@ -153,8 +153,6 @@ class SupervisedBackend(Backend):
         path = handle["socket_path"]
 
         validate_offsets(paths, offsets)
-        requires_live_replay = any(paths[kind] is None and offset is not None
-                                   for kind, offset in offsets.items())
         try:
             return await follow_socket(path, offsets, stdout, stderr, paths=paths,
                                        output=output, control=control)
@@ -166,28 +164,25 @@ class SupervisedBackend(Backend):
                 raise
             if not output:
                 return facts
-            # A launch failure has no calculation output to recover.
+            # A launch failure has no calculation output to recover. A
+            # positive cursor for a producer that never started is invalid.
             if (facts["state"] == RunState.FAILED.value
-                    and facts.get("failure_phase") == FailurePhase.LAUNCH.value
-                    and all(offset is None or (type(offset) is int and offset == 0)
-                            for offset in offsets.values())):
+                    and facts.get("failure_phase") == FailurePhase.LAUNCH.value):
+                if any(offset not in (None, 0) for offset in offsets.values()):
+                    raise ValueError("Offset is beyond the spool of a calculation that never started")
                 return facts
-            # A numeric cursor requests exact delivery. A disconnected live-only
-            # stream cannot be reconstructed, even if the other channel has a spool.
-            if requires_live_replay:
-                raise ValueError("Live-only output cannot be recovered after observation was lost")
+            # Availability is an observation fact, not a native failure.
+            # Do not throw away the receipt and force the caller to query it again.
+            if any(paths[kind] is None and offset is not None for kind, offset in offsets.items()):
+                return dict(facts, output_error="Live-only output cannot be recovered after observation was lost")
             if not any(path is not None for path in paths.values()):
-                raise ValueError("Output was live-only and cannot be reattached")
+                return dict(facts, output_error="Output was live-only and cannot be reattached")
             from kkrunner.support.growing_file_tail import controlled_named_files
 
-            # A completed named spool must exist; unlike a growing file it
-            # cannot still be awaiting creation by the calculation.
-            for path in set(paths.values()) - {None}:
-                os.stat(path)
             return await controlled_named_files(
                 facts, stdout, stderr, stdout_path=paths["out"], stderr_path=paths.get("err"),
                 stdout_offset=offsets["out"], stderr_offset=offsets.get("err"),
-                poll_interval=poll_interval, output=output, control=control,
+                poll_interval=poll_interval, output=output, control=control, required=True,
             )
 
 

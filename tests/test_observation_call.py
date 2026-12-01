@@ -9,7 +9,7 @@ from kkrunner.targets.calls import Call
 
 
 def _call(**options):
-    return Call(lambda _: asyncio.get_running_loop().create_future(), AsyncMock(), **options)
+    return Call(lambda _, receive: asyncio.get_running_loop().create_future(), AsyncMock(), **options)
 
 
 @pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
@@ -44,7 +44,7 @@ def test_cancel_control_respects_call_ownership(observe_only, write_fails):
 
     async def exercise():
         send = AsyncMock(side_effect=OSError("closed") if write_fails else None)
-        call = Call(lambda _: asyncio.get_running_loop().create_future(), send, observe_only=observe_only)
+        call = Call(lambda _, receive: asyncio.get_running_loop().create_future(), send, observe_only=observe_only)
         call.close = AsyncMock()
 
         if observe_only:
@@ -427,7 +427,7 @@ def test_failed_control_close_still_retires_invocation(terminal, caplog):
         entered, released = asyncio.Event(), asyncio.Event()
         facts = {"state": "failed", "return_code": 7}
 
-        async def invoke(started):
+        async def invoke(started, receive):
             entered.set()
             try:
                 await asyncio.Future()

@@ -596,3 +596,67 @@ def test_call_publishes_native_receipt_before_ssh_cleanup(failure, caplog):
             assert "SSH transport failed after native receipt" in caplog.text
 
     asyncio.run(check())
+
+
+def test_ssh_receiver_failure_keeps_control_and_receipt_channel_open():
+    from kkrunner.client.output import OutputObservers
+    from kkrunner.targets.implementations.ssh.follow import open_framed_call
+
+    async def check():
+        commands = []
+        rejected = asyncio.Event()
+
+        class Control:
+            closed = False
+
+            def write(self, data):
+                commands.append(data)
+
+            async def drain(self):
+                pass
+
+            def is_closing(self):
+                return self.closed
+
+            def close(self):
+                self.closed = True
+
+        process = _FinishedCommand(b"")
+        process.stdin = Control()
+        process.stdout = asyncio.StreamReader()
+
+        def output(data, kind):
+            rejected.set()
+            raise OSError("receiver failed")
+
+        call = open_framed_call(process, output, submitting=False)
+        listener = lambda *_: None
+        subscription = OutputObservers(listener)
+        waiter = asyncio.create_task(call.wait(subscription))
+        try:
+            process.stdout.feed_data(STREAM_MAGIC + _PROTOCOL.encode("out", b"first"))
+            await asyncio.wait_for(rejected.wait(), 2)
+            assert commands == [b"unfollow\n"]
+            assert not process.stdin.closed
+            assert not call._task.done()
+            # A change in the requested subscription must not re-enable the
+            # failed receiver or send a duplicate unfollow.
+            subscription.remove(listener)
+            subscription.add(listener)
+            await asyncio.sleep(0)
+            assert commands == [b"unfollow\n"]
+            await call.cancel()
+            assert commands == [b"unfollow\n", b"cancel\n"]
+            process.stdout.feed_data(_PROTOCOL.encode("terminal", {"state": "cancelled", "return_code": -15}))
+            process.stdout.feed_eof()
+            assert await asyncio.wait_for(waiter, 2) == {
+                "state": "cancelled", "return_code": -15, "output_error": "receiver failed",
+            }
+        finally:
+            process.stdout.feed_eof()
+            await call.close()
+            if not waiter.done():
+                waiter.cancel()
+                await asyncio.gather(waiter, return_exceptions=True)
+
+    asyncio.run(check())
