@@ -71,9 +71,9 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
 
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
 @pytest.mark.parametrize("case", ["missing-source", "missing-destination", "unequal-size",
-                                  "unequal-content", "equal-content", "disappeared"])
+                                  "unequal-content", "equal-content", "disappeared", "replaced", "resized"])
 def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy, case):
-    from kkrunner.files.versions import FileVersion
+    import os
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     if case != "missing-source":
@@ -87,22 +87,40 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     ))
     if case == "disappeared":
         local.unlink()
+    elif case == "replaced":
+        replacement = tmp_path / "replacement"
+        replacement.write_text("diff")
+        replacement.replace(local)
+    elif case == "resized":
+        local.write_text("longer")
 
-    captures = []
-    original = FileVersion.capture
+    opens, stats = [], []
+    original_open, original_stat = os.open, os.stat
 
-    def capture(path, **kwargs):
-        captures.append(path)
-        return original(path, **kwargs)
+    def open_file(path, *args, **kwargs):
+        if os.fspath(path) == str(local):
+            opens.append(path)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(FileVersion, "capture", capture)
-    local_value, remote_value, version = _file_pair_evidence(str(local), observation, info)
+    def stat_file(path, *args, **kwargs):
+        if os.fspath(path) == str(local):
+            stats.append(path)
+        return original_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", open_file)
+        patch.setattr(os, "stat", stat_file)
+        local_value, remote_value, version = _file_pair_evidence(str(local), observation, info)
     transfer = policy.should_transfer(remote_value, local_value)
 
     compare = policy != FileSyncPolicy.ALWAYS and case in (
-        "unequal-content", "equal-content", "disappeared",
+        "unequal-content", "equal-content", "disappeared", "replaced", "resized",
     )
-    assert captures == ([str(local)] if compare else [])
+    attempts = (2 if case in ("replaced", "resized") else 1) if compare else 0
+    assert len(opens) == attempts
+    assert len(stats) == (0 if case == "disappeared" else attempts)
+    if version is not None:
+        assert version.is_current()
     source = None if case == "missing-source" else "source"
     destination = (None if case in ("missing-destination", "disappeared") else
                    "source" if case == "equal-content" else "different")

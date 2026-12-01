@@ -89,6 +89,8 @@ def test_strict_capture_cannot_disable_digest(tmp_path):
     with pytest.raises(ValueError, match="require_digest"):
         FileVersion.capture(path, digest=False, require_digest=True)
     assert FileVersion.capture(path, require_digest=True).available
+    with pytest.raises(ValueError, match="strict capture"):
+        FileVersion.capture(path, before=FileVersion.capture(path, digest=False).fingerprint)
 
 
 def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
