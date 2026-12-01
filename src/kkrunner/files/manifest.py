@@ -268,6 +268,13 @@ class OutputDeclarations:
     def stream_entries(self):
         return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
 
+    def stream_paths(self, *, remote=False):
+        """Named stdout/stderr paths on the filesystem of the observer."""
+        return tuple(
+            None if entry is None else (entry.remote_path if remote else entry.local_path)
+            for entry in (self.stdout, self.stderr)
+        )
+
     def collected(self):
         """Iterate collected outputs, including remote-only entries and named streams."""
         return chain(self.stream_entries,
@@ -662,13 +669,6 @@ class FileManifest:
     @property
     def output_file(self):
         return self.outputs.stdout.local_path if self.outputs.stdout is not None else None
-
-    def stream_paths(self, *, remote=False):
-        """Named stdout/stderr paths on the filesystem of the observer."""
-        return tuple(
-            None if entry is None else (entry.remote_path if remote else entry.local_path)
-            for entry in (self.outputs.stdout, self.outputs.stderr)
-        )
 
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""

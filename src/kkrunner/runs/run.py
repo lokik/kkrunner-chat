@@ -250,7 +250,7 @@ class Run:
 
     def _configure_observation(self, *, starting=False):
         record = self._record
-        stdout, stderr = record.files.stream_paths(remote=not record.execution.target.is_local)
+        stdout, stderr = record.files.outputs.stream_paths(remote=not record.execution.target.is_local)
         return {
             "stdout_path": stdout,
             "stderr_path": stderr,

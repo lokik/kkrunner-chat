@@ -81,7 +81,7 @@ def follow_record(record, on_output, *, from_start=False):
     if not execution.available:
         raise ValueError("Unsupported backend or transport; only local history is available")
 
-    stdout, stderr = record.files.stream_paths(remote=not execution.target.is_local)
+    stdout, stderr = record.files.outputs.stream_paths(remote=not execution.target.is_local)
     from kkrunner.client.backend_execution import follow_native
     from kkrunner.support.client_loop import run_on_client_loop_sync
 
