@@ -383,3 +383,20 @@ def test_history_never_defaults_missing_backend_configuration(tmp_path, missing)
     with pytest.raises(CorruptRunRecord, match="backend"):
         store.get(record.id)
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("name,value", [
+    ("state", "running"), ("file_state", "waiting"),
+    ("failure_phase", "execution"), ("file_failure_phase", "download"),
+])
+def test_record_runtime_requires_typed_lifecycle_values(tmp_path, name, value):
+    record = RunRecord.new(directory=tmp_path)
+    with pytest.raises(TypeError, match="typed"):
+        replace(record, **{name: value})
+    data = json.loads(json.dumps(record.to_dict()))
+    data[name] = value
+    restored = RunRecord.from_dict(data)
+    assert getattr(restored, name).value == value
+    data[name] = "invalid"
+    with pytest.raises(ValueError):
+        RunRecord.from_dict(data)
