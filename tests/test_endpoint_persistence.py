@@ -82,7 +82,7 @@ def test_attach_reconstructs_client_and_passes_persisted_attachment(tmp_path, mo
         assert attached.files == record.files
         assert not hasattr(attached, "_file_session")
         assert attached.backend_id == "native-job-42"
-        assert attached._loop is None
+        assert attached._native_scope is None
         assert attached._binding._call is None
         assert len(openings) == 1
     finally:
