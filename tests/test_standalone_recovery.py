@@ -324,7 +324,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
 def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     from kkrunner.runs import FailurePhase
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
 
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     local, remote = tmp_path / "local", tmp_path / "remote"

@@ -15,7 +15,7 @@ import time
 import pytest
 
 from kkrunner import ExecutionSpec, Run, RunManager, RunState, RunStore
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend

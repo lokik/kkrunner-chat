@@ -17,7 +17,7 @@ from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.runs import FailurePhase
 from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.run import Run

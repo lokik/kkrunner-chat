@@ -18,7 +18,7 @@ from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, FileSpec
-from kkrunner.client import LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.files import FileMapping
 from kkrunner.files.manifest import FileManifest
 from kkrunner.runs.base import SubmissionNotStarted
@@ -188,7 +188,7 @@ def test_shared_missing_required_output_is_not_skipped(tmp_path):
 
 def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monkeypatch):
     from kkrunner import RunManager, RunStore
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
     from kkrunner.files.manifest import FileEntry, FileMapping
     from kkrunner.runs import FailurePhase
 
@@ -254,7 +254,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
 def test_update_with_captured_shared_results_needs_no_download(tmp_path):
     from kkrunner import RunManager, RunStore
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
     from kkrunner.files import FileEntry, FileMapping
     from kkrunner.files.availability import capture_result_files
 

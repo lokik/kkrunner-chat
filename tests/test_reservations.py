@@ -16,7 +16,7 @@ from kkrunner import RunFileState
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles, OutputDeclarations
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.runs.conflicts import submission_conflicts
 

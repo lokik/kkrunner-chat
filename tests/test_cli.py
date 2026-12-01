@@ -40,7 +40,7 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
     from kkrunner import RunFileState, RunState
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.client import LocalTarget
+    from kkrunner.targets import LocalTarget
     from kkrunner.runs import ExecutionMetadata, WorkingDirectory
     from kkrunner_cli import client
 
@@ -398,7 +398,7 @@ def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path
     from kkrunner import RunState, RunFileState
     from kkrunner.backends import SupervisedBackend
     from kkrunner.backends.config import BackendConfig
-    from kkrunner.client import LocalTarget
+    from kkrunner.targets import LocalTarget
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.runs.observation import status_record
     from kkrunner.support import client_loop

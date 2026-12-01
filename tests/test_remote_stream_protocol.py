@@ -10,7 +10,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import SupervisedBackend
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.targets.implementations.ssh.follow import follow_framed_command
 from kkrunner.execution import RunState

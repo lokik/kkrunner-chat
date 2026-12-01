@@ -6,7 +6,7 @@ from kkrunner import FilePlan
 import pytest
 
 from kkrunner import ExecutionSpec
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 
 

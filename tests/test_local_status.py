@@ -4,7 +4,7 @@ from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
 from kkrunner.files import OutputDeclarations
-from kkrunner.client import LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.backends.config import BackendConfig
 import sys
 

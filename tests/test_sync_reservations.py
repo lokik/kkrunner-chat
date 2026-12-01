@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from kkrunner import ExecutionSpec, RunManager, RunStore
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.conflicts import conflicting_files, submission_conflicts
 

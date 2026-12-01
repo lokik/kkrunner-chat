@@ -4,7 +4,7 @@ from tests._helpers import execution_configuration
 
 from kkrunner import FilePlan
 from kkrunner import ExecutionSpec, RunState
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.backends import SupervisedBackend
 from tests._helpers import create_native_run_parts, prepare_native_submission, drive_native

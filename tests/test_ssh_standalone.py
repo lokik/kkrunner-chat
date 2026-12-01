@@ -13,7 +13,7 @@ import pytest
 from kkrunner import ExecutionSpec, RunState, RunStore
 
 from kkrunner.files import FileMapping
-from kkrunner.client import SshTarget
+from kkrunner.targets import SshTarget
 from kkrunner.backends import SupervisedBackend
 from kkrunner.runs.manager import RunManager
 

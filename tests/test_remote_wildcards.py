@@ -760,7 +760,7 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
 @pytest.mark.parametrize("remote", [False, True])
 def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
     from kkrunner import ExecutionSpec
-    from kkrunner.client import LocalTarget
+    from kkrunner.targets import LocalTarget
     from kkrunner.files import FileMapping
 
     local = tmp_path / "local"

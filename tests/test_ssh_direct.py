@@ -15,7 +15,7 @@ from threading import Event
 import pytest
 
 from kkrunner import ExecutionSpec, Run, RunState
-from kkrunner.client import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.files.queries import query_files
 from kkrunner.files.transfer import send_archive, receive_and_publish_archive

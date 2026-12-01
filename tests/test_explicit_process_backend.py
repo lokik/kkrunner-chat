@@ -8,7 +8,7 @@ from tests._helpers import create_native_run_parts
 import pytest
 
 from kkrunner import ExecutionSpec, RunManager, RunStore
-from kkrunner.client import LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.backends import SupervisedBackend
 from kkrunner.runs.run import Run
 from kkrunner.backends.config import BackendConfig

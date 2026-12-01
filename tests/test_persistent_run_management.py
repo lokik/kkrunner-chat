@@ -12,7 +12,7 @@ from kkrunner import RunFileState
 from kkrunner import RunManager, RunState, RunStore
 from kkrunner.backends import BackendConfig
 from kkrunner.backends.contracts import UnsupportedCapability
-from kkrunner.client import LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.runs import ActiveRunDeletionError
 from kkrunner.execution import ExecutionStatus
 

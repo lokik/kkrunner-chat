@@ -15,7 +15,7 @@ from kkrunner import RunFileState
 from kkrunner import RunState
 from kkrunner.files import FileEntry, FileManifest, FileState, FileVersion
 from kkrunner.files.manifest import FileMapping
-from kkrunner.client import SshTarget, LocalTarget
+from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import collect_result_files
 from kkrunner.client.file_access import download_result_files, plan_result_downloads
 from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory

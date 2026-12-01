@@ -308,7 +308,7 @@ def test_file_session_borrows_handles_without_owning_them(tmp_path):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_submission_releases_session_before_attempting_close(tmp_path, monkeypatch, remote):
-    from kkrunner.client import SshTarget
+    from kkrunner.targets import SshTarget
     from kkrunner.files import FileMapping
 
     target = SshTarget("cluster") if remote else None

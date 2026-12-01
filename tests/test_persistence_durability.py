@@ -14,7 +14,7 @@ from kkrunner.execution import ExecutionStatus
 import kkrunner.files.availability as run_files_module
 import kkrunner.runs.records as records_module
 import kkrunner.support.durability as durability
-from kkrunner.client import LocalTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.runs.base import RunState
 from kkrunner.runs.manager import RunManager
