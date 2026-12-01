@@ -106,7 +106,7 @@ def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, mo
     assert run.files.stdout.local_path == str(tmp_path / "out")
     result = getattr(run, operation)()
     if operation == "cancel":
-        result.result(timeout=5)
+        assert result is None  # No native execution existed to cancel.
         assert run.state is RunState.CANCELLED
         assert run._submission_mapping is not None
         run.close()

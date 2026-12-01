@@ -68,12 +68,15 @@ def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
     run.submit()
     assert run.backend_id is not None
     assert processed == []
-    assert not manager.store.get(run.id).state.is_terminal
+    from kkrunner import RunFileState
+    assert manager.store.get(run.id).file_state not in (RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED)
     assert run.wait() == 42
-    # Completion is consumed once; subsequent reads use the retained result.
+    # The handle owns the application result; wait is a single-consumer operation.
     assert run.result == 42
     assert len(processed) == 1
-    assert manager.store.get(run.id).state == RunState.FINISHED
+    completed = manager.store.get(run.id)
+    assert completed.state == RunState.FINISHED
+    assert completed.file_state is RunFileState.POSTPROCESSED
 
 
 def test_cancel_and_failed_submit_do_not_deadlock(monkeypatch):
