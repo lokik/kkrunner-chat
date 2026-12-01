@@ -226,14 +226,12 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
         yield from paths[1:]
 
     results = queries.query_files(sources(), digest=True)
-    assert [item["path"] for item in results] == list(paths)
+    assert [item["path"] for item in results] == list(dict.fromkeys(paths))
     assert calls == [str(first), str(second)]
     assert stats == list(map(str, (first, first, missing, second, second, denied)))
-    assert results[0] == results[3] and results[0] is not results[3]
-    assert results[1] == results[4] == {"path": str(missing), "status": "missing"}
-    assert results[5] == results[6] and results[5] is not results[6]
-    assert results[5]["status"] == "error"
-    assert results[5]["error"]["errno"] == errno.EACCES
+    assert results[1] == {"path": str(missing), "status": "missing"}
+    assert results[3]["status"] == "error"
+    assert results[3]["error"]["errno"] == errno.EACCES
     assert results[2]["digest"] == digest(second)
 
 
@@ -660,9 +658,21 @@ def test_rooted_query_expands_each_normalized_pattern_once(tmp_path, monkeypatch
     ]
     assert len(expansions) == 3
 
-    # Exact unrooted queries still return one observation per requested path.
+    # Exact unrooted queries use the same unique membership contract.
     exact = str(tmp_path / "one.dat")
-    assert [item["path"] for item in queries.query_files([exact, exact])] == [exact, exact]
+    assert [item["path"] for item in queries.query_files([exact, exact])] == [exact]
+
+
+@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
+def test_exact_query_preserves_distinct_lexical_names_in_first_seen_order(tmp_path, factory):
+    source, alias, missing = (tmp_path / name for name in ("source", "alias", "missing"))
+    source.write_text("data")
+    alias.symlink_to(source)
+    entries = query_target_files(factory(), [alias, missing, source, alias, missing], digest=True)
+    assert [(item["path"], item["status"]) for item in entries] == [
+        (str(alias), "ok"), (str(missing), "missing"), (str(source), "ok"),
+    ]
+    assert entries[0]["digest"] == entries[2]["digest"]
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
