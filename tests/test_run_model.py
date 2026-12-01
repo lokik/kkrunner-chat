@@ -464,8 +464,8 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
     with pytest.raises(ValueError, match="stop before submission"):
         run.run()
     assert len(opened) == 1
-    assert run.record.execution.directory == directory
-    assert run.spec is spec
+    assert run.record.execution.directory == replace(directory, remote="/remote/work")
+    assert run.spec is None
 
 
 @pytest.mark.parametrize("role, group", [

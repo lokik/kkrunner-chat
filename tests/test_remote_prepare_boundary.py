@@ -532,16 +532,16 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
 def test_close_discards_only_unused_submission_declaration(tmp_path, remote):
     spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
                                            mapping=FileMapping(tmp_path, "/remote"))
-    run = Run.create(spec, target=SshTarget("cluster") if remote else None)
+    run = Run.create(spec, target=SshTarget("cluster") if remote else None, detached=True)
     assert run.spec is spec
-    assert (run._submission_mapping is not None) is remote
+    assert run.record.files.mapping is None
     run.close()
     run.close()
     assert run.spec is None
     assert run._submission_mapping is None
     assert run.state is RunState.NEW
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
-        run._submit_impl()
+        run.submit()
 
 
 def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypatch):

@@ -66,7 +66,8 @@ class Run:
         # Only a pending remote submission needs a frozen local mapping root.
         target = record.execution.target
         self._submission_mapping = (spec.mapping.canonicalized(target)
-                                    if spec is not None and record.store is None and not target.is_local
+                                    if spec is not None and record.store is None and record.state == RunState.NEW
+                                    and not target.is_local
                                     else None)
         self._spec = spec
         self._owns_execution = spec is not None
