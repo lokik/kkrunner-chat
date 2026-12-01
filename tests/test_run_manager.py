@@ -680,3 +680,43 @@ def test_refresh_settles_cancelled_processing_only_after_owner_releases(
     assert manager.refresh((cancelled,)) == (settled,)
     assert manager.refresh() == ()
 
+
+@pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
+def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path, monkeypatch, phase):
+    manager = _manager(tmp_path)
+    client = _Executor()
+    use_test_client(manager, client)
+    record = manager.store.save(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+        processing_required=True,
+    ))
+    stale = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    stale = stale.update_files(file_state=RunFileState.WAITING)
+    captured = capture_result_files(stale.files)
+    calls = []
+
+    def status(*executions):
+        assert executions == (stale.execution,)
+        calls.append(executions)
+        # Another owner can complete capture while the native status query
+        # is in flight. Its liveness-only exit can subsequently be refined.
+        with manager.store.observation_lock(stale):
+            ended = stale.update_native(ExecutionStatus(RunState.FINISHED))
+            ended.update_files(files=captured, file_state=phase)
+        return (ExecutionStatus(RunState.CANCELLED),)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Captured cancellation needs no collection, processing or receipt retry")
+
+    monkeypatch.setattr(client, "status", status)
+    monkeypatch.setattr(client, "acknowledge", unexpected)
+    monkeypatch.setattr("kkrunner.runs.manager.collect_result_files", unexpected)
+    monkeypatch.setattr("kkrunner.runs.manager.begin_processing", unexpected)
+    settled, = manager.refresh((stale,))
+    assert len(calls) == 1
+    assert settled.state == RunState.CANCELLED
+    assert settled.file_state == RunFileState.DONE
+    assert settled.files == captured
+    assert not settled.is_active
+    assert manager.store.get(stale.id) == settled
+
