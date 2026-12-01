@@ -152,6 +152,59 @@ def test_detached_run_survives_follow_disconnect(tmp_path, monkeypatch, live_onl
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("detached", [False, True])
+def test_initial_observer_write_failure_respects_process_ownership(tmp_path, monkeypatch, detached, _spec):
+    async def check():
+        write = asyncio.StreamWriter.write
+        initial_writer = None
+
+        def fail_output(writer, data):
+            nonlocal initial_writer
+            if data == STREAM_MAGIC:
+                initial_writer = writer
+            elif writer is initial_writer:
+                raise BrokenPipeError("lost output connection")
+            return write(writer, data)
+
+        monkeypatch.setattr(asyncio.StreamWriter, "write", fail_output)
+        captured = []
+        _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome))
+        rd, wr = os.pipe()
+        spec = _spec(tmp_path, wr, detached=detached, argv=[
+            sys.executable, "-c",
+            "import time; from pathlib import Path; print('first', flush=True); "
+            "exec('while not Path(\\'continue\\').exists(): time.sleep(.01)'); "
+            "Path('completed').touch()",
+        ])
+        spec["channels"] = {"out": None, "err": None}
+        connection = _initial_connection(spec)
+        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
+        try:
+            with os.fdopen(rd, "rb") as pipe:
+                assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
+            reader, writer = await asyncio.open_unix_connection(sock=connection)
+            try:
+                assert await reader.readexactly(8) == STREAM_MAGIC
+                assert await asyncio.wait_for(reader.read(), 5) == b""
+                if detached:
+                    (tmp_path / "continue").touch()
+                code = await asyncio.wait_for(task, 5)
+                assert (code == 0) == detached
+                assert captured[0]["state"] == ("finished" if detached else "cancelled")
+                assert (tmp_path / "completed").exists() == detached
+                assert "file_error" not in captured[0]
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        finally:
+            connection.close()
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())
+
+
 def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, monkeypatch, _spec):
 
     async def check():
