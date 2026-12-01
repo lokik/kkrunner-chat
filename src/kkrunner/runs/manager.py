@@ -143,8 +143,10 @@ class RunManager:
             if status is None:
                 status, = backend_execution.status_executions(recovered.execution)
                 recovered = recovered.update_native(status)
-            if not self._collection_pending(recovered):
+            if not self._completion_pending(recovered):
                 return recovered, True
+            if not recovered.file_state.is_finalizing:
+                return self._collect_observed_files_owned(recovered), True
             recovered = self._collect_observed_files_owned(recovered, retrieve_ended=retrieve_ended)
         run_files.acknowledge_receipts(recovered, result=True)
         return recovered, True
@@ -317,8 +319,13 @@ class RunManager:
                 owner.release()
 
     @staticmethod
-    def _collection_pending(record):
-        return record.state.is_terminal and record.file_state.is_finalizing
+    def _completion_pending(record):
+        return record.state.is_terminal and (
+            record.file_state.is_finalizing or (
+                record.state == RunState.CANCELLED
+                and record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+            )
+        )
 
     def _apply_file_observation(self, record, *, collect=False,
                                 retrieve_ended=False, read_busy=False):
@@ -327,19 +334,15 @@ class RunManager:
         Cancellation only publishes known facts. Refresh may additionally
         collect files and acknowledge their receipt after releasing ownership.
         """
-        if not (record.file_state.is_finalizing or (
-                record.state == RunState.CANCELLED
-                and record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING))):
+        if not self._completion_pending(record):
             return record
         with self._try_file_ownership(record, read_busy=read_busy) as (latest, owned):
             if owned is None:
                 return record if latest is None else latest
-            if (latest.state == RunState.CANCELLED
-                    and latest.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
-                # Captured results require no processor after cancellation.
-                return self._collect_observed_files_owned(latest)
-            if not self._collection_pending(latest):
+            if not self._completion_pending(latest):
                 return latest
+            if not latest.file_state.is_finalizing:
+                return self._collect_observed_files_owned(latest)
             if not collect:
                 return publish_file_fields(latest, collection_fields(latest))
             if (not latest.execution.target.available
@@ -354,7 +357,9 @@ class RunManager:
         """History consumes the same confirmed file completion as a live owner."""
         current, _, error = finish_files(record, retrieve_ended=retrieve_ended)
         if current is None:
-            raise error
+            if error is not None:
+                raise error
+            return record
         return current
 
     def complete(self, record, status: ExecutionStatus):
@@ -365,8 +370,10 @@ class RunManager:
             if current.is_active and (current.file_state != record.file_state or current.files != record.files):
                 raise ProcessingPending("File progress changed before completion")
             current = current.update_native(status)
-            if not self._collection_pending(current):
+            if not self._completion_pending(current):
                 return current
+            if not current.file_state.is_finalizing:
+                return self._collect_observed_files_owned(current)
             current = self._collect_observed_files_owned(current, retrieve_ended=True)
         run_files.acknowledge_receipts(current, result=True)
         return current
@@ -404,6 +411,8 @@ class RunManager:
         is never restarted or observed; postprocessing is a separate operation.
         """
         with self._try_file_ownership(run, required=True) as (current, _):
+            if not current.file_state.is_finalizing and self._completion_pending(current):
+                return self._collect_observed_files_owned(current)
             if current.file_state in (RunFileState.READY, RunFileState.DONE, RunFileState.POSTPROCESSED):
                 return current
             if (not current.state.is_terminal
@@ -478,7 +487,7 @@ class RunManager:
                 if handled:
                     continue
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
-                    or self._collection_pending(record)):
+                    or self._completion_pending(record)):
                 # The producer's publication is already confirmed. Only the
                 # filesystem target is needed, not a backend or job identity.
                 current[key] = self._apply_file_observation(
@@ -538,7 +547,7 @@ class RunManager:
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                     or (record.state.is_terminal and not record.is_active)
                     or (record.state != RunState.NEW and record.is_active
-                        and not self._collection_pending(record)
+                        and not self._completion_pending(record)
                         and (not record.execution.available or (
                             record.execution.backend_id is None
                             and not self._needs_submission_recovery(record))))):
