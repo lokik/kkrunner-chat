@@ -52,32 +52,42 @@ def acknowledge_receipts(record, *, submission=False, result=False):
 
 
 def _historical_files(files, *, include_outputs=True):
-    """Select literal sources and content evidence without expanding declarations."""
+    """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
     paths, versions = {}, {}
+    result_paths, retry, directories = set(), set(), {}
 
-    materialized = files.inputs_materialized
     for entry in files.inputs:
         if (version := entry.version) is not None:
             paths.setdefault(entry.local_path, (entry.remote_path, False))
-            if materialized:
+            if files.inputs_materialized:
                 versions.setdefault(entry.local_path, version)
     if not captured and not paths:
         paths.update((entry.local_path, (entry.remote_path, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
-    outputs = (entry for entry in files.outputs.collected()
-               if entry.kind == "file" and entry.local_path is not None)
+    outputs = (entry for entry in files.outputs.collected() if entry.local_path is not None)
     if captured and include_outputs:
-        # Preserve historical transfer order without a second pathname map.
+        # Keep inputs in their original positions; append outputs in path order.
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
     for entry in outputs:
         path = entry.local_path
+        unconfirmed = entry.availability_state in ("pending", "failed")
+        if entry.kind == "directory" and captured and include_outputs:
+            if unconfirmed or (entry.availability_state == "available"
+                               and directory_state(path) is FileState.MISSING):
+                directories[path] = None
+            continue
+        if entry.kind != "file":
+            continue
+        result_paths.add(path)
         if entry.version is not None:
             # Even excluded outputs can provide the final identity of an input.
             versions[path] = entry.version
         if include_outputs and (not captured or entry.version is not None):
             paths[path] = entry.remote_path, not captured
+        if captured and include_outputs and unconfirmed:
+            retry.add(path)
 
     missing = {}
     for path, (remote, declared) in paths.items():
@@ -92,11 +102,13 @@ def _historical_files(files, *, include_outputs=True):
             if declared and not stat.S_ISREG(info.st_mode):
                 missing[path] = remote
 
-    result_paths = {
-        entry.local_path for _, entries in files.outputs.result_groups()
-        for entry in entries if entry.kind == "file" and entry.local_path in missing
-    } if missing else set()
-    return missing, versions, result_paths
+    existing = {path for path in retry - missing.keys()
+                if path in versions and versions[path].digest is not None}
+    result_paths.update(entry.local_path for entry in files.outputs.caches
+                        if entry.collect and entry.kind == "file" and entry.local_path in missing)
+    result_paths.intersection_update(missing.keys() | existing)
+    result_paths.update(directories)
+    return missing, versions, result_paths, existing, directories
 
 
 def _update_file_availabilities(record, updates):
@@ -125,23 +137,9 @@ def retrieve_result_files(record, *, reserve):
         return record
     include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
                        and record.file_failure_phase != FailurePhase.DISCOVERY)
-    missing, versions, result_paths = _historical_files(record.files, include_outputs=include_outputs)
-    # Verify only unconfirmed entries that may already have been restored.
-    captured = record.files.outputs.captured_at is not None and include_outputs
-    existing = {entry.local_path
-                for entry in record.files.outputs.collected()
-                if entry.kind == "file" and entry.availability_state in ("pending", "failed")
-                and entry.local_path in versions and entry.local_path not in missing
-                and versions[entry.local_path].digest is not None} if captured else set()
-    result_paths.update(existing)
-    # Captured directory membership is itself the recorded evidence.
-    directories = dict.fromkeys(
-        entry.local_path for entry in record.files.outputs.collected()
-        if entry.kind == "directory" and entry.local_path is not None
-        and (entry.availability_state in ("pending", "failed") or
-             entry.availability_state == "available" and directory_state(entry.local_path) is FileState.MISSING)
-    ) if captured else {}
-    result_paths.update(directories)
+    missing, versions, result_paths, existing, directories = _historical_files(
+        record.files, include_outputs=include_outputs,
+    )
     if not missing and not directories and not existing:
         return record
 
@@ -152,14 +150,11 @@ def retrieve_result_files(record, *, reserve):
         transfers, errors = plan_result_downloads(record.files.mapping, missing, versions.get,
                                                   existing=existing)
     except (OSError, SubprocessError) as exc:
+        if directories:
+            raise
         transfers, errors = {}, dict.fromkeys((*missing, *existing), exc)
-    if directories:
-        mapping = record.files.mapping
-        if mapping is None:
-            raise ValueError("Remote file access requires a committed file mapping")
-        mapping.validate()
-        for path in directories:
-            Path(path).relative_to(mapping.local_root)
+    for path in directories:
+        Path(path).relative_to(record.files.mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
 
