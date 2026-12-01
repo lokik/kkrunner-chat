@@ -83,6 +83,8 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert "caches" not in data["files"]
     assert data["files"]["outputs"]["cache_baselines"] == baselines
     assert "remote_baseline" not in data["files"]["outputs"]["caches"][0]
+    assert "collect" not in data["files"]["outputs"]["caches"][0]
+    assert data["files"]["outputs"]["caches"][0]["availability_state"] == "pending"
     assert data["files"]["input_declarations"] is None
     assert data["files"]["input_members"][0]["local_path"] == str(path)
     assert "path" not in data["files"]["input_members"][0]["version"]

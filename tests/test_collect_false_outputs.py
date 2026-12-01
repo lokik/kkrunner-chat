@@ -54,7 +54,6 @@ def test_uncollected_file_stays_reserved_but_is_not_an_artifact(tmp_path):
     assert files.outputs.uncollected[0].local_path == unused
     assert files.outputs.uncollected[0].availability_state == "pending"
     assert tuple(entry.local_path for entry in files.outputs.entries) == (result,)
-    assert "collect" not in files.outputs.uncollected[0].__dataclass_fields__
     assert matching_file(files, unused) is None
     assert matching_file(files, result) is not None
 

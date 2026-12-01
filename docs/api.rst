@@ -59,7 +59,6 @@ File declarations and materialized membership
    OutputFiles
    FileManifest
    FileSyncPolicy
-   FileAvailabilityState
    FileFingerprint
    FileState
    FileVersion
