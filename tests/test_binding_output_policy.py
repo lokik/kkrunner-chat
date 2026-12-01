@@ -170,32 +170,27 @@ def test_submission_selects_declared_native_operation(backend, submit_only, oper
     exercise()
 
 
-@pytest.mark.parametrize("transport", ["local", "ssh"])
-def test_detached_cancel_reads_native_outcome_after_control_write_failure(transport):
+def test_detached_cancel_reads_native_outcome_after_control_write_failure():
     from unittest.mock import AsyncMock
-    from kkrunner.targets.calls import _Call
-    from kkrunner.targets.implementations.local.call import LocalCall
-    from kkrunner.targets.implementations.ssh.call import SshCall
+    from kkrunner.targets.calls import Call
 
     async def exercise():
-        cls = LocalCall if transport == "local" else SshCall
-        call = cls.__new__(cls)
-        _Call.__init__(call)
         entered = asyncio.Event()
 
         async def fail_control(*args):
             entered.set()
             raise OSError("control closed")
 
-        call._send_control = AsyncMock(side_effect=fail_control)
+        terminal = asyncio.get_running_loop().create_future()
+        send = AsyncMock(side_effect=fail_control)
+        call = Call(lambda _: terminal, send)
         call.close = AsyncMock()
-        call._task = asyncio.get_running_loop().create_future()
         binding = native_call_run(configured_backend("direct"), TransportTarget())
         binding._call = call
         cancel = asyncio.create_task(asyncio.to_thread(binding._cancel_native, "accepted", detached=True))
         try:
             await asyncio.wait_for(entered.wait(), 5)
-            call._send_control.assert_awaited_once_with(b"cancel")
+            send.assert_awaited_once_with(b"cancel")
             call.close.assert_not_awaited()
             assert not cancel.done()
             assert not call._task.done()

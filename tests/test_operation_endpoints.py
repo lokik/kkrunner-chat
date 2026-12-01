@@ -276,9 +276,9 @@ async def portable_controlled_follow(identity, stdout, stderr, *, control, outpu
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
 def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatch):
     from kkrunner.client.contracts import OutputSubscription
-    from kkrunner.targets.calls import _Call
+    from kkrunner.targets.calls import Call
 
-    observe = _Call.observe
+    observe = Call.observe
     seen = []
     enabled = False
 
@@ -293,7 +293,7 @@ def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatc
         subscription.notify()
         return await observe(call, subscription, completion)
 
-    monkeypatch.setattr(_Call, "observe", verify_call)
+    monkeypatch.setattr(Call, "observe", verify_call)
 
     async def verify():
         facts = await asyncio.wait_for(endpoint_type().follow(

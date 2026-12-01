@@ -1,14 +1,30 @@
-"""FOLLOW output adaptation, framing and ownership of the SSH observer.
-
-These are observation resources for an existing execution. Closing them
-does not cancel the calculation; execution calls have a separate runtime.
-"""
+"""SSH framing, control channel and subprocess cleanup."""
 
 import asyncio
 from contextlib import suppress
 
 from kkrunner.execution import RunState
 from kkrunner.remote.stream import StreamProtocolError, read_stream_frames
+
+
+def open_framed_call(process, on_output, *, observe_only=False, output=True, submitting=True):
+    from ...calls import Call
+
+    async def send(command):
+        writer = process.stdin
+        if writer is None or writer.is_closing():
+            raise ConnectionError("Execution control channel is closed")
+        writer.write(command + b"\n")
+        await writer.drain()
+
+    def close_control():
+        writer = process.stdin
+        if writer is not None and not writer.is_closing():
+            writer.close()
+
+    return Call(lambda started: follow_framed_command(process, on_output, on_started=started),
+                send, close_control=close_control, observe_only=observe_only,
+                output=output, submitting=submitting)
 
 
 async def follow_framed_command(process, on_output, *, on_started=None):
@@ -75,7 +91,7 @@ async def follow_framed_command(process, on_output, *, on_started=None):
                 writer.close()
                 if not waiting.done():
                     await asyncio.wait((waiting,), timeout=2)
-            # If SshCall.close already requested EOF and retired the invocation,
+            # If Call.close already requested EOF,
             # do not start another cooperative EOF grace period.
             if not waiting.done():
                 with suppress(ProcessLookupError):

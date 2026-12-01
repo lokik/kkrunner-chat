@@ -1,8 +1,4 @@
-"""Shared call lifecycle and output adapters for concrete targets.
-
-Local and SSH call implementations live in their respective implementation
-packages. They own invocation resources, not calculation state.
-"""
+"""One invocation lifecycle shared by local and SSH transports."""
 
 from __future__ import annotations
 
@@ -24,11 +20,17 @@ class OutputSink:
         pass
 
 
-class _Call:
-    def __init__(self, *, observe_only=False, output=True, submitting=True):
+class Call:
+    """Own acceptance, the invocation task and its transport control channel."""
+
+    def __init__(self, invoke, send_control, *, close_control=None,
+                 observe_only=False, output=True, submitting=True):
         self.observe_only = observe_only
         self._output_enabled = output
         self._accepted = asyncio.get_running_loop().create_future() if submitting else None
+        self._write_control = send_control
+        self._close_control = close_control
+        self._task = asyncio.ensure_future(invoke(self._started if submitting else None))
 
     def _started(self, facts):
         self._accepted.set_result(facts)
@@ -45,12 +47,25 @@ class _Call:
 
     async def close(self):
         """Retire the owned invocation task, without interpreting its outcome."""
+        try:
+            if self._close_control is not None:
+                self._close_control()
+                if not self._task.done():
+                    # SSH control EOF allows the remote invocation to retire.
+                    # Never infer the native outcome from a cleanup timeout.
+                    await asyncio.wait((self._task,), timeout=3)
+        finally:
+            if self._task.done():
+                if not self._task.cancelled():
+                    self._task.exception()
+            else:
+                self._task.cancel()
+                await asyncio.gather(self._task, return_exceptions=True)
+
+    async def _send_control(self, command):
         if self._task.done():
-            if not self._task.cancelled():
-                self._task.exception()
-            return
-        self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
+            raise ConnectionError("Execution call is closed")
+        await self._write_control(command)
 
     async def cancel(self):
         if self.observe_only:
