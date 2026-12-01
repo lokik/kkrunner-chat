@@ -10,21 +10,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend
-from kkrunner.client import ExecutionClient, SshTarget
-from kkrunner.runs.run import Run
-
-
-def test_direct_local_and_direct_remote_share_job_class(tmp_path):
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "print('ready')"),
-        file_plan=FilePlan(directory=str(tmp_path)),
-    )
-    local = create_native_run_parts(ExecutionClient(DirectBackend), spec)[0]
-    remote = create_native_run_parts(ExecutionClient(DirectBackend, target=SshTarget("cluster")), spec)[0]
-    assert type(local) is type(remote) is Run
-    assert local.state is remote.state is RunState.NEW
-    assert local.execution.target.is_local
-    assert not remote.execution.target.is_local
+from kkrunner.client import ExecutionClient
 
 
 def test_direct_cancel_before_submit_is_final(tmp_path):

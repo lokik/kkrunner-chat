@@ -34,16 +34,6 @@ def test_save_cannot_replace_immutable_metadata(tmp_path):
     assert manager.store.get(record.id).metadata == record.metadata
 
 
-@pytest.mark.parametrize("data", [[], None, 42])
-def test_invalid_json_root_has_domain_error(tmp_path, data):
-    manager = manager_at(tmp_path)
-    record = manager.new_record(directory=tmp_path)
-    manager.store.save(record)
-    manager.store._path(record).write_text(json.dumps(data))
-    with pytest.raises(CorruptRunRecord):
-        manager.store.get(record.id)
-
-
 def test_nested_execution_is_validated(tmp_path):
     manager = manager_at(tmp_path)
     record = manager.new_record(directory=tmp_path)

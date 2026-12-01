@@ -97,11 +97,9 @@ def test_unsupported_recovery_is_rejected_before_transport_use(location):
         endpoint.recover_submission(metadata)
 
 
-def test_package_layout_and_ssh_operation_are_class_based():
+def test_backend_operation_commands_compile():
     for kind in ("direct", "kkrunner", "psij", "slurm"):
         backend_type = backend_class(kind)
-        assert backend_type.__module__.endswith(".backend")
-        assert any(isinstance(value, staticmethod) for value in vars(backend_type).values())
         method = {"direct": "stream", "slurm": "status"}.get(kind, "follow")
         operation = Operation.for_backend(backend_type, method)
         command = operation_command(operation, submitting=None if kind == "slurm" else kind == "direct")

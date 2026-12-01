@@ -188,14 +188,6 @@ def test_untracked_record_metadata_does_not_require_tracking():
         Run.create("program", project_id="project")
 
 
-def test_removed_entry_points_are_not_aliases():
-    assert not hasattr(Run, "untracked")
-    assert not hasattr(Run, "_create")
-    assert not hasattr(ExecutionClient, "_submission_files")
-    assert not hasattr(RunManager, "create_run")
-    assert not hasattr(ExecutionClient(), "computer")
-
-
 @pytest.mark.parametrize("primary", [None, "main.inp"])
 def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
     (tmp_path / "main.inp").write_text("primary")

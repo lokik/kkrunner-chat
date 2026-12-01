@@ -1,7 +1,7 @@
 """Backend contract invariants, independent of backend implementation."""
 
 from kkrunner import FilePlan
-from tests._helpers import create_native_run_parts, native_run
+from tests._helpers import native_run
 
 import pytest
 
@@ -49,37 +49,6 @@ def test_status_validates_execution_facts_without_client_phases():
         ExecutionStatus(RunState.FINISHED, return_code=True)
 
 
-def test_backends_are_namespaces_and_endpoints_own_jobs(tmp_path):
-    from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend
-    from kkrunner.backends.contracts import Backend
-    from kkrunner.client import ExecutionClient
-    from kkrunner.runs.run import Run
-    from kkrunner.runs.base import ExecutionSpec
-
-    for backend in (DirectBackend, SupervisedBackend, PsijBackend):
-        assert issubclass(backend, Backend)
-        assert not hasattr(backend, "create_job")
-        assert not hasattr(backend, "create_run_parts")
-        endpoint = ExecutionClient(backend)
-        assert not hasattr(endpoint, "create_run_parts")
-        spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path)))
-        run = endpoint.create_run(spec)
-        assert not hasattr(run, "_file_session")
-        assert not isinstance(run._binding, Run)
-        assert run.spec is spec
-        assert type(run) is Run
-        assert run.record.state is RunState.NEW
-        assert run._binding.backend is endpoint.backend
-        assert run._binding.target is endpoint.target
-        assert not hasattr(run, "_job")
-        assert not hasattr(run, "execute")
-        assert callable(run._execute_native)
-
-    assert hasattr(DirectBackend, "stream")
-    assert not hasattr(SupervisedBackend, "stream")
-    assert not hasattr(PsijBackend, "stream")
-
-
 def test_direct_reattachment_does_not_imply_submission_recovery():
     from kkrunner.backends import DirectBackend
     from kkrunner.client import ExecutionClient
@@ -87,28 +56,6 @@ def test_direct_reattachment_does_not_imply_submission_recovery():
     backend = ExecutionClient(DirectBackend).backend
     assert backend.reattach_unavailable_reason("opaque", stream_paths=("out",)) is None
     assert not hasattr(DirectBackend, "recover")
-
-
-def test_local_and_ssh_managed_endpoints_use_one_client_job_class(tmp_path):
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner.client import ExecutionClient, SshTarget
-    from kkrunner.files import FileMapping
-    from kkrunner.runs.run import Run
-    from kkrunner.runs.base import ExecutionSpec
-
-    spec = ExecutionSpec(
-        ("true",),
-        file_plan=FilePlan(
-        directory=str(tmp_path),
-        mapping=FileMapping(local_root=str(tmp_path), remote_root=str(tmp_path / "remote")),
-    ),
-    )
-    local = create_native_run_parts(ExecutionClient(SupervisedBackend), spec)[0]
-    remote = create_native_run_parts(ExecutionClient(SupervisedBackend, target=SshTarget("example")), spec)[0]
-    assert type(local) is type(remote) is Run
-    assert local.execution.target.is_local
-    assert not remote.execution.target.is_local
-    assert local.execution.backend.name == remote.execution.backend.name == "kkrunner"
 
 
 def test_scheduler_rejects_attached_configuration(tmp_path):

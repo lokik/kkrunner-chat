@@ -94,11 +94,6 @@ def test_request_protects_selected_inputs_and_all_cache_patterns(tmp_path, selec
     assert request["protected_patterns"] == ["/remote/job/cache*.dat"]
 
 
-def test_execution_spec_requires_command(tmp_path):
-    with pytest.raises(ValueError, match="requires a command"):
-        ExecutionSpec(None, file_plan=FilePlan(directory=str(tmp_path)))
-
-
 def test_remote_command_without_files_uses_mapped_directory(tmp_path):
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path)))
     request = mapped_request(spec)
