@@ -268,13 +268,10 @@ class FileReference:
 
 def reference_projector(directory, manifest, *, remote, local_root=None):
     mapping = manifest.mapping if manifest is not None else None
-    unmapped = directory is not None and manifest is not None and mapping is None
     root = local_root if mapping is None else mapping.remote_root if remote else mapping.local_root
 
     def project(entry):
         path = entry.remote_path if remote else entry.local_path
-        if remote and path is None and unmapped and entry.local_path is not None:
-            path = os.path.relpath(entry.local_path, directory.local)
         if path is None:
             return None
         if remote:
