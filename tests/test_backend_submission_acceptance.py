@@ -198,3 +198,25 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
     assert identity == "accepted"
     assert status == decode_job_status({"state": "running"})
     assert deferred is interrupt
+
+
+@pytest.mark.parametrize("reply", [[], "invalid", {"remote_id": True}, {"remote_id": 42},
+                                  {"remote_id": ""}, {"remote_id": []}])
+def test_malformed_native_identity_does_not_confirm_or_reject_submission(reply):
+    from kkrunner.client.backend_execution import confirm_submission
+
+    if isinstance(reply, dict):
+        reply = dict(reply, state="failed", failure_phase="launch")
+    with pytest.raises(ObservationUnavailable) as caught:
+        confirm_submission(reply)
+    assert caught.value.backend_id is None
+
+
+def test_valid_native_identity_survives_invalid_status():
+    from kkrunner.client.backend_execution import confirm_submission
+
+    with pytest.raises(ObservationUnavailable) as caught:
+        confirm_submission({"remote_id": "accepted"})
+    assert caught.value.backend_id == "accepted"
+    assert isinstance(caught.value.__cause__, ValueError)
+

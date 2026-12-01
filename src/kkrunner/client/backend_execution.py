@@ -88,8 +88,7 @@ def recover_submission(execution, *, submitted_at=None):
         raise UnsupportedCapability(str(exc)) from exc
     if state is None:
         return None
-    remote_id = state.get("remote_id")
-    if not isinstance(remote_id, str) or not remote_id:
+    if not isinstance(state, dict) or not isinstance(state.get("remote_id"), str) or not state["remote_id"]:
         raise RuntimeError("Recovered submission has no valid remote_id")
     return state
 
@@ -152,20 +151,24 @@ def confirm_submission(facts):
     """Classify a native acceptance independently of the transport lifetime."""
     # An identity confirms acceptance even if execution has already failed.
     # Without it, only an explicit pre-execution failure proves rejection.
+    if not isinstance(facts, dict):
+        raise ObservationUnavailable("Invalid backend submission reply")
     token = facts.get("remote_id")
+    if token is not None and (not isinstance(token, str) or not token):
+        raise ObservationUnavailable("Backend returned an invalid execution identity")
     try:
         status = decode_job_status(facts)
     except (TypeError, ValueError) as exc:
         if token:
-            raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
+            raise ObservationUnavailable(str(exc), backend_id=token) from exc
         raise
     if token:
         if facts.get("mpi_warning") is not None:
             try:
                 warnings.warn(facts["mpi_warning"], MpiNotFoundWarning, stacklevel=2)
             except Exception as exc:
-                raise ObservationUnavailable(str(exc), backend_id=str(token)) from exc
-        return str(token), status
+                raise ObservationUnavailable(str(exc), backend_id=token) from exc
+        return token, status
     if status.state == RunState.FAILED and status.failure_phase in (
         FailurePhase.LAUNCH, FailurePhase.SUBMISSION,
     ):
