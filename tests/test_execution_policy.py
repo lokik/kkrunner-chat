@@ -34,19 +34,21 @@ def _local_spec(tmp_path, code="print('ok')"):
 
 def test_output_observer_failure_is_reported_but_does_not_fail_process(tmp_path):
     runner = ExecutionClient(DirectBackend).create_run(_local_spec(tmp_path), tracked=False)
-    observer_errors = []
+    from kkrunner.client.output import OutputObserverWarning
+
+    received = []
 
     def broken_observer(*_):
         raise ValueError("observer failed")
 
     runner.add_output_listener(broken_observer)
-    runner.add_output_error_listener(lambda callback, exc: observer_errors.append((callback, exc)))
-    result = runner.run()
+    runner.add_output_listener(lambda text, kind: received.append(text))
+    with pytest.warns(OutputObserverWarning, match="observer failed") as errors:
+        result = runner.run()
     assert runner.state == RunState.FINISHED
     assert result.return_code == 0
-    assert len(observer_errors) == 1
-    assert observer_errors[0][0] is broken_observer
-    assert str(observer_errors[0][1]) == "observer failed"
+    assert len(errors) == 1
+    assert "".join(received) == "ok\n"
 
 
 def test_postprocessing_failure_does_not_change_raw_execution_state(tmp_path):
@@ -154,7 +156,9 @@ def test_uncertain_submit_without_reference_stays_submitting(tmp_path, monkeypat
     assert runner.failure_message == record.message
 
 
-def test_artifact_availability_failure_does_not_change_finished_state(tmp_path):
+def test_file_availability_failure_does_not_change_finished_state(tmp_path):
+    from kkrunner.runs.files import _update_file_availabilities
+
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
         directory=tmp_path,
@@ -164,8 +168,8 @@ def test_artifact_availability_failure_does_not_change_finished_state(tmp_path):
     )
     record = manager.store.save(record)
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE)
-    record = manager.update_artifact_availability(
-        record, str(tmp_path / "out"), FileAvailabilityState.FAILED, "ssh disconnected"
+    record = _update_file_availabilities(
+        record, {str(tmp_path / "out"): (FileAvailabilityState.FAILED, "ssh disconnected")}
     )
     assert record.state == RunState.FINISHED
     assert record.files.availability_state == FileAvailabilityState.FAILED
@@ -241,19 +245,26 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
         mpi_argv=("parallel", "input.inp"),
         mpi_uses_stdin=False,
         mpi=MpiSpec(required=True, autodetect=True, process_count=2),
-        file_plan=FilePlan(input_file=None, output_file=None, directory=str(tmp_path)),
+        file_plan=FilePlan(input_file="input.inp", directory=str(tmp_path)),
     )
     request = local_execution_request(spec)
     assert request["argv"] == ["serial", "input.inp"]
     assert request["mpi_argv"] == ["parallel", "input.inp"]
     assert request["mpi_uses_stdin"] is False
-    transformed = target_request(
-        spec, str(tmp_path), FileManifest.from_plan(spec.file_plan),
-        path=lambda entry: entry.local_path,
-        transform=lambda command: [arg.upper() for arg in command],
+    from kkrunner.files import FileMapping
+    from kkrunner.runs.model import WorkingDirectory
+
+    directory = WorkingDirectory(str(tmp_path))
+    mapping = FileMapping(directory.local, "/remote/job")
+    files, directory = mapping.map_footprint(
+        FileManifest.from_plan(spec.file_plan, directory=directory.local), directory,
     )
-    assert transformed["argv"] == ["SERIAL", "INPUT.INP"]
-    assert transformed["mpi_argv"] == ["PARALLEL", "INPUT.INP"]
+    transformed = target_request(
+        spec, directory, files,
+        selected_entries=(FileEntry(tmp_path / "input.inp", "/remote/job/input.inp"),),
+    )
+    assert transformed["argv"] == ["serial", "/remote/job/input.inp"]
+    assert transformed["mpi_argv"] == ["parallel", "/remote/job/input.inp"]
     assert transformed["mpi"] == request["mpi"]
     assert transformed["mpi_uses_stdin"] is False
     assert spec.argv == ("serial", "input.inp")
