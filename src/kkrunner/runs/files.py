@@ -129,11 +129,11 @@ def retrieve_result_files(record, *, reserve):
     # Retry interrupted or failed captured files with recorded content
     # identity. Ordinary existing files are untouched.
     captured = record.files.outputs.captured_at is not None and include_outputs
-    existing = {entry.local_path: versions[entry.local_path]
+    existing = {entry.local_path
                 for entry in record.files.outputs.collected()
                 if entry.kind == "file" and entry.availability_state in ("pending", "failed")
                 and entry.local_path in versions and entry.local_path not in missing
-                and versions[entry.local_path].digest is not None} if captured else {}
+                and versions[entry.local_path].digest is not None} if captured else set()
     result_paths.update(existing)
     # Captured directory membership is itself the recorded evidence.
     directories = dict.fromkeys(
@@ -150,15 +150,16 @@ def retrieve_result_files(record, *, reserve):
     # requested aliases. Reserve all mapped requests before attempting I/O
     # on their remote sources, including sources that may have disappeared.
     try:
-        transfers, errors = plan_result_downloads(record.files.mapping, missing, versions.get)
+        transfers, errors = plan_result_downloads(record.files.mapping, missing, versions.get,
+                                                  existing=existing)
     except (OSError, SubprocessError) as exc:
-        transfers, errors = {}, dict.fromkeys(missing, exc)
-    if directories or existing:
+        transfers, errors = {}, dict.fromkeys((*missing, *existing), exc)
+    if directories:
         mapping = record.files.mapping
         if mapping is None:
             raise ValueError("Remote file access requires a committed file mapping")
         mapping.validate()
-        for path in (*directories, *existing):
+        for path in directories:
             Path(path).relative_to(mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}
                for path, error in errors.items() if path in result_paths}
@@ -168,9 +169,10 @@ def retrieve_result_files(record, *, reserve):
             updates[path] = {"availability": (state, message)}
 
     reservation = FileReservation(
-        local=(frozenset(map(FileReference, existing)), frozenset(map(FileReference, transfers)) |
+        local=(frozenset(FileReference(path) for path, (remote, _, _) in transfers.items() if remote is None),
+               frozenset(FileReference(path) for path, (remote, _, _) in transfers.items() if remote is not None) |
                frozenset(FileReference(path, directory=True) for path in directories)),
-        target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values()), frozenset()),
+        target=(frozenset(FileReference(remote) for remote, _, _ in transfers.values() if remote is not None), frozenset()),
         namespace=filesystem_namespace(record),
     )
     with reserve(reservation, owner=record.store):
@@ -179,9 +181,9 @@ def retrieve_result_files(record, *, reserve):
             # A crash after publication must not make an existing name look
             # like a completed restoration on the next attempt.
             pending = {path: {"availability": ("pending", None)}
-                       for path in result_paths if path not in errors
-                       and (path in directories or path in existing or
-                            path in versions and versions[path].digest is not None)}
+                       for path in (*directories, *(alias for _, digest, aliases in transfers.values()
+                                                    if digest is not None for alias in aliases))
+                       if path in result_paths}
             record = _update_file_availabilities(record, pending)
         try:
             # Restore only recorded literal directories; never walk the target.
@@ -193,13 +195,13 @@ def retrieve_result_files(record, *, reserve):
                     mark(path, "failed", str(exc))
                     continue
                 restored.append(path)
-            if transfers or restored or existing:
+            if transfers or restored:
                 download_result_files(
                     record.execution.target, transfers,
                     source_directory=record.files.mapping.remote_root,
                     destination_directory=Path(record.files.mapping.local_root),
                     overwrite=False, best_effort=True, digest=False, mark=mark,
-                    sync=record.durable, directories=restored, existing=existing,
+                    sync=record.durable, directories=restored,
                 )
         finally:
             # Commit confirmed publications before releasing file ownership,

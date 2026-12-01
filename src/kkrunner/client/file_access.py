@@ -16,27 +16,31 @@ from kkrunner.files import transport
 from kkrunner.support.durability import directory_barrier_paths, sync_file_data, fsync_directory
 
 
-def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
-    """Resolve and group literal destinations before any transfer or reservation."""
+def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, existing=()):
+    """Group destinations; a None source denotes verification of existing contents."""
     if mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
     mapping.validate()
     remote_root = mapping.remote_root
     transfers, errors = {}, {}
-    for path, recorded in files.items():
+    for path, recorded in chain(files.items(), ((path, None) for path in existing)):
         try:
             local = os.path.abspath(os.fspath(path))
             destination = directory_entry_path(local)
-            if overwrite and recorded is not None:
+            if path in existing:
+                Path(destination).relative_to(mapping.local_root)
+                remote = None
+            elif overwrite and recorded is not None:
                 # Normal collection replaces the final entry, not its symlink target.
                 Path(destination).relative_to(mapping.local_root)
                 remote = recorded
             else:
                 remote = mapping.map_local(local, recorded=recorded)
-            remote = posixpath.normpath(posixpath.join(remote_root, remote))
-            if (remote == remote_root
-                    or posixpath.commonpath((remote_root, remote)) != remote_root):
-                raise ValueError(f"File {remote} is outside source root {remote_root}")
+            if remote is not None:
+                remote = posixpath.normpath(posixpath.join(remote_root, remote))
+                if (remote == remote_root
+                        or posixpath.commonpath((remote_root, remote)) != remote_root):
+                    raise ValueError(f"File {remote} is outside source root {remote_root}")
         except (OSError, SubprocessError) as exc:
             errors[path] = exc
             continue
@@ -57,32 +61,32 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False):
 
 def download_result_files(target, transfers, *, source_directory, destination_directory,
                           overwrite, mark, digest=True, best_effort=False, sync=False,
-                          directories=(), existing=None):
-    """Publish verified new transfers and explicitly retried local members."""
-    if not transfers and not directories and not existing:
+                          directories=()):
+    """Publish verified receipts for one destination plan."""
+    if not transfers and not directories:
         return
-    existing = existing or {}
-    received = {}
-    expected_digests = {path: expected for path, (_, expected, _) in transfers.items()
-                        if expected is not None}
+    received, expected_digests, pairs = {}, {}, []
     error = batch_error = directory_error = None
     try:
-        for path, previous in existing.items():
+        for path, (remote, expected, _) in transfers.items():
+            if remote is not None:
+                pairs.append((remote, path))
+                if expected is not None:
+                    expected_digests[path] = expected
+                continue
             try:
-                # A failed publication may already have installed its bytes.
-                # Reuse the captured digest, never establish a new baseline.
-                Path(directory_entry_path(path)).relative_to(destination_directory)
-                if previous.digest is None or not stat.S_ISREG(os.lstat(path).st_mode):
+                if (directory_entry_path(path) != path or expected is None
+                        or not stat.S_ISREG(os.lstat(path).st_mode)):
                     raise FileVersionCaptureError(f"Cannot verify historical file: {path}")
-                current = FileVersion.capture(previous, require_digest=True)
-                if current.digest != previous.digest:
+                current = FileVersion.capture(path, require_digest=True)
+                if current.digest != expected:
                     raise FileVersionCaptureError(f"Historical result files have been overwritten: {path}")
                 received[path] = current
             except (OSError, ValueError) as exc:
                 received[path] = str(exc)
-        if transfers:
+        if pairs:
             transport.get_files(
-                target, [(remote, path) for path, (remote, _, _) in transfers.items()],
+                target, pairs,
                 source_directory=source_directory, destination_directory=destination_directory,
                 results=received, digest=digest, overwrite=overwrite,
                 expected_digests=expected_digests, best_effort=best_effort,
@@ -130,8 +134,7 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             mark(directory, "failed" if failure is not None else "available", failure)
             if directory_error is None:
                 directory_error = failure
-        for destination, aliases in chain(((path, (path,)) for path in existing),
-                                          ((path, aliases) for path, (_, _, aliases) in transfers.items())):
+        for destination, (_, _, aliases) in transfers.items():
             if destination not in received and batch_error is None:
                 continue
             result = received.get(destination, batch_error)
