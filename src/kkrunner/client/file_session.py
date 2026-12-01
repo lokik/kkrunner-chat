@@ -55,17 +55,16 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
         return {}, {}
     sources = dict.fromkeys(entry.remote_path for entry in entries)
 
-    def observe_local():
-        return {path: local_observe(path)
-                for path in dict.fromkeys(entry.local_path for entry in entries)}
-
-    local_info = observe_local() if local_observe is not None else {}
+    local_info = {}
     digest = {}
-    for entry in entries:
-        if (info := local_info.get(entry.local_path)) is not None:
-            remote = entry.remote_path
-            size = info.st_size if stat.S_ISREG(info.st_mode) else None
-            digest[remote] = size if digest.get(remote, size) == size else None
+    if local_observe is not None:
+        local_info = {path: local_observe(path)
+                      for path in dict.fromkeys(entry.local_path for entry in entries)}
+        for entry in entries:
+            if (info := local_info[entry.local_path]) is not None:
+                remote = entry.remote_path
+                size = info.st_size if stat.S_ISREG(info.st_mode) else None
+                digest[remote] = size if digest.get(remote, size) == size else None
     for remote in digest_paths:
         if remote in sources:
             digest.setdefault(remote, None)
@@ -75,7 +74,8 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
                 file_transport.query_target_files(target, list(sources), digest=selection)}
     if local_observe is not None:
         while True:
-            local_info = observe_local()
+            for path in local_info:
+                local_info[path] = local_observe(path)
             needed = list(dict.fromkeys(
                 remote for entry in entries
                 for remote, info in ((entry.remote_path, local_info[entry.local_path]),)
