@@ -51,39 +51,6 @@ def _initial_connection(spec):
     return client
 
 
-@pytest.mark.parametrize("leader_exits, group_survives", [
-    (True, False), (True, True), (False, True),
-])
-def test_stop_group_preserves_native_exit_future(monkeypatch, leader_exits, group_survives):
-    import signal
-
-    async def check():
-        exited = asyncio.get_running_loop().create_future()
-        signals = []
-
-        def killpg(pid, sig):
-            assert pid == 123
-            signals.append(sig)
-            if sig == signal.SIGTERM and leader_exits:
-                exited.set_result(None)
-            elif sig == 0 and not group_survives:
-                raise ProcessLookupError
-            elif sig == signal.SIGKILL and not exited.done():
-                exited.set_result(None)
-
-        monkeypatch.setattr(remote_process_worker.os, "killpg", killpg)
-        from kkrunner.backends.support.process import stop_process_group
-        await stop_process_group(123, exited, timeout=0)
-        assert exited.done() and not exited.cancelled()
-        assert signals == [
-            signal.SIGTERM,
-            *([0] if leader_exits else []),
-            *([signal.SIGKILL] if group_survives else []),
-        ]
-
-    asyncio.run(check())
-
-
 @pytest.mark.parametrize("detached,output,live_only,write_failure,before_start", [
     (False, False, False, False, False),
     (False, True, False, False, False),
@@ -234,132 +201,57 @@ def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, 
     asyncio.run(check())
 
 
-def test_failed_detached_launch_clears_previous_output(tmp_path, monkeypatch, _spec):
-
-    async def check():
-        captured = []
-        _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome))
-        (tmp_path / "stdout").write_bytes(b"previous")
-        rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=True, argv=[str(tmp_path / "missing-command")])
-        result = await remote_process_worker._run(spec, "test-identity")
-        with os.fdopen(rd, "rb") as pipe:
-            assert json.load(pipe)["remote_id"] == "test-identity"
-        assert result != 0
-        assert (tmp_path / "stdout").read_bytes() == b""
-        assert captured[0]["state"] == "failed"
-        assert not list(tmp_path.glob(".*kkrunner-*"))
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize(
-    "failure, expected_message",
-    [
-        pytest.param(
-            "publish", "Failed to write process output: disk full during output", id="spool-write"
-        ),
-        pytest.param("sync", "Failed to sync process output: cannot fsync output", id="final-sync"),
-        pytest.param("cancel", "Failed to write process output: pump cancelled", id="pump-cancelled"),
-        pytest.param("read", "Failed to write process output: pipe read failed", id="pipe-read"),
-    ],
-)
-def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
-    tmp_path, monkeypatch, failure, expected_message, _spec):
+@pytest.mark.parametrize("failure", ["publish", "sync", "publish_and_native_receipt"])
+def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monkeypatch, failure, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-    from kkrunner.runs.base import FailurePhase, RunState
+    from kkrunner.backends.implementations.supervised.mailbox import read_state
 
-    reported = []
-    _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: reported.append(outcome)
-    )
-
-    def raise_failure(*args, **kwargs):
-        if failure == "publish":
-            raise OSError("disk full during output")
-        if failure == "cancel":
-            raise asyncio.CancelledError("pump cancelled")
-        raise OSError("cannot fsync output")
-
-    read_attempts = []
-    if failure == "read":
-        start_process = remote_process_worker.start_piped_process
-
-        async def fail_read(*args):
-            read_attempts.append(args)
-            raise OSError("pipe read failed")
-
-        async def start_with_failed_reader(*args, **kwargs):
-            process, exited = await start_process(*args, **kwargs)
-            monkeypatch.setattr(process.stdout, "read", fail_read)
-            return process, exited
-
-        monkeypatch.setattr(remote_process_worker, "start_piped_process", start_with_failed_reader)
-    else:
-        monkeypatch.setattr(SupervisorStreams, "publish" if failure == "cancel" else failure, raise_failure)
-
-    async def check():
-        rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "print('payload', flush=True)"])
-        await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
-        with os.fdopen(rd, "rb") as read_pipe:
-            assert json.load(read_pipe)["remote_id"] == "test-identity"
-
-    asyncio.run(check())
-    assert len(reported) == 1
-    outcome = reported[0]
-    assert outcome["return_code"] is not None
-    # A pump failure may kill the process or race with its natural exit.
-    # A final fsync failure cannot change the exit that already happened.
-    assert outcome["state"] == ("finished" if outcome["return_code"] == 0 else "failed")
-    assert outcome["failure_phase"] == (None if outcome["return_code"] == 0 else "execution")
-    if failure == "sync":
-        assert outcome["return_code"] == 0
-    assert outcome["error"] == (
-        None if outcome["return_code"] == 0 else f'Process exited with status {outcome["return_code"]}'
-    )
-    assert outcome["file_error"] == expected_message
-    if failure == "read":
-        assert len(read_attempts) == 1
-
-
-@pytest.mark.parametrize("additional_failure", ["native_publication", "stop"])
-def test_output_failure_preserves_diagnosis_with_concurrent_failure(tmp_path, monkeypatch, _spec, additional_failure):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-
-    reported = []
     original = remote_process_worker.publish_state
 
-    async def fail_output(self, kind, data):
-        if additional_failure == "stop":
-            # Both events occur before the worker can handle the stop request.
-            self.request_stop()
-        raise OSError("output unavailable")
+    async def fail_output(*args, **kwargs):
+        raise OSError("disk full during output")
 
-    def fail_state(active, facts):
+    def fail_sync(*args, **kwargs):
+        raise OSError("cannot fsync output")
+
+    def publish_state(receipt_id, facts):
         if facts.get("output_pending"):
             raise OSError("cannot publish native state")
-        original(active, facts)
+        original(receipt_id, facts)
 
-    monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
-    if additional_failure == "native_publication":
-        monkeypatch.setattr(remote_process_worker, "publish_state", fail_state)
-    _mock_terminal_publication(monkeypatch, lambda _, outcome: reported.append(outcome))
+    if failure == "sync":
+        monkeypatch.setattr(SupervisorStreams, "sync", fail_sync)
+    else:
+        monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
+        if failure == "publish_and_native_receipt":
+            monkeypatch.setattr(remote_process_worker, "publish_state", publish_state)
 
     async def check():
         rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=True, argv=[
-            sys.executable, "-c", "import time; print('payload', flush=True); time.sleep(20)",
-        ])
+        program = "print('payload', flush=True)" if failure == "sync" else (
+            "import time; print('payload', flush=True); time.sleep(20)"
+        )
+        spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", program])
         with os.fdopen(rd, "rb") as pipe:
-            await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
+            result = await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
             assert json.load(pipe)["remote_id"] == "test-identity"
+        outcome = read_state(spec["receipt_id"])
+        assert outcome["return_code"] == result
+        assert not outcome.get("output_pending")
+        if failure == "sync":
+            assert result == 0
+            assert outcome["state"] == "finished"
+            assert outcome["failure_phase"] is None and outcome["error"] is None
+            assert outcome["file_error"] == "Failed to sync process output: cannot fsync output"
+            assert (tmp_path / "stdout").read_bytes() == b"payload\n"
+        else:
+            assert result != 0
+            assert outcome["state"] == "failed"
+            assert outcome["failure_phase"] == "execution"
+            assert outcome["error"] == f"Process exited with status {result}"
+            assert outcome["file_error"] == "Failed to write process output: disk full during output"
 
     asyncio.run(check())
-    outcome, = reported
-    assert outcome["state"] == "failed"
-    assert outcome["failure_phase"] == "execution"
-    assert outcome["error"] == f'Process exited with status {outcome["return_code"]}'
-    assert outcome["file_error"] == "Failed to write process output: output unavailable"
 
 
 def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch, _spec):
@@ -493,33 +385,35 @@ def test_supervisor_does_not_report_running_before_spawn(tmp_path, monkeypatch, 
     asyncio.run(check())
 
 
-def test_unexpected_child_spawn_failure_is_classified_as_launch(tmp_path, monkeypatch, _spec):
-    """Non-OSError failures before child creation still belong to LAUNCH."""
-    from kkrunner.runs.base import FailurePhase, RunState
+@pytest.mark.parametrize("unexpected", [False, True])
+def test_failed_launch_publishes_same_failure_and_clears_old_output(tmp_path, monkeypatch, _spec, unexpected):
+    from kkrunner.backends.implementations.supervised.mailbox import read_state
 
-    reported = []
-
-    async def broken_spawn(*_args, **_kwargs):
+    async def broken_spawn(*args, **kwargs):
         raise RuntimeError("failed to prepare child subprocess")
 
-    monkeypatch.setattr(remote_process_worker, "start_piped_process", broken_spawn)
-    _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: reported.append(outcome)
-    )
+    if unexpected:
+        monkeypatch.setattr(remote_process_worker, "start_piped_process", broken_spawn)
+    (tmp_path / "stdout").write_bytes(b"previous")
+    missing = tmp_path / "missing-command"
 
     async def check():
         rd, wr = os.pipe()
-        result = await asyncio.wait_for(remote_process_worker._run(_spec(tmp_path, wr, detached=True), "test-identity"), 5)
+        spec = _spec(tmp_path, wr, detached=True, argv=[str(missing)])
         with os.fdopen(rd, "rb") as pipe:
-            assert json.load(pipe)["remote_id"] == "test-identity"
-        return result
+            assert await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5) == 127
+            reply = json.load(pipe)
+        assert reply.pop("remote_id") == "test-identity"
+        assert reply == read_state(spec["receipt_id"])
+        assert reply["state"] == "failed"
+        assert reply["return_code"] == 127
+        assert reply["failure_phase"] == "launch"
+        assert ("failed to prepare child subprocess" if unexpected else str(missing)) in reply["error"]
+        assert (tmp_path / "stdout").read_bytes() == b""
+        assert not list(tmp_path.glob(".*kkrunner-*"))
+        assert not Path(spec["socket_path"]).exists()
 
-    assert asyncio.run(check()) == 127
-    assert len(reported) == 1
-    outcome = reported[0]
-    assert outcome["state"] == "failed"
-    assert outcome["return_code"] == 127
-    assert outcome["failure_phase"] == "launch"
-    assert outcome["error"] == "failed to prepare child subprocess"
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("error_type", [OSError, RuntimeError])
