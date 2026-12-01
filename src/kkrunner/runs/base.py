@@ -11,22 +11,15 @@ from kkrunner.execution import FailurePhase, MpiSpec, RunState
 from kkrunner.files.plan import FilePlan, _sequence
 
 
-@dataclass
+@dataclass(frozen=True)
 class ExecutionOutcome:
-    """Raw execution facts available before task-specific interpretation."""
+    """Confirmed execution facts and captured named paths at return time."""
 
     output_file: Any = None
     input_file: Any = None
     error_file: Any = None
     return_code: Optional[int] = None
     state: RunState = RunState.UNKNOWN
-
-    @classmethod
-    def from_files(cls, files, status):
-        """Project the named files and native execution facts."""
-        output, error = files.stream_paths()
-        return cls(input_file=files.input_file, output_file=output, error_file=error,
-                   return_code=status.return_code, state=status.state)
 
 
 @dataclass(frozen=True)

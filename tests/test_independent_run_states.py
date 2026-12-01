@@ -472,9 +472,9 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
     assert result.output_file is None
     assert run.file_state == (RunFileState.POSTPROCESSED if process else RunFileState.DONE)
     if tracked:
-        from kkrunner.runs.processing import captured_outcome
         record = manager.store.get(run.id)
-        assert captured_outcome(record.files, record) == result
+        assert record.files.outputs.stdout.version is None
+        assert (record.state, record.return_code) == (result.state, result.return_code)
 
 
 @pytest.mark.parametrize("tracked", [False, True])
