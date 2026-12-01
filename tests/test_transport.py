@@ -33,21 +33,12 @@ def _download_one(target, source, destination, *, source_directory=None,
     return version
 
 
-def test_local_transport_run_start_and_files(tmp_path):
-
+def test_local_transport_run_and_files(tmp_path):
     transport = LocalTarget()
-    result = transport.run((sys.executable, "-c", "print('ok')"))
+    result = transport.run((sys.executable, "-c", "import sys; print('ok'); print('err', file=sys.stderr)"))
+    assert result.returncode == 0
     assert result.stdout == b"ok\n"
-
-    async def run_test():
-        command = await transport.start(
-            (sys.executable, "-c", "import sys; print('stream'); print('err', file=sys.stderr)")
-        )
-        stdout, stderr, returncode = await asyncio.gather(command.stdout.read(), command.stderr.read(), command.wait())
-        assert returncode == 0
-        assert stdout == b"stream\n"
-        assert stderr == b"err\n"
-    asyncio.run(run_test())
+    assert result.stderr == b"err\n"
     source = tmp_path / "source"
     source.write_bytes(b"content")
     assert file_transport.snapshot_file(transport, source) == b"content"
@@ -56,27 +47,15 @@ def test_local_transport_run_start_and_files(tmp_path):
 
 def test_local_transport_drains_stdout_and_stderr_concurrently():
     """Both pipes must be drained while the child is still running."""
-
-    async def run_test():
-        transport = LocalTarget()
-        chunks = 64
-        chunk_size = 8192
-        command = await transport.start(
-            (
-                sys.executable,
-                "-c",
-                f"import sys\nchunk = b'x' * {chunk_size}\nfor _ in range({chunks}):\n    sys.stdout.buffer.write(chunk)\n    sys.stdout.buffer.flush()\n    sys.stderr.buffer.write(chunk)\n    sys.stderr.buffer.flush()\n",
-            )
-        )
-        stdout, stderr, returncode = await asyncio.wait_for(
-            asyncio.gather(command.stdout.read(), command.stderr.read(), command.wait()), timeout=10
-        )
-        assert returncode == 0
-        expected_size = chunks * chunk_size
-        assert len(stdout) == expected_size
-        assert len(stderr) == expected_size
-
-    asyncio.run(run_test())
+    chunks, chunk_size = 64, 8192
+    result = LocalTarget().run((
+        sys.executable, "-c",
+        f"import sys\nchunk = b'x' * {chunk_size}\nfor _ in range({chunks}):\n"
+        "    sys.stdout.buffer.write(chunk)\n    sys.stdout.buffer.flush()\n"
+        "    sys.stderr.buffer.write(chunk)\n    sys.stderr.buffer.flush()\n",
+    ))
+    assert result.returncode == 0
+    assert len(result.stdout) == len(result.stderr) == chunks * chunk_size
 
 
 def test_ssh_transport_quotes_remote_command():
@@ -578,7 +557,7 @@ def test_transport_run_is_synchronous_and_preserves_completion(factory, check, s
         "-c",
         f"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); sys.stderr.write('diagnostic'); sys.exit({returncode})",
     )
-    monkeypatch.setattr(type(transport), "start",
+    monkeypatch.setattr(asyncio, "create_subprocess_exec",
                         lambda *a, **k: pytest.fail("A synchronous command must not start an async process"))
 
     def execute():
@@ -913,13 +892,12 @@ def test_locally_unavailable_compression_needs_no_remote_probe(monkeypatch):
         module.archive_compression(Target(compression="xz"))
 
 
-def test_legacy_persisted_compression_is_readable():
+@pytest.mark.parametrize("old", [False, True])
+def test_obsolete_persisted_compression_is_rejected(old):
     from kkrunner.targets import target_from_dict
 
-    for old, compression in ((False, None), (True, "zstd")):
-        transport = target_from_dict({"kind": "ssh", "host": "cluster", "zstd": old})
-        assert transport.compression == compression
-        assert "zstd" not in transport.to_dict()
+    with pytest.raises(TypeError, match="zstd"):
+        target_from_dict({"kind": "ssh", "host": "cluster", "zstd": old})
 
 
 
@@ -1034,9 +1012,8 @@ def test_archive_sender_rejects_rewrite_preserving_size_and_mtime(tmp_path, monk
         send_archive(source, stream=io.BytesIO(), files=("data",))
 
 
-@pytest.mark.parametrize("failure_phase", ["discovery", "download"])
-def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monkeypatch, failure_phase):
-    from pathlib import PurePosixPath
+@pytest.mark.parametrize("transport_failure", [False, True])
+def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, monkeypatch, transport_failure):
     from kkrunner import RunManager, RunState, RunStore
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.manifest import FileMapping
@@ -1045,38 +1022,28 @@ def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monk
     local.mkdir()
     remote.mkdir()
     bad, good = local / "bad.dat", local / "good.dat"
-    for path in (bad, good):
-        (remote / path.name).write_text(path.name)
+    (remote / good.name).write_text(good.name)
 
     def command(self, argv, cwd=None):
         assert cwd is None
         return tuple(os.fspath(part) for part in argv)
 
     monkeypatch.setattr(SshTarget, "_command", command)
-    if failure_phase == "download":
-        transfer = SshTarget._exchange_stream
+    transfer = SshTarget._exchange_stream
+    batches = []
 
-        def fail_selected(self, producer, local, *, upload, payload=None):
-            if payload is not None:
-                pairs = json.loads(payload)["kwargs"]["files"]
-                if any(PurePosixPath(pair if isinstance(pair, str) else pair[0]).name == bad.name
-                       for pair in pairs):
-                    producer = (sys.executable, "-c",
-                                "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
-            return transfer(self, producer, local, upload=upload, payload=payload)
+    def observe(self, producer, local, *, upload, payload=None):
+        assert not upload
+        pairs = json.loads(payload)["kwargs"]["files"]
+        assert {Path(pair if isinstance(pair, str) else pair[0]).name for pair in pairs} == {bad.name, good.name}
+        batches.append(pairs)
+        if transport_failure:
+            producer = (sys.executable, "-c",
+                        "import sys; sys.stderr.write('connection lost'); sys.exit(255)")
+        return transfer(self, producer, local, upload=upload, payload=payload)
 
-        monkeypatch.setattr(SshTarget, "_exchange_stream", fail_selected)
-    if failure_phase == "discovery":
-        original = SshTarget.run
-
-        def run(self, argv, *, cwd=None, input=None, check=True):
-            if input is not None and json.loads(input)["args"][0] == [str(remote / bad.name)]:
-                raise subprocess.CalledProcessError(255, argv, stderr=b"connection lost")
-            return original(self, argv, cwd=cwd, input=input, check=check)
-
-        monkeypatch.setattr(SshTarget, "run", run)
-
-    target = SshTarget("loopback", pool_size=0, python_command=(sys.executable,))
+    monkeypatch.setattr(SshTarget, "_exchange_stream", observe)
+    target = SshTarget("loopback", pool_size=0, compression=None, python_command=(sys.executable,))
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(manager.new_record(
         directory=local, remote_directory=remote, target=target,
@@ -1086,14 +1053,22 @@ def test_historical_retrieval_continues_after_ssh_command_failure(tmp_path, monk
         ),
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
-                                execution=record.execution.submitted("historical"))
+                           execution=record.execution.submitted("historical"))
     restored = manager.retrieve_result_files(record)
+    assert len(batches) == 1
     assert not bad.exists()
-    assert good.read_text() == good.name
     failed, available = restored.files.outputs
     assert failed.availability_state == "failed"
-    assert "connection lost" in failed.availability_message
-    assert available.availability_state == "available"
+    if transport_failure:
+        assert not good.exists()
+        assert available.availability_state == "failed"
+        assert "connection lost" in failed.availability_message
+        assert "connection lost" in available.availability_message
+    else:
+        assert good.read_text() == good.name
+        assert available.availability_state == "available"
+        assert failed.availability_message
+
 
 
 
