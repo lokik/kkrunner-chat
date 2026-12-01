@@ -2754,17 +2754,22 @@ def test_retry_historical_publication_without_replacing_existing_file(tmp_path, 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    path = local / "result"
+    actual = local / "actual"
+    actual.mkdir()
+    (local / "alias").symlink_to(actual, target_is_directory=True)
+    path = actual / "result"
+    alias = local / "alias" / path.name
     path.write_text("original")
-    version = FileVersion.capture(path, require_digest=True)
+    versions = tuple(FileVersion.capture(name, require_digest=True) for name in (path, alias))
     path.unlink()
     (remote / path.name).write_text("original")
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
         files=FileManifest(
-            outputs=OutputFiles((FileEntry(path, remote / path.name, version=version,
-                                          availability_state="available"),),
+            outputs=OutputFiles(tuple(FileEntry(name, remote / path.name, version=version,
+                                                availability_state="available")
+                                          for name, version in zip((path, alias), versions)),
                                 captured_at="2026-12-01T00:00:00+00:00", materialized=True),
             mapping=FileMapping(local, remote),
         ),
@@ -2792,11 +2797,11 @@ def test_retry_historical_publication_without_replacing_existing_file(tmp_path, 
             with pytest.raises(KeyboardInterrupt):
                 manager.retrieve_result_files(record)
         failed = manager.store.get(record.id)
-        assert failed.files.outputs.entries[0].availability_state == "pending"
+        assert all(entry.availability_state == "pending" for entry in failed.files.outputs.entries)
     else:
         monkeypatch.setattr(file_access, name, fail)
         failed = manager.retrieve_result_files(record)
-        assert failed.files.outputs.entries[0].availability_state == "failed"
+        assert all(entry.availability_state == "failed" for entry in failed.files.outputs.entries)
     assert path.read_text() == "original"
     if changed:
         path.write_text("different")
@@ -2807,11 +2812,21 @@ def test_retry_historical_publication_without_replacing_existing_file(tmp_path, 
 
     monkeypatch.setattr(file_transport, "get_files", unexpected)
     monkeypatch.setattr(file_access, name, original)
+    synchronized = []
+    sync_file = file_access.sync_file_data
+
+    def synchronize(name, fingerprint):
+        synchronized.append(name)
+        return sync_file(name, fingerprint)
+
+    monkeypatch.setattr(file_access, "sync_file_data", synchronize)
     retried = manager.retrieve_result_files(manager.store.get(record.id))
     assert path.read_text() == ("different" if changed else "original")
     assert path.stat().st_ino == before.st_ino
-    assert retried.files.outputs.entries[0].version == version
-    assert retried.files.outputs.entries[0].availability_state == ("failed" if changed else "available")
+    assert tuple(entry.version for entry in retried.files.outputs.entries) == versions
+    assert all(entry.availability_state == ("failed" if changed else "available")
+               for entry in retried.files.outputs.entries)
+    assert synchronized == ([] if changed else [str(path)])
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
