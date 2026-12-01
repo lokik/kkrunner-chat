@@ -190,6 +190,9 @@ def test_cleanup_reference_overlap(path, reference, directory, expected):
     ("stream", "same.out", "file", "same.out", True),
     ("pattern", "spectrum-*.dat", "pattern", "spectrum-?.dat", True),
     ("pattern", "bsf-*.dat", "pattern", "dos-*.dat", False),
+    ("pattern", "project[[]1]/*.dat", "pattern", "project[[]2]/*.dat", False),
+    ("pattern", "project[*]/*.dat", "pattern", "project[?]/*.dat", False),
+    ("pattern", "project[*]/*.dat", "pattern", "project[*]/result*.dat", True),
 ])
 def test_reservations_preserve_literal_and_expanded_path_semantics(
     tmp_path, left_kind, left, right_kind, right, expected,
@@ -797,23 +800,30 @@ def test_mapping_root_is_literal_in_reservations_and_cleanup_references(tmp_path
         refs = referenced_paths(record, remote=on_target)
         reference, = refs
         assert reference.path == base + "/*.dat"
-        for root, expected in ((base, True), (base.replace("[1]", "1"), False)):
-            name = root + "/result.dat"
-            if on_target:
-                writer = RunRecord.new(store=manager.store,
-                    directory=tmp_path / "peer", remote_directory=remote, target=SshTarget("peer"),
-                    files=FileManifest(
-                        mapping=FileMapping(tmp_path / "peer", remote, filesystem_id="fs"),
-                        outputs=OutputFiles((FileEntry(remote_path=name),)),
-                    ),
-                )
-            else:
-                writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-                    outputs=OutputFiles((FileEntry(name),)),
-                ))
-            assert submission_conflicts(record, writer) is expected
-            assert submission_conflicts(writer, record) is expected
-            assert file_reference_overlaps(name, reference) is expected
+        for root, expected in ((base, True), (base.replace("[1]", "[2]"), False),
+                               (base.replace("[1]", "1"), False)):
+            for kind, suffix in (("file", "result.dat"), ("pattern", "result*.dat")):
+                name = root + "/" + suffix
+                if on_target:
+                    writer = RunRecord.new(store=manager.store,
+                        directory=tmp_path / "peer", remote_directory=root, target=SshTarget("peer"),
+                        files=FileManifest(
+                            mapping=FileMapping(tmp_path / "peer", root, filesystem_id="fs"),
+                            outputs=OutputFiles((FileEntry(remote_path=name, kind=kind),)),
+                        ),
+                    )
+                else:
+                    writer = RunRecord.new(store=manager.store, directory=root, files=FileManifest(
+                        mapping=FileMapping(root, remote),
+                        outputs=OutputFiles((FileEntry(name, kind=kind),)),
+                    ))
+                assert submission_conflicts(record, writer) is expected
+                assert submission_conflicts(writer, record) is expected
+                peer, = referenced_paths(writer, remote=on_target)
+                assert reference.overlaps(peer) is expected
+                if kind == "file":
+                    assert file_reference_overlaps(name, reference) is expected
+
 
 def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
     from kkrunner.files import FileMapping, FileSpec
