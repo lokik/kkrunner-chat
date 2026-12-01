@@ -121,8 +121,8 @@ class RunManager:
                 recovered = record.update_native(status, backend_id=backend_id)
                 run_files.acknowledge_receipts(recovered, submission=True)
             if status is None and recovered.native_observation_pending:
-                status, = backend_execution.status_executions(recovered.execution)
-                recovered = recovered.update_native(status)
+                # The identity is durable; the normal refresh batch can observe it.
+                return recovered, False
             if self._completion_pending(recovered):
                 recovered = self._finish_observed_files(recovered, ownership, retrieve_ended=retrieve_ended)
             return recovered, True

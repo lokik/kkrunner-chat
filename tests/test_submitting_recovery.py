@@ -367,10 +367,10 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
             pytest.fail(f"Unexpected remote operation: {method}")
         return True
 
-    def collect(target, files, status, **kwargs):
+    def collect(target, files, **kwargs):
         assert target == client.target
-        assert status.state == RunState.FINISHED
         saved = manager.store.get(record.id)
+        assert saved.state == RunState.FINISHED
         assert saved.file_state == RunFileState.COLLECTING
         assert saved.files == files
         calls.append("collect")
@@ -403,3 +403,50 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
     assert manager.store.get(record.id) == recovered
     assert calls == expected
 
+
+def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = execution_configuration(SupervisedBackend)
+
+    def reserve(key):
+        return manager.reserve(manager.new_record(
+            directory=tmp_path, target=client.target, backend=client.backend,
+            submission_key=key,
+        ))
+
+    known = reserve("a" * 32).update_native(ExecutionStatus(RunState.RUNNING), backend_id="known")
+    missing = reserve("b" * 32)
+    supplied = reserve("c" * 32)
+    calls = []
+
+    def invoke(target, operation, identity, *args, **kwargs):
+        calls.append(operation.method)
+        if operation.method == "recover":
+            if identity == missing.execution.submission_key:
+                return {"remote_id": "missing"}
+            assert identity == supplied.execution.submission_key
+            return {"remote_id": "supplied", "status": {"state": "running"}}
+        if operation.method == "acknowledge_submission":
+            record, backend_id = ((missing, "missing") if identity == missing.execution.submission_key
+                                  else (supplied, "supplied"))
+            assert manager.store.get(record.id).execution.backend_id == backend_id
+            return True
+        assert operation.method == "status"
+        assert identity == ["known", "missing"]
+        saved = manager.store.get(missing.id)
+        assert saved.execution.backend_id == "missing"
+        owner = manager.store.observation_lock(saved)
+        assert owner.acquire(blocking=False)
+        owner.release()
+        return [{"state": "running"}, {"state": "queued"}]
+
+    monkeypatch.setattr(type(client.target), "call", invoke)
+    current = manager.refresh((known, missing, supplied, missing))
+    assert tuple(record.execution.backend_id for record in current) == (
+        "known", "missing", "supplied", "missing",
+    )
+    assert tuple(record.state for record in current) == (
+        RunState.RUNNING, RunState.QUEUED, RunState.RUNNING, RunState.QUEUED,
+    )
+    assert current[1] is current[3]
+    assert calls == ["recover", "acknowledge_submission", "recover", "acknowledge_submission", "status"]
