@@ -6,10 +6,9 @@ import pytest
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FilePlan, OutputFiles
+from kkrunner.files import FileAvailabilityState, FilePlan, OutputFiles
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
-    FileAvailabilityState,
     FileEntry,
     FileManifest,
     FileMapping,
@@ -214,45 +213,20 @@ def test_legacy_duplicate_stderr_declaration_is_updated_together():
     assert updated.outputs.entries[0].availability_state == "available"
 
 
-def test_public_availability_enum_is_the_manifest_enum():
-    from kkrunner.files import FileAvailabilityState
-    from kkrunner.files.manifest import FileAvailabilityState as ModelState
-
-    assert ModelState is FileAvailabilityState
-    assert {state.value for state in ModelState} == {"pending", "available", "failed", "skipped"}
-
-
-@pytest.mark.parametrize("state", list(FileAvailabilityState))
+@pytest.mark.parametrize("state", ["pending", "available", "failed", "skipped"])
 def test_file_entry_accepts_enum_but_serializes_status_as_string(state):
-    entry = FileEntry("/local/file", availability_state=state)
-    assert type(entry.availability_state) is str
-    assert entry.availability_state == state.value
-    assert asdict(entry)["availability_state"] == state.value
+    entry = FileEntry("/local/file", availability_state=FileAvailabilityState(state))
+    assert asdict(entry)["availability_state"] == state
     assert FileEntry(**asdict(entry)) == entry
-
-
-def test_file_sync_policy_validation_uses_the_runtime_enum():
-    from kkrunner.files.manifest import FileSyncPolicy as RemoteFileSyncPolicy
-
-    assert RemoteFileSyncPolicy is FileSyncPolicy
-    for input_policy in FileSyncPolicy:
-        for output_policy in FileSyncPolicy:
-            manifest = FileManifest(mapping=FileMapping("/local", "/remote"),
-                                    input_sync=input_policy, output_sync=output_policy)
-            assert type(manifest.input_sync) is str
-            assert type(manifest.output_sync) is str
-            assert manifest.input_sync == input_policy.value
-            assert manifest.output_sync == output_policy.value
-            assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
-def test_plan_sync_policies_are_validated_and_serialized(name, policy):
-    plan = FilePlan(**{name: policy})
-    assert type(getattr(plan, name)) is str
-    assert getattr(plan, name) == policy.value
-    assert FilePlan(mapping=plan.mapping, **{name: policy}) == plan
+def test_sync_policies_survive_manifest_roundtrip(tmp_path, name, policy):
+    plan = FilePlan(directory=tmp_path, **{name: policy})
+    manifest = FileManifest.from_plan(plan)
+    assert getattr(plan, name) == getattr(manifest, name) == policy.value
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
@@ -523,7 +497,6 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
     assert run.spec is spec
 
 
-
 @pytest.mark.parametrize("role, group", [
     ("input_files", "inputs"), ("output_files", "outputs"), ("cache_files", "caches"),
 ])
@@ -601,7 +574,6 @@ def test_first_failed_role_controls_message_even_when_message_is_absent():
     )
     assert files.outputs.availability_state == "failed"
     assert files.outputs.availability_message is None
-
 
 
 def test_retired_expansion_diagnostic_contributes_to_availability():

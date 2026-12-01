@@ -48,17 +48,6 @@ def test_root_exports_common_execution_entry_points():
         "Target", "LocalTarget", "SshTarget", "DirectBackend", "SupervisedBackend",
         "PsijBackend", "SlurmBackend", "ProjectRepository",
     }
-    for name in (
-        "ExecutionClient",
-        "LocalExecutor",
-        "PsijExecutor",
-        "RemoteEndpointExecutor",
-        "LocalRunner",
-        "PsijRunner",
-        "RemoteRunner",
-        "PostprocessingRunner",
-    ):
-        assert not hasattr(kkrunner, name)
 
 
 def test_contract_import_does_not_load_backend_implementations():

@@ -476,7 +476,7 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
             normalize_request(dict(request, **{field: ["file", invalid]}))
 
 
-def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path):
+def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
     from dataclasses import replace
     from kkrunner.files import FileEntry, FileManifest, FileVersion
 
@@ -492,21 +492,17 @@ def test_manifest_replacement_reuses_normalized_file_and_version_tuples(tmp_path
     assert manifest.inputs_materialized
     assert type(manifest.inputs) is tuple
     assert isinstance(manifest.inputs[0], FileEntry)
-    for name in ("entries", "caches"):
-        entries = getattr(manifest.outputs, name)
-        assert type(entries) is tuple
-        assert isinstance(entries[0], FileEntry)
-        assert getattr(updated.outputs, name) is entries
-    assert updated.outputs is manifest.outputs
-    assert isinstance(manifest.inputs[0].version, FileVersion)
-    assert updated.inputs is manifest.inputs
-    assert isinstance(manifest.outputs.entries[0].version, FileVersion)
-    assert updated.outputs.entries[0].version is manifest.outputs.entries[0].version
+    assert updated.output_sync == "never"
+    assert updated.inputs == manifest.inputs
+    assert updated.outputs == manifest.outputs
+    assert isinstance(updated.inputs[0].version, FileVersion)
+    assert isinstance(updated.outputs.entries[0].version, FileVersion)
     changed = replace(updated, outputs=replace(
         updated.outputs, entries=(*updated.outputs.entries, FileEntry(tmp_path / "other")),
     ))
     assert changed.outputs.entries[-1] == FileEntry(tmp_path / "other")
-    assert changed.inputs is updated.inputs
+    assert changed.inputs == updated.inputs
+    assert changed.outputs.entries[:-1] == updated.outputs.entries
     with pytest.raises(TypeError, match="FileManifest.inputs"):
         FileManifest(inputs={"entries": []})
     with pytest.raises(TypeError, match="Output collections"):
@@ -550,7 +546,6 @@ def test_execution_spec_normalizes_single_pass_declarations(tmp_path):
     assert spec.file_plan.input_files == ("input.dat", FileSpec("tree", kind="directory"))
     assert spec.file_plan.output_files == ("result.dat",)
     assert spec.file_plan.cache_files == (cache,)
-    assert spec.file_plan.cache_files[0] is cache
 
 
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):

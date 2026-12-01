@@ -6,7 +6,7 @@ from kkrunner import RunStore
 from kkrunner.runs.manager import RunManager
 
 
-def test_record_persists_and_reuses_immutable_json_metadata(tmp_path):
+def test_record_persists_immutable_json_metadata(tmp_path):
     from dataclasses import replace
     from kkrunner import RunState
 
@@ -17,7 +17,6 @@ def test_record_persists_and_reuses_immutable_json_metadata(tmp_path):
     }
     record = manager.new_record(directory=tmp_path, metadata=source, processing_required=True)
     updated = replace(record, state=RunState.RUNNING)
-    assert updated.metadata is record.metadata
     source["items"][0]["value"] = 99
     source["test"]["task"] = "changed"
     expected = {

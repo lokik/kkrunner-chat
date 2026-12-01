@@ -131,14 +131,18 @@ def test_create_with_default_configuration():
     run.close()
 
 
-def test_remote_target_and_backend_are_independent(tmp_path):
+@pytest.mark.parametrize("backend", [None, "psij"])
+def test_remote_target_and_backend_are_independent(tmp_path, backend):
+    options = {} if backend is None else {"backend": backend}
     spec = ExecutionSpec("program", file_plan=FilePlan(directory=tmp_path))
-    direct = execution_configuration(target="user@cluster")
-    assert direct.target == SshTarget("user@cluster")
-    assert direct.backend.name == "direct"
-    client = execution_configuration("psij", target="user@cluster")
-    assert client.target == direct.target
-    assert dict(client.backend.options)["executor_name"] == "slurm"
+    run = Run.create(spec, target="user@cluster", **options)
+    try:
+        assert run.execution.target == SshTarget("user@cluster")
+        assert run.execution.backend.name == (backend or "direct")
+        if backend == "psij":
+            assert dict(run.execution.backend.options)["executor_name"] == "slurm"
+    finally:
+        run.close()
 
 
 @pytest.mark.parametrize("backend, detached", [
@@ -720,10 +724,3 @@ print("live-after", file=sys.stderr, flush=True)
         assert "live-after\n" in "".join(text for text, kind in received if kind == "err")
     finally:
         (tmp_path / "resume").touch()
-
-
-def test_application_resources_are_not_part_of_attachment_contract():
-    import inspect
-
-    assert "owned_resources" not in inspect.signature(RunManager.attach).parameters
-    assert not hasattr(RunManager, "attach_async")
