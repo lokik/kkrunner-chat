@@ -48,79 +48,117 @@ class FileReservation:
 
     @classmethod
     def from_plan(cls, plan):
-        return cls(local=tuple(map(frozenset, _manifest_accesses(FileManifest.from_plan(plan)))))
+        root = plan.mapping.local_root
+        if root is not None:
+            root = os.path.abspath(os.path.expanduser(root))
+        local, _ = _accesses(FileManifest.from_plan(plan), local_root=root)
+        return cls(local=local)
 
     @classmethod
     def from_record(cls, record, *, other_namespace=None):
         namespace = filesystem_namespace(record)
-        target = (tuple(map(frozenset, _record_accesses(record, remote=True)))
-                  if record.execution.directory.remote is not None
-                  and (other_namespace is None or _same_namespace(namespace, other_namespace)) else None)
-        return cls(tuple(map(frozenset, _record_accesses(record, remote=False))),
-                   target, namespace, record.key)
+        directory = record.execution.directory
+        include_target = directory.remote is not None and (
+            other_namespace is None or _same_namespace(namespace, other_namespace)
+        )
+        local, target = _accesses(record.files, directory, phase=record.file_state,
+                                  include_target=include_target)
+        return cls(local, target, namespace, record.key)
+
+
+def _reference_projector(directory, manifest, *, remote, local_root=None):
+    mapping = manifest.mapping if manifest is not None else None
+    unmapped = manifest is not None and mapping is None
+    root = local_root if mapping is None else mapping.remote_root if remote else mapping.local_root
+    pattern_root = root if root is not None and has_file_magic(root) else None
+
+    def project(entry):
+        path = entry.remote_path if remote else entry.local_path
+        if remote and path is None and unmapped and entry.local_path is not None:
+            path = os.path.relpath(entry.local_path, directory.local)
+        if path is None:
+            return None
+        if remote:
+            path = os.path.normpath(path if os.path.isabs(path) else os.path.join(directory.remote, path))
+        pattern = entry.is_pattern()
+        return FileReference(path, pattern, entry.kind in ("directory", "tree"),
+                             pattern_root if pattern else None)
+
+    return project
 
 
 def reservation_references(entries, directory=None, *, remote=False, manifest=None):
-    """Project names on the selected filesystem, inferring unmapped declarations only on request."""
-    return frozenset(ref for _, ref in _entry_references(
-        entries, directory, remote=remote, manifest=manifest,
-    ))
+    """Project all names on one filesystem without expanding declarations."""
+    project = _reference_projector(directory, manifest, remote=remote)
+    return frozenset(ref for entry in entries if (ref := project(entry)) is not None)
 
 
-def _entry_references(entries, directory, *, remote, manifest):
-    mapping = manifest.mapping if manifest is not None else None
-    unmapped = manifest is not None and mapping is None
-    root = None if mapping is None else mapping.remote_root if remote else mapping.local_root
-    pattern_root = root if root is not None and has_file_magic(root) else None
-    for entry in entries:
-        path = entry.remote_path if remote else entry.local_path
-        if remote and path is None and unmapped and entry.local_path is not None:
-            # Unmapped target declarations follow the local working directory.
-            path = os.path.relpath(entry.local_path, directory.local)
-        if path is not None:
-            if remote:
-                path = os.path.normpath(path if os.path.isabs(path) else os.path.join(directory.remote, path))
-            pattern = entry.is_pattern()
-            yield entry, FileReference(path, pattern, entry.kind in ("directory", "tree"),
-                                       pattern_root if pattern else None)
+def _accesses(files, directory=None, *, phase=RunFileState.NEW, include_target=False, local_root=None):
+    """Classify each role once, then project its accesses into both namespaces.
 
-
-def _manifest_accesses(files, directory=None, *, remote=False, collecting=False):
-    """Classify role accesses for production or collection, then project once."""
+    New reservations and historical reactivation are checked atomically.
+    Ordinary staging/discovery replaces declarations by members within their
+    lexical scope; later phases may release but must not acquire new accesses.
+    """
     separate = directory is not None and directory.remote is not None and not files.shared_filesystem
     outputs = files.outputs
-    if collecting:
-        inputs = () if remote and separate else files.inputs
-        download = separate and not remote and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER)
-        # Only results with a local destination can be discovered, collected
-        # or retained for postprocessing. Remote-only cleanup references
-        # are no longer producer reservations.
-        results = (entry for entry in chain(outputs.collected(), outputs.caches)
-                   if entry.local_path is not None)
-        groups = ((inputs, True, False, False), (results, not download, download, False))
-    else:
-        separate_local = separate and not remote and files.mapping is not None
-        produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
-        upload = remote and files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
-        groups = ((files.inputs, True, upload, False),
-                  (outputs.caches, True, produce, False),
-                  (chain(outputs.stream_entries, outputs.entries), not produce, produce, separate_local))
+    read, write, both, none = (True, False), (False, True), (True, True), (False, False)
+    processing = phase in (RunFileState.READY, RunFileState.POSTPROCESSING) and outputs.captured_at is not None
+    producing = not processing and not phase.is_finalizing
 
-    reads, writes = set(), set()
-    for entries, read, write, collected_only in groups:
-        if collected_only:
-            entries = (entry for entry in entries if entry.collect or entry.write)
-        for entry, ref in _entry_references(entries, directory, remote=remote, manifest=files):
-            # Uncollected outputs on a separate local filesystem reserve
-            # only an explicit caller write, not a transfer.
-            if not collected_only or entry.collect:
-                if read:
-                    reads.add(ref)
-                if write:
-                    writes.add(ref)
-            if not collecting and not remote and entry.write:
-                writes.add(ref)
-    return reads, writes
+    def group(entries, local, target):
+        return ((entry, local, target) for entry in entries)
+
+    if processing:
+        # Keep cache names and captured members in the same local result
+        # selection used by collection, including their shared target names.
+        selected = chain(
+            (entry for entry in files.inputs
+             if entry.local_path is not None and (
+                 files.inputs_materialized and entry.version is not None
+                 or entry.kind == "directory" and entry.availability_state == "available"
+             )),
+            (entry for role, entries in outputs.result_groups() for entry in entries
+             if (not entry.is_pattern() if role == "cache" else entry.version is not None
+                 or entry.kind == "directory" and entry.availability_state == "available")),
+        )
+        accesses = group(selected, read, read if files.shared_filesystem else none)
+    elif phase.is_finalizing:
+        download = separate and (files.mapping is None or files.output_sync != FileSyncPolicy.NEVER)
+        results = (entry for _, entries in outputs.result_groups() for entry in entries)
+        accesses = chain(group(files.inputs, read, none if separate else read),
+                         group(results, write if download else read, read))
+    else:
+        separate_local = separate and files.mapping is not None
+        produce = not separate_local or files.output_sync != FileSyncPolicy.NEVER
+        upload = files.mapping is not None and files.input_sync != FileSyncPolicy.NEVER
+        accesses = chain(
+            group(files.inputs, read, both if upload else read),
+            group(outputs.caches, both if produce else read, both),
+            ((entry, none if separate_local and not entry.collect else write if produce else read, write)
+             for entry in chain(outputs.stream_entries, outputs.entries)),
+        )
+
+    local = (set(), set())
+    target = (set(), set()) if include_target else None
+    project_local = _reference_projector(directory, files, remote=False, local_root=local_root)
+    project_target = _reference_projector(directory, files, remote=True) if include_target else None
+
+    def add(sets, project, entry, read, write):
+        if (read or write) and (ref := project(entry)) is not None:
+            if read:
+                sets[0].add(ref)
+            if write:
+                sets[1].add(ref)
+
+    for entry, (local_read, local_write), (target_read, target_write) in accesses:
+        caller_write = producing and entry.write and entry.local_path is not None
+        add(local, project_local, entry, local_read, local_write or caller_write)
+        if include_target:
+            add(target, project_target, entry, target_read,
+                target_write or (caller_write and files.shared_filesystem))
+
+    return tuple(map(frozenset, local)), None if target is None else tuple(map(frozenset, target))
 
 
 def _local_references(references, identities):
@@ -135,33 +173,6 @@ def _same_namespace(first, second):
 def _reservation(record, *, other_namespace=None):
     return (FileReservation.from_record(record, other_namespace=other_namespace)
             if isinstance(record, RunRecord) else record)
-
-
-def _record_accesses(record, *, remote):
-    files = record.files
-    directory = record.execution.directory
-    if record.file_state.is_finalizing:
-        return _manifest_accesses(files, directory, remote=remote, collecting=True)
-    if (record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING)
-            or files.outputs.captured_at is None):
-        return _manifest_accesses(files, directory, remote=remote)
-    if remote and not files.shared_filesystem:
-        return set(), set()
-
-    # Postprocessing uses local captured files. On shared filesystems
-    # protect those same members through their target aliases.
-    # Cache paths remain reserved without hashing or expanding declarations.
-    selected = chain(
-        (entry for entry in files.outputs.caches if not entry.is_pattern()),
-        (entry for entries, captured in ((files.inputs, files.inputs_materialized),
-                                         (files.outputs.collected(), True))
-         for entry in entries if (captured and entry.version is not None)
-         or (entry.kind == "directory" and entry.availability_state == "available")),
-    )
-    return reservation_references(
-        (entry for entry in selected if entry.local_path is not None),
-        directory, remote=remote, manifest=files,
-    ), set()
 
 
 def filesystem_namespace(record):
