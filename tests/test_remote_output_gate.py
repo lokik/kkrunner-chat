@@ -36,6 +36,7 @@ class _Transport(LoopbackFileTransfer):
         object.__setattr__(self, "status_error", None)
         object.__setattr__(self, "follow_error", None)
         object.__setattr__(self, "follow_calls", 0)
+        object.__setattr__(self, "status_calls", 0)
 
     def facts(self):
         return {
@@ -50,6 +51,7 @@ class _Transport(LoopbackFileTransfer):
 
     def call(self, operation, *args, **kwargs):
         if operation.method == "status":
+            object.__setattr__(self, "status_calls", self.status_calls + 1)
             if self.status_error is not None:
                 raise self.status_error
             return [self.facts() for _ in args[0]]
@@ -62,8 +64,7 @@ class _Transport(LoopbackFileTransfer):
         if self.follow_error is not None:
             raise self.follow_error
         if self.status_error is not None:
-            from kkrunner.targets.contracts import Operation
-            self.call(Operation.for_backend(SupervisedBackend, "status"), [identity])
+            raise self.status_error
         if subscription is None or subscription.enabled:
             on_output(b"streamed\n", "out")
         return self.facts()
@@ -105,6 +106,7 @@ def test_terminal_backend_state_triggers_file_synchronization(tmp_path):
     assert destination.read_bytes() == b"streamed\n"
     assert run.files.availability_state == "available"
     assert transport.follow_calls == 1
+    assert transport.status_calls == 0
 
 
 def test_unknown_backend_state_preserves_existing_output_without_downloading(tmp_path, monkeypatch):
@@ -180,6 +182,7 @@ def test_lost_follow_with_confirmed_terminal_status_still_downloads_files(tmp_pa
     )
     assert run.wait().return_code == 0
     assert "Output observation interrupted" in caplog.text
+    assert transport.status_calls == 1
     assert destination.read_bytes() == b"streamed\n"
     assert run.state == RunState.FINISHED
     assert run.failure_phase is None
