@@ -1028,9 +1028,12 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         assert confirmed.files.outputs.stdout.availability_state == "skipped"
 
 
-@pytest.mark.parametrize("producer_error", ["publisher lost", "", None])
+@pytest.mark.parametrize("producer_error, cleanup_fails", [
+    ("publisher lost", False), ("", False),
+    ("publisher lost", True), ("", True), (None, True),
+])
 @pytest.mark.parametrize("collect", [False, True])
-def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path, monkeypatch, producer_error, collect):
+def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, producer_error, cleanup_fails, collect):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs.processing import finish_files
 
@@ -1042,11 +1045,14 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path, mon
         record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
 
     def unexpected(*args, **kwargs):
-        pytest.fail("A known stream cleanup failure must not start filesystem collection")
+        pytest.fail("A known publication or cleanup failure must not start filesystem collection")
 
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    confirmed, error = finish_files(record, close_error=OSError("close failed"), collect=collect)
+    close_error = OSError("close failed") if cleanup_fails else None
+    confirmed, error = finish_files(record, close_error=close_error, collect=collect)
     assert str(error) == confirmed.file_message == ("close failed" if producer_error is None else producer_error)
+    if producer_error is None:
+        assert error is close_error
     assert confirmed.file_failure_phase == (FailurePhase.DISCOVERY if producer_error is None else FailurePhase.OUTPUT)
     assert confirmed.file_state == RunFileState.FAILED
     assert confirmed.files.outputs.stdout.availability_state == "failed"
