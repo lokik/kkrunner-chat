@@ -10,6 +10,7 @@ import pytest
 from kkrunner.runs import FailurePhase
 from kkrunner import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.remote.stream import STREAM_MAGIC, encode_frame
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.backends.implementations.supervised import streams as supervisor
@@ -1016,10 +1017,10 @@ def test_launcher_preserves_accepted_startup_failure(tmp_path, monkeypatch, atta
         (b"", RunState.RUNNING, None, supervisor.SupervisorConnectionError),
         (b"", RunState.UNKNOWN, None, supervisor.SupervisorConnectionError),
         (b"", RunState.FINISHED, None, ValueError),
-        (b"A2S", RunState.FAILED, FailurePhase.LAUNCH, None),
-        (b"A2SFOLL1", RunState.FAILED, FailurePhase.LAUNCH, None),
-        (b"A2SFOLL1O\x00", RunState.FAILED, FailurePhase.LAUNCH, None),
-        (b"A2SFOLL1" + b"O" + b"\x00" * 15 + b"\x01", RunState.FAILED, FailurePhase.LAUNCH, None),
+        (STREAM_MAGIC[:3], RunState.FAILED, FailurePhase.LAUNCH, None),
+        (STREAM_MAGIC, RunState.FAILED, FailurePhase.LAUNCH, None),
+        (STREAM_MAGIC + encode_frame("out", b"x")[:2], RunState.FAILED, FailurePhase.LAUNCH, None),
+        (STREAM_MAGIC + encode_frame("out", b"x")[:-1], RunState.FAILED, FailurePhase.LAUNCH, None),
         (b"BADMAGIC", RunState.FAILED, FailurePhase.LAUNCH, ValueError),
     ],
 )
@@ -1056,7 +1057,7 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
             if expected_error is None:
                 assert await asyncio.wait_for(following, 2) == facts
             else:
-                message = ("Unknown supervisor stream protocol" if wire == b"BADMAGIC"
+                message = ("Remote stream has an unknown protocol header" if wire == b"BADMAGIC"
                            else "Live-only output cannot be recovered" if expected_error is ValueError
                            else None)
                 with pytest.raises(expected_error, match=message):
