@@ -120,20 +120,17 @@ def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, outp
 
 
 def test_direct_attached_changes_subscription_without_stopping_process(tmp_path):
+    from io import BytesIO
+
     async def check():
         commands = asyncio.Queue()
         reads = asyncio.Queue()
-        received = bytearray()
+        received = BytesIO()
 
         class Control:
             async def readline(self):
                 reads.put_nowait(None)
                 return await commands.get()
-
-        class Sink:
-            def write(self, data):
-                received.extend(data)
-                return len(data)
 
         path = tmp_path / "out"
         request = {
@@ -147,7 +144,7 @@ def test_direct_attached_changes_subscription_without_stopping_process(tmp_path)
             "directory": str(tmp_path), "output_file": str(path), "detached": False,
         }
         task = asyncio.create_task(DirectBackend.stream(
-            request, stdout=Sink(), stderr=Sink(), control=Control(), output=False,
+            request, stdout=received, stderr=BytesIO(), control=Control(), output=False,
         ))
 
         async def await_output(expected):
@@ -162,16 +159,16 @@ def test_direct_attached_changes_subscription_without_stopping_process(tmp_path)
         try:
             await asyncio.wait_for(reads.get(), 5)
             await asyncio.wait_for(await_output(b"first\n"), 5)
-            assert not received
+            assert not received.getvalue()
             await subscribe(b"follow\n")
             (tmp_path / "second").touch()
             await asyncio.wait_for(await_output(b"first\nsecond\n"), 5)
-            assert received == b"second\n"
+            assert received.getvalue() == b"second\n"
             await subscribe(b"unfollow\n")
             (tmp_path / "third").touch()
             assert (await asyncio.wait_for(task, 5))["return_code"] == 0
             assert path.read_bytes() == b"first\nsecond\nthird\n"
-            assert received == b"second\n"
+            assert received.getvalue() == b"second\n"
         finally:
             if not task.done():
                 task.cancel()
