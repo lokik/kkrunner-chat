@@ -15,10 +15,10 @@ from kkrunner.runs.conflicts import (
 )
 from kkrunner.runs import files as run_files
 from kkrunner.runs.processing import (
-    ProcessingPending, begin_processing, check_processing,
-    collection_fields, collect_result_files, process_captured_outcome, verify_processing_files,
+    ProcessingPending, check_processing, collection_fields, complete_processing,
+    finish_files, processing_claim_fields, publish_file_fields, verify_processing_files,
 )
-from kkrunner.runs.records import RunRecord, _now, _changed_record, _has_record_changes, validate_record_identity
+from kkrunner.runs.records import RunRecord, _now, _changed_record, validate_record_identity
 from kkrunner.runs.stores import resolve_record, store_for
 
 # Internal, process-wide reservations are not application run history.
@@ -324,13 +324,6 @@ class RunManager:
                 owner.release()
 
     @staticmethod
-    def _publish_collection(record, fields):
-        """Under file ownership, unchanged progress needs no store transaction."""
-        if not _has_record_changes(record, fields):
-            return record
-        return record.update_files(**fields)
-
-    @staticmethod
     def _collection_pending(record):
         return record.state.is_terminal and record.file_state.is_finalizing
 
@@ -351,11 +344,11 @@ class RunManager:
             if (latest.state == RunState.CANCELLED
                     and latest.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)):
                 # Captured results require no processor after cancellation.
-                return latest.update_files(file_state=RunFileState.DONE)
+                return self._collect_observed_files_owned(latest)
             if not self._collection_pending(latest):
                 return latest
             if not collect:
-                return self._publish_collection(latest, collection_fields(latest))
+                return publish_file_fields(latest, collection_fields(latest))
             if (client is None and not latest.execution.target.available
                     and latest.file_failure_phase != FailurePhase.OUTPUT):
                 return latest
@@ -363,18 +356,13 @@ class RunManager:
         run_files.acknowledge_receipts(current, result=True, client=client, client_for=self.client_for)
         return current
 
-    def _collect_observed_files_owned(self, record, *, retrieve_ended=False):
-        """Collect confirmed terminal output under the caller's file ownership."""
-        def publish_progress(**fields):
-            nonlocal record
-            record = record.update_files(**fields)
-
-        fields, error = collect_result_files(
-            record, publish_progress=publish_progress, retrieve_ended=retrieve_ended,
-        )
-        if fields is None:
+    @staticmethod
+    def _collect_observed_files_owned(record, *, retrieve_ended=False):
+        """History consumes the same confirmed file completion as a live owner."""
+        current, _, error = finish_files(record, retrieve_ended=retrieve_ended)
+        if current is None:
             raise error
-        return self._publish_collection(record, fields)
+        return current
 
     def complete(self, record, status: ExecutionStatus):
         """Finalize supplied terminal facts without querying the backend or processing results."""
@@ -444,7 +432,7 @@ class RunManager:
             run, required=True, busy_error=ProcessingPending("Another client owns postprocessing"),
         ) as (record, _):
             if record.is_active:
-                claimed = begin_processing(record, record.update_files)
+                claimed = record.update_files(**processing_claim_fields(record))
             else:
                 check_processing(record)
                 try:
@@ -459,10 +447,9 @@ class RunManager:
                         file_failure_phase=record.file_failure_phase, file_message=record.file_message,
                     ) if latest.file_state == RunFileState.POSTPROCESSING else latest)
                     raise
-            result, fields, error = process_captured_outcome(claimed, process_result)
+            _, result, error = complete_processing(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
-            claimed.update_files(**fields)
             if error is not None:
                 raise error
             return result

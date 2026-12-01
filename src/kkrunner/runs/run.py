@@ -29,8 +29,8 @@ from kkrunner.runs.files import (
     acknowledge_receipts,
 )
 from kkrunner.runs.processing import (
-    ProcessingPending, begin_processing, captured_outcome, collection_failure_phase, collect_result_files,
-    process_captured_outcome, skipped_collection_fields,
+    ProcessingPending, captured_outcome, finish_files,
+    skipped_collection_fields,
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
@@ -198,23 +198,6 @@ class Run:
             self._record = self._record.update_native(status, before=before, backend_id=backend_id)
             return self._record
 
-    def _failed_files(self, exc, *, files=None, phase=None):
-        """Classify a completion error without discarding collected evidence."""
-        if phase is None:
-            record = self._record
-            if record.file_state == RunFileState.POSTPROCESSING:
-                phase = FailurePhase.POSTPROCESSING
-            else:
-                transfers = requires_file_transfer(
-                    record.execution.target, shared_filesystem=record.files.shared_filesystem,
-                )
-                phase = collection_failure_phase(transfers, record.file_state)
-        fields = dict(file_state=RunFileState.FAILED, file_failure_phase=phase,
-                      file_message=str(exc))
-        if files is not None:
-            fields["files"] = files
-        return fields
-
     def snapshot_file(self, file, *, destination=None):
         from kkrunner.client.file_access import FileAccess
         return FileAccess(self.client.target).snapshot_file(self, file, destination=destination)
@@ -303,100 +286,39 @@ class Run:
                     self.result = ExecutionOutcome.from_files(record.files, record)
                     self._exception = close_error
                 return
-            if close_error is not None and not record.file_state.is_finalizing:
-                if self._exception is None:
-                    self._exception = close_error
-                receipt = self._publish_completion(**self._failed_files(close_error))
-                return
-            if record.file_state == RunFileState.WAITING:
-                pending = ProcessingPending("Backend output is still being published")
-                return
-            if record.file_state == RunFileState.POSTPROCESSING:
-                pending = ProcessingPending("Interrupted processing requires explicit retry")
-                return
-
-            if record.file_state != RunFileState.READY:
-                fields, error = collect_result_files(
-                    record, close_error=close_error, publish_progress=self._set_file_state,
-                )
-                if fields is None:
+            receipt, self.result, error = finish_files(
+                record, publish=self._set_file_state, close_error=close_error,
+                process_result=self._process_result, make_outcome=True,
+            )
+            if error is not None:
+                # A non-finalizing stream-close failure must not hide an
+                # existing observation error.
+                if self._exception is None or close_error is None or record.file_state.is_finalizing:
                     self._exception = error
-                    return
-                receipt = self._complete_collection(fields, error)
-                if receipt is None or receipt.file_state != RunFileState.READY:
-                    return
-            else:
-                receipt = record
-            if self._process_result is None and self.state != RunState.CANCELLED:
+            elif self.file_state == RunFileState.WAITING:
+                pending = ProcessingPending("Backend output is still being published")
+            elif self.file_state == RunFileState.POSTPROCESSING:
+                pending = ProcessingPending("Interrupted processing requires explicit retry")
+            elif self.file_state == RunFileState.READY:
                 pending = ProcessingPending("Postprocessing requires a client callback")
-                return
-            receipt = self._complete_processing()
         except BaseException as exc:
             if not accepted:
                 if self._finish_failed_submission(exc, handles=handles):
                     raise self._exception from exc
                 raise
+            # No file operation has confirmed a failure here. In particular
+            # interrupted stream closure must leave the collection recoverable.
             self._exception = exc
-            if self.state.is_terminal and self._record.is_active:
-                # Interrupted collection already published any partial progress.
-                receipt = self._publish_completion(**self._failed_files(exc))
         finally:
             if accepted:
                 self._settle(receipt, pending=pending)
-
-    def _complete_collection(self, fields, error):
-        """Consume and publish the collection result while still owning the files."""
-        state = fields["file_state"]
-        if state == RunFileState.FAILED:
-            self._exception = error if error is not None else OSError(
-                fields["file_message"] or "Run file processing failed",
-            )
-        elif state == RunFileState.DONE:
-            try:
-                self.result = captured_outcome(fields["files"], self._record)
-            except BaseException as exc:
-                self._exception = exc
-                fields = self._failed_files(exc, files=fields["files"])
-        return self._publish_completion(**fields)
-
-    def _complete_processing(self):
-        """Claim, execute and publish one processor attempt under file ownership."""
-        record = self._record
-        if record.state == RunState.CANCELLED:
-            # Cancellation may have been confirmed after the files became READY.
-            # Finish with the existing captured evidence, without claiming a processor.
-            return self._complete_collection(
-                dict(file_state=RunFileState.DONE, files=record.files), None,
-            )
-        try:
-            claimed = begin_processing(record, self._publish_completion)
-        except BaseException as exc:
-            self.result = None
-            self._exception = exc
-            return self._publish_completion(**self._failed_files(exc, phase=FailurePhase.POSTPROCESSING))
-        if claimed is None:
-            return None
-        self.result, fields, error = process_captured_outcome(claimed, self._process_result)
-        if error is not None:
-            self._exception = error
-        return self._publish_completion(**fields)
-
-    def _publish_completion(self, **fields):
-        """Return only a confirmed commit; uncertain writes must not be acknowledged."""
-        if not self._record.is_active:
-            return None
-        try:
-            return self._set_file_state(**fields)
-        except BaseException as exc:
-            if self._exception is None:
-                self._exception = exc
-            return None
 
     def _settle(self, receipt, *, pending=None):
         if self._observation_lock is not None:
             try:
                 self._release_observation()
             except BaseException as exc:
+                receipt = None  # Ownership release has not been confirmed.
                 if self._exception is None:
                     self._exception = exc
         # Receipt cleanup is independent of file ownership. A slow or
