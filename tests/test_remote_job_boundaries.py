@@ -253,7 +253,7 @@ class _Files:
         self.events.append("close")
 
 
-def _run_with_job(job, files=None, *, monkeypatch=None, **options):
+def _run_with_job(job, files=None, *, monkeypatch=None, initial_status=None, **options):
     from kkrunner.client import ExecutionClient
 
     client = ExecutionClient(target="cluster" if isinstance(files, _Files) else None)
@@ -261,12 +261,12 @@ def _run_with_job(job, files=None, *, monkeypatch=None, **options):
         directory = files.working_directory
     else:
         directory, files = files or mapped_file_session(client, ExecutionSpec(("true",)).file_plan)
-    initial_status = None
     backend_id = None
     if job.state != RunState.NEW:
         backend_id = "existing"
-        initial_status = ExecutionStatus(job.state, return_code=job.return_code,
-                                         failure_phase=job.failure_phase, message=job.failure_message)
+        if initial_status is None:
+            initial_status = ExecutionStatus(job.state, return_code=job.return_code,
+                                             failure_phase=job.failure_phase, message=job.failure_message)
     spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=directory.local)) if backend_id is None else None
     if isinstance(files, _Files):
         from dataclasses import replace
@@ -421,8 +421,9 @@ def test_local_run_keeps_backend_outcome_despite_observation_failure(
     job.failure_phase = FailurePhase.EXECUTION if backend_state is RunState.FAILED else None
     delivery_error = OSError("local FOLLOW stream interrupted")
     job.delivery_error = delivery_error
-    run = _run_with_job(job)
+    run = _run_with_job(job, initial_status=ExecutionStatus(RunState.RUNNING))
     run.wait()
+    assert observed == ["wait"]
     assert run.state is expected_state
     assert run.failure_phase is expected_phase
     if backend_state is RunState.FINISHED:
@@ -436,7 +437,8 @@ def test_untracked_run_postprocesses_confirmed_success_after_failed_local_follow
     job = _FinishedExecution(observed)
     job.state = RunState.FINISHED
     job.delivery_error = RuntimeError("FOLLOW decoder failed")
-    run = _run_with_job(job, process_result=lambda outcome: observed.append("processed"))
+    run = _run_with_job(job, initial_status=ExecutionStatus(RunState.RUNNING),
+                        process_result=lambda outcome: observed.append("processed"))
     run.wait()
     assert run.state is RunState.FINISHED
     assert run.failure_phase is None
@@ -462,7 +464,7 @@ def test_incomplete_local_follow_still_collects_backend_files(tmp_path, caplog):
     job.state = RunState.FINISHED
     job.delivery_error = OSError("FOLLOW stream truncated")
     files = mapped_file_session(ExecutionClient(DirectBackend), spec.file_plan)
-    run = _run_with_job(job, files)
+    run = _run_with_job(job, files, initial_status=ExecutionStatus(RunState.RUNNING))
     run.wait()
     assert run.state is RunState.FINISHED
     assert any("FOLLOW stream truncated" in message for message in caplog.messages)
