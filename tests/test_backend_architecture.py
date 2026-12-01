@@ -198,7 +198,7 @@ def test_native_psij_status_contains_only_execution_facts(monkeypatch):
     assert "execution" not in facts
 
 
-def test_status_checks_validated_backend_options_without_revalidation(tmp_path, monkeypatch):
+def test_status_batches_native_identities_independently_of_submission_options(tmp_path, monkeypatch):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
     client = execution_configuration(PsijBackend, backend_options={"executor_name": "pbs"})
@@ -223,14 +223,16 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     monkeypatch.setattr(type(client.target), "call", invoke)
     monkeypatch.setattr(PsijBackend, "validate_options", classmethod(validate))
 
+    from dataclasses import replace
+    incompatible = replace(different, backend=BackendConfig("direct"))
     with pytest.raises(ValueError, match="different transport or backend"):
-        status_executions(matching, different)
+        status_executions(matching, incompatible)
     assert calls == []
-    first, = status_executions(matching)
-    assert first.state.value == "running"
+    first, second = status_executions(matching, different)
+    assert first.state.value == second.state.value == "running"
     assert matching.backend_id == "job-1"
     assert not hasattr(first, "backend_id")
-    assert calls == [("status", ["job-1"])]
+    assert calls == [("status", ["job-1", "job-2"])]
 
 
 def test_local_history_metadata_does_not_load_ssh_implementation():

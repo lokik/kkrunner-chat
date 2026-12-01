@@ -26,7 +26,7 @@ def _validate_status_replies(identities, replies):
 
 
 def status_executions(*executions):
-    """Query distinct identities in one configuration and return typed facts in input order."""
+    """Query distinct identities on one target/backend and return typed facts in input order."""
     if not executions:
         return ()
     first = executions[0]
@@ -34,7 +34,7 @@ def status_executions(*executions):
         raise ValueError("Unsupported backend or transport; only local history is available")
     identities = []
     for execution in executions:
-        if execution.target != first.target or execution.backend != first.backend:
+        if execution.target != first.target or execution.backend.name != first.backend.name:
             raise ValueError("Status batch contains a different transport or backend")
         if not execution.backend_id:
             raise ValueError("Run lacks a backend identity")
