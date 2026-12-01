@@ -402,6 +402,45 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("owner", [False, True])
+def test_terminal_flush_can_be_interrupted_by_observer_eof(owner, _socket_path):
+    import socket
+
+    async def check():
+        streams = _streams()
+        await streams.start(_socket_path())
+        client, supervisor = socket.socketpair()
+        supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        finishing = None
+        try:
+            await streams.attach_initial(supervisor, owner=owner)
+            follower, = _registered(streams)
+            await streams.publish("out", b"x" * 65536)
+            assert 0 < follower.writer.transport.get_write_buffer_size() < _HIGH
+            finishing = asyncio.create_task(streams.finish({"state": "finished", "return_code": 0}))
+
+            async def wait_for_flush():
+                while follower.writer.transport.get_write_buffer_limits() != (0, 0):
+                    await asyncio.sleep(0)
+
+            await asyncio.wait_for(wait_for_flush(), 2)
+            assert not finishing.done()
+            # The peer stops sending commands while still not reading the
+            # pending output. EOF must abort the terminal flush.
+            client.shutdown(socket.SHUT_WR)
+            await asyncio.wait_for(finishing, 2)
+            assert not streams._connections
+            assert not streams.stop_requested.done()
+        finally:
+            client.close()
+            if finishing is None:
+                await streams.finish()
+            else:
+                await asyncio.gather(finishing, return_exceptions=True)
+
+    asyncio.run(check())
+
+
 def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeypatch, _socket_path):
     import socket
 

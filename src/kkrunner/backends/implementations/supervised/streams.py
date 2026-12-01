@@ -266,6 +266,10 @@ class SupervisorStreams:
                 if self._terminal is not None:
                     # Observation facts belong to this connection, not the
                     # durable native outcome shared by all clients.
+                    # Flush the last buffered bytes while the disconnect
+                    # watcher still owns EOF detection. The ordinary high-water
+                    # drain may return before close() has flushed the socket.
+                    writer.transport.set_write_buffer_limits(high=0, low=0)
                     writer.write(encode_frame(
                         "terminal", dict(self._terminal, output_drained=follower.enabled),
                     ))

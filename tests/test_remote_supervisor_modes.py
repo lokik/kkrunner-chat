@@ -345,10 +345,8 @@ def test_output_failure_preserves_diagnosis_with_concurrent_failure(tmp_path, mo
     asyncio.run(check())
     outcome, = reported
     assert outcome["state"] == "failed"
-    if additional_failure == "native_publication":
-        assert outcome["error"] == "cannot publish native state"
-    else:
-        assert outcome["failure_phase"] == "execution"
+    assert outcome["failure_phase"] == "execution"
+    assert outcome["error"] == f'Process exited with status {outcome["return_code"]}'
     assert outcome["file_error"] == "Failed to write process output: output unavailable"
 
 

@@ -123,8 +123,7 @@ def test_piped_process_reports_native_exit_before_descendant_closes_pipe(tmp_pat
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("record_error", [False, True])
-def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_error):
+def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch):
     async def exercise():
         loop = asyncio.get_running_loop()
         stop = loop.create_future()
@@ -132,7 +131,7 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
             [sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(30)"],
             cwd=tmp_path, stdin=subprocess.DEVNULL,
         )
-        errors, signals, facts = [], [], []
+        signals, facts = [], []
         killpg = os.killpg
 
         def signal_group(pid, sig):
@@ -148,17 +147,12 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
             collecting = collect_piped_process(
                 process, exited, stop, emit,
                 on_exit=facts.append,
-                on_output_error=errors.append if record_error else None,
             )
-            if record_error:
-                result = await asyncio.wait_for(collecting, 5)
-                assert len(errors) == 1
-                assert result["state"] == "failed"
-                assert result["return_code"] == process.returncode
-                assert facts == [result]
-            else:
-                with pytest.raises(OSError, match="broken output"):
-                    await asyncio.wait_for(collecting, 5)
+            result = await asyncio.wait_for(collecting, 5)
+            assert result["state"] == "failed"
+            assert result["return_code"] == process.returncode
+            assert len(facts) == 1
+            assert result == dict(facts[0], file_error="Failed to write process output: broken output")
             assert exited.done()
             assert process.returncode is not None
             assert signals.count(signal.SIGTERM) == 1
@@ -170,25 +164,31 @@ def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, record_err
     asyncio.run(exercise())
 
 
-def test_owned_pipes_publish_exit_before_drain(tmp_path):
+@pytest.mark.parametrize("exit_code", [0, 7])
+@pytest.mark.parametrize("producer_failure", [False, True])
+def test_owned_pipes_publish_exit_before_drain(tmp_path, exit_code, producer_failure):
     async def exercise():
         loop = asyncio.get_running_loop()
         stop = loop.create_future()
         published, release = asyncio.Event(), asyncio.Event()
         process, exited = await start_piped_process(
-            [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(7)"],
+            [sys.executable, "-c", f"import sys; print('out'); print('err', file=sys.stderr); sys.exit({exit_code})"],
             cwd=tmp_path, stdin=subprocess.DEVNULL,
         )
         received = {}
 
         async def emit(kind, data):
             await release.wait()
+            if producer_failure and kind == "out":
+                raise OSError("broken producer")
             received[kind] = received.get(kind, b"") + data
 
         native_facts = []
 
         def native_exit(facts):
-            assert (facts["state"], facts["return_code"]) == ("failed", 7)
+            assert (facts["state"], facts["return_code"]) == (
+                "finished" if exit_code == 0 else "failed", exit_code,
+            )
             native_facts.append(facts)
             published.set()
 
@@ -201,8 +201,13 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path):
             assert not received
         finally:
             release.set()
-            assert await asyncio.wait_for(task, 5) is native_facts[0]
-        assert received == {"out": b"out\n", "err": b"err\n"}
+            result = await asyncio.wait_for(task, 5)
+        if producer_failure:
+            assert result == dict(native_facts[0], file_error="Failed to write process output: broken producer")
+            assert received == {"err": b"err\n"}
+        else:
+            assert result is native_facts[0]
+            assert received == {"out": b"out\n", "err": b"err\n"}
 
     asyncio.run(exercise())
 

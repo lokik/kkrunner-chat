@@ -88,23 +88,35 @@ async def _run(spec, remote_id):
                     if process is not None and process.returncode is None:
                         await stop_process_group(process.pid, exited)
                     raise
-        def report_output_error(exc):
-            nonlocal file_error
-            file_error = f"Failed to write process output: {exc}"
-
         def native_exit(facts):
-            publish_state(receipt_id, dict(facts, output_pending=True))
+            nonlocal outcome
+            outcome = facts
+            try:
+                publish_state(receipt_id, dict(facts, output_pending=True))
+            except OSError:
+                # The final receipt can still confirm this exit. A failed
+                # intermediate publication must not interrupt pipe drainage.
+                pass
 
         outcome = await collect_piped_process(
             process, exited, streams.stop_requested, streams.publish,
-            on_exit=native_exit, on_output_error=report_output_error, chunk_size=_CHUNK,
+            on_exit=native_exit, chunk_size=_CHUNK,
         )
+        file_error = outcome.get("file_error", file_error)
     except Exception as exc:
-        outcome = status_reply(
-            RunState.FAILED, process.returncode if process is not None else _LAUNCH_FAILURE_RETURN_CODE,
-            failure_phase=FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION,
-            error=_exception_message(exc),
-        )
+        if outcome is None:
+            outcome = status_reply(
+                RunState.FAILED, process.returncode if process is not None else _LAUNCH_FAILURE_RETURN_CODE,
+                failure_phase=FailurePhase.LAUNCH if process is None else FailurePhase.EXECUTION,
+                error=_exception_message(exc),
+            )
+        elif file_error is None:
+            file_error = _exception_message(exc)
+    except BaseException:
+        # Interruption leaves any already published native exit pending.
+        # It does not confirm that all producer output has been settled.
+        outcome = None
+        raise
     finally:
         if initial_socket is not None:
             initial_socket.close()

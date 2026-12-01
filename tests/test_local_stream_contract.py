@@ -96,7 +96,7 @@ def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
     assert calls[0] > 0
 
 
-def test_failed_output_pump_terminates_child_without_wrapper(tmp_path, monkeypatch):
+def test_failed_output_pump_terminates_child_without_wrapper(tmp_path, monkeypatch, caplog):
     terminated = []
     original_killpg = os.killpg
 
@@ -119,8 +119,8 @@ def test_failed_output_pump_terminates_child_without_wrapper(tmp_path, monkeypat
     result = run.run()
     assert run.state is RunState.FAILED
     assert run.failure_phase.value == "execution"
-    assert "output pump failed" in run.failure_message
-    assert result.return_code is None
+    assert "output pump failed" in caplog.text
+    assert result.return_code == -signal.SIGTERM
     assert terminated, "Output-pump failure must terminate the child process group"
     for pid in terminated:
         with pytest.raises(ProcessLookupError):
@@ -233,7 +233,8 @@ def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
-def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code):
+@pytest.mark.parametrize("delivery_failure", [False, True])
+def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, monkeypatch, exit_code, delivery_failure):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
 
@@ -253,6 +254,8 @@ def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, 
             async def write(self, data):
                 entered.set()
                 await release.wait()
+                if delivery_failure:
+                    raise OSError("receiver unavailable")
                 return super().write(data)
 
         class Control(asyncio.StreamReader):
@@ -265,7 +268,8 @@ def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, 
         sink, control = Sink(), Control()
         task = asyncio.create_task(DirectBackend.stream(
             {"directory": str(tmp_path), "argv": [sys.executable, "-c",
-             f"print('output'); raise SystemExit({exit_code})"], "detached": False},
+             f"print('output'); raise SystemExit({exit_code})"], "detached": False,
+             "output_file": str(tmp_path / "out")},
             stdout=sink, stderr=BytesIO(), control=control,
         ))
         try:
@@ -278,7 +282,10 @@ def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_path, 
             facts = await asyncio.wait_for(task, 5)
             assert facts["state"] == ("finished" if exit_code == 0 else "failed")
             assert facts["return_code"] == exit_code
-            assert sink.getvalue() == b"output\n"
+            assert sink.getvalue() == (b"" if delivery_failure else b"output\n")
+            assert facts.get("output_error") == ("receiver unavailable" if delivery_failure else None)
+            assert "file_error" not in facts
+            assert (tmp_path / "out").read_bytes() == b"output\n"
         finally:
             release.set()
             if not task.done():
