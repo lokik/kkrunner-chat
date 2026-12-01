@@ -23,7 +23,6 @@ from kkrunner.runs.manager import RunManager
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.client import ExecutionClient
 
-from .transfer_helpers import LoopbackFileTransfer
 
 
 @pytest.mark.parametrize("optional", [False, True])
@@ -766,7 +765,7 @@ def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation
         file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING if operation == "processing" else FailurePhase.DOWNLOAD,
         execution=record.execution.submitted("receipt"),
-        files=capture_result_files(record.files) if operation == "processing" else record.files,
+        files=capture_result_files(record.files) if operation == "processing" else record.files.freeze_outputs(),
     )
     active = other.reserve(other.new_record(directory=tmp_path, files=manifest), preprocessing=True)
     # A live conflicting reservation must not be recovered away.
@@ -974,7 +973,8 @@ def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
 def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch, historical_input):
     from kkrunner.runs import DuplicateSubmissionError
     from kkrunner.files import FileMapping
-    from kkrunner.client import LocalTarget, SshTarget
+    from kkrunner.client import SshTarget
+    from kkrunner.files import transport as file_transport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -982,8 +982,8 @@ def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch
     path = local / "data"
     source = remote / "data"
     source.write_text("historical")
-    monkeypatch.setattr(SshTarget, "expand_files", LocalTarget.expand_files)
-    monkeypatch.setattr(SshTarget, "get_file", LoopbackFileTransfer.get_file)
+    monkeypatch.setattr(file_transport, "get_files",
+                        lambda *a, **k: pytest.fail("Conflicting or already available files must not be downloaded"))
     client = ExecutionClient(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
     use_test_client(manager, client)
