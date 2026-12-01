@@ -49,6 +49,19 @@ reserves preprocessing paths before any application callback or staging;
 the separate ``RunRecord.begin_submission()`` transaction establishes the
 native submission boundary immediately before contacting the backend.
 
+A reservation is a read/write projection of the current file snapshot, not
+another stored record. Staging and result discovery freeze declaration
+membership; the selected names must remain within the original lexical
+scope. This is a contract of the staging and discovery operations, not a
+separate conflict scan on every record update. Collection releases producer-only names and writes, and processing
+retains only the selected local inputs, results and caches (including
+aliases on a shared filesystem). These ordinary phase changes do not reserve
+again. A historical retry which reactivates file access must check and
+publish its new reservation under the store transaction. Conflict checks do
+not enumerate wildcard members or query remote symbolic-link aliases.
+Save-only preprocessing protects local names, using the configured literal
+mapping root when present, without contacting the target.
+
 Result processing
 -------------------
 

@@ -851,3 +851,20 @@ def test_mapping_root_is_literal_in_reservations_and_cleanup_references(tmp_path
             assert submission_conflicts(record, writer) is expected
             assert submission_conflicts(writer, record) is expected
             assert file_reference_overlaps(name, reference) is expected
+
+def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
+    from kkrunner.files import FileMapping
+
+    manager = RunManager()
+    local = tmp_path / "project[1]"
+    plan = FilePlan(directory=local, mapping=FileMapping(local, "/work"),
+                    output_files=("*.dat",))
+    with manager.preprocessing_reservation(plan):
+        for root, expected in ((local, True), (tmp_path / "project1", False)):
+            writer = RunRecord.new(store=manager.store, directory=root, files=FileManifest(
+                outputs=OutputFiles((FileEntry(root / "result.dat"),)),
+            ))
+            assert bool(manager.conflicts(writer)) is expected
+    assert not manager.conflicts(RunRecord.new(store=manager.store, directory=local, files=FileManifest(
+        outputs=OutputFiles((FileEntry(local / "result.dat"),)),
+    )))

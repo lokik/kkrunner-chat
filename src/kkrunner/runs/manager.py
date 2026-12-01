@@ -161,10 +161,16 @@ class RunManager:
             for store in stores:
                 locks.enter_context(store.submission_lock())
 
+            temporary_view = None
+
             def temporary():
-                # Do not hold the process lock during the tracked history scan.
-                locks.enter_context(_RESERVATION_LOCK)
-                yield from _TEMPORARY_RESERVATIONS.values()
+                # Acquire once, only after the tracked history scan; keep
+                # the same lock through all checks and publication.
+                nonlocal temporary_view
+                if temporary_view is None:
+                    locks.enter_context(_RESERVATION_LOCK)
+                    temporary_view = _TEMPORARY_RESERVATIONS.values()
+                yield from temporary_view
 
             def check(record):
                 conflicts = tuple(conflicting_runs(
