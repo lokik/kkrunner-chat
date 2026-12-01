@@ -159,8 +159,9 @@ class DirectBackend(Backend):
         Borrowed sinks may implement synchronous or asynchronous write(). The
         control reader supplies lines: ``cancel`` terminates the process group;
         EOF terminates the child only for attached execution. For a detached
-        execution it ends observation; "follow" starts optional named-file delivery.
-        Calculation stdin is separate.
+        execution it ends observation. "follow" and "unfollow" control output
+        delivery without changing process lifetime. Attached output is live-only;
+        detached observation reads named files. Calculation stdin is separate.
         Acceptance and completion carry a session identity and native status.
         On Linux, the identity includes PID/start ticks/boot ID for safe later
         cancellation; elsewhere it stays opaque and cannot be used to kill.
@@ -228,14 +229,17 @@ class DirectBackend(Backend):
                     stop()
 
                 async def read_control(stop_requested):
-                    nonlocal cancelled
+                    nonlocal cancelled, output
                     # Only attached Direct owns native pipes and lifetime.
                     try:
                         while line := await control.readline():
-                            if line.strip() == b"cancel":
+                            command = line.strip()
+                            if command == b"cancel":
                                 cancelled = True
                                 stop_requested.set_result(None)
                                 return
+                            if command in (b"follow", b"unfollow"):
+                                output = command == b"follow"
                     finally:
                         if child.returncode is None and not stop_requested.done():
                             stop_requested.set_result(None)
@@ -251,7 +255,8 @@ class DirectBackend(Backend):
                     if target is not None:
                         target.write(data)
                         target.flush()
-                    await deliver_output(stdout if kind == "out" else stderr, data)
+                    if output:
+                        await deliver_output(stdout if kind == "out" else stderr, data)
 
                 async def feed_input():
                     # Only attached execution can depend on the caller's feeder.
