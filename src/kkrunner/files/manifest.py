@@ -306,23 +306,44 @@ class OutputFiles:
         failed = self.first_failed_file
         return None if failed is None else failed.availability_message
 
-    def retry_failed_files(self):
-        """Reopen failed transfers without retracting published files."""
-        return self._map_results(
-            lambda item, role: replace(item, availability_state="pending", availability_message=None)
-            if item.availability_state == "failed" else item,
-        )
+    def publish_results(self, updates=None, *, captured_at=None, pending=None, retry_failed=False):
+        """Apply changed local facts and lifecycle decisions in one reconstruction.
 
-    def _map_results(self, transform, *, captured_at=None, retire_failed=False):
-        """Update results and their lifecycle facts in one reconstruction."""
-        diagnostics = [] if retire_failed and not self.materialized else None
+        Reopening a failed member precedes explicit updates; settlement applies
+        only to members still pending afterward. Final capture clears unselected
+        output identities and retires cache baselines. Cache members never
+        acquire an output version. Failed expansion diagnostics are not retried.
+        """
+        if captured_at is not None and not self.materialized:
+            raise ValueError("Final capture requires materialized outputs and versions")
+        if not updates and captured_at is None and pending is None and not retry_failed:
+            return self
+        updates = updates or {}
+        unmatched = {path for path, facts in updates.items() if "version" in facts}
+        diagnostics = [] if pending is not None and pending[0] == "failed" and not self.materialized else None
         baselines = dict(self.cache_baselines) if diagnostics is not None else {}
 
         def mapped(entry, role):
             if entry is None:
                 return None
             if entry.collect and entry.local_path is not None:
-                entry = transform(entry, role)
+                facts = {} if entry.kind in ("pattern", "tree") else updates.get(entry.local_path, {})
+                state, message = entry.availability_state, entry.availability_message
+                if retry_failed and state == "failed":
+                    state, message = "pending", None
+                state, message = facts.get("availability", (state, message))
+                version = entry.version
+                if role == "output" and entry.kind == "file":
+                    if "version" in facts:
+                        version = facts["version"]
+                        if version is not None:
+                            unmatched.discard(entry.local_path)
+                    elif captured_at is not None:
+                        version = None
+                if pending is not None and state in (None, "pending"):
+                    state, message = pending
+                if (state, message) != (entry.availability_state, entry.availability_message) or version is not entry.version:
+                    entry = replace(entry, availability_state=state, availability_message=message, version=version)
             if (diagnostics is not None and entry.collect and entry.kind in ("pattern", "tree")
                     and entry.availability_state == "failed"):
                 diagnostics.append(entry)
@@ -347,6 +368,8 @@ class OutputFiles:
         stdout, stderr = mapped(self.stdout, "output"), mapped(self.stderr, "output")
         entries = mapped_collection(self.entries, "output")
         caches = mapped_collection(self.caches, "cache")
+        if unmatched:
+            raise ValueError("An output version requires a concrete collected file")
         if (captured_at is None and not diagnostics and entries is self.entries
                 and caches is self.caches and stdout is self.stdout and stderr is self.stderr):
             return self
@@ -356,45 +379,6 @@ class OutputFiles:
         return replace(self, **changes,
                        failed_declarations=(*self.failed_declarations, *diagnostics)
                        if diagnostics else self.failed_declarations)
-
-    def publish_results(self, updates=None, *, captured_at=None, pending=None):
-        """Apply changed local facts and optionally settle the remaining pending members.
-
-        Absent facts preserve the individual member's existing value. The
-        optional (state, message) settlement applies after explicit updates.
-        Final capture clears unselected output identities and retires cache
-        baselines. Cache members never acquire an output version.
-        """
-        if captured_at is not None and not self.materialized:
-            raise ValueError("Final capture requires materialized outputs and versions")
-        if not updates and captured_at is None and pending is None:
-            return self
-        updates = updates or {}
-        unmatched = {path for path, facts in updates.items() if "version" in facts}
-
-        def publish(entry, role):
-            path = entry.local_path
-            facts = {} if entry.kind in ("pattern", "tree") else updates.get(path, {})
-            state, message = facts.get("availability", (entry.availability_state, entry.availability_message))
-            version = entry.version
-            if role == "output" and entry.kind == "file":
-                if "version" in facts:
-                    version = facts["version"]
-                    if version is not None:
-                        unmatched.discard(path)
-                elif captured_at is not None:
-                    version = None
-            if pending is not None and state in (None, "pending"):
-                state, message = pending
-            if (state, message) == (entry.availability_state, entry.availability_message) and version is entry.version:
-                return entry
-            return replace(entry, availability_state=state, availability_message=message, version=version)
-
-        outputs = self._map_results(publish, captured_at=captured_at,
-                                    retire_failed=pending is not None and pending[0] == "failed")
-        if unmatched:
-            raise ValueError("An output version requires a concrete collected file")
-        return outputs
 
     @property
     def state(self):

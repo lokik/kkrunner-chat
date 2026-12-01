@@ -1307,7 +1307,7 @@ def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkey
     )
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
     from dataclasses import replace
-    record = replace(record, files=record.files.with_outputs(record.files.outputs.retry_failed_files()))
+    record = replace(record, files=record.files.with_outputs(record.files.outputs.publish_results(retry_failed=True)))
     _, fields, error = collect_result_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING))
     files = fields["files"]
     assert error is None
@@ -1415,7 +1415,7 @@ def test_ended_collection_retry_keeps_published_cache(tmp_path, monkeypatch, pol
     assert partial.outputs.caches[1].availability_state == "failed"
 
     fail_second = False
-    _, fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
+    _, fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.publish_results(retry_failed=True))))
     completed = fields["files"]
     assert error is None
     assert all(cache.availability_state == "available" for cache in completed.outputs.caches)
@@ -1494,7 +1494,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
 
     monkeypatch.setattr(file_transport, "query_target_files", exact_queries_only)
     fail_second = False
-    _, fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())))
+    _, fields, error = collect_result_files(replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.publish_results(retry_failed=True))))
     completed = fields["files"]
     if rewrite and kind == "output":
         assert isinstance(error, OSError)
@@ -1505,7 +1505,7 @@ def test_ended_collection_retry_keeps_published_pattern_members(
         assert not first.is_current()
         # A second retry must still reject the changed bytes.
         _, fields, error = collect_result_files(
-            replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.with_outputs(completed.outputs.retry_failed_files())),
+            replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=completed.with_outputs(completed.outputs.publish_results(retry_failed=True))),
         )
         assert isinstance(error, OSError)
         assert fields["files"].outputs.captured_at is None
@@ -2367,7 +2367,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
             collect_fixture(session, sync=False)
         assert session.files.outputs.captured_at is None
         assert session.files.outputs.entries[-1].availability_state == "failed"
-        session.files = session.files.with_outputs(session.files.outputs.retry_failed_files())
+        session.files = session.files.with_outputs(session.files.outputs.publish_results(retry_failed=True))
         with pytest.raises(FileNotFoundError, match="disappeared"):
             collect_fixture(session, sync=False)
     assert session.files.outputs.entries[0].availability_state == (
@@ -2418,7 +2418,7 @@ def test_collection_retry_does_not_reopen_skipped_results(tmp_path, monkeypatch,
     (remote / skipped).write_text("later file")
     fail = False
     _, fields, error = collect_result_files(
-        replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.retry_failed_files())),
+        replace(record.update_native(status), file_state=RunFileState.COLLECTING, files=partial.with_outputs(partial.outputs.publish_results(retry_failed=True))),
     )
     assert error is None
     assert attempts == [str(remote / pending)] * 2

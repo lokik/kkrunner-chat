@@ -340,7 +340,7 @@ class RunManager:
             raise ValueError("Only failed downloads of ended jobs can be retried")
         # File ownership keeps the manifest stable while reserving.
         return self._reactivate_file_reservation(
-            current, RunFileState.COLLECTING, files=current.files.with_outputs(current.files.outputs.retry_failed_files()),
+            current, RunFileState.COLLECTING, files=current.files.with_outputs(current.files.outputs.publish_results(retry_failed=True)),
         )
 
     def collect_files(self, run):

@@ -548,7 +548,7 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
                                                     cache_baselines=((cache.remote_path, (10, 20)),)).freeze())
     assert files.with_outputs(files.outputs.publish_results(pending=("skipped", None))) is files
     assert files.with_outputs(files.outputs.publish_results(pending=("failed", "irrelevant"))) is files
-    assert files.with_outputs(files.outputs.retry_failed_files()) is files
+    assert files.with_outputs(files.outputs.publish_results(retry_failed=True)) is files
     assert files.with_outputs(files.outputs.publish_results({stream.local_path: {"availability": ("available", None)}})) is files
 
     updated = files.with_outputs(files.outputs.publish_results({stream.local_path: {"availability": ("failed", "error")}}))
@@ -559,6 +559,27 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     assert updated.outputs.caches[0] is cache
     assert updated.outputs.cache_baselines is files.outputs.cache_baselines
     assert files.outputs.stdout.availability_state == "available"
+
+
+def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):
+    from dataclasses import replace
+    from kkrunner.files import FileVersion
+
+    path = tmp_path / "out"
+    path.write_text("confirmed result")
+    version = FileVersion.capture(path, require_digest=True)
+    published = FileEntry(path, availability_state="available", version=version)
+    failed = replace(published, availability_state="failed", availability_message="transfer failed")
+    skipped = replace(published, availability_state="skipped", version=None)
+    outputs = OutputFiles((failed, skipped), stdout=published, materialized=True)
+
+    retried = outputs.publish_results(retry_failed=True)
+    assert retried.stdout is published
+    assert retried.entries[1] is skipped
+    assert retried.entries[0].availability_state == "pending"
+    assert retried.entries[0].availability_message is None
+    assert retried.entries[0].version is version
+    assert outputs.entries[0] is failed
 
 
 def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_path, monkeypatch):
@@ -1104,7 +1125,7 @@ def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, 
     assert failed.outputs.first_failed_file is diagnostic
     assert not failed.outputs.entries
     assert not tuple(failed.namespace_entries())
-    assert failed.with_outputs(failed.outputs.retry_failed_files()) is failed
+    assert failed.with_outputs(failed.outputs.publish_results(retry_failed=True)) is failed
     assert FileManifest.from_dict(asdict(failed)) == failed
     def unexpected(*args, **kwargs):
         pytest.fail("A failed expansion is not a new discovery request")
@@ -1171,7 +1192,7 @@ def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
     assert failed.outputs.caches == (FileEntry(remote_path="/remote/cache", kind="directory"),)
     assert failed.outputs.cache_baselines == ((root.remote_path, ("directory",)),)
     assert tuple(failed.namespace_entries()) == failed.outputs.caches
-    assert failed.with_outputs(failed.outputs.retry_failed_files()) is failed
+    assert failed.with_outputs(failed.outputs.publish_results(retry_failed=True)) is failed
 
 
 @pytest.mark.parametrize("role", ("stdout", "stderr"))
