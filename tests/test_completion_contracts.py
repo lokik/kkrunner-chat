@@ -252,11 +252,14 @@ def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path,
     ready = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.READY,
                           files=capture_result_files(record.files))
     update_files = RunRecord.update_files
+    published = []
 
     def publish(record, **fields):
         if fields.get("file_state") == RunFileState.POSTPROCESSING:
             record = record.update_native(ExecutionStatus(RunState.CANCELLED))
-        return update_files(record, **fields)
+        confirmed = update_files(record, **fields)
+        published.append(confirmed.file_state)
+        return confirmed
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
     if retry:
@@ -276,11 +279,48 @@ def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path,
                 run._release_observation()
 
     assert processed == []
+    assert published == [RunFileState.DONE]
     assert outcome.state == RunState.CANCELLED
     saved = manager.store.get(ready.id)
     assert saved.state == RunState.CANCELLED
     assert saved.file_state == RunFileState.DONE
     assert saved.files.outputs.captured_at is not None
+
+
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("late_state", [RunState.CANCELLED, RunState.FAILED])
+def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_path, retry, late_state):
+    from kkrunner.runs.run import Run
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True))
+    ready = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.READY,
+                          files=capture_result_files(record.files))
+    attempts = []
+
+    def process(outcome):
+        claimed = manager.store.get(record.id)
+        assert claimed.file_state == RunFileState.POSTPROCESSING
+        assert outcome.state == RunState.FINISHED and outcome.return_code is None
+        attempts.append(outcome)
+        # Another observer already has more precise native evidence.
+        claimed.update_native(ExecutionStatus(late_state, return_code=7))
+        return outcome
+
+    if retry:
+        result = manager.retry_postprocessing(ready, process)
+    else:
+        run = Run(manager=manager, record=ready, process_result=process)
+        run._claim_observation()
+        run._finish()
+        assert run.exception is None
+        result = run.result
+    assert attempts == [result]
+    assert result.state == RunState.FINISHED and result.return_code is None
+    saved = manager.store.get(record.id)
+    assert (saved.state, saved.return_code) == (late_state, 7)
+    assert saved.file_state == RunFileState.POSTPROCESSED
+    assert saved.files == ready.files
 
 
 @pytest.mark.parametrize("processing", [False, True])
@@ -468,7 +508,7 @@ def test_changed_artifact_prevents_processing_success(tmp_path, change):
             path.unlink()
         return 42
 
-    with pytest.raises(RuntimeError, match="Historical artifacts changed during postprocessing"):
+    with pytest.raises(RuntimeError, match="Historical files changed during postprocessing"):
         manager.retry_postprocessing(record.id, process)
     assert manager.store.get(record.id).state == RunState.FINISHED
     assert manager.store.get(record.id).file_state == RunFileState.FAILED
