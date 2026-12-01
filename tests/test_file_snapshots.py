@@ -391,13 +391,13 @@ def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path, monkeypa
     pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
     fallback = FileEntry(tmp_path / "*.*", kind="pattern")
     exact = FileEntry(tmp_path / "exact.dat", remote_path="/remote/exact.dat")
-    skipped = FileEntry(tmp_path / "skipped.dat", collect=False)
+    skipped = FileEntry(tmp_path / "skipped.dat")
     stream = FileEntry(tmp_path / "stdout*.dat")
     cached = FileEntry(tmp_path / "cached.dat")
     cache_pattern = FileEntry(tmp_path / "cache-*.dat", kind="pattern")
-    ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern", collect=False)
+    ignored_pattern = FileEntry(tmp_path / "ignored*.txt", kind="pattern")
     manifest = FileManifest(input_declarations=(FileEntry(tmp_path / "input.dat"),),
-        outputs=named_outputs((pattern, exact, skipped, ignored_pattern, fallback),
+        outputs=named_outputs((pattern, exact, fallback), uncollected=(skipped, ignored_pattern),
             caches=(cache_pattern, cached, FileEntry(remote_path="/remote/only")), stdout=stream))
     for name, expected in (("input.dat", None), ("exact.dat", exact), ("skipped.dat", None),
         ("stdout*.dat", stream), ("cached.dat", cached), ("cache-part.dat", cache_pattern),

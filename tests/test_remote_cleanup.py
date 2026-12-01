@@ -570,10 +570,9 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
     for path in (stream, scratch, cache):
         path.write_text("result")
     files = FileManifest(
-        outputs=named_outputs((FileEntry(scratch, scratch, collect=False),
-                             FileEntry(tmp_path / "*.dat", tmp_path / "*.dat", kind="pattern"),
+        outputs=named_outputs((FileEntry(tmp_path / "*.dat", tmp_path / "*.dat", kind="pattern"),
                              FileEntry(tmp_path / "tree", tmp_path / "tree", kind="tree")),
-                            caches=(FileEntry(remote_path=cache),), stdout=FileEntry(stream, stream)),
+                            caches=(FileEntry(remote_path=cache),), uncollected=(FileEntry(scratch, scratch),), stdout=FileEntry(stream, stream)),
         input_declarations=(FileEntry(tmp_path / "input"),))
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
     paths = tuple(map(str, (stream, scratch, cache)))

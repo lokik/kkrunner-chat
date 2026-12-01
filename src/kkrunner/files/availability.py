@@ -387,7 +387,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
         for path in select_members(
                 plan, entry, matches, required=required, remote=on_target,
                 by_target=not is_local, map_other=map_source if on_target else map_other,
-                availability=None if separate else "available"):
+                availability="pending" if separate else "available"):
             if role == "input":
                 input_targets.add(path)
 
@@ -438,7 +438,7 @@ def result_discovery_plan(outputs, *, remote=False):
                     continue
                 path = entry.remote_path
             else:
-                if entry.availability_state not in (None, "pending"):
+                if entry.availability_state != "pending":
                     continue
                 path = entry.local_path
             declarations.append((role, entry, (path, entry.kind)))

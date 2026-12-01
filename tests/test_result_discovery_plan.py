@@ -71,7 +71,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     alias = FileEntry(local / "alias" / "part*", target / "part*", kind="pattern", optional=True)
     literal = FileEntry(local / "part*", target / "part*", kind="file")
     tree = FileEntry(local / "tree", target / "tree", kind="tree")
-    excluded = FileEntry(local / "scratch", target / "scratch", kind="tree", collect=False)
+    excluded = FileEntry(local / "scratch", target / "scratch", kind="tree")
     done = FileEntry(local / "done", target / "done", availability_state="available")
     remote_only = FileEntry(remote_path=target / "cache")
     files = FileManifest(outputs=named_outputs((pattern, alias, literal, tree, done),
@@ -185,7 +185,7 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
     assert (frozen.outputs.declarations is None)
     literal, member = ordinary_outputs(frozen.outputs)
     assert literal.local_path == str(local / "literal.dat")
-    assert literal.availability_state == (None if remote else "available")
+    assert literal.availability_state == ("pending" if remote else "available")
     assert member.local_path == str(local / "part-a.dat")
     assert member.availability_state == ("pending" if remote else "available")
     (source / "part-b.dat").write_text("later")

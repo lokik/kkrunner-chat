@@ -65,7 +65,7 @@ def _historical_files(files, *, include_outputs=True):
         paths.update((entry.local_path, (entry.remote_path, True))
                      for entry in files.inputs if entry.kind == "file" and entry.local_path is not None)
 
-    outputs = (entry for entry in files.outputs.collected() if entry.local_path is not None)
+    outputs = (entry for entry in files.outputs.entries if entry.local_path is not None)
     if captured and include_outputs:
         # Keep inputs in their original positions; append outputs in path order.
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
@@ -104,7 +104,7 @@ def _historical_files(files, *, include_outputs=True):
     existing = {path for path in retry - missing.keys()
                 if path in versions and versions[path].digest is not None}
     result_paths.update(entry.local_path for entry in files.outputs.caches
-                        if entry.collect and entry.kind == "file" and entry.local_path in missing)
+                        if entry.kind == "file" and entry.local_path in missing)
     result_paths.intersection_update(missing.keys() | existing)
     result_paths.update(directories)
     return missing, versions, result_paths, existing, directories

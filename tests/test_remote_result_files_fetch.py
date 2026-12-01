@@ -155,7 +155,7 @@ def test_history_restores_only_requested_literal_files_and_aliases(tmp_path, mon
     assert (local / "part-a.dat").read_text() == "keep local"
     for name in ("part-b.dat", ".hidden.dat", "missing.dat"):
         assert not (local / name).exists()
-    outputs = {entry.local_path: entry for entry in restored.files.outputs.collected()}
+    outputs = {entry.local_path: entry for entry in restored.files.outputs.entries}
     for name in ("run.out", "part-*.dat", "alias.dat"):
         assert outputs[str(local / name)].availability_state == "available"
     assert outputs[str(local / "missing.dat")].availability_state == "failed"
@@ -486,7 +486,7 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
         files=FileManifest(
             mapping=FileMapping(str(local), str(remote)),
             outputs=OutputFiles(declarations=(FileEntry(pattern, str(remote / "*.dat"), kind="pattern"),),
-                uncollected=(FileEntry(str(local / "scratch.dat"), str(remote / "scratch.dat"), collect=False),))),
+                uncollected=(FileEntry(str(local / "scratch.dat"), str(remote / "scratch.dat")),))),
     ))
     run = save_snapshot(
         run,
@@ -1170,7 +1170,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert files.outputs.failed_declarations
     assert files.outputs.caches == initial
     assert set(initial) <= set(files.namespace_entries())
-    assert not any(entry.kind in ("pattern", "tree") for entry in files.outputs.collected())
+    assert not any(entry.kind in ("pattern", "tree") for entry in files.outputs.entries)
     assert not any(entry.kind in ("pattern", "tree") for entry in files.outputs.caches)
 
     (remote / "bad-new.dat").write_text("new")
@@ -1229,7 +1229,7 @@ def test_manager_persists_frozen_members_before_transfer_and_retries_after_reloa
             return original_stream(target, operation, *args, **kwargs)
         saved = manager.store.get(record.id)
         assert saved.file_state == RunFileState.COLLECTING
-        assert {Path(entry.local_path).name for entry in saved.files.outputs.collected()
+        assert {Path(entry.local_path).name for entry in saved.files.outputs.entries
                 if entry.kind == "file" and entry.availability_state != "skipped"} == set(names)
         attempts.append(tuple(kwargs["files"]))
         if not retry:
@@ -1566,7 +1566,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
                         for path, state in ((tree, "available"), (empty, "available"),
                                             (skipped, "skipped"), (occupied, "available")))
     entries = (result, pending, present, *directories)
-    scratch = FileEntry(ignored.local_path, ignored.remote_path, collect=False)
+    scratch = FileEntry(ignored.local_path, ignored.remote_path)
     if not captured:
         entries += (FileEntry(source.local_path, remote / "*.dat", kind="pattern"),)
     files = FileManifest(input_declarations=None, input_members=(source, cache, ignored, unused),
@@ -1613,8 +1613,8 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     outputs = {entry.local_path: entry for entry in restored.files.outputs.entries if entry.kind == "file"}
     assert restored.files.outputs.uncollected == (scratch,)
     assert outputs[present.local_path] == present
-    assert outputs[result.local_path].availability_state == ("available" if include_outputs else None)
-    assert outputs[pending.local_path].availability_state == ("available" if include_outputs and not captured else None)
+    assert outputs[result.local_path].availability_state == ("available" if include_outputs else "pending")
+    assert outputs[pending.local_path].availability_state == ("available" if include_outputs and not captured else "pending")
     assert restored.files.outputs.caches[0].availability_state == "available"
     assert manager.store.get(record.id) == restored
 
@@ -1788,7 +1788,7 @@ def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_n
     stream = FileEntry(local / path, remote / path, availability_state="pending")
     # This declaration has no target-side location and cannot participate in
     # remote collection. Its spelling is also a literal stdout pathname.
-    declaration = FileEntry(local / path, kind="pattern", collect=False)
+    declaration = FileEntry(local / path, kind="pattern")
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=target,
         files=FileManifest( outputs=OutputFiles(declarations=None,members=(stream,), stdout_index=0, uncollected=(declaration,)),

@@ -7,7 +7,7 @@ import pytest
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FileAvailabilityState, OutputFiles
+from kkrunner.files import OutputFiles
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileEntry,
@@ -63,7 +63,7 @@ def test_manifest_roles_availability_and_cache_baseline_roundtrip():
     assert restored.input_path == "/local/in"
     assert restored.outputs.stdout.local_path == "/local/stdout"
     assert tuple(entry.local_path for entry in restored.inputs) == ("/local/in",)
-    assert tuple(entry.local_path for entry in restored.outputs.collected()) == ("/local/stdout", "/local/stderr", "/local/data")
+    assert tuple(entry.local_path for entry in restored.outputs.entries) == ("/local/stdout", "/local/stderr", "/local/data")
     assert all(entry.version is None for entry in restored.inputs)
     assert not restored.outputs.versions_by_path()
     with pytest.raises(ValueError, match="availability"):
@@ -155,8 +155,8 @@ def test_unresolved_declarations_cannot_be_available(kind):
 
 @pytest.mark.parametrize(
     "state, message, error",
-    [("invalid", None, "availability state"), ("available", "unexpected error", "availability error"),
-     (FileAvailabilityState.PENDING, "error", "error belongs")],
+    [("invalid", None, "availability state"), (None, None, "availability state"), ("available", "unexpected error", "availability error"),
+     ("pending", "error", "error belongs")],
 )
 def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
     manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry("/local/result"),)))
@@ -203,8 +203,8 @@ def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
 
 
 @pytest.mark.parametrize("state", ["pending", "available", "failed", "skipped"])
-def test_file_entry_accepts_enum_but_serializes_status_as_string(state):
-    entry = FileEntry("/local/file", availability_state=FileAvailabilityState(state))
+def test_file_entry_round_trips_status(state):
+    entry = FileEntry("/local/file", availability_state=state)
     assert asdict(entry)["availability_state"] == state
     assert FileEntry(**asdict(entry)) == entry
 
@@ -531,7 +531,7 @@ def test_availability_uses_all_role_entries(first, second, expected):
 
 def test_availability_ignores_remote_only_and_uncollected_entries():
     files = FileManifest(
-        outputs=named_outputs((FileEntry("/local/scratch", collect=False),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),), stdout=FileEntry("/local/out", availability_state="available")))
+        outputs=named_outputs(uncollected=(FileEntry("/local/scratch"),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),), stdout=FileEntry("/local/out", availability_state="available")))
     assert files.outputs.availability_state == "available"
     assert files.outputs.availability_message is None
 
@@ -562,9 +562,8 @@ def test_result_declarations_share_collision_namespace_without_conflating_globs(
                     cache_files=(FileSpec(cache, kind="pattern"),))
     files = plan
     assert files.outputs.stdout.local_path == str(stream)
-    assert [(entry.local_path, entry.kind, entry.collect) for entry in (*ordinary_outputs(files.outputs), *files.outputs.uncollected)] == [
-        (str(stream), "pattern", True), (str(cache), "file", False),
-    ]
+    assert [(entry.local_path, entry.kind) for entry in ordinary_outputs(files.outputs)] == [(str(stream), "pattern")]
+    assert [(entry.local_path, entry.kind) for entry in files.outputs.uncollected] == [(str(cache), "file")]
     assert [(entry.local_path, entry.kind) for entry in files.outputs.caches] == [(str(cache), "pattern")]
 
     from dataclasses import replace

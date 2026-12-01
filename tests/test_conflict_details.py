@@ -45,7 +45,7 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
     manager = RunManager(store)
     remote = RunRecord.new(store=store, directory=tmp_path, remote_directory="/work",
         target=SshTarget("cluster"), files=FileManifest(
-            outputs=OutputFiles(uncollected=(FileEntry(remote_path="/work/out", collect=False),)),
+            outputs=OutputFiles(uncollected=(FileEntry(remote_path="/work/out"),)),
             mapping=FileMapping(tmp_path, "/work")))
     active = reserve_submitting(manager, remote)
     assert manager.conflicts(RunRecord.new(store=store, directory=tmp_path,
@@ -580,8 +580,8 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
               entry("unused"))
     files = FileManifest( input_declarations=inputs,
         outputs=named_outputs(
-            (versioned("output"), versioned("scratch", collect=False),
-             entry("missing-dir", kind="directory", availability_state="skipped")),
+            (versioned("output"), entry("missing-dir", kind="directory", availability_state="skipped")),
+            uncollected=(versioned("scratch"),),
             caches=(entry("cache-dir", kind="directory"), entry("cache[1].dat", availability_state="available"),
                     FileEntry(remote_path="/remote/only")),
             stdout=versioned("stdout"), captured_at="2026-12-01T12:00:00+00:00", concrete=True))

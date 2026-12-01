@@ -98,8 +98,8 @@ def _accesses(files, directory, *, phase, include_target):
         accesses = chain(
             group(files.inputs, read, both if upload else read),
             group(outputs.caches, both if produce else read, both),
-            ((entry, none if separate and not entry.collect else write if produce else read, write)
-             for entry in chain(outputs.entries, outputs.uncollected)),
+            group(outputs.entries, write if produce else read, write),
+            group(outputs.uncollected, none if separate else write, write),
         )
 
     local = (set(), set())

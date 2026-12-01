@@ -30,7 +30,7 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
     files = FileManifest(input_declarations=(entry("input", write=explicit),),
         outputs=OutputFiles(declarations=(entry("stdout"), entry("stderr"), entry("output", write=explicit),
                              *((entry("remote-output"),) if remote else ())),
-                            uncollected=(entry("scratch", collect=False, write=explicit),),
+                            uncollected=(entry("scratch", write=explicit),),
                             stdout_index=0, stderr_index=1,
                             caches=(entry("cache", write=explicit), *((entry("remote-cache"),) if remote else ()))),
         mapping=FileMapping(tmp_path, "/work", shared_filesystem=filesystem == "shared") if remote else None,

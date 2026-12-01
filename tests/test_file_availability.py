@@ -462,7 +462,7 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         input_path=tmp_path / "input.dat",
         stdin_path=tmp_path / "stdin.dat",
         input_declarations=(entry("input.dat"), entry("additional.dat"), entry("stdin.dat")),
-        outputs=OutputFiles(declarations=(entry("*.dat", kind="pattern"),), uncollected=(entry("scratch*.dat", kind="pattern", collect=False),), caches=(entry("cache[1]", kind="tree"),)))
+        outputs=OutputFiles(declarations=(entry("*.dat", kind="pattern"),), uncollected=(entry("scratch*.dat", kind="pattern"),), caches=(entry("cache[1]", kind="tree"),)))
     excluded = output_exclusion(files, remote=remote)
     for name in ("input.dat", "stdin.dat", "additional.dat", "cache[1]",
                  "cache[1]/.hidden/data", "scratch-1.dat"):
@@ -501,11 +501,11 @@ def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path
     stdout = FileEntry(tmp_path / "stdout")
     stderr = FileEntry(tmp_path / "stderr")
     output = FileEntry(tmp_path / "output")
-    uncollected = FileEntry(tmp_path / "uncollected", collect=False)
+    uncollected = FileEntry(tmp_path / "uncollected")
     cache = FileEntry(remote_path="/remote/cache")
     files = FileManifest(
         input_declarations=(source, stdin), stdin_path=stdin.local_path,
-        outputs=named_outputs((output, uncollected), caches=(cache,), stdout=stdout, stderr=stderr))
+        outputs=named_outputs((output,), uncollected=(uncollected,), caches=(cache,), stdout=stdout, stderr=stderr))
     assert files.outputs.entries == (stdout, stderr, output)
     assert files.outputs.uncollected == (uncollected,)
     assert tuple(files.namespace_entries()) == (source, stdin, stdout, stderr, output, cache, uncollected)
@@ -746,15 +746,13 @@ def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_pa
     uncollected = tmp_path / "scratch.dat"
     for path in (stream, result, skipped, uncollected):
         path.write_text(path.name)
-    pattern = FileEntry(tmp_path / "result*.dat", kind="pattern", collect=False)
+    pattern = FileEntry(tmp_path / "result*.dat", kind="pattern")
     named = FileEntry(stream, availability_state="available")
     manifest = FileManifest(
         outputs=named_outputs((
-            pattern,
             FileEntry(result, availability_state="available"),
             FileEntry(skipped, availability_state="skipped"),
-            FileEntry(uncollected, collect=False),
-        ), stdout=named, stderr=named, concrete=True))
+        ), uncollected=(pattern, FileEntry(uncollected)), stdout=named, stderr=named, concrete=True))
     captured = snapshot_result_files(manifest, sync=False)
     assert {Path(_path) for _path, version in captured.outputs.versions_by_path().items()} == {result, stream}
     assert all(version.is_current(_path) for _path, version in captured.outputs.versions_by_path().items())
@@ -825,13 +823,13 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
     stream = FileEntry(tmp_path / "out")
     duplicate = FileEntry(tmp_path / "out", remote_path="/remote/out")
     remote = FileEntry(remote_path="/remote/only")
-    skipped = FileEntry(tmp_path / "ignored", collect=False)
+    skipped = FileEntry(tmp_path / "ignored")
     cache = FileEntry(tmp_path / "cache")
     remote_cache = FileEntry(remote_path="/remote/cache")
     files = FileManifest(outputs=OutputFiles(declarations=(stream, duplicate, remote), uncollected=(skipped,),
                                              caches=(cache, remote_cache), stdout_index=0, stderr_index=0))
     assert files.outputs.stdout is files.outputs.stderr is files.outputs.entries[0]
-    assert tuple(files.outputs.collected()) == (stream, duplicate, remote)
+    assert tuple(files.outputs.entries) == (stream, duplicate, remote)
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups()) == (
         ("output", (stream, duplicate)), ("cache", (cache,)),
     )
@@ -855,11 +853,11 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     for path in (stream, output, ignored, cache):
         path.write_text(path.name)
     files = FileManifest(
-                         outputs=named_outputs((FileEntry(output), FileEntry(ignored, collect=False)), caches=(FileEntry(cache),), stdout=FileEntry(stream, availability_state="pending")))
+                         outputs=named_outputs((FileEntry(output),), uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=FileEntry(stream, availability_state="pending")))
     discovered = discover_result_files(files)
     assert discovered.outputs.stdout.availability_state == "available"
     assert ordinary_outputs(discovered.outputs)[0].availability_state == "available"
-    assert discovered.outputs.uncollected[0].availability_state is None
+    assert discovered.outputs.uncollected[0].availability_state == "pending"
     assert discovered.outputs.caches[0].availability_state == "available"
     assert discover_result_files(discovered) is discovered
     captured = snapshot_result_files(discovered, sync=False)
@@ -890,7 +888,7 @@ def test_local_discovery_observes_overlapping_members_once(tmp_path, monkeypatch
     found = discover_result_files(files)
     assert calls == [str(stream), str(member)]
     assert found.outputs.availability_state == "available"
-    assert {entry.local_path for entry in found.outputs.collected()
+    assert {entry.local_path for entry in found.outputs.entries
             if not entry.is_pattern()} == {str(stream), str(member)}
     # A new discovery is independent; it must observe changes again.
     member.unlink()
@@ -908,7 +906,7 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
     remote.mkdir()
     entry = lambda name, **kwargs: FileEntry(local / name, **kwargs)
     files = FileManifest(input_path=local / "main", input_declarations=(entry("main"), entry("input"), entry("stdin")), stdin_path=local / "stdin",
-                         outputs=named_outputs((entry("output"), entry("scratch", collect=False)), caches=(entry("cache", remote_path=remote / "cache"),
+                         outputs=named_outputs((entry("output"),), uncollected=(entry("scratch"),), caches=(entry("cache", remote_path=remote / "cache"),
                                  FileEntry(remote_path=remote / "remote-only")), stdout=entry("stdout"), stderr=entry("stderr"),
                                  cache_baselines=((str(remote / "cache"), (10, 20)), (str(remote / "remote-only"), (30, 40)))))
     mapping = FileMapping(local, remote)
@@ -1128,7 +1126,7 @@ def test_output_files_reject_unresolved_collectable_declarations(tmp_path):
     pattern = FileEntry(tmp_path / "*.dat", kind="pattern", optional=True)
     with pytest.raises(ValueError, match="concrete result members"):
         OutputFiles(declarations=None,members=(pattern,))
-    uncollected = FileEntry(tmp_path / "*.scratch", kind="pattern", collect=False)
+    uncollected = FileEntry(tmp_path / "*.scratch", kind="pattern")
     files = FileManifest(outputs=OutputFiles(declarations=(pattern,), uncollected=(uncollected,)))
     first = tmp_path / "first.dat"
     first.write_text("first")
@@ -1136,7 +1134,7 @@ def test_output_files_reject_unresolved_collectable_declarations(tmp_path):
     assert (frozen.outputs.declarations is None)
     assert frozen.outputs.uncollected == (uncollected,)
     assert frozen.outputs.captured_at is None
-    assert {entry.local_path for entry in frozen.outputs.entries if entry.collect} == {str(first)}
+    assert {entry.local_path for entry in frozen.outputs.entries} == {str(first)}
     (tmp_path / "later.dat").write_text("later")
     assert discover_result_files(frozen) is frozen
     assert frozen.outputs.publish_results(pending=("skipped", None)).declarations is None
@@ -1161,12 +1159,6 @@ def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
     assert failed.outputs.cache_baselines == ((root.remote_path, ("directory",)),)
     assert tuple(failed.namespace_entries()) == (FileEntry(remote_path="/remote/cache", kind="directory"),)
     assert failed.with_outputs(failed.outputs.publish_results(retry_failed=True)) is failed
-
-
-@pytest.mark.parametrize("role", ("stdout", "stderr"))
-def test_output_collection_rejects_uncollected_named_stream(tmp_path, role):
-    with pytest.raises(ValueError, match="collect=False"):
-        named_outputs(**{role: FileEntry(tmp_path / role, collect=False)})
 
 
 def test_published_local_streams_share_result_discovery(tmp_path, monkeypatch):
@@ -1280,7 +1272,7 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
     literal = FileEntry(tmp_path / "result", availability_state="pending")
     published = FileEntry(tmp_path / "published", availability_state="available")
     declaration = FileEntry(tmp_path / "result", kind=kind)
-    ignored = FileEntry(tmp_path / "scratch", kind=kind, collect=False)
+    ignored = FileEntry(tmp_path / "scratch", kind=kind)
     remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern",
                               availability_state="failed", availability_message="older error")
     root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree")

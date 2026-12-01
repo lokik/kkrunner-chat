@@ -745,12 +745,11 @@ def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path)
     output = FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern")
     cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat", kind="pattern")
     files = FileManifest( outputs=named_outputs((
-        output, FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern", collect=False),
-        FileEntry(local / "unmapped-*.dat", kind="pattern"),
-    ), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
+        output, FileEntry(local / "unmapped-*.dat", kind="pattern"),
+    ), uncollected=(FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern"),), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
         mapping=FileMapping(local, remote))
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
-        ("output", (stream, stream, output)), ("cache", (cache,)),
+        ("output", (stream, output)), ("cache", (cache,)),
     )
     assert not stream.is_pattern()
 

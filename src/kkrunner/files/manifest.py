@@ -14,26 +14,16 @@ from kkrunner.files.versions import FileState, FileVersion, directory_state
 from kkrunner.files.paths import normalized_local_path, relative_local_path
 
 
-class FileAvailabilityState(str, Enum):
-    """Availability of a declared local file."""
-
-    PENDING = "pending"
-    AVAILABLE = "available"
-    FAILED = "failed"
-    SKIPPED = "skipped"
-
-
 @dataclass(frozen=True)
 class FileEntry:
     """One file declaration or concrete member with its captured identity."""
 
     local_path: Optional[str] = None
     remote_path: Optional[str] = None
-    availability_state: Optional[str] = None
+    availability_state: str = "pending"
     availability_message: Optional[str] = None
     optional: bool = False
     kind: str = "file"
-    collect: bool = True
     write: bool = False
     version: Optional[FileVersion] = None
 
@@ -42,8 +32,6 @@ class FileEntry:
             object.__setattr__(self, "local_path", normalized_local_path(self.local_path))
         if self.remote_path is not None:
             object.__setattr__(self, "remote_path", os.fspath(self.remote_path))
-        if type(self.collect) is not bool:
-            raise TypeError("FileEntry.collect must be a bool")
         if type(self.optional) is not bool:
             raise TypeError("FileEntry.optional must be a bool")
         if type(self.write) is not bool:
@@ -52,16 +40,11 @@ class FileEntry:
             raise ValueError("FileEntry kind must be file, directory, pattern or tree")
         if self.local_path is None and self.remote_path is None:
             raise ValueError("A file entry must have at least one location")
-        if self.availability_state is not None:
-            try:
-                availability = FileAvailabilityState(self.availability_state)
-            except ValueError as exc:
-                raise ValueError("Invalid per-file availability state") from exc
-            if availability == FileAvailabilityState.AVAILABLE and self.kind in ("pattern", "tree"):
-                raise ValueError("Only concrete file entries can be available")
-            # Persist JSON-compatible strings, not implementation-specific enums.
-            object.__setattr__(self, "availability_state", availability.value)
-        if self.availability_message is not None and self.availability_state != FileAvailabilityState.FAILED:
+        if self.availability_state not in ("pending", "available", "failed", "skipped"):
+            raise ValueError("Invalid per-file availability state")
+        if self.availability_state == "available" and self.kind in ("pattern", "tree"):
+            raise ValueError("Only concrete file entries can be available")
+        if self.availability_message is not None and self.availability_state != "failed":
             raise ValueError("An availability error belongs to a failed file")
         if self.version is not None:
             if not isinstance(self.version, FileVersion):
@@ -225,7 +208,7 @@ class OutputFiles:
         if type(self.failed_declarations) is not tuple:
             raise TypeError("OutputFiles.failed_declarations must be a tuple")
         if any(entry.kind not in ("pattern", "tree")
-               or entry.availability_state != "failed" or not entry.collect
+               or entry.availability_state != "failed"
                for entry in self.failed_declarations):
             raise ValueError("Failed declarations require failed collectable expansions")
         collections = (self.caches, self.members, self.uncollected)
@@ -242,10 +225,6 @@ class OutputFiles:
                 raise ValueError("Pending declarations cannot contain materialized result members")
             if self.captured_at is not None:
                 raise ValueError("Final capture requires materialized outputs")
-        if any(not entry.collect for entry in chain(self.entries, self.caches)):
-            raise ValueError("Uncollected output declarations (collect=False) belong to uncollected")
-        if any(entry.collect for entry in self.uncollected):
-            raise ValueError("Uncollected output declarations cannot be collected")
         indices = tuple(index for index in (self.stdout_index, self.stderr_index)
                         if index is not None)
         if any(type(index) is not int for index in indices) or set(indices) != set(range(len(set(indices)))):
@@ -253,8 +232,6 @@ class OutputFiles:
         for index in set(indices):
             if index >= len(self.entries) or self.entries[index].kind != "file":
                 raise ValueError("Named streams must identify literal files")
-            if not self.entries[index].collect:
-                raise ValueError("collect=False is not supported for output streams")
 
     @property
     def entries(self):
@@ -274,22 +251,18 @@ class OutputFiles:
         return tuple(None if entry is None else (entry.remote_path if remote else entry.local_path)
                      for entry in (self.stdout, self.stderr))
 
-    def collected(self):
-        """Iterate collected outputs, including remote-only entries and named streams."""
-        return iter(self.entries)
-
     def result_groups(self, *, remote=False):
         """Iterate local result destinations by role; remote collection requires both paths."""
         def selected(entries):
             return (entry for entry in entries if entry.local_path is not None
                     and (not remote or entry.remote_path is not None))
 
-        return (("output", selected(self.collected())),
+        return (("output", selected(self.entries)),
                 ("cache", selected(self.caches)))
 
     def versions_by_path(self):
         """Last captured output identity for each canonical local name."""
-        return {entry.local_path: entry.version for entry in self.collected()
+        return {entry.local_path: entry.version for entry in self.entries
                 if entry.version is not None}
 
     def baseline_only_members(self, caches):
@@ -317,7 +290,7 @@ class OutputFiles:
             return "skipped"
         if "failed" in statuses:
             return "failed"
-        if not statuses or None in statuses or "pending" in statuses:
+        if not statuses or "pending" in statuses:
             return "pending"
         if statuses == {"skipped"}:
             return "skipped"
@@ -347,7 +320,7 @@ class OutputFiles:
         diagnostics = []
 
         def mapped(entry, role):
-            if entry.collect and entry.local_path is not None:
+            if entry.local_path is not None:
                 facts = {} if entry.kind in ("pattern", "tree") else updates.get(entry.local_path, {})
                 state, message = entry.availability_state, entry.availability_message
                 if retry_failed and state == "failed":
@@ -361,7 +334,7 @@ class OutputFiles:
                             unmatched.discard(entry.local_path)
                     elif captured_at is not None:
                         version = None
-                if pending is not None and state in (None, "pending"):
+                if pending is not None and state == "pending":
                     state, message = pending
                 if (state, message) != (entry.availability_state, entry.availability_message) or version is not entry.version:
                     entry = replace(entry, availability_state=state, availability_message=message, version=version)
@@ -405,7 +378,7 @@ class OutputFiles:
     def state(self):
         if self.captured_at is None:
             return FileState.CURRENT
-        directories = (entry.local_path for entry in self.collected()
+        directories = (entry.local_path for entry in self.entries
                        if entry.kind == "directory" and entry.availability_state in ("available", "pending", "failed")
                        and entry.local_path is not None)
         state = FileState.CURRENT
@@ -448,7 +421,7 @@ class FileManifest:
         directory = os.path.abspath(directory)
         input_files, output_files, cache_files = map(sequence, (input_files, output_files, cache_files))
 
-        def declared_entry(value, *, required=False, result=False, stream=False, literal=False):
+        def declared_entry(value, *, required=False, stream=False, literal=False):
             path = file_path(value, directory, required=required)
             if path is None:
                 return None
@@ -457,17 +430,14 @@ class FileManifest:
                     raise ValueError("A named file role cannot use a pattern declaration")
                 kind = "file" if stream else "tree" if value.kind == "directory" else value.kind
                 return FileEntry(local_path=path, optional=value.optional and not stream,
-                                 kind=kind, collect=value.collect,
-                                 write=value.write,
-                                 availability_state="pending" if (result or stream) and value.collect else None)
+                                 kind=kind, write=value.write)
             from io import IOBase
             writable = not isinstance(value, (str, bytes, os.PathLike))
             kind = ("pattern" if not (literal or stream or writable)
                     and has_file_magic(os.fspath(value)) else "file")
             if isinstance(value, IOBase):
                 writable = value.writable()
-            return FileEntry(local_path=path, kind=kind, write=writable,
-                             availability_state="pending" if result or stream else None)
+            return FileEntry(local_path=path, kind=kind, write=writable)
 
         inputs, named = {}, {}
         for role, value in chain((("primary", input_file),),
@@ -478,7 +448,7 @@ class FileManifest:
                 continue
             if role == "primary" and entry.optional:
                 raise ValueError(f"Primary input {entry.local_path} cannot be declared optional")
-            if not entry.collect:
+            if isinstance(value, FileSpec) and not value.collect:
                 raise ValueError("collect=False is only supported for output_files")
             key = entry._local_identity()
             if role != "input":
@@ -513,29 +483,30 @@ class FileManifest:
         if inputs.keys() & stream_keys:
             raise ValueError("Duplicate file declaration: input/output collision")
 
-        outputs, caches = {}, {}
-        for role, values, members in (("output", output_files, outputs),
-                                     ("cache", cache_files, caches)):
+        outputs, caches, uncollected = {}, {}, {}
+        for role, values in (("output", output_files), ("cache", cache_files)):
             for value in values:
-                entry = declared_entry(value, required=True, result=True)
+                collect = not isinstance(value, FileSpec) or value.collect
+                entry = declared_entry(value, required=True)
                 if entry is None:
                     continue
                 key = entry._local_identity()
                 if role == "output":
                     if key in stream_keys:
-                        if entry.kind == "file" and entry.collect:
+                        if entry.kind == "file" and collect:
                             continue
                         raise ValueError(f"Duplicate file declaration: output stream collision {entry.local_path}")
                     if key in inputs:
                         raise ValueError("Duplicate file declaration: input/output collision")
+                    if key in outputs or key in uncollected:
+                        raise ValueError(f"Duplicate file declaration: output {entry.local_path}")
+                    (outputs if collect else uncollected)[key] = entry
                 else:
-                    if not entry.collect:
+                    if not collect:
                         raise ValueError("collect=False is only supported for output_files")
-                    if key in inputs or key in stream_keys or key in outputs:
+                    if key in inputs or key in stream_keys or key in outputs or key in uncollected or key in caches:
                         raise ValueError(f"Duplicate file declaration: cache {entry.local_path}")
-                if key in members:
-                    raise ValueError(f"Duplicate file declaration: {role} {entry.local_path}")
-                members[key] = entry
+                    caches[key] = entry
         # Keep the named roles first, as in the staging order. A shared role
         # or auxiliary declaration addresses the same entry, not a second copy.
         keys = dict.fromkeys(chain(named.values(), inputs))
@@ -543,9 +514,9 @@ class FileManifest:
             input_path=named.get("primary", (None, False))[0],
             stdin_path=named.get("stdin", (None, False))[0],
             input_declarations=tuple(inputs[key] for key in keys),
-            outputs=OutputFiles((*streams.values(), *(entry for entry in outputs.values() if entry.collect)),
+            outputs=OutputFiles((*streams.values(), *outputs.values()),
                                 tuple(caches.values()),
-                                uncollected=tuple(entry for entry in outputs.values() if not entry.collect),
+                                uncollected=tuple(uncollected.values()),
                                 stdout_index=None if stdout is None else stream_indices[stdout._local_identity()],
                                 stderr_index=None if stderr is None else stream_indices[stderr._local_identity()]),
             input_sync=input_sync, output_sync=output_sync,

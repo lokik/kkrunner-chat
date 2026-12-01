@@ -117,11 +117,11 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     )
     manifest = spec.files
     assert manifest.inputs[-1].kind == "tree" and manifest.inputs[-1].optional
-    assert ordinary_outputs(manifest.outputs)[0].kind == "file" and ordinary_outputs(manifest.outputs)[0].collect
-    assert manifest.outputs.uncollected[0].kind == "tree" and not manifest.outputs.uncollected[0].collect
+    assert ordinary_outputs(manifest.outputs)[0].kind == "file"
+    assert manifest.outputs.uncollected[0].kind == "tree"
     assert manifest.outputs.caches[0].optional
-    assert all(entry.availability_state is None for entry in manifest.inputs)
-    assert manifest.outputs.uncollected[0].availability_state is None
+    assert all(entry.availability_state == "pending" for entry in manifest.inputs)
+    assert manifest.outputs.uncollected[0].availability_state == "pending"
     assert all(entry.availability_state == "pending" for _, entries in manifest.outputs.result_groups() for entry in entries)
     local = local_execution_request(spec)
     assert local["output_declarations"] == [[str(tmp_path / "log"), "file"], [str(tmp_path / "tree"), "tree"]]
@@ -508,8 +508,8 @@ def test_result_groups_preserve_roles_and_select_local_destinations(tmp_path):
     cache = FileEntry(tmp_path / "cache")
     replacement = FileEntry(tmp_path / "second", availability_state="available")
     manifest = FileManifest(
-        outputs=named_outputs((output, replacement, FileEntry(tmp_path / "scratch", collect=False),
-                 FileEntry(remote_path="/remote/only")), caches=(cache,), stdout=stream, stderr=stream))
+        outputs=named_outputs((output, replacement, FileEntry(remote_path="/remote/only")),
+                 uncollected=(FileEntry(tmp_path / "scratch"),), caches=(cache,), stdout=stream, stderr=stream))
     assert tuple((role, tuple(entries)) for role, entries in manifest.outputs.result_groups()) == (
         ("output", (stream, output, replacement)), ("cache", (cache,)),
     )
