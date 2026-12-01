@@ -1,3 +1,4 @@
+import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles, OutputDeclarations
 from kkrunner.files import InputFiles
 from kkrunner import FilePlan
@@ -688,21 +689,22 @@ def test_missing_submit_identity_does_not_start_observation(tmp_path, monkeypatc
 def test_known_backend_identity_survives_failed_client_submission(tmp_path, monkeypatch):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
 
+    reserved = []
+
     def accepted_but_reply_lost(*args, **kwargs):
         from kkrunner.backends.contracts import ObservationUnavailable
+        reserved.append(manager.store.get(run.id).execution)
+        # Recovery must use the committed configuration, not a new client config.
+        monkeypatch.setattr(run.client, "backend", None)
         raise ObservationUnavailable("client could not start observer", backend_id="native-1")
 
-    def unexpected_config(_client):
-        pytest.fail("Submission recovery must reuse the reserved execution configuration")
-
     monkeypatch.setattr(run._binding, "submit", accepted_but_reply_lost)
-    monkeypatch.setattr(type(run.client), "backend_config", property(unexpected_config))
     with pytest.raises(OSError, match="could not start observer"):
         run.submit()
     saved = manager.store.get(run.id)
     assert run.execution == saved.execution
     assert run.execution is run.record.execution
-    assert saved.execution.backend_id == "native-1"
+    assert saved.execution == reserved[0].submitted("native-1")
     assert saved.execution.directory.local == str(tmp_path)
     assert saved.execution.submission_key == run.record.execution.submission_key
     assert saved.state == RunState.UNKNOWN
@@ -1500,8 +1502,9 @@ def test_uncertain_processing_publication_is_not_reclassified(tmp_path, monkeypa
             raise failure
         return updated
 
-    def acknowledge(*args, **kwargs):
-        acknowledged.append(args)
+    def acknowledge(record, *, submission=False, result=False, **kwargs):
+        if result:
+            acknowledged.append(record)
 
     monkeypatch.setattr(RunRecord, "update_files", publish)
     monkeypatch.setattr(run_module, "acknowledge_receipts", acknowledge)
@@ -1575,7 +1578,7 @@ def test_complete_without_confirmed_publication_is_synchronous(tmp_path, monkeyp
         return update(*args, **kwargs)
 
     monkeypatch.setattr(store, "update", commit)
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("No collection or receipt operation is needed"))
     owner = store.observation_lock(record)
     assert owner.acquire(blocking=False)
@@ -1616,7 +1619,7 @@ def test_collect_files_without_pending_collection_never_enters_loop(tmp_path, mo
         return get(run_id)
 
     monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("No collection or receipt operation needed"))
     assert manager.collect_files(record) == current
     assert reads == [record.id]
