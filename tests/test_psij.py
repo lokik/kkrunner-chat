@@ -116,23 +116,22 @@ def handle(native_id="123", executor_name="slurm", url=None):
 
 
 @pytest.mark.parametrize(
-    "native, code, attached, expected",
+    "native, code, expected",
     [
-        ("COMPLETED", 7, False, RunState.FAILED),
-        ("COMPLETED", 0, False, RunState.FINISHED),
-        ("COMPLETED", None, False, RunState.FINISHED),
-        ("FAILED", 0, False, RunState.FAILED),
-        ("CANCELED", 1, False, RunState.CANCELLED),
-        ("NEW", None, False, RunState.NEW),
-        ("NEW", None, True, RunState.UNKNOWN),
-        ("FUTURE_STATE", 7, True, RunState.UNKNOWN),
-        ("ACTIVE", None, True, RunState.RUNNING),
-        (None, None, True, RunState.UNKNOWN),
+        ("COMPLETED", 7, RunState.FAILED),
+        ("COMPLETED", 0, RunState.FINISHED),
+        ("COMPLETED", None, RunState.FINISHED),
+        ("FAILED", 0, RunState.FAILED),
+        ("CANCELED", 1, RunState.CANCELLED),
+        ("NEW", None, RunState.UNKNOWN),
+        ("FUTURE_STATE", 7, RunState.UNKNOWN),
+        ("ACTIVE", None, RunState.RUNNING),
+        (None, None, RunState.UNKNOWN),
     ],
 )
-def test_native_status_normalization(native, code, attached, expected):
+def test_native_status_normalization(native, code, expected):
     native_status = None if native is None else NativeStatus(native, code, "native message")
-    assert psij_status(native_status, attached=attached) == status_reply(
+    assert psij_status(native_status) == status_reply(
         expected, return_code=code,
         failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
         error=None if native is None else "native message",
@@ -171,8 +170,14 @@ def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor
     )
 
 
-def test_submit_returns_native_identity_without_creating_client_monitor(monkeypatch, tmp_path):
-    executor = NativeExecutor()
+@pytest.mark.parametrize("initial", ["NEW", "QUEUED"])
+def test_submit_returns_native_identity_without_creating_client_monitor(monkeypatch, tmp_path, initial):
+    class Executor(NativeExecutor):
+        def submit(self, job):
+            super().submit(job)
+            job.update(initial)
+
+    executor = Executor()
     monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
     facts = PsijBackend.submit(request_at(tmp_path))
     assert len(executor.submitted) == 1
@@ -180,7 +185,7 @@ def test_submit_returns_native_identity_without_creating_client_monitor(monkeypa
     assert not hasattr(native, "environment")
     assert not hasattr(native, "attributes")
     assert decode_handle(facts["remote_id"])["native_id"] == "123"
-    assert facts["state"] == "queued"
+    assert facts["state"] == ("queued" if initial == "QUEUED" else "unknown")
     assert native.directory == str(tmp_path)
     assert native.stdout_path == str(tmp_path / "run.out")
     assert (tmp_path / "run.out").read_bytes() == b""
