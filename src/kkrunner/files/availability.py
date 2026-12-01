@@ -367,7 +367,7 @@ def local_manifest(files, status):
 
     return discover_result_files(
         files.with_outputs(files.outputs.publish_results(availability={
-            path: decision for path in files.stream_paths() if path is not None
+            entry.local_path: decision for entry in files.outputs.stream_entries if entry.local_path is not None
         })),
         require_outputs=required,
     )
