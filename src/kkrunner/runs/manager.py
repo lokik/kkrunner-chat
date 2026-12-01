@@ -317,7 +317,7 @@ class RunManager:
         from kkrunner.client.backend_execution import cancel_native
 
         status = cancel_native(record.execution)
-        return run_observation.apply_file_observation(record.update_native(status))
+        return run_observation.apply_file_observation(record, status=status)
 
     def attach(
         self, run, *, process_result=None,

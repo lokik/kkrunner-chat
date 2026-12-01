@@ -68,6 +68,9 @@ class Call:
             facts = dict(facts, output_error=self._output_error)
         return facts
 
+    def _received(self, first):
+        return first if first is not None and first.done() else self._task if self._task.done() else None
+
     def _started(self, facts):
         self._accepted.set_result(facts)
 
@@ -83,21 +86,20 @@ class Call:
             if not self._task.done():
                 self._task.cancel()
                 await asyncio.gather(self._task, return_exceptions=True)
-            result = None
-            if not self._task.cancelled() and self._task.exception() is None:
-                result = self._result(self._task)
-        if self._receipt is not None and self._receipt.done():
-            result = self._result(self._receipt)
+            task_error = None if self._task.cancelled() else self._task.exception()
+        received = self._received(self._receipt)
+        result = None
+        if not received.cancelled() and received.exception() is None:
+            result = self._result(received)
         if error is not None:
-            from kkrunner.backends.contracts import decode_job_status
-            try:
-                terminal = result is not None and decode_job_status(result).state.is_terminal
-            except (TypeError, ValueError):
-                terminal = False
-            if not terminal:
+            from kkrunner.remote.stream import confirmed_response
+            if not confirmed_response(result):
                 raise error
+        if result is not None and (error is not None or task_error is not None):
             import logging
-            logging.getLogger(__name__).warning("Invocation cleanup failed after native exit: %s", error)
+            logging.getLogger(__name__).warning(
+                "Transport failed after response: %s", error or task_error,
+            )
         return result
 
     async def _send_control(self, command):
@@ -116,15 +118,8 @@ class Call:
         if first is None:
             raise RuntimeError("An existing execution has no submission to confirm")
 
-        def received():
-            if first.done():
-                return first
-            if self._task.done():
-                return self._task
-
-        if (finished := received()) is not None:
+        if (finished := self._received(first)) is not None:
             return self._result(finished)
-        import json
 
         async def forward_output():
             while self._output_error is None:
@@ -133,8 +128,11 @@ class Call:
                     return
 
         async def notify():
-            facts = await completion()
-            await self._send_control(b"complete " + json.dumps(facts, allow_nan=False).encode("utf8"))
+            # Borrow the native owner's signal. Cancelling this reader must
+            # neither cancel the shared scheduler wait nor forward its result.
+            await asyncio.wait((completion,))
+            completion.result()
+            await self._send_control(b"complete")
 
         controls = []
         if subscription is not None:
@@ -144,9 +142,9 @@ class Call:
         try:
             try:
                 pending = {first, self._task, *controls}
-                while received() is None:
+                while self._received(first) is None:
                     done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                    if received() is None:
+                    if self._received(first) is None:
                         for task in done:
                             task.result()
             finally:
@@ -155,6 +153,6 @@ class Call:
                 if controls:
                     await asyncio.gather(*controls, return_exceptions=True)
         except asyncio.CancelledError:
-            if received() is None:
+            if self._received(first) is None:
                 raise
-        return self._result(received())
+        return self._result(self._received(first))

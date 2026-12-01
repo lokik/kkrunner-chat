@@ -103,14 +103,14 @@ class DirectBackend(Backend):
 
         current, error = observe_linux_process(pid, start, boot)
         if current == "finished":
-            return status_reply("finished", error="The original process is no longer running; exit status unavailable")
+            return status_reply("finished", error="The original process is no longer running; exit status unavailable", output_pending=None)
         if current != "running":
             return status_reply("unknown", error=error)
 
         try:
             os.killpg(pid, signal.SIGTERM)
         except ProcessLookupError:
-            return status_reply("finished", error="Process exited before cancellation; exit status unavailable")
+            return status_reply("finished", error="Process exited before cancellation; exit status unavailable", output_pending=None)
 
         def wait_for_exit(duration):
             deadline = time.monotonic() + duration
@@ -135,7 +135,7 @@ class DirectBackend(Backend):
                 current, error = wait_for_exit(min(1.0, max(0.1, timeout)))
 
         if current == "finished":
-            return status_reply("cancelled")
+            return status_reply("cancelled", output_pending=None)
         return status_reply(
             "running" if current == "running" else "unknown",
             error="Cancellation signal sent; termination not yet verified"

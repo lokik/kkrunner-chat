@@ -93,11 +93,11 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
 
         call = Call(lambda *_: terminal, send, output=False)
         try:
-            waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
+            waiting = asyncio.create_task(call.wait(subscription, completion=completion))
             await asyncio.wait_for(changing.wait(), 1)
             completion.set_result({"state": "finished"})
             assert await asyncio.wait_for(waiting, 1) == {"state": "finished"}
-            assert commands == [b"follow", b'complete {"state": "finished"}']
+            assert commands == [b"follow", b"complete"]
             assert write_fails or released.is_set()
         finally:
             await call.close()
@@ -115,9 +115,11 @@ def test_completion_control_failure_does_not_cancel_invocation():
         send = AsyncMock(side_effect=OSError("cannot send completion"))
         call = Call(lambda *_: terminal, send)
         try:
+            completion = loop.create_future()
+            completion.set_result(None)
             with pytest.raises(OSError, match="cannot send completion"):
                 await asyncio.wait_for(call.wait(
-                    OutputObservers(lambda *_: None), completion=AsyncMock(return_value=facts),
+                    OutputObservers(lambda *_: None), completion=completion,
                 ), 1)
             terminal.set_result(facts)
             assert await call.wait() == facts
@@ -137,13 +139,14 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
         call = Call(lambda *_: terminal, send)
         subscription = OutputObservers(lambda *_: None)
         try:
-            waiting = asyncio.create_task(call.wait(subscription, completion=lambda: completion))
+            waiting = asyncio.create_task(call.wait(subscription, completion=completion))
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             facts = {"state": "finished"}
             terminal.set_result(facts)
             assert await asyncio.wait_for(waiting, 1) == facts
-            assert completion.cancelled()
+            assert not completion.done()
+            completion.cancel()
             send.assert_not_awaited()
             # A subsequent subscription can wait without the retired waiter.
             assert await call.wait(subscription) == facts
@@ -338,15 +341,15 @@ def test_completion_without_subscription_creates_only_completion_forwarder():
         facts = {"state": "finished"}
 
         async def send(command):
-            assert command == b'complete {"state": "finished"}'
+            assert command == b"complete"
             terminal.set_result(facts)
 
         control = AsyncMock(side_effect=send)
         call = Call(lambda *_: terminal, control)
-        completion = AsyncMock(return_value=facts)
+        completion = asyncio.get_running_loop().create_future()
+        completion.set_result(None)
         try:
             assert await asyncio.wait_for(call.wait(completion=completion), 1) == facts
-            completion.assert_awaited_once_with()
             control.assert_awaited_once()
         finally:
             await call.close()
@@ -408,8 +411,8 @@ def test_completed_invocation_needs_no_control_tasks_or_cleanup_wait(transport, 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("terminal", [False, True])
-def test_failed_control_close_still_retires_invocation(terminal, caplog):
+@pytest.mark.parametrize("outcome", ["absent", "unknown", "invalid", "terminal"])
+def test_failed_control_close_still_retires_invocation(outcome, caplog):
     async def exercise():
         entered, released = asyncio.Event(), asyncio.Event()
         facts = {"state": "failed", "return_code": 7}
@@ -419,8 +422,9 @@ def test_failed_control_close_still_retires_invocation(terminal, caplog):
             try:
                 await asyncio.Future()
             except asyncio.CancelledError:
-                if terminal:
-                    return facts
+                if outcome != "absent":
+                    return {"unknown": {"state": "unknown"}, "invalid": {"state": "not-a-state"},
+                            "terminal": facts}[outcome]
                 raise
             finally:
                 released.set()
@@ -430,14 +434,14 @@ def test_failed_control_close_still_retires_invocation(terminal, caplog):
 
         call = Call(invoke, AsyncMock(), retire=retire)
         await entered.wait()
-        if terminal:
+        if outcome == "terminal":
             assert await call.close() is facts
             assert "control close failed" in caplog.text
         else:
             with pytest.raises(OSError, match="control close failed"):
                 await call.close()
         assert released.is_set()
-        assert call._task.cancelled() is not terminal
+        assert call._task.cancelled() is (outcome == "absent")
 
     asyncio.run(exercise())
 
@@ -493,7 +497,7 @@ def test_interrupted_follow_keeps_only_confirmed_exit(terminal):
 @pytest.mark.parametrize("forward", [False, True])
 def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
     async def exercise():
-        release, forwarding, retired = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        release = asyncio.Event()
         facts = {"state": "finished", "return_code": 0}
         failure = OSError("native failure")
 
@@ -506,20 +510,12 @@ def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
                 raise failure
             return facts
 
-        async def completion():
-            forwarding.set()
-            try:
-                await asyncio.Future()
-            finally:
-                retired.set()
-
+        completion = asyncio.get_running_loop().create_future()
         call = Call(invoke, None, submitting=False)
         waiter = asyncio.create_task(call.wait(completion=completion if forward else None))
         try:
-            if forward:
-                await forwarding.wait()
-            else:
-                await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
             release.set()
             if outcome == "pending":
                 with pytest.raises(asyncio.CancelledError):
@@ -530,8 +526,9 @@ def test_interrupted_wait_preserves_only_received_outcomes(outcome, forward):
                 assert caught.value is failure
             else:
                 assert await waiter is facts
-            assert not forward or retired.is_set()
+            assert not completion.done()
         finally:
+            completion.cancel()
             await call.close()
 
     asyncio.run(exercise())

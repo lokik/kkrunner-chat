@@ -983,7 +983,8 @@ def test_read_only_follow_uses_saved_execution_and_raw_bytes():
     assert run.record is before
 
 
-def test_run_publishes_exit_received_during_owned_call_retirement():
+@pytest.mark.parametrize("observation_failure", [False, True])
+def test_run_publishes_exit_received_during_owned_call_retirement(observation_failure, monkeypatch):
     from kkrunner.targets.calls import Call
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -1010,14 +1011,22 @@ def test_run_publishes_exit_received_during_owned_call_retirement():
             return Call(invoke, send, output=options["output"])
 
     run = native_call_run(BackendConfig("direct"), Target(), detached=True)
+    if observation_failure:
+        async def fail(*args, **kwargs):
+            raise OSError("observer disconnected")
+        monkeypatch.setattr(run, "_observe_native", fail)
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *_: pytest.fail("Use the existing invocation's reply"))
     request = prepare_native_submission(run, {"directory": "."})
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(drive_native, run, request=request)
         try:
             assert entered.wait(5)
-            run.stop_observation()
+            if not observation_failure:
+                run.stop_observation()
         finally:
-            run.stop_observation()
+            if not observation_failure:
+                run.stop_observation()
         result = future.result(timeout=5)
     assert result.state == RunState.FAILED
     assert result.return_code == 7

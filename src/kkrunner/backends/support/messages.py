@@ -55,7 +55,7 @@ class _StatusFacts(TypedDict):
 
 
 class StatusReply(_StatusFacts, total=False):
-    output_pending: bool
+    output_pending: Optional[bool]
     file_error: str
 
 
@@ -150,7 +150,7 @@ def normalize_request(request: ExecutionRequest) -> ExecutionRequest:
 def status_reply(
     state: RunState | str, return_code: Optional[int] = None, *,
     failure_phase: Optional[str] = None, error: Optional[str] = None,
-    output_pending: bool = False, file_error: Optional[str] = None,
+    output_pending: Optional[bool] = False, file_error: Optional[str] = None,
 ) -> StatusReply:
     """Encode pure backend facts, including source-portable string states."""
     from enum import Enum
@@ -161,8 +161,8 @@ def status_reply(
         "failure_phase": failure_phase.value if isinstance(failure_phase, Enum) else failure_phase,
         "error": error,
     }
-    if output_pending:
-        reply["output_pending"] = True
+    if output_pending is not False:
+        reply["output_pending"] = output_pending
     if file_error is not None:
         reply["file_error"] = file_error
     return reply

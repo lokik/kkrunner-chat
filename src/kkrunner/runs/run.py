@@ -217,7 +217,10 @@ class Run:
         )
 
     def _record_native(self, status, *, before=None, backend_id=None):
-        return self._commit_record(RunRecord.update_native, status, before=before, backend_id=backend_id)
+        return self._commit_record(
+            RunRecord.update_native, status, before=before, backend_id=backend_id,
+            recover_unobserved=self._call is None and (self._record.store is None or self._observation_lock is not None),
+        )
 
     def _configure_observation(self, *, starting=False):
         record = self._record
@@ -780,11 +783,11 @@ class Run:
         except BaseException as exc:
             recover = isinstance(exc, Exception)
             stopped = isinstance(exc, asyncio.CancelledError) and self._observation_stopped.is_set()
-            if recover:
-                # A failed connection may still have a confirmed native
-                # result. Never query after terminal output publication.
+            if recover and self._call is None:
+                # An owned Call supplies its surviving reply at close.
+                # Otherwise an independent query may recover missing evidence.
                 queried = self.record
-                if queried.execution.backend_id is not None and queried.native_observation_pending:
+                if queried.native_status_queryable:
                     try:
                         status, = backend_execution.status_executions(queried.execution)
                     except Exception:
@@ -924,15 +927,11 @@ class Run:
 
     def _publish_cancellation(self, status, before):
         with self._lock:
+            if self.record.store is not None and self._observation_lock is None:
+                self._commit_record(run_observation.apply_file_observation, status=status, before=before)
+                return
             record = self._record_native(status, before=before)
-            if not record.file_completion_pending:
-                return
-            if self._native_scope is not None and (record.store is None or self._observation_lock is not None):
-                # The active native scope owns file completion.
-                return
-            if record.store is not None:
-                self._record = run_observation.apply_file_observation(record)
-            else:
+            if record.file_completion_pending and self._native_scope is None:
                 run_observation.apply_file_observation(record, publish=self._set_file_state)
 
     def cancel(self):

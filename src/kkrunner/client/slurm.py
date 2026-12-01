@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from functools import partial
+from contextlib import contextmanager
 from subprocess import SubprocessError
 from time import monotonic
 
@@ -133,9 +133,11 @@ class _Waiters:
             self.pending.clear()
 
 
-async def _observe_slurm(target, identities, unknown, recent_output=None):
+@contextmanager
+def _observe_slurm(target, identities, unknown, recent_output=None):
     if not identities:
-        return []
+        yield ()
+        return
     # Reject corrupt identities before joining a batch of unrelated jobs.
     for identity in identities:
         decode_handle(identity, expected_kind="slurm")
@@ -157,30 +159,28 @@ async def _observe_slurm(target, identities, unknown, recent_output=None):
                          for future, identity in zip(futures, identities))
     group.idle.set()
     try:
-        return await asyncio.gather(*futures)
+        yield futures
     finally:
         for future in futures:
             group.pending.pop(future, None)
+            future.cancel()
         if not group.pending:
             group.idle.set()
 
 
 async def status_slurm(target, identities):
     """Request decoded native facts, joining an outstanding poll where possible."""
-    return await _observe_slurm(target, identities, None)
+    with _observe_slurm(target, identities, None) as futures:
+        return await asyncio.gather(*futures)
 
 
 async def wait_slurm(target, identity, *, recent_output=None):
-    facts, = await _observe_slurm(target, [identity], 0, recent_output)
-    return facts
+    with _observe_slurm(target, [identity], 0, recent_output) as (native,):
+        return await native
 
 
 async def follow_slurm(target, identity, on_output, *, subscription=None, **options):
     """Keep native scheduler coordination separate from optional file delivery."""
-    if not (options.get("stdout_path") or options.get("stderr_path")):
-        return await wait_slurm(target, identity)
-    # Named output must not be opened before validating the job identity.
-    decode_handle(identity, expected_kind="slurm")
     last_output = float("-inf")
 
     def receive(data, kind):
@@ -189,9 +189,25 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
             last_output = monotonic()
         on_output(data, kind)
 
-    return await target.follow(
-        Operation.standalone(controlled_named_files), None, receive, subscription=subscription,
-        completion=partial(wait_slurm, target, identity,
-                           recent_output=lambda: monotonic() - last_output < _POLL_INTERVAL),
-        **options,
-    )
+    with _observe_slurm(target, [identity], 0,
+                        lambda: monotonic() - last_output < _POLL_INTERVAL) as (native,):
+        delivery = {}
+        try:
+            if options.get("stdout_path") or options.get("stderr_path"):
+                try:
+                    delivery = await target.follow(
+                        Operation.standalone(controlled_named_files), None, receive,
+                        subscription=subscription, completion=native, **options,
+                    )
+                except Exception as exc:
+                    # Output observation is optional; the scheduler still owns completion.
+                    delivery = {"output_error": str(exc) or type(exc).__name__}
+            facts = await native
+        except asyncio.CancelledError as exc:
+            if native.cancelled() or not native.done() or native.exception() is not None:
+                raise
+            facts = native.result()
+            if not decode_job_status(facts).state.is_terminal:
+                raise
+            delivery = {"output_error": str(exc) or "Output observation interrupted"}
+        return dict(facts, **{key: delivery[key] for key in ("output_drained", "output_error") if key in delivery})

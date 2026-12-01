@@ -1003,7 +1003,6 @@ def test_wait_for_change_never_cancels_borrowed_futures(notifications, reason):
 @pytest.mark.parametrize("output", [False, True])
 def test_client_managed_completion_owns_its_future(tmp_path, output):
     import io
-    import json
     from kkrunner.support.growing_file_tail import controlled_named_files
 
     async def check():
@@ -1011,13 +1010,12 @@ def test_client_managed_completion_owns_its_future(tmp_path, output):
         path.write_bytes(b"output")
         sink = io.BytesIO()
         control = asyncio.StreamReader()
-        facts = {"state": "finished", "return_code": 7}
-        control.feed_data(b"complete " + json.dumps(facts).encode() + b"\n")
+        control.feed_data(b"complete\n")
         reply = await asyncio.wait_for(controlled_named_files(
             None, sink, None, stdout_path=path, stderr_path=None,
             stdout_offset=0, stderr_offset=0, poll_interval=.02, output=output, control=control,
         ), 2)
-        assert reply == {**facts, "output_drained": output}
+        assert reply == {"output_drained": output}
         assert sink.getvalue() == (b"output" if output else b"")
 
     asyncio.run(check())
@@ -1038,7 +1036,7 @@ def test_native_completion_rejects_client_completion_command():
 
     async def check():
         control = asyncio.StreamReader()
-        control.feed_data(b'complete {"state":"finished"}\n')
+        control.feed_data(b"complete\n")
         native = asyncio.get_running_loop().create_future()
         with pytest.raises(ValueError, match="Unknown observation control command"):
             await asyncio.wait_for(controlled_named_files(
@@ -1179,7 +1177,7 @@ def test_known_completion_cannot_be_replaced_by_client_command(tmp_path):
         path.write_bytes(b"x" * (65536 * 3))
         facts = {"state": "finished", "return_code": 0}
         control = asyncio.StreamReader()
-        control.feed_data(b'complete {"state":"failed"}\n')
+        control.feed_data(b"complete\n")
 
         class Sink(io.BytesIO):
             async def write(self, data):
@@ -1417,7 +1415,7 @@ def test_file_observer_only_reads_control_while_observing(client_completion):
             reads.append(True)
 
             async def read():
-                return b'complete {"state":"finished","return_code":0}\n'
+                return b"complete\n"
 
             return read()
 
@@ -1426,7 +1424,7 @@ def test_file_observer_only_reads_control_while_observing(client_completion):
             None if client_completion else facts, None, None,
             control=Control(), output=False,
         )
-        assert result == dict(facts, output_drained=False)
+        assert result == ({"output_drained": False} if client_completion else dict(facts, output_drained=False))
         assert len(reads) == int(client_completion)
 
     asyncio.run(check())

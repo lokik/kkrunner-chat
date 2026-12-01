@@ -243,8 +243,8 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
     place while unsubscribed. The completion
     awaitable owns the backend's native wait; a dict supplies already known
     native facts for replay. None selects client-supplied completion through
-    the control channel. Only pending completion needs an owned future.
-    Return native facts with invocation-local output delivery information.
+    the control channel; in that case return only delivery information.
+    Only pending completion needs an owned future.
     Required named spools must exist when the terminal range is frozen;
     growing scheduler files may instead be absent. A Direct execution can provide its native cancellation callback.
     Control EOF ends an incomplete observation, not the detached execution.
@@ -331,11 +331,10 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
                         if command == b"cancel" and cancel is not None:
                             if native_pending():
                                 cancel()
-                        elif command.startswith(b"complete ") and completion is None:
-                            import json
+                        elif command == b"complete" and completion is None:
                             if waiting.done():
                                 raise ValueError("Duplicate observation completion")
-                            waiting.set_result(json.loads(command[9:]))
+                            waiting.set_result({})
                         elif command == b"follow":
                             if tail is None and not drained:
                                 start()
@@ -367,7 +366,9 @@ async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None
             waiting.result() if waiting.done() and not waiting.cancelled()
             and waiting.exception() is None else None
         )
-        if not isinstance(facts, dict) or facts.get("state") not in ("finished", "failed", "cancelled"):
+        if not isinstance(facts, dict) or (
+            completion is not None and facts.get("state") not in ("finished", "failed", "cancelled")
+        ):
             raise
         output_error = output_error or str(exc) or "Output observation interrupted"
 

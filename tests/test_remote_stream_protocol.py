@@ -593,7 +593,7 @@ def test_call_publishes_native_receipt_before_ssh_cleanup(failure, caplog):
         await call.close()
         assert await call.wait() == terminal
         if failure != "eof":
-            assert "SSH transport failed after native receipt" in caplog.text
+            assert "Transport failed after response" in caplog.text
 
     asyncio.run(check())
 
