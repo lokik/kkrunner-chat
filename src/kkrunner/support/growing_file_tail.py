@@ -176,10 +176,10 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
 
 @portable
-@depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes, select_stream_paths)
+@depends_on(output_notifications, wait_for_output_change, read_output_chunks, output_sizes)
 async def follow_growing_files(paths, emit, completion, *, offsets, sources, poll_interval,
                                stop=None):
-    """Drain borrowed sources; None means native completion is already known."""
+    """Drain selected named paths and borrowed sources; None means completion is known."""
     import asyncio
     import inspect
     from contextlib import nullcontext
@@ -192,7 +192,6 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
     if not active():
         return False
-    paths = select_stream_paths(paths)
     completed = completion is None or completion.done()
     with (nullcontext() if completed else output_notifications(paths)) as changed:
         limits = None
@@ -234,7 +233,7 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
 
 @portable
-@depends_on(follow_growing_files, close_output_sources, deliver_output, validate_offsets)
+@depends_on(follow_growing_files, close_output_sources, deliver_output, validate_offsets, select_stream_paths)
 async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
                                     output, poll_interval, cancel=None):
     """Wait for native completion independently of an optional file reader.
@@ -289,7 +288,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
 
     def start():
         nonlocal tail, stop, drained
-        if not any(paths.values()):
+        if not paths:
             drained = True
             return
         stop = asyncio.get_running_loop().create_future() if control is not None else None
@@ -310,9 +309,10 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         # Validate before reading or waiting for the native operation. The
         # finally block also retires a supplied completion coroutine on error.
         validate_offsets(paths, offsets)
+        paths = select_stream_paths(paths)
         if waiting is None and control is None:
             drained = output
-            if output and any(paths.values()):
+            if output and paths:
                 drained, output_error = await read()
             return reply(completion)
         if output:
