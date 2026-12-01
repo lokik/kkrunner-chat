@@ -1356,3 +1356,51 @@ def test_required_remote_pattern_promotes_only_its_selected_source(tmp_path, sam
     selected, = result.outputs
     assert selected.remote_path == explicit.remote_path
     assert selected.optional is not same_source
+
+
+@pytest.mark.parametrize("kind", ["pattern", "tree"])
+def test_failed_discovery_updates_members_and_diagnostics_once(tmp_path, monkeypatch, kind):
+    from kkrunner.files import manifest as model
+
+    previous = FileEntry(tmp_path / "old*", kind="pattern", availability_state="failed",
+                         availability_message="previous error")
+    literal = FileEntry(tmp_path / "result", availability_state="pending")
+    published = FileEntry(tmp_path / "published", availability_state="available")
+    declaration = FileEntry(tmp_path / "result", kind=kind)
+    ignored = FileEntry(tmp_path / "scratch", kind=kind, collect=False)
+    remote_failed = FileEntry(remote_path="/remote/failed*", kind="pattern",
+                              availability_state="failed", availability_message="older error")
+    root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree",
+                     remote_baseline=("directory",))
+    remote_root = FileEntry(remote_path="/remote/retained", remote_baseline=(1, 2))
+    files = FileManifest(outputs=OutputDeclarations(
+        (literal, published, declaration, ignored, remote_failed), (root, remote_root)),
+        failed_declarations=(previous,))
+    original_replace = model.replace
+    updates = []
+
+    def observe_replace(instance, **changes):
+        if isinstance(instance, (FileManifest, OutputDeclarations)):
+            updates.append(type(instance))
+        return original_replace(instance, **changes)
+
+    monkeypatch.setattr(model, "replace", observe_replace)
+    failed = files.fail_pending_files("discovery error")
+    assert updates == [OutputDeclarations, FileManifest]
+    assert failed.outputs[0].availability_message == "discovery error"
+    assert failed.outputs[1] is published
+    assert failed.outputs[2] is ignored
+    assert len(failed.outputs.entries) == 3
+    assert failed.caches[0] == FileEntry(remote_path=root.remote_path, kind="directory",
+                                        remote_baseline=root.remote_baseline)
+    assert failed.caches[1] is remote_root
+    old, diagnostic, remote, cache = failed.failed_declarations
+    assert old is previous and remote is remote_failed
+    assert diagnostic == original_replace(declaration, availability_state="failed",
+                                          availability_message="discovery error")
+    assert cache == original_replace(root, availability_state="failed",
+                                     availability_message="discovery error")
+    assert failed.fail_pending_files("different error") is failed
+    assert updates == [OutputDeclarations, FileManifest]
+    assert files.outputs[0] is literal
+    assert files.failed_declarations == (previous,)

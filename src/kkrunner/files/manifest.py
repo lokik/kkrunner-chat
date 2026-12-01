@@ -675,57 +675,56 @@ class FileManifest:
 
     def fail_pending_files(self, message):
         """Mark unresolved files failed without retracting published files."""
-        failed = self._map_results(
+        return self._map_results(
             lambda item, role: replace(item, availability_state="failed", availability_message=message)
             if item.availability_state in (None, "pending") else item,
+            retire_failed=True,
         )
-        if isinstance(failed.outputs, OutputFiles):
-            return failed
-        diagnostics = []
-        def selected(entries):
-            for entry in entries:
-                if (entry.collect and entry.kind in ("pattern", "tree")
-                        and entry.availability_state == "failed"):
-                    diagnostics.append(entry)
-                    if entry.remote_baseline is not None:
-                        # Keep the observed target root for explicit cleanup.
-                        yield FileEntry(remote_path=entry.remote_path,
-                                        kind="directory" if entry.remote_baseline == ("directory",) else "file",
-                                        remote_baseline=entry.remote_baseline)
-                else:
-                    yield entry
 
-        outputs, caches = tuple(selected(failed.outputs)), tuple(selected(failed.caches))
-        if not diagnostics:
-            return failed
-        return replace(failed, outputs=replace(failed.outputs, entries=outputs, caches=caches),
-                       failed_declarations=(*failed.failed_declarations, *diagnostics))
+    def _map_results(self, transform, *, captured_at=None, retire_failed=False):
+        """Update results and their lifecycle facts in one reconstruction."""
+        diagnostics = [] if retire_failed and not isinstance(self.outputs, OutputFiles) else None
 
-    def _map_results(self, transform, *, captured_at=None):
-        """Update collected results and, at capture, retire all cache baselines."""
         def mapped(entry, role):
             if entry is None:
                 return None
             if entry.collect and entry.local_path is not None:
                 entry = transform(entry, role)
+            if (diagnostics is not None and entry.collect and entry.kind in ("pattern", "tree")
+                    and entry.availability_state == "failed"):
+                diagnostics.append(entry)
+                if entry.remote_baseline is None:
+                    return None
+                # Preserve observed target roots for explicit cleanup.
+                return FileEntry(remote_path=entry.remote_path,
+                                 kind="directory" if entry.remote_baseline == ("directory",) else "file",
+                                 remote_baseline=entry.remote_baseline)
             if captured_at is not None and role == "cache" and entry.remote_baseline is not None:
                 entry = replace(entry, remote_baseline=None)
             return entry
 
         def mapped_collection(entries, role):
-            transformed = tuple(mapped(entry, role) for entry in entries)
-            return entries if all(before is after for before, after in zip(entries, transformed)) else transformed
+            transformed = []
+            changed = False
+            for entry in entries:
+                member = mapped(entry, role)
+                changed |= member is not entry
+                if member is not None:
+                    transformed.append(member)
+            return tuple(transformed) if changed else entries
 
         stdout, stderr = mapped(self.stdout, "output"), mapped(self.stderr, "output")
         entries = mapped_collection(self.outputs.entries, "output")
         caches = mapped_collection(self.outputs.caches, "cache")
+        if (captured_at is None and not diagnostics and entries is self.outputs.entries
+                and caches is self.outputs.caches and stdout is self.stdout and stderr is self.stderr):
+            return self
         changes = dict(entries=entries, caches=caches, stdout=stdout, stderr=stderr)
         if captured_at is not None:
             changes["captured_at"] = captured_at
-        elif (entries is self.outputs.entries and caches is self.outputs.caches
-              and stdout is self.stdout and stderr is self.stderr):
-            return self
-        return replace(self, outputs=replace(self.outputs, **changes))
+        return replace(self, outputs=replace(self.outputs, **changes),
+                       failed_declarations=(*self.failed_declarations, *diagnostics)
+                       if diagnostics else self.failed_declarations)
 
     def publish_results(self, *, availability=None, versions=None, captured_at=None):
         """Publish concrete local result facts together.
