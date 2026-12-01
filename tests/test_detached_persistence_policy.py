@@ -19,7 +19,7 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
-WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"), framed="execute")[-1]
+WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"), submitting=True)[-1]
 
 
 def test_explicit_persistence(tmp_path):

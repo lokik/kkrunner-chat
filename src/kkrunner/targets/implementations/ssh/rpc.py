@@ -10,9 +10,10 @@ from .helpers import ssh_function
 from .source import portable_bundle
 
 
-def operation_command(operation: Operation, *, python=("python3",), framed=None, stream=None):
-    """Compile the selected source and its invocation protocol into Python argv."""
+def operation_command(operation: Operation, *, python=("python3",), submitting=None, stream=None):
+    """Compile an operation; a submission flag selects framed invocation."""
     entrypoint, definitions = portable_bundle(ssh_function(operation))
+    framed = submitting is not None
     if stream not in (None, "input", "output") or (stream and framed):
         raise ValueError("Invalid operation stream mode")
     bootstrap, bootstrap_definitions = portable_bundle(
@@ -23,7 +24,7 @@ def operation_command(operation: Operation, *, python=("python3",), framed=None,
     if framed:
         from kkrunner.remote.stream import stream_protocol
         protocol, protocol_definitions = portable_bundle(stream_protocol)
-        options = f", {protocol}, {framed!r}"
+        options = f", {protocol}, {submitting!r}"
     script = "".join(
         source for _, source in chain(definitions, bootstrap_definitions, protocol_definitions)
     ) + f"{bootstrap}({entrypoint}{options})\n"

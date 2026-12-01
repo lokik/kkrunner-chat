@@ -522,12 +522,13 @@ def test_rpc_reconstructs_only_supported_error_types(kind, number):
         operation_reply_value(reply)
 
 
-@pytest.mark.parametrize("framed", [None, "execute", "follow", "observe"])
-def test_one_shot_operation_script_preserves_definition_order(framed):
+@pytest.mark.parametrize("submitting", [None, True, False])
+def test_one_shot_operation_script_preserves_definition_order(submitting):
     from kkrunner.targets.implementations.ssh import rpc
 
     operation = Operation.standalone(_add_one)
-    command = rpc.operation_command(operation, python=(sys.executable,), framed=framed)
+    command = rpc.operation_command(operation, python=(sys.executable,), submitting=submitting)
+    framed = submitting is not None
     entry, definitions = portable_bundle(_add_one)
     bootstrap, bootstrap_definitions = portable_bundle(rpc._framed_call if framed else rpc._json_call)
     options = ""
@@ -535,7 +536,7 @@ def test_one_shot_operation_script_preserves_definition_order(framed):
         from kkrunner.remote.stream import stream_protocol
         protocol, protocol_definitions = portable_bundle(stream_protocol)
         expected_definitions = (*definitions, *bootstrap_definitions, *protocol_definitions)
-        options = f", {protocol}, {framed!r}"
+        options = f", {protocol}, {submitting!r}"
     else:
         expected_definitions = (*definitions, *bootstrap_definitions)
     expected = "".join(source for _, source in expected_definitions) + f"{bootstrap}({entry}{options})\n"

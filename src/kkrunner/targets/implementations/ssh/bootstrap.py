@@ -75,7 +75,7 @@ def _stream_call(function, direction):
 
 
 @portable
-def _framed_call(function, protocol_factory, mode):
+def _framed_call(function, protocol_factory, submitting):
     """Portable invocation carrying accepted identity, output and backend status."""
     import asyncio
     import json
@@ -143,7 +143,7 @@ def _framed_call(function, protocol_factory, mode):
         try:
             await write(protocol.magic)
             options = dict(payload["kwargs"], stdout=Sink("out"), stderr=Sink("err"), control=control)
-            if mode == "execute":
+            if submitting:
                 options["started"] = started
             facts = await function(*payload["args"], **options)
             await write(protocol.encode("terminal", facts))

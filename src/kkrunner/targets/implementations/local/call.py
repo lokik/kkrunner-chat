@@ -14,7 +14,7 @@ class LocalCall(_Call):
         super().__init__(observe_only=observe_only, output=output,
                          submitting=follow_options is None)
         self._control = asyncio.StreamReader()
-        self._start(self._invoke(function, request, on_output, files, stdin, output, follow_options))
+        self._task = asyncio.create_task(self._invoke(function, request, on_output, files, stdin, output, follow_options))
 
     async def _invoke(self, function, request, on_output, files, stdin, output, follow_options):
         io = {} if files is None else {"files": files, "stdin": stdin}
