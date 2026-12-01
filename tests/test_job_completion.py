@@ -60,24 +60,6 @@ def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
         run.close()
 
 
-def test_close_after_settlement_does_not_repeat_cleanup(tmp_path, monkeypatch):
-    run = configured_run(execution_configuration(), 
-        ExecutionSpec([sys.executable, "-c", "pass"], file_plan=FilePlan(directory=tmp_path)),
-    )
-    from kkrunner.runs import run as run_module
-
-    outcome = run.run()
-    assert not hasattr(run, "_file_session")
-
-    def unexpected(*args):
-        pytest.fail("Closing an inactive Run must not invoke stream cleanup")
-
-    monkeypatch.setattr(run_module, "_close_distinct", unexpected)
-    run.close()
-    run.close()
-    assert run.result is outcome
-
-
 @pytest.mark.parametrize("operation", ["close", "cancel", "run"])
 def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, monkeypatch):
     from kkrunner.backends import DirectBackend
@@ -102,15 +84,32 @@ def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, mo
     )
     run = configured_run(execution_configuration(DirectBackend), spec)
     assert operations == []
-    assert not hasattr(run, "_file_session")
-    assert run.files.outputs.stdout.local_path == str(tmp_path / "out")
+    path = tmp_path / "out"
+    path.write_text("previous output")
+    assert run.files.outputs.stdout.local_path == str(path)
     result = getattr(run, operation)()
-    if operation == "cancel":
-        assert result is None  # No native execution existed to cancel.
-        assert run.state is RunState.CANCELLED
-        assert run._submission_mapping is not None
-        run.close()
-    assert not hasattr(run, "_file_session")
-    assert run._submission_mapping is None
-    assert operations == (["stage", "collect"] if operation == "run" else [])
-    assert run.spec is spec
+    if operation == "run":
+        assert result.return_code == 0
+        assert path.read_text() == ""
+        assert operations == ["stage", "collect"]
+    else:
+        assert result is None
+        assert run.backend_id is None
+        assert run.state == (RunState.CANCELLED if operation == "cancel" else RunState.NEW)
+        assert path.read_text() == "previous output"
+        assert operations == []
+
+    from kkrunner.runs import run as run_module
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Closing an inactive Run must not invoke stream cleanup")
+
+    monkeypatch.setattr(run_module, "_close_distinct", unexpected)
+    run.close()
+    run.close()
+    if operation == "run":
+        assert run.result is result
+        assert operations == ["stage", "collect"]
+    else:
+        assert path.read_text() == "previous output"
+        assert operations == []

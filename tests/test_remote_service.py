@@ -168,35 +168,30 @@ def test_remote_id_rejects_wrong_field_types():
 
 
 @pytest.mark.parametrize("running", [None, False, True])
-def test_supervisor_liveness_does_not_settle_unverified_output(tmp_path, monkeypatch, running):
+@pytest.mark.parametrize("exited", [False, True])
+def test_supervisor_liveness_preserves_confirmed_native_facts(tmp_path, monkeypatch, running, exited):
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = str(tmp_path / "socket")
     remote_id = encode_handle(handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: running)
-    facts = messages.status_reply(RunState.FINISHED, 0, output_pending=True)
+    facts = (messages.status_reply(RunState.FINISHED, 0, output_pending=True)
+             if exited else messages.status_reply(RunState.RUNNING))
     remote_mailbox.publish_state(handle["receipt_id"], facts)
     reply = process_operations.SupervisedBackend.status([remote_id])[0]
     if running is False:
-        assert reply["state"] == "finished"
-        assert not reply["output_pending"]
+        assert reply["state"] == ("finished" if exited else "unknown")
+        assert reply["return_code"] == (0 if exited else None)
+        assert not reply.get("output_pending")
         assert reply["file_error"]
+    elif running is None and not exited:
+        assert reply == messages.status_reply(RunState.UNKNOWN)
     else:
         assert reply == facts
 
-    # The receipt remains authoritative even if liveness cannot be checked.
+    # A completed receipt remains authoritative even if liveness is unknown.
     _write_outcome(tmp_path / "unused", RunState.FINISHED, 0)
     assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.FINISHED, 0)
-
-
-def test_unverified_supervisor_does_not_report_running_from_stale_active(tmp_path, monkeypatch):
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = str(tmp_path / "socket")
-    remote_id = encode_handle(handle)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: None)
-    remote_mailbox.publish_state(handle["receipt_id"], messages.status_reply(RunState.RUNNING))
-    assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.UNKNOWN)
 
 
 def test_mailbox_receipt_survives_until_client_ack(tmp_path, monkeypatch):
