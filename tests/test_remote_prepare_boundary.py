@@ -228,6 +228,42 @@ def test_cancel_during_untracked_remote_mapping_skips_staging(tmp_path, monkeypa
     assert run.files.outputs.stdout.availability_state == "skipped"
 
 
+def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(tmp_path, monkeypatch):
+    from kkrunner import RunFileState
+    from kkrunner.runs import DuplicateSubmissionError
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    plan = FilePlan(directory=tmp_path, output_file="out",
+                    mapping=FileMapping(local_root=tmp_path, remote_root="/remote"))
+    target = SshTarget("cluster")
+    spec = ExecutionSpec(("ignored",), file_plan=plan)
+    owner = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
+    directory, files = file_session_module.map_submission(
+        target, owner.files, owner.execution.directory, plan.mapping.canonicalized(target),
+    )
+    reserved = manager.reserve(replace(
+        owner.record, files=files, execution=replace(owner.execution, directory=directory),
+    ), preprocessing=True)
+    run = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A rejected reservation cannot stage or launch")
+
+    monkeypatch.setattr(file_session_module, "prepare_submission", unexpected)
+    monkeypatch.setattr(run, "_submit_native", unexpected)
+    with pytest.raises(DuplicateSubmissionError):
+        run.submit()
+    assert run.state is RunState.NEW
+    assert run.file_state is RunFileState.FAILED
+    assert run.record.store is None
+    assert run.execution.directory.remote is None
+    assert run.files.mapping is None
+    assert run.files.outputs.stdout.remote_path is None
+    assert run.files.outputs.stdout.availability_state == "skipped"
+    assert manager.store.get(reserved.id) == reserved
+    assert tuple(manager.store.runs()) == (reserved,)
+
+
 @pytest.mark.parametrize("conflict", ["mixed_input_optionality", "duplicate_output", "duplicate_cache"])
 def test_invalid_manifest_rejected_before_remote_side_effects(tmp_path, conflict):
     """Invalid declarations fail at construction, before any transport access."""
