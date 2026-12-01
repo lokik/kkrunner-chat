@@ -314,3 +314,26 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
     assert [(entry.local_path, entry.remote_path) for entry in result.outputs.caches] == [
         (str(local / "cache.dat"), str(target / "cache.dat")),
     ]
+
+
+def test_frozen_local_membership_is_not_observed_again(tmp_path):
+    from kkrunner.files.availability import discover_result_files
+
+    path = tmp_path / "later.dat"
+    files = FileManifest(outputs=OutputFiles((FileEntry(path, availability_state="pending"),),
+                                            materialized=True))
+    path.write_text("later bytes")
+    assert discover_result_files(files) is files
+    assert files.outputs.entries[0].availability_state == "pending"
+
+
+def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_path):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    declaration = FileEntry(local / "part*", remote / "part*", kind="pattern")
+    literal = FileEntry(local / "part-one", remote / "other", optional=True)
+    files = FileManifest(outputs=OutputFiles((literal, declaration)))
+    with pytest.raises(ValueError, match="Conflicting result member sources"):
+        record_result_patterns(files, [
+            ("output", declaration, [(str(remote / "part-one"), "file")]),
+        ], remote_to_local=lambda path: local / Path(path).name)
+    assert files.outputs.entries == (literal, declaration)

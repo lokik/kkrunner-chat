@@ -22,7 +22,7 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.files.paths import discovered_paths, mapped_member_path, rooted_literal_pattern
-from kkrunner.files.availability import observe_members
+from kkrunner.files.availability import materialize_member, observe_members
 from kkrunner.files.queries import ensure_directories
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
@@ -183,17 +183,10 @@ def _resolve_inputs(endpoint, manifest):
         if role == "input":
             input_targets.add(path)
         previous = plan.get(path)
-        if previous is not None:
-            if previous.local_path != local_path or previous.kind != kind:
-                raise ValueError(f"Input target collision: {path}")
-            write, optional = previous.write or entry.write, previous.optional and not required
-            if (write, optional) != (previous.write, previous.optional):
-                plan[path] = replace(previous, write=write, optional=optional)
-        elif entry.kind != kind:
-            plan[path] = replace(entry, local_path=local_path, remote_path=remote_path,
-                                 kind=kind, optional=not required)
-        else:
-            plan[path] = replace(entry, optional=not required) if entry.optional == required else entry
+        if previous is not None and (previous.local_path != local_path or previous.kind != kind):
+            raise ValueError(f"Input target collision: {path}")
+        plan[path] = materialize_member(entry, local_path, remote_path, kind,
+                                        previous=previous, required=required)
 
     for role, entry in declarations:
         syntax = entry.kind

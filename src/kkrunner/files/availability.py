@@ -186,6 +186,34 @@ def retain_cache_members(entries, signatures):
     ) for path, signature in signatures.items() if path not in selected))
 
 
+def materialize_member(declaration, local, target, kind, *, required,
+                       previous=None, availability=None, write=None):
+    """Select a concrete member without observing or transferring its contents.
+
+    The caller owns pathname collision and role policy. Overlapping declarations
+    strengthen requiredness and write access without replacing existing evidence.
+    """
+    write = declaration.write if write is None else write
+    if previous is not None:
+        optional = previous.optional and not required
+        write = previous.write or write
+        return previous if (optional, write) == (previous.optional, previous.write) else replace(
+            previous, optional=optional, write=write)
+    if availability is None:
+        availability = declaration.availability_state
+        message = declaration.availability_message
+    else:
+        message = None
+    if (local, target, kind, not required, write, availability, message) == (
+            declaration.local_path, declaration.remote_path, declaration.kind,
+            declaration.optional, declaration.write, declaration.availability_state,
+            declaration.availability_message):
+        return declaration
+    return replace(declaration, local_path=local, remote_path=target, kind=kind,
+                   optional=not required, write=write, availability_state=availability,
+                   availability_message=message)
+
+
 def record_result_patterns(files, observations, *, remote_to_local=None, require_outputs=True):
     """Freeze concrete results and decide requiredness before synchronization.
 
@@ -211,7 +239,6 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     exclude = None
     replacements = {}
     diagnostics = []
-    required_paths = set()
 
     def declaration_key(role, entry):
         # Availability may have been updated since the discovery request.
@@ -236,18 +263,18 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 declaration, path, remote=remote,
                 map_other=map_other if declaration.remote_path is not None else None,
             )
-            _, previous = known.get(local, (None, None))
-            if previous is None:
-                previous = replace(declaration, local_path=local, remote_path=target,
-                                   kind=member_kind,
-                                   availability_state="pending" if remote else "available",
-                                   availability_message=None, optional=kind == "cache" or declaration.optional,
-                                   write=False)
-                known[local] = kind, previous
-            elif ("directory" if previous.kind == "tree" else previous.kind) != member_kind:
-                raise ValueError(f"Conflicting result member kinds: {local}")
-            if kind == "output" and not declaration.optional:
-                required_paths.add((local, path))
+            owner, previous = known.get(local, (kind, None))
+            if previous is not None:
+                if ("directory" if previous.kind == "tree" else previous.kind) != member_kind:
+                    raise ValueError(f"Conflicting result member kinds: {local}")
+                if remote and previous.remote_path != target:
+                    raise ValueError(f"Conflicting result member sources: {local}")
+            previous = materialize_member(
+                declaration, local, target, member_kind, previous=previous,
+                required=kind == "output" and not declaration.optional,
+                availability="pending" if remote else "available", write=False,
+            )
+            known[local] = owner, previous
             if not remote and (previous.availability_state == "available" or is_directory and local == pattern):
                 local_available = True
 
@@ -275,7 +302,9 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 state, message = result if result is not None else (
                     declaration.availability_state, declaration.availability_message,
                 )
+                _, selected_root = known.get(pattern, (None, declaration))
                 replacement = replace(declaration, kind="directory",
+                                      optional=selected_root.optional,
                                       availability_state=state, availability_message=message)
                 if result is not None and not remote:
                     known[pattern] = None, replacement
@@ -287,8 +316,8 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         for entry in chain(selected, discovered):
             if entry is None:
                 continue
-            source = entry.remote_path if remote else entry.local_path
-            if role == "output" and entry.optional and (entry.local_path, source) in required_paths:
+            _, member = known.get(entry.local_path, (None, entry))
+            if role == "output" and entry.optional and not member.optional:
                 entry = replace(entry, optional=False)
             yield entry
 
@@ -341,6 +370,8 @@ def result_discovery_plan(outputs, *, remote=False):
 
 def discover_result_files(files, *, remote_target=None, require_outputs=True):
     """Freeze result membership using local or remote filesystem observations."""
+    if files.outputs.materialized:
+        return files
     exact, patterns, requests = result_discovery_plan(files.outputs, remote=remote_target is not None)
     if not requests:
         return files.with_outputs(files.outputs.freeze())
