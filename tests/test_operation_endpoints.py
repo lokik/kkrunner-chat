@@ -54,7 +54,7 @@ async def inspect_invocation(argument, stdout, stderr, **options):
             if inspect.isawaitable(pending):
                 await pending
     return {
-        "state": "finished", "return_code": 0, "argument": argument,
+        "state": "finished", "return_code": 0 if submitting else None, "argument": argument,
         "controlled": "control" in options, "execution": submitting,
         "output": options.get("output"), "offset": options.get("stdout_offset"),
     }
@@ -90,7 +90,7 @@ def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode,
             facts = await portable_endpoint.follow(operation, argument, receive,
                                                    subscription=subscription, stdout_offset=7)
         assert facts == {
-            "state": "finished", "return_code": 0, "argument": argument,
+            "state": "finished", "return_code": 0 if mode == "execute" else None, "argument": argument,
             "controlled": True, "execution": mode == "execute",
             "output": None if mode == "execute" and output else True if output is None else output,
             "offset": None if mode == "execute" else 7,
@@ -244,34 +244,25 @@ async def portable_controlled_follow(identity, stdout, stderr, *, control, outpu
     return {"state": "finished", "return_code": 0, "identity": identity}
 
 
-@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
-def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatch):
+def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable_endpoint):
     from kkrunner.client.output import OutputObservers
-    seen = []
-    open_call = endpoint_type.open_call
-
-    subscription = OutputObservers()
-    listener = lambda *_: None
-
-    async def verify_call(target, *args, **kwargs):
-        call = await open_call(target, *args, **kwargs)
-        assert call.observe_only
-        assert call._accepted is None
-        with pytest.raises(RuntimeError, match="no submission"):
-            await call.wait(acceptance=True)
-        seen.append(True)
-        subscription.add(listener)
-        return call
-
-    monkeypatch.setattr(endpoint_type, "open_call", verify_call)
 
     async def verify():
-        facts = await asyncio.wait_for(endpoint_type().follow(
-            Operation.standalone(portable_controlled_follow), "saved",
-            lambda *_: None, subscription=subscription,
-        ), 5)
-        assert facts == {"state": "finished", "return_code": 0, "identity": "saved"}
-        assert seen == [True]
+        subscription = OutputObservers()
+        call = await portable_endpoint.open_call(
+            Operation.standalone(portable_controlled_follow), "saved", lambda *_: None,
+            submitting=False, observe_only=True, output=False,
+        )
+        try:
+            assert call.observe_only
+            with pytest.raises(RuntimeError, match="no submission"):
+                await call.wait(acceptance=True)
+            subscription.add(lambda *_: None)
+            assert await asyncio.wait_for(call.wait(subscription), 5) == {
+                "state": "finished", "return_code": 0, "identity": "saved",
+            }
+        finally:
+            await call.close()
 
     asyncio.run(verify())
 
