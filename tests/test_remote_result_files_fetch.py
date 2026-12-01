@@ -1243,7 +1243,13 @@ def test_client_collects_ended_files_without_original_backend(tmp_path, monkeypa
         ),
     )
     # File collection needs neither a backend reference nor an installed backend.
-    fields, error = collect_result_files(record.update_native(ExecutionStatus(RunState.CANCELLED)))
+    # This history describes a producer that actually ran, not a local
+    # cancellation of an unused declaration.
+    record = record.update_native(ExecutionStatus(RunState.RUNNING))
+    ended = record.update_native(ExecutionStatus(RunState.CANCELLED))
+    assert ended.execution.backend_id is None
+    assert ended.file_state is RunFileState.DISCOVERING
+    fields, error = collect_result_files(ended)
     files = fields["files"]
     assert error is None
     assert (local / "stdout").read_text() == "result"
@@ -1266,14 +1272,17 @@ def test_ended_file_collection_reports_session_setup_failure(tmp_path, monkeypat
         ),
     )
 
-    async def unexpected(*args, **kwargs):
+    def unexpected(*args, **kwargs):
         pytest.fail("An incomplete committed mapping must not contact the target")
 
+    monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(SshTarget, "call_async", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(file_transport, "query_target_files", lambda *args, **kwargs: pytest.fail("Incomplete mapping must not contact target"))
-    fields, error = collect_result_files(
-        record.update_native(ExecutionStatus(RunState.CANCELLED)),
-    )
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="historical")
+    ended = record.update_native(ExecutionStatus(RunState.CANCELLED))
+    assert ended.file_state is RunFileState.DISCOVERING
+    fields, error = collect_result_files(ended)
     files = fields["files"]
     assert isinstance(error, ValueError)
     assert "file mapping" in str(error)
@@ -2481,7 +2490,9 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     missing = FileEntry(local / "err", remote / "err", availability_state="pending")
     files = FileManifest( outputs=OutputFiles((out,), caches=(out,), stdout=out, stderr=missing), mapping=FileMapping(local, remote), output_sync="always")
     record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="historical")
     record = record.update_native(ExecutionStatus(RunState.CANCELLED))
+    assert record.file_state is RunFileState.DISCOVERING
     from dataclasses import replace
     record = replace(record, file_state=RunFileState.COLLECTING)
 
