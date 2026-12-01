@@ -48,7 +48,8 @@ def test_backend_and_location_round_trip_independently(backend, location):
     assert restored.backend.name == backend.name
     assert restored.backend.options == client.backend.options
     assert restored.default_detached == backend.default_detached
-    assert restored.backend.supports == BackendConfig(backend.name).supports
+    assert restored.backend.implementation is backend
+    assert restored.target == client.target
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
@@ -93,7 +94,7 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
     )
     command = operation_command(
         Operation.for_backend(DirectBackend, "stream"),
-        python=(sys.executable, "-I"), framed="execute",
+        python=(sys.executable, "-I"), submitting=True,
     )
     payload = operation_payload(({
         "argv": [sys.executable, "-u", "-c", code], "directory": str(tmp_path),
@@ -148,18 +149,17 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
 
 
 def test_native_scheduler_status_contains_only_execution_facts(monkeypatch):
-    from kkrunner.execution import ExecutionStatus
     from kkrunner.backends.implementations.slurm import scheduler
 
     name = scheduler.submission_marker("run-42")
     monkeypatch.setattr(scheduler, "_scheduler_output",
-                        lambda argv: f"42|{name}|COMPLETED|7:0\n" if argv[0] == "sacct" else "")
+                        lambda argv: f"42|{name}|COMPLETED|7:0|2026-01-01T00:00:00\n" if argv[0] == "sacct" else "")
     status = scheduler.statuses([("42", name)])[("42", name)]
-    assert isinstance(status, ExecutionStatus)
-    assert status.state.value == "failed"
-    assert status.return_code == 7
-    assert not hasattr(status, "files")
-    assert not hasattr(status, "execution")
+    assert status["state"] == "failed"
+    assert status["return_code"] == 7
+    assert "files" not in status
+    assert "execution" not in status
+    assert "backend_id" not in status
 
 
 def test_local_direct_preserves_client_streams_and_working_directory(tmp_path):
@@ -225,7 +225,8 @@ def test_status_checks_validated_backend_options_without_revalidation(tmp_path, 
     assert calls == []
     first, = client.status(matching)
     assert first.state.value == "running"
-    assert first.backend_id == "job-1"
+    assert matching.backend_id == "job-1"
+    assert not hasattr(first, "backend_id")
     assert calls == [("status", ["job-1"])]
 
 
