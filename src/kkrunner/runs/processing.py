@@ -178,18 +178,21 @@ def complete_processing(record, process_result, *, publish=None):
     """Execute and publish one claimed attempt, without reclassifying a write error."""
     from kkrunner.files.versions import FileState
 
+    result = error = None
     # The claim can confirm cancellation; never invoke its processor.
     if record.state == RunState.CANCELLED:
-        return publish_completion(record, dict(file_state=RunFileState.DONE),
-                                  publish=publish)
-    try:
-        result = process_result(captured_outcome(record))
-        if record.files.outputs.state is not FileState.CURRENT:
-            raise RuntimeError("Historical artifacts changed during postprocessing")
-    except BaseException as exc:
-        return publish_completion(record, failed_file_fields(record, exc), exc, publish=publish)
-    return publish_completion(record, dict(file_state=RunFileState.POSTPROCESSED),
-                              result=result, publish=publish)
+        fields = dict(file_state=RunFileState.DONE)
+    else:
+        try:
+            result = process_result(captured_outcome(record))
+            if record.files.outputs.state is not FileState.CURRENT:
+                raise RuntimeError("Historical artifacts changed during postprocessing")
+        except BaseException as exc:
+            fields, result, error = failed_file_fields(record, exc), None, exc
+        else:
+            fields = dict(file_state=RunFileState.POSTPROCESSED)
+    confirmed, error = publish_completion(record, fields, error, publish=publish)
+    return confirmed, result, error
 
 
 def publish_file_fields(record, fields, *, publish=None):
@@ -212,7 +215,7 @@ def failed_file_fields(record, exc, *, phase=None):
                 file_message=str(exc))
 
 
-def publish_completion(record, fields, error=None, *, publish=None, result=None):
+def publish_completion(record, fields, error=None, *, publish=None):
     """Publish completed file facts, preserving an unconfirmed write as an operation error."""
     if fields["file_state"] == RunFileState.FAILED:
         if error is None:
@@ -222,25 +225,22 @@ def publish_completion(record, fields, error=None, *, publish=None, result=None)
     except BaseException as exc:
         # Even when an actual file operation failed, this publication may
         # not have committed its diagnosis. Do not acknowledge the receipt.
-        return None, result, exc
-    return confirmed, result, error
+        return None, exc
+    return confirmed, error
 
 
-def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
-                 process_result=None):
-    """Complete confirmed output under ownership, synchronously.
+def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True):
+    """Settle confirmed file collection, independently of application processing.
 
-    Return (confirmed record, processed application result, error). A pending phase
-    returns its confirmed record; only an unconfirmed operation returns no record.
-    An interrupted collection keeps its committed checkpoint for explicit retry.
-    History supplies no processor; a live owner can continue from READY directly.
+    Return (confirmed record, error). READY is a confirmed collection boundary.
+    Interrupted or unconfirmed writes return no record and retain their checkpoint.
     """
     if not record.state.is_terminal:
         raise ValueError("Completion requires a confirmed terminal execution state")
 
     try:
         if not record.is_active:
-            return record, None, None
+            return record, None
         if close_error is not None:
             if record.file_state.is_finalizing:
                 fields = collection_fields(record, collection_error=close_error)
@@ -250,33 +250,20 @@ def finish_files(record, *, publish=None, close_error=None, retrieve_ended=True,
                 fields = failed_file_fields(record, close_error)
             return publish_completion(record, fields, close_error, publish=publish)
         if record.file_state == RunFileState.WAITING:
-            return record, None, None
+            return record, None
         if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
             record, fields, error = collect_result_files(
                 record, publish=publish, retrieve_ended=retrieve_ended,
             )
-            receipt, result, error = publish_completion(
-                record, fields, error, publish=publish,
-            )
-            if receipt is None or receipt.file_state != RunFileState.READY:
-                return receipt, result, error
-            record = receipt
+            record, error = publish_completion(record, fields, error, publish=publish)
+            if record is None or record.file_state != RunFileState.READY:
+                return record, error
         if record.state == RunState.CANCELLED:
             return publish_completion(
                 record, dict(file_state=RunFileState.DONE),
                 publish=publish,
             )
-        if record.file_state == RunFileState.POSTPROCESSING or process_result is None:
-            return record, None, None
-        try:
-            check_processing(record)
-            verify_processing_files(record)
-        except BaseException as exc:
-            fields = failed_file_fields(record, exc, phase=FailurePhase.POSTPROCESSING)
-            return publish_completion(record, fields, exc, publish=publish)
-        claimed = (publish or record.update_files)(file_state=RunFileState.POSTPROCESSING)
-        return complete_processing(claimed, process_result, publish=publish)
+        return record, None
     except BaseException as exc:
-        # In particular, a claim or checkpoint publication can fail after commit.
-        # Neither the caller nor this function may manufacture a file failure then.
-        return None, None, exc
+        # A checkpoint publication can fail after commit. Never invent a file failure.
+        return None, exc

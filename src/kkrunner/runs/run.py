@@ -24,8 +24,9 @@ from kkrunner.runs.files import (
     acknowledge_receipts,
 )
 from kkrunner.runs.processing import (
-    ProcessingPending, captured_outcome, finish_files,
-    skipped_collection_fields,
+    ProcessingPending, captured_outcome, check_processing, complete_processing,
+    failed_file_fields, finish_files, publish_completion, skipped_collection_fields,
+    verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import resolve_record
@@ -319,10 +320,24 @@ class Run:
                     self.result = captured_outcome(record)
                     self._exception = close_error
                 return
-            confirmed, self.result, error = finish_files(
+            confirmed, error = finish_files(
                 record, publish=self._set_file_state, close_error=close_error,
-                process_result=self._process_result,
             )
+            if (error is None and confirmed.file_state == RunFileState.READY
+                    and self._process_result is not None):
+                try:
+                    check_processing(confirmed)
+                    verify_processing_files(confirmed)
+                except BaseException as exc:
+                    fields = failed_file_fields(confirmed, exc, phase=FailurePhase.POSTPROCESSING)
+                    confirmed, error = publish_completion(
+                        confirmed, fields, exc, publish=self._set_file_state,
+                    )
+                else:
+                    claimed = self._set_file_state(RunFileState.POSTPROCESSING)
+                    confirmed, self.result, error = complete_processing(
+                        claimed, self._process_result, publish=self._set_file_state,
+                    )
             if record.file_state.is_finalizing:
                 receipt = confirmed
             if confirmed is not None and confirmed.file_state == RunFileState.DONE:

@@ -982,7 +982,7 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path, pro
     if producer_error is None:
         record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
 
-    confirmed, _, error = finish_files(record, close_error=OSError("close failed"))
+    confirmed, error = finish_files(record, close_error=OSError("close failed"))
     assert str(error) == confirmed.file_message == ("close failed" if producer_error is None else producer_error)
     assert confirmed.file_failure_phase == (FailurePhase.DISCOVERY if producer_error is None else FailurePhase.OUTPUT)
     assert confirmed.file_state == RunFileState.FAILED
