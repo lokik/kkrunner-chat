@@ -1,3 +1,4 @@
+from tests._helpers import project_request, stage_request
 from kkrunner.files.availability import materialize_inputs
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
@@ -34,7 +35,7 @@ def mapped_request(spec, *, selected_entries=()):
         SshTarget("cluster"), spec.files,
         directory, mapping,
     )
-    return spec.to_request(directory, files, selected={entry.remote_path: entry for entry in selected_entries})
+    return project_request(spec, directory, files, selected={entry.remote_path: entry for entry in selected_entries})
 
 
 def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
@@ -387,7 +388,7 @@ def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_
     spec = ExecutionSpec.from_declarations(
         ("true",),directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,))
     staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    request, _ = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
+    request, _ = stage_request(session.target, session.files, staging_directory, spec=spec, allow_live_streams=True)
     assert request["input_file"] == str(main)
     assert not request["protected_patterns"]
     prepare_target_outputs(request)
@@ -565,7 +566,7 @@ def test_remote_request_uses_prepared_local_directory_after_cwd_change(tmp_path,
     files = spec.files
     directory, files = map_submission(target, files, directory, mapping)
     monkeypatch.chdir(other)
-    request = spec.to_request(directory, files, selected={
+    request = project_request(spec, directory, files, selected={
         "/remote/work/input.dat": FileEntry(work / "input.dat", "/remote/work/input.dat"),
     })
     assert request["directory"] == "/remote/work"
@@ -607,7 +608,7 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
         )
     }
     mapped_directory, files = map_submission(target, manifest, directory, mapping)
-    request = spec.to_request(mapped_directory, files, selected={
+    request = project_request(spec, mapped_directory, files, selected={
         "/remote/first/work/input.dat": FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
     })
     assert request["directory"] == "/remote/first/work"
@@ -748,7 +749,7 @@ def test_local_staging_commits_input_members_before_target_cleanup(tmp_path):
     spec = ExecutionSpec.from_declarations(
         ("program", first.name),directory=tmp_path, input_files=("part-*.dat",), output_files=("*.dat",))
     staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec, sync=False)
     member, = staged_files.inputs
     assert (staged_files.input_declarations is None)
     assert member.local_path == str(first)
@@ -975,7 +976,7 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present):
     declared = session.files
     assert declared.input is declared.stdin is declared.inputs[0]
     assert len(declared.inputs) == 1
-    request, files = file_session_module.prepare_submission(session.target, session.files, directory, spec=spec, sync=False)
+    request, files = stage_request(session.target, session.files, directory, spec=spec, sync=False)
     assert request["input_file"] == request["stdin"] == str(source)
     assert session.files is declared
     assert (files.input_declarations is None)
@@ -1003,7 +1004,7 @@ def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
         cache_files=("cache-*.dat",), output_files=("*.dat",),
     )
     directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    request, captured = file_session_module.prepare_submission(
+    request, captured = stage_request(
         session.target, session.files, directory, spec=spec, sync=False,
     )
     late_input = tmp_path / "input-late.dat"

@@ -188,10 +188,8 @@ class DirectBackend(Backend):
 
         try:
             # Resolve the selected command on its execution host before touching outputs.
-            prepared = prepare_mpi(request)
-            request = prepared["request"]
-            mpi_warning = prepared["warning"]
-            if not prepared["use_stdin"]:
+            argv, use_stdin, mpi_warning = prepare_mpi(request)
+            if not use_stdin:
                 stdin = None
             outputs = dict(files or {})
             paths = {"out": request.get("output_file"), "err": request.get("error_file")}
@@ -212,7 +210,7 @@ class DirectBackend(Backend):
             stopping = None
             tasks = []
             with ExitStack() as resources, ExitStack() as launch_resources:
-                stdin_path = request.get("stdin")
+                stdin_path = request.get("stdin") if use_stdin else None
                 input_stream = stdin if stdin is not None else (
                     launch_resources.enter_context(open(stdin_path, "rb")) if stdin_path else asyncio.subprocess.DEVNULL
                 )
@@ -325,7 +323,7 @@ class DirectBackend(Backend):
                         # Popen does not kill a running child when the caller
                         # discards its handle or shuts down its event loop.
                         child = subprocess.Popen(
-                            request["argv"], cwd=request["directory"], stdin=input_stream,
+                            argv, cwd=request["directory"], stdin=input_stream,
                             stdout=outputs.get("out", subprocess.DEVNULL),
                             stderr=outputs.get("err", subprocess.DEVNULL),
                             start_new_session=True,
@@ -367,7 +365,7 @@ class DirectBackend(Backend):
                     else:
                         stop_requested = asyncio.get_running_loop().create_future()
                         child, exited = await start_piped_process(
-                            request["argv"], cwd=request["directory"], stdin=input_stream,
+                            argv, cwd=request["directory"], stdin=input_stream,
                         )
                         facts = dict(await collect_piped_process(
                             child, exited, stop_requested, emit, on_started=accept, on_exit=native_exit,

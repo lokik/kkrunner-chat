@@ -418,12 +418,23 @@ class Run:
             # Stage exclusively from the adopted namespace, not the proposal.
             record = self._record
             execution = record.execution
-            request, files = prepare_submission(
+            selected, files = prepare_submission(
                 execution.target, record.files, execution.directory, spec=self._spec,
                 allow_live_streams=execution.backend.implementation.accepts_local_io,
                 sync=record.durable,
                 digest_inputs=record.requires_file_digests or validate_inputs is not None,
             )
+            try:
+                request = self._spec.to_request(
+                    execution.directory, record.files, selected=selected,
+                    backend_options=execution.backend.options,
+                    submission_key=execution.submission_key, detached=record.detached,
+                )
+            except Exception as exc:
+                if execution.target.is_local and not isinstance(exc, OSError):
+                    raise
+                raise SubmissionNotStarted(str(exc)) from exc
+            del selected
             self._set_file_state(RunFileState.PREPROCESSING, files=files)
 
             if self.state == RunState.CANCELLED:
@@ -636,9 +647,7 @@ class Run:
 
     def _submit_native(self, record, request, *, follow_options, submit_only=False):
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
-        execution, detached = record.execution, record.detached
-        request = dict(request, submission_key=execution.submission_key,
-                       backend_options=dict(execution.backend.options), detached=detached)
+        execution = record.execution
         backend = execution.backend.implementation
         streaming = hasattr(backend, "stream") and (not submit_only or not hasattr(backend, "submit"))
         operation = Operation.for_backend(backend, "stream" if streaming else "submit")

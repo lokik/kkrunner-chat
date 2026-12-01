@@ -1,3 +1,4 @@
+from tests._helpers import stage_request, project_request
 from tests._helpers import ordinary_outputs
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration, configured_run
@@ -204,7 +205,7 @@ def test_remote_input_file_and_stdin_staged_only_once(tmp_path, transfer_log):
     staging_directory, session = mapped_file_session(executor, spec)
 
     try:
-        request, _ = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+        request, _ = stage_request(session.target, session.files, staging_directory, spec=spec)
         target = remote_root / "calculation" / "input.txt"
         assert request["input_file"] == str(target)
         assert request["stdin"] == str(target)
@@ -674,7 +675,7 @@ def test_remote_argv_reuses_staged_path_identity(tmp_path):
     arguments = ("program", "input.dat", source, "--verbose", "./missing.dat")
     spec = ExecutionSpec.from_declarations(arguments,directory=work)
     entry = FileEntry(source, "/remote/work/input.dat")
-    request = spec.to_request(
+    request = project_request(spec, 
         WorkingDirectory(work, "/remote/work"),
         FileManifest(input_declarations=(entry,)), selected={entry.remote_path: entry},
     )
@@ -1437,7 +1438,7 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
         **_launch(local, remote, input_files=policy),
     )
     staging_directory, session = mapped_file_session(_executor(target), spec)
-    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec, sync=False)
     expected_uploads = names if policy == FileSyncPolicy.CHANGED else ()
     assert sorted(destination.name for _, destination in transfer_log.uploads) == sorted(expected_uploads)
     assert set(request["protected_files"]) == {str(remote / name) for name in names}
@@ -1568,7 +1569,7 @@ def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
         **_launch(local, remote),
     )
     staging_directory, session = mapped_file_session(_executor(Target()), spec)
-    request, _ = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+    request, _ = stage_request(session.target, session.files, staging_directory, spec=spec, sync=False)
     expected = tuple(str(remote / name) for name in ("before.dat", "tree/child", "after.dat"))
     assert queries == [expected]
     assert request["protected_files"] == [
@@ -2080,7 +2081,7 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
         **_launch(local, remote, input_files=policy),
     )
     staging_directory, session = mapped_file_session(_executor(), spec)
-    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
+    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
     assert {Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None} == {local / "kept.dat"}
     assert (staged_files.input_declarations is None)
@@ -2151,7 +2152,7 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
         **_launch(local, remote, input_files=FileSyncPolicy.NEVER),
     )
     staging_directory, session = mapped_file_session(_executor(), spec)
-    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
+    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec, sync=False, digest_inputs=False)
     assert (staged_files.input_declarations is None)
     main, retained = staged_files.inputs
     assert staged_files.input is main

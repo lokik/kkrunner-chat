@@ -240,10 +240,9 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         request = normalize_request(request)
         if not request["detached"] and initial_follower is None:
             raise ValueError("Attached supervisor requires an initial observer")
-        prepared = prepare_mpi(request)
-        if prepared["warning"] is not None:
-            warnings.warn(prepared["warning"], MpiNotFoundWarning, stacklevel=2)
-        execution = prepared["request"]
+        argv, use_stdin, warning = prepare_mpi(request)
+        if warning is not None:
+            warnings.warn(warning, MpiNotFoundWarning, stacklevel=2)
         directory = Path(request["directory"])
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -262,9 +261,9 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
 
     submission_key = request.get("submission_key")
     worker_spec = {
-        "argv": execution["argv"],
+        "argv": argv,
         "directory": os.fspath(directory),
-        "stdin": execution["stdin"],
+        "stdin": request["stdin"] if use_stdin else None,
         "channels": channels,
         "detached": request["detached"],
         "submission_key": submission_key,

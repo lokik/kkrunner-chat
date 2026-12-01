@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from kkrunner.backends.support.messages import status_reply
+from kkrunner.backends.support.process import select_payload
 from kkrunner.execution import FailurePhase, RunState
 
 from kkrunner.files.availability import prepare_target_outputs
@@ -24,10 +25,8 @@ def scheduler_status(state, code=None, message=None):
 
 def scheduler_payload(request):
     """Select the compute-node payload, stdin and active MPI configuration."""
-    mpi = request["mpi"]
-    if request["mpi_argv"] is not None and (mpi.get("required") or mpi.get("autodetect") or mpi.get("launcher")):
-        return request["mpi_argv"], request["stdin"] if request["mpi_uses_stdin"] else None, mpi
-    return request["argv"], request["stdin"], None
+    argv, use_stdin, mpi = select_payload(request)
+    return argv, request.get("stdin") if use_stdin else None, mpi
 
 
 def prepare_outputs(request):

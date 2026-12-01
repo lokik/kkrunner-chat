@@ -19,8 +19,8 @@ from tests._helpers import local_execution_request
 def prepared_argv(monkeypatch, mpi):
     """Exercise launcher selection with simulated host executables."""
     monkeypatch.setattr(mpi_runtime, "validate_executable", lambda *args, **kwargs: None)
-    reply = mpi_runtime.prepare_mpi({"argv": ["serial"], "mpi_argv": ["parallel"], "mpi": asdict(mpi)})
-    return tuple(reply["request"]["argv"])
+    argv, _, _ = mpi_runtime.prepare_mpi({"argv": ["serial"], "mpi_argv": ["parallel"], "mpi": asdict(mpi)})
+    return tuple(argv)
 
 
 @pytest.mark.parametrize(
@@ -138,9 +138,10 @@ def test_target_prepares_serial_or_parallel_command_without_changing_source(monk
         mpi_argv=(str(parallel), "run.inp"),
         mpi=MpiSpec.from_value(16),stdin="run.inp", directory=str(tmp_path))
     request = local_execution_request(spec)
-    outcome = mpi_runtime.prepare_mpi(request)
-    assert outcome["request"]["argv"] == ["srun", "-n", "16", str(parallel), "run.inp"]
-    assert outcome["request"]["stdin"] == str(tmp_path / "run.inp")
+    argv, use_stdin, warning = mpi_runtime.prepare_mpi(request)
+    assert argv == ["srun", "-n", "16", str(parallel), "run.inp"]
+    assert use_stdin and warning is None
+    assert request["stdin"] == str(tmp_path / "run.inp")
     assert request["argv"] == ["serial-program"]
     assert spec.argv == ("serial-program",)
 
@@ -157,9 +158,9 @@ def test_serial_preparation_validates_only_serial_command(monkeypatch, mpi, para
         "argv": ["serial"], "mpi_argv": parallel, "mpi": MpiSpec.from_value(mpi).to_dict(),
         "directory": "/work", "stdin": "input", "mpi_uses_stdin": False,
     }
-    assert mpi_runtime.prepare_mpi(request) == {
-        "request": request, "warning": None, "use_stdin": True,
-    }
+    argv, use_stdin, warning = mpi_runtime.prepare_mpi(request)
+    assert argv is request["argv"]
+    assert use_stdin and warning is None
     assert checked == [("serial", "/work")]
 
 
@@ -176,11 +177,11 @@ def test_missing_mpi_launcher_respects_required_and_warning_policy(monkeypatch, 
         with pytest.raises(FileNotFoundError, match="no MPI launcher"):
             mpi_runtime.prepare_mpi(request)
     else:
-        resolved = mpi_runtime.prepare_mpi(request)
-        assert resolved["request"]["argv"] == [sys.executable]
-        assert bool(resolved["warning"]) is warn
+        argv, use_stdin, warning = mpi_runtime.prepare_mpi(request)
+        assert argv is request["argv"] and use_stdin
+        assert bool(warning) is warn
         if warn:
-            assert "without MPI" in resolved["warning"]
+            assert "without MPI" in warning
 
 
 def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
@@ -190,9 +191,8 @@ def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
         mpi=MpiSpec.from_value((sys.executable,)),stdin="separate.inp")
     with_stdin = mpi_runtime.prepare_mpi(local_execution_request(spec))
     without_stdin = mpi_runtime.prepare_mpi(local_execution_request(replace(spec, mpi_uses_stdin=False)))
-    assert with_stdin["request"]["stdin"] is not None
-    assert without_stdin["request"]["stdin"] is None
-    assert without_stdin["use_stdin"] is False
+    assert with_stdin[1] is True
+    assert without_stdin[1] is False
 
 
 @pytest.mark.parametrize("parallel", [False, True])
@@ -242,3 +242,19 @@ def test_direct_mpi_fallback_warning_is_returned_to_client_once(monkeypatch, tmp
         assert run.run().return_code == 0
     assert len(captured) == 1
     assert (tmp_path / "out").read_text() == "serial\n"
+
+
+@pytest.mark.parametrize("mpi, parallel, use_stdin", [
+    (False, None, True), (True, None, True), (False, ["parallel"], True),
+    (True, ["parallel"], False), ("auto", ["parallel"], False),
+])
+def test_scheduler_payload_uses_shared_selection(mpi, parallel, use_stdin):
+    from kkrunner.backends.support.scheduler import scheduler_payload
+
+    request = {"argv": ["serial"], "mpi_argv": parallel,
+               "mpi": MpiSpec.from_value(mpi).to_dict(),
+               "mpi_uses_stdin": False, "stdin": "/work/input"}
+    argv, stdin, active = scheduler_payload(request)
+    assert argv is (request["argv"] if use_stdin else parallel)
+    assert stdin == ("/work/input" if use_stdin else None)
+    assert active is (None if use_stdin else request["mpi"])

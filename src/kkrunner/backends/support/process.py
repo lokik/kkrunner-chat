@@ -59,17 +59,26 @@ def mpi_launcher_arguments(launcher, process_count):
 
 
 @portable
-@depends_on(validate_executable, mpi_launcher_arguments)
+def select_payload(request):
+    """Select the requested command and stdin policy before host-specific MPI resolution."""
+    mpi = request.get("mpi") or {}
+    parallel = request.get("mpi_argv")
+    if parallel is not None and (mpi.get("required") or mpi.get("autodetect") or mpi.get("launcher")):
+        return parallel, request.get("mpi_uses_stdin", True), mpi
+    return request["argv"], True, None
+
+
+@portable
+@depends_on(validate_executable, mpi_launcher_arguments, select_payload)
 def prepare_mpi(request):
-    """Resolve MPI and check the selected process command on its host."""
+    """Return argv, whether to use stdin, and an optional warning on the execution host."""
     import errno
     import os
     import shutil
 
-    prepared = dict(request)
-    result = {"request": prepared, "warning": None, "use_stdin": True}
-    # Without a parallel command, MPI settings do not participate in launch.
-    mpi = (request.get("mpi") or {}) if request.get("mpi_argv") is not None else {}
+    argv, use_stdin, mpi = select_payload(request)
+    mpi = mpi or {}
+    warning = None
     launcher = tuple(mpi.get("launcher") or ())
     if not launcher and (mpi.get("required") or mpi.get("autodetect")):
         affinity = getattr(os, "sched_getaffinity", None)
@@ -87,19 +96,16 @@ def prepare_mpi(request):
         if mpi.get("required"):
             raise FileNotFoundError(errno.ENOENT, "MPI was requested but no MPI launcher was found")
         if mpi.get("autodetect") and mpi.get("warning", True):
-            result["warning"] = "MPI autodetection did not find an MPI launcher; the calculation will run without MPI."
-        validate_executable(request["argv"][0], directory=request.get("directory"))
-        return result
+            warning = "MPI autodetection did not find an MPI launcher; the calculation will run without MPI."
+        argv = request["argv"]
+        validate_executable(argv[0], directory=request.get("directory"))
+        return argv, True, warning
     # MPI can hide an exec failure behind launcher-specific diagnostics.
     # Validate the selected payload before handing it to the launcher.
     validate_executable(launcher[0], directory=request.get("directory"))
-    validate_executable(request["mpi_argv"][0], directory=request.get("directory"))
+    validate_executable(argv[0], directory=request.get("directory"))
     launcher = mpi_launcher_arguments(launcher, mpi.get("process_count"))
-    prepared["argv"] = [*launcher, *request["mpi_argv"]]
-    if not request.get("mpi_uses_stdin", True):
-        prepared["stdin"] = None
-        result["use_stdin"] = False
-    return result
+    return [*launcher, *argv], use_stdin, warning
 
 
 @portable

@@ -148,7 +148,7 @@ class ExecutionSpec:
                 if value is not None and (entry is None or entry.local_path is None):
                     raise ValueError(message)
 
-    def to_request(self, directory, files, *, selected):
+    def to_request(self, directory, files, *, selected, backend_options, submission_key, detached):
         """Project the prepared namespace to the target operation's wire values.
 
         The selection is the staging map keyed by concrete target pathname.
@@ -181,6 +181,9 @@ class ExecutionSpec:
         primary, stdin = files.input, files.stdin
         stdout, stderr = files.outputs.stdout, files.outputs.stderr
         return {
+            "backend_options": dict(backend_options),
+            "submission_key": submission_key,
+            "detached": detached,
             "argv": arguments(self.argv),
             "mpi_argv": None if self.mpi_argv is None else arguments(self.mpi_argv),
             "mpi_uses_stdin": self.mpi_uses_stdin,

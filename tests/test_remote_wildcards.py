@@ -1,3 +1,4 @@
+from tests._helpers import stage_request
 from tests._helpers import selected_outputs
 from tests._helpers import named_outputs, ordinary_outputs
 from ._helpers import input_version, input_versions
@@ -486,7 +487,7 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
         declared_output_files=("*.dat",),
     )
     staging_directory, session = mapped_file_session(client, spec)
-    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec)
     prepare_target_outputs(request)
     assert (remote_workdir / original.name).read_text() == "input"
     assert not stale.exists()

@@ -1,13 +1,11 @@
+from tests._helpers import stage_request
 from tests._helpers import ordinary_outputs
 from tests._helpers import execution_configuration
 
-from kkrunner.targets import Target as TransportTarget
 from ._helpers import mapped_file_session
-import kkrunner.client.file_session as file_session_module
 from kkrunner.backends.config import BackendConfig
 """Backend selection and file staging have one target-only wire request."""
 
-from threading import get_ident
 import json
 from dataclasses import asdict
 
@@ -16,55 +14,11 @@ from kkrunner.execution import MpiSpec
 
 from kkrunner.files import FileMapping
 from kkrunner import Run
-from kkrunner.runs.records import RunRecord
 from kkrunner.backends import PsijBackend, DirectBackend, SupervisedBackend
 
 import pytest
-from kkrunner.files import FileManifest
 
 from .test_transport import _LoopbackSshTransport
-
-
-def submitted_request(backend, request, *, detached, submission_key=None):
-    captured = []
-    facts = {"remote_id": "accepted", "state": "running"}
-
-    caller = get_ident()
-
-    class CaptureTarget(TransportTarget):
-        def call(self, operation, request):
-            assert get_ident() == caller
-            assert operation.method == "submit"
-            captured.append(request)
-            return facts
-
-        async def open_call(self, operation, request, on_output, **options):
-            assert get_ident() != caller
-            assert operation.method == "stream"
-            captured.append(request)
-            return self
-
-        async def wait(self, *, acceptance=False):
-            assert acceptance
-            return facts
-
-        async def close(self):
-            pass
-
-    binding = Run(record=RunRecord.new(directory=".", target=CaptureTarget(), backend=backend,
-                                       submission_key=submission_key, detached=detached))
-    try:
-        identity, status, interrupted = binding._submit_native(
-            binding.record, request, submit_only=True,
-            follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
-        )
-        assert identity == "accepted"
-        assert status.state.value == "running"
-        assert interrupted is None
-    finally:
-        assert binding._close_call() == (None, None)
-    result, = captured
-    return result
 
 
 def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
@@ -93,9 +47,9 @@ def test_remote_request_carries_target_backend_options_and_mpi_intent(tmp_path):
         input_files=(input_file, potential),
     )
     staging_directory, part_files = mapped_file_session(client, spec)
-    request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
-    manifest = staged_files
-    request = submitted_request(client.backend, request, detached=True, submission_key="test-run")
+    request, manifest = stage_request(part_files.target, part_files.files, staging_directory,
+                                      spec=spec, backend=client.backend, detached=True,
+                                      submission_key="test-run")
     remote_directory = remote_root / "calculation"
     assert request["backend_options"] == {"executor_name": "slurm", "url": None}
     assert request["submission_key"] == "test-run"
@@ -132,8 +86,8 @@ def test_untracked_remote_request_has_no_client_submission_key(tmp_path):
     spec = ExecutionSpec.from_declarations(
         argv=("program",),directory=directory, mapping=FileMapping(local_root=root, remote_root=remote_root))
     staging_directory, part_files = mapped_file_session(client, spec)
-    request, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
-    complete = submitted_request(client.backend, request, detached=True)
+    complete, _ = stage_request(part_files.target, part_files.files, staging_directory,
+                                spec=spec, backend=client.backend, detached=True)
     assert complete["submission_key"] is None
 
 
@@ -154,9 +108,8 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
         mapping=FileMapping(local_root=root, remote_root=remote_root),
     )
     staging_directory, part_files = mapped_file_session(client, spec)
-    request, staged_files = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
-    manifest = staged_files
-    complete = submitted_request(client.backend, request, detached=False)
+    complete, manifest = stage_request(part_files.target, part_files.files, staging_directory,
+                                       spec=spec, backend=client.backend, detached=False)
     remote_dir = remote_root / "work"
     assert complete["output_declarations"] == [[str(remote_dir / "plot-*.dat"), "pattern"]]
     assert complete["protected_files"] == [str(remote_dir / "restart.dat")]
@@ -168,14 +121,51 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     assert manifest.outputs.caches[0].remote_path == str(remote_dir / "restart.dat")
 
 
-@pytest.mark.parametrize("backend,detached", [(DirectBackend, True), (SupervisedBackend, False)])
-def test_submission_binding_owns_effective_detachment(tmp_path, backend, detached):
-    client = execution_configuration(backend)
-    spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path)
-    staging_directory, part_files = mapped_file_session(client, spec)
-    prepared, _ = file_session_module.prepare_submission(part_files.target, part_files.files, staging_directory, spec=spec)
-    assert not {"backend", "backend_options", "submission_key", "detached"}.intersection(prepared)
-    request = submitted_request(client.backend, prepared, detached=detached, submission_key="native-submission")
-    assert request["backend_options"] == dict(client.backend.options)
-    assert request["submission_key"] == "native-submission"
+@pytest.mark.parametrize("backend,detached,tracked", [
+    (DirectBackend, True, True), (SupervisedBackend, False, False), (PsijBackend, True, False),
+])
+def test_run_dispatches_complete_request(tmp_path, monkeypatch, backend, detached, tracked):
+    from kkrunner.runs.manager import RunManager
+    from kkrunner.runs.records import RunStore
+    from kkrunner.targets import LocalTarget
+
+    captured = []
+    accepted = {"remote_id": "accepted", "state": "running"}
+
+    class Call:
+        async def wait(self, subscription=None, *, acceptance=False):
+            if acceptance:
+                return accepted
+            return dict(accepted, state="finished", return_code=0, output_drained=True)
+
+        async def close(self):
+            return None
+
+    async def open_call(self, operation, request, on_output, **options):
+        assert operation.method == "stream"
+        captured.append(request)
+        return Call()
+
+    def call(self, operation, request):
+        assert operation.method == "submit"
+        captured.append(request)
+        return accepted
+
+    monkeypatch.setattr(LocalTarget, "open_call", open_call)
+    monkeypatch.setattr(LocalTarget, "call", call)
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path)
+    config = execution_configuration(backend)
+    manager = RunManager(RunStore(tmp_path / "history")) if tracked else False
+    run = Run.create(spec, backend=config.backend, tracked=manager, detached=detached)
+    if detached:
+        run.submit()
+    else:
+        run.run()
+    request, = captured
+    assert request["backend_options"] == dict(config.backend.options)
+    assert request["submission_key"] == run.record.execution.submission_key
+    assert bool(request["submission_key"]) is tracked
     assert request["detached"] is detached
+    assert request["argv"] == ["true"]
+    assert request["directory"] == str(tmp_path)
+    assert run.backend_id == "accepted"

@@ -291,7 +291,7 @@ def _flush_declared_handles(spec):
 
 
 def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_streams=False, sync=True, digest_inputs=True):
-    """Stage input files and return the native request and captured manifest."""
+    """Stage input files and return the concrete selection and captured manifest."""
     # The caller has reserved the paths and owns the output handles.
     if manifest.mapping is not None:
         manifest.mapping.validate()
@@ -315,7 +315,7 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
             endpoint, manifest, plan, input_targets,
             sync=sync, digest_inputs=digest_inputs,
         )
-        return spec.to_request(directory, manifest, selected=plan), captured
+        return plan, captured
     except Exception as exc:
         # Preserve local validation errors; remote preparation reports
         # failure before a native calculation has been launched.
