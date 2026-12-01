@@ -445,6 +445,7 @@ def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("Final capture must reuse the entry's publication evidence")
 
+    monkeypatch.setattr(OutputFiles, "versions_by_path", unexpected)
     monkeypatch.setattr(versions, "file_digest", unexpected)
     captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
     assert captured.captured_at is not None

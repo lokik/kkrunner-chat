@@ -351,35 +351,29 @@ def local_manifest(files, status):
 
 
 def snapshot_paths(paths, *, sync, previous=None, digest_regular_files=True):
-    """Synchronize and capture concrete regular-file paths."""
+    """Synchronize and capture distinct concrete regular-file paths."""
     versions = {}
     directories = set()
-    for path in sorted(set(paths)):
+    previous = previous or {}
+    for path in sorted(paths):
         if sync:
             sync_file_data(path)
             directories.add(os.path.dirname(path))
-        version = None if previous is None else previous.get(path)
-        if version is not None:
-            if version.digest is None:
-                # A metadata-only receipt has no old digest to compare against.
-                # Never replace its identity by hashing subsequently changed bytes.
-                if digest_regular_files or not version.is_current():
-                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-                versions[path] = version
-            else:
-                current = version.current(require_digest=True)
-                if current.digest != version.digest:
-                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
-                versions[path] = current
-        elif not digest_regular_files:
-            # A live, untracked consumer needs only a cheap local observation.
-            # Do not silently accept a disappeared or wrongly typed file.
-            version = FileVersion.capture(path, digest=False)
+        version = previous.get(path)
+        if version is None:
+            version = FileVersion.capture(path, digest=digest_regular_files,
+                                          require_digest=digest_regular_files)
             if version.fingerprint is None or not stat.S_ISREG(version.fingerprint.mode):
                 raise FileVersionCaptureError(f"Expected regular file at {path}")
-            versions[path] = version
-        else:
-            versions[path] = FileVersion.capture(path, require_digest=True)
+        elif version.digest is not None:
+            current = version.current(require_digest=True)
+            if current.digest != version.digest:
+                raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+            version = current
+        elif digest_regular_files or not version.is_current():
+            # A metadata-only receipt must never acquire a new content identity.
+            raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+        versions[path] = version
     for directory in sorted(directories):
         fsync_directory(directory)
     return versions
@@ -400,14 +394,17 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         raise ValueError("File capture requires materialized output membership")
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
-    paths = set()
+    paths, previous = set(), {}
     for entry in result_files.outputs.collected():
-        if entry.local_path is None or entry.availability_state != "available":
+        path = entry.local_path
+        if entry.version is not None:
+            previous[path] = entry.version
+        if path is None or entry.availability_state != "available":
             continue
         if entry.kind == "file":
-            paths.add(entry.local_path)
-        elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(entry.local_path).st_mode):
-            raise FileVersionCaptureError(f"Expected directory at {entry.local_path}")
-    versions = snapshot_paths(paths, sync=sync, previous=result_files.outputs.versions_by_path(),
+            paths.add(path)
+        elif entry.kind == "directory" and not stat.S_ISDIR(os.lstat(path).st_mode):
+            raise FileVersionCaptureError(f"Expected directory at {path}")
+    versions = snapshot_paths(paths, sync=sync, previous=previous,
                               digest_regular_files=digest_regular_files)
     return result_files.publish_results(versions=versions, captured_at=datetime.now(timezone.utc).isoformat())
