@@ -26,7 +26,6 @@ from kkrunner.support.growing_file_tail import controlled_named_files
 
 
 _STATE_MAP = {
-    "NEW": RunState.NEW,
     "STAGE_IN": RunState.QUEUED,
     "QUEUED": RunState.QUEUED,
     "ACTIVE": RunState.RUNNING,
@@ -36,18 +35,14 @@ _STATE_MAP = {
     "CANCELED": RunState.CANCELLED,
 }
 
-def psij_status(status, *, attached=False):
-    """Interpret native PSI/J job facts consistently across all observers.
+def psij_status(status):
+    """Interpret facts for a submitted native job.
 
-    A newly attached job reports NEW before PSI/J has received its real
-    scheduler status. That is UNKNOWN, not evidence of a new submission.
-    A completed job with a nonzero exit code is an execution failure.
+    PSI/J NEW is an unobserved scheduler state, not a new KKRunner run.
     """
     if status is None:
         return status_reply(RunState.UNKNOWN)
     state = _STATE_MAP.get(status.state.name, RunState.UNKNOWN)
-    if attached and state == RunState.NEW:
-        state = RunState.UNKNOWN
     return scheduler_status(state, status.exit_code, status.message)
 
 
@@ -78,7 +73,7 @@ def _job_handle(options, native_id):
 
 
 def _status_for_identity(remote_id):
-    return psij_status(_attach_job(remote_id).status, attached=True)
+    return psij_status(_attach_job(remote_id).status)
 
 
 class PsijBackend(Backend):
@@ -150,7 +145,7 @@ class PsijBackend(Backend):
     def cancel(remote_id: str) -> StatusReply:
         job = _attach_job(remote_id)
         job.cancel()
-        return psij_status(job.status, attached=True)
+        return psij_status(job.status)
 
     @staticmethod
     async def follow(
@@ -167,7 +162,7 @@ class PsijBackend(Backend):
             if finished.done():
                 return
             try:
-                facts = psij_status(status, attached=True)
+                facts = psij_status(status)
                 if RunState(facts["state"]).is_terminal:
                     finished.set_result(facts)
             except Exception as exc:
