@@ -48,16 +48,6 @@ def _submission(request, options, name):
     return args, script
 
 
-def _statuses(handles):
-    """Observe validated handles, preserving input order."""
-    keys = [(handle.get("cluster"), (handle["native_id"], handle["name"])) for handle in handles]
-    groups = {}
-    for cluster, identity in keys:
-        groups.setdefault(cluster, set()).add(identity)
-    observed = {cluster: scheduler.statuses(ids, cluster) for cluster, ids in groups.items()}
-    return [observed[cluster][identity] for cluster, identity in keys]
-
-
 class SlurmBackend(Backend):
     """Native batch jobs on one Slurm cluster per execution target."""
 
@@ -100,23 +90,30 @@ class SlurmBackend(Backend):
     @staticmethod
     def status(remote_ids):
         validate_status_ids(remote_ids)
-        handles = [decode_handle(ref, expected_kind="slurm") for ref in remote_ids]
-        return _statuses(handles)
+        keys, groups = [], {}
+        for ref in remote_ids:
+            handle = decode_handle(ref, expected_kind="slurm")
+            cluster, identity = handle.get("cluster"), (handle["native_id"], handle["name"])
+            keys.append((cluster, identity))
+            groups.setdefault(cluster, set()).add(identity)
+        observed = {cluster: scheduler.statuses(ids, cluster) for cluster, ids in groups.items()}
+        return [observed[cluster][identity] for cluster, identity in keys]
 
     @staticmethod
     def cancel(remote_id):
         handle = decode_handle(remote_id, expected_kind="slurm")
+        cluster, identity = handle.get("cluster"), (handle["native_id"], handle["name"])
         try:
             scheduler._scheduler_output(scheduler.scheduler_command(
-                "scancel", handle.get("cluster"), "--ctld", "--job-name=" + handle["name"], handle["native_id"],
+                "scancel", cluster, "--ctld", "--job-name=" + identity[1], identity[0],
             ))
         except subprocess.CalledProcessError:
-            facts = _statuses([handle])[0]
+            facts = scheduler.statuses({identity}, cluster)[identity]
             if not RunState(facts["state"]).is_terminal:
                 raise
             return facts
         # scancel acceptance is not proof of termination.
-        return _statuses([handle])[0]
+        return scheduler.statuses({identity}, cluster)[identity]
 
     @staticmethod
     def recover(run_id, backend_options, *, submitted_at=None):
