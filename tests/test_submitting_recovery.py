@@ -310,3 +310,92 @@ def test_unresolved_submission_reads_history_only_in_ownership_scope(tmp_path, m
             owner.release()
     assert owner.acquire(blocking=False)
     owner.release()
+
+
+@pytest.mark.parametrize("with_status", [False, True])
+@pytest.mark.parametrize("retrieve_ended", [False, True])
+def test_refresh_collects_recovered_remote_completion_according_to_policy(
+    tmp_path, monkeypatch, with_status, retrieve_ended,
+):
+    from kkrunner import RunFileState
+    from kkrunner.client import SshTarget, file_session
+    from kkrunner.files import FileMapping
+    from kkrunner.files.availability import snapshot_result_files
+
+    client = ExecutionClient(SupervisedBackend, target=SshTarget("cluster"))
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    use_test_client(manager, client)
+    output = tmp_path / "out"
+    record = manager.reserve(manager.new_record(
+        directory=tmp_path, remote_directory="/remote/job",
+        target=client.target, backend=client.backend,
+        submission_key="submission-key",
+        files=FileManifest(
+            outputs=OutputDeclarations(stdout=FileEntry(output, "/remote/job/out")),
+            mapping=FileMapping(tmp_path, "/remote/job"),
+        ),
+    ))
+    calls = []
+    terminal = {"state": "finished", "return_code": 0}
+
+    def invoke(target, operation, identity, *args, **kwargs):
+        assert target == client.target
+        method = operation.method
+        calls.append(method)
+        if method == "recover":
+            assert identity == record.execution.submission_key
+            result = {"remote_id": "native-job"}
+            if with_status:
+                result["status"] = terminal
+            return result
+        saved = manager.store.get(record.id)
+        assert saved.execution.backend_id == "native-job"
+        if method == "acknowledge_submission":
+            assert identity == record.execution.submission_key
+        elif method == "status":
+            assert identity == ["native-job"]
+            return [terminal]
+        elif method == "acknowledge":
+            assert identity == "native-job"
+            assert saved.file_state == RunFileState.DONE
+            assert saved.files.captured_at is not None
+        else:
+            pytest.fail(f"Unexpected remote operation: {method}")
+        return True
+
+    def collect(target, files, status, **kwargs):
+        assert target == client.target
+        assert status.state == RunState.FINISHED
+        saved = manager.store.get(record.id)
+        assert saved.file_state == RunFileState.COLLECTING
+        assert saved.files == files
+        calls.append("collect")
+        output.write_text("result")
+        files = files.publish_results(availability={str(output): ("available", None)})
+        return snapshot_result_files(files, **kwargs), None
+
+    monkeypatch.setattr(SshTarget, "call", invoke)
+    monkeypatch.setattr(file_session, "collect_results", collect)
+
+    recovered, = manager.refresh((record,), retrieve_ended=retrieve_ended)
+    assert recovered.state == RunState.FINISHED
+    assert recovered.execution.backend_id == "native-job"
+    expected = ["recover", "acknowledge_submission"]
+    if not with_status:
+        expected.append("status")
+    if retrieve_ended:
+        expected += ["collect", "acknowledge"]
+        assert recovered.file_state == RunFileState.DONE
+    else:
+        assert recovered.file_state == RunFileState.DISCOVERING
+        assert not output.exists()
+        assert recovered.files.captured_at is None
+        assert calls == expected
+        recovered, = manager.refresh((recovered,), retrieve_ended=True)
+        expected += ["collect", "acknowledge"]
+    assert recovered.file_state == RunFileState.DONE
+    assert recovered.files.captured_at is not None
+    assert output.read_text() == "result"
+    assert manager.store.get(record.id) == recovered
+    assert calls == expected
+
