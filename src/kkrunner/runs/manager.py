@@ -544,10 +544,11 @@ class RunManager:
         # Confirmed publication and recoverable submissions resolve history
         # in their ownership scopes instead.
         for key, record in current.items():
+            if self._completion_pending(record):
+                continue  # Resolve once, when attempting file ownership.
             if (record.file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
                     or (record.state.is_terminal and not record.is_active)
                     or (record.state != RunState.NEW and record.is_active
-                        and not self._completion_pending(record)
                         and (not record.execution.available or (
                             record.execution.backend_id is None
                             and not self._needs_submission_recovery(record))))):
