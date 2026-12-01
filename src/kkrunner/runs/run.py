@@ -25,7 +25,7 @@ from kkrunner.runs.files import (
 )
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, check_processing, complete_processing,
-    failed_file_fields, finish_files, publish_completion, skipped_collection_fields,
+    failed_file_fields, finish_files, skipped_collection_fields,
     verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord
@@ -327,10 +327,10 @@ class Run:
                     check_processing(confirmed)
                     verify_processing_files(confirmed)
                 except BaseException as exc:
-                    fields = failed_file_fields(confirmed, exc, phase=FailurePhase.POSTPROCESSING)
-                    confirmed, error = publish_completion(
-                        confirmed, fields, exc, publish=self._set_file_state,
+                    confirmed = self._set_file_state(
+                        **failed_file_fields(confirmed, exc, phase=FailurePhase.POSTPROCESSING)
                     )
+                    error = exc
                 else:
                     claimed = self._set_file_state(RunFileState.POSTPROCESSING)
                     confirmed, self.result, error = complete_processing(

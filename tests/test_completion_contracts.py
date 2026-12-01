@@ -1034,42 +1034,29 @@ def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tm
 
 @pytest.mark.parametrize("message", [None, "first failure"])
 @pytest.mark.parametrize("launch_failed", [False, True])
-def test_completion_uses_first_failed_file_diagnostic(tmp_path, monkeypatch, message, launch_failed):
+def test_completion_uses_first_failed_file_diagnostic(tmp_path, message, launch_failed):
     from kkrunner.execution import FailurePhase
-    from kkrunner.runs.processing import collection_fields
+    from kkrunner.runs.processing import finish_files
 
-    run, manager = _tracked_test_run(tmp_path, monkeypatch)
-    record = manager.reserve(run.record, preprocessing=True)
-    run._record = record
     files = FileManifest(outputs=OutputFiles((
         FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
         FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
         FileEntry(str(tmp_path / "pending"), availability_state="pending"),
-    )))
-
-    def unexpected(_):
-        pytest.fail("Completion must reuse its selected failed file")
-
-    monkeypatch.setattr(FileManifest, "availability_message", property(unexpected))
+    )).freeze())
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
               if launch_failed else ExecutionStatus(RunState.FINISHED, return_code=0))
-    from dataclasses import replace
-    observed = replace(record, state=status.state, return_code=status.return_code,
-                       failure_phase=status.failure_phase, files=files,
-                       file_state=RunFileState.COLLECTING)
-    fields = collection_fields(observed)
+    observed = record.update_native(status).update_files(file_state=RunFileState.COLLECTING)
+    with manager.store.observation_lock(observed):
+        confirmed, error = finish_files(observed)
+    assert confirmed == manager.store.get(record.id)
+    assert confirmed.file_state is RunFileState.FAILED
+    assert confirmed.file_failure_phase is FailurePhase.FILES
+    assert confirmed.file_message == (message or "File collection failed")
+    assert str(error) == confirmed.file_message
     if launch_failed:
-        assert fields["files"].outputs.entries[2].availability_state == "skipped"
-    with manager.store.observation_lock(record):
-        from kkrunner.runs.processing import publish_completion
-        _, run._exception = publish_completion(
-            observed, fields, None, publish=run._set_file_state,
-        )
-    saved = manager.store.get(record.id)
-    assert saved.file_state is RunFileState.FAILED
-    assert saved.file_failure_phase is FailurePhase.FILES
-    assert saved.file_message == (message or "File collection failed")
-    assert str(run.exception) == saved.file_message
+        assert confirmed.files.outputs.entries[2].availability_state == "skipped"
 
 
 def test_successful_completion_does_not_reclassify_files(tmp_path, monkeypatch):
