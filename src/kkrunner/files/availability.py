@@ -186,14 +186,11 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     # A glob expression is not an identity: another glob can match a literal
     # pathname containing exactly the same characters.
     known = {}
-    concrete = {}
-    for role, entries in files.outputs.result_groups():
+    for _, entries in files.outputs.result_groups():
         for entry in entries:
             if entry.kind == "pattern":
                 continue
             known[entry.local_path] = entry
-            if not remote or entry.remote_path is not None:
-                concrete[role, entry.local_path] = entry.remote_path if remote else entry.local_path
     map_other = cache(remote_to_local) if remote else None
     excluded = {}
     exclude = None
@@ -229,17 +226,16 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
             local = member.local_path
             previous = known.get(local)
             if previous is None:
-                member = replace(member, availability_state="pending" if remote else "available",
+                previous = replace(member, availability_state="pending" if remote else "available",
                                  availability_message=None, optional=kind == "cache" or declaration.optional,
                                  write=False)
-                known[local] = member
-                concrete[kind, local] = path
-                members[kind].append(member)
+                known[local] = previous
+                members[kind].append(previous)
             elif ("directory" if previous.kind == "tree" else previous.kind) != member_kind:
                 raise ValueError(f"Conflicting result member kinds: {local}")
-            if concrete.get((kind, local)) == path and kind == "output" and not declaration.optional:
-                required_paths.add(local)
-            if not remote and (known[local].availability_state == "available" or is_directory and local == pattern):
+            if kind == "output" and not declaration.optional:
+                required_paths.add((local, path))
+            if not remote and (previous.availability_state == "available" or is_directory and local == pattern):
                 local_available = True
 
         if remote and matched:
@@ -274,7 +270,8 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
         for entry in chain(selected, members[role]):
             if entry is None:
                 continue
-            if role == "output" and entry.optional and entry.local_path in required_paths:
+            source = entry.remote_path if remote else entry.local_path
+            if role == "output" and entry.optional and (entry.local_path, source) in required_paths:
                 entry = replace(entry, optional=False)
             yield entry
 
