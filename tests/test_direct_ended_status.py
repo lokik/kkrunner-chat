@@ -133,48 +133,15 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     assert completed.files.outputs.stdout.availability_state == "skipped"
     assert completed.file_state == RunFileState.READY
     manager.retry_postprocessing(completed, lambda outcome: None)
-    assert manager.store.get(completed.id).file_state == RunFileState.POSTPROCESSED
-
-
-def test_uncertain_exit_can_be_refined_by_authoritative_outcome(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    record = save_snapshot(record, state=RunState.RUNNING)
-    unknown = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None)))
-    assert unknown.state == RunState.FINISHED
-    confirmed = unknown.update_native(
-        ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7"),
+    processed = manager.store.get(completed.id)
+    assert processed.file_state == RunFileState.POSTPROCESSED
+    refined = processed.update_native(ExecutionStatus(
+        RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7",
+    ))
+    assert (refined.state, refined.return_code) == (RunState.FAILED, 7)
+    assert (refined.files, refined.file_state, refined.finished_at) == (
+        processed.files, processed.file_state, processed.finished_at,
     )
-    assert confirmed.files == unknown.files
-    assert confirmed.file_state == unknown.file_state
-    assert confirmed.state == RunState.FAILED
-    assert confirmed.return_code == 7
-
-
-def test_unverified_completion_does_not_claim_postprocessing(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-    record = save_snapshot(record, state=RunState.RUNNING)
-    from kkrunner.execution import ExecutionStatus
-    pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None))
-    assert pending.state == RunState.FINISHED
-    assert pending.file_state == RunFileState.DISCOVERING
-    assert pending.return_code is None
-    finished = manager.collect_files(pending.update_native(ExecutionStatus(RunState.FINISHED)))
-    assert finished.state == RunState.FINISHED
-    assert finished.return_code is None
-
-
-@pytest.mark.parametrize("code,expected", ((0, RunState.FINISHED), (7, RunState.FAILED)))
-def test_liveness_observation_preserves_known_exit_outcome(tmp_path, code, expected):
-    from kkrunner.execution import ExecutionStatus
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-    record = save_snapshot(record, state=expected, file_state=RunFileState.DISCOVERING, return_code=code)
-    observed = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=None))
-    assert observed.return_code == code
-    assert observed.state == expected
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
@@ -219,8 +186,9 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     assert ordinary_outputs(finished.files.outputs)[1].availability_state == "skipped"
 
 
+@pytest.mark.parametrize("tracked", [False, True])
 @pytest.mark.parametrize("backend", ("direct", "kkrunner", "psij"))
-def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, backend):
+def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, backend, tracked):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig(backend),
@@ -235,9 +203,17 @@ def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, bac
         assert operation.method == "status"
         raise OSError("Host unreachable")
     monkeypatch.setattr(LocalTarget, "call", unreachable)
-    refreshed = manager.refresh((record,))[0]
-    assert refreshed.state == RunState.UNKNOWN
-    assert "Host unreachable" in refreshed.message
+    from kkrunner import Run
+    from dataclasses import replace
+
+    run = Run(record=record if tracked else replace(record, store=None), manager=manager if tracked else None)
+    for _ in range(2):
+        assert run.refresh() == RunState.UNKNOWN
+        assert "Host unreachable" in run.record.message
+        assert run.record.return_code is None
+        assert run.record.is_active
+    if tracked:
+        assert manager.store.get(record.id) == run.record
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")

@@ -23,56 +23,71 @@ def _record(manager, tmp_path):
     ))
 
 
-def test_stale_observation_cannot_regress_newer_lifecycle_state(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    original = _record(manager, tmp_path)
-    submitting = save_snapshot(original, state=RunState.SUBMITTING)
+@pytest.mark.parametrize("memory", [False, True])
+def test_stale_native_replies_preserve_latest_evidence(tmp_path, memory):
+    from kkrunner import MemoryRunStore
+
+    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(store=store, directory=tmp_path))
+    submitting = save_snapshot(record, state=RunState.SUBMITTING)
     running = submitting.update_native(ExecutionStatus(RunState.RUNNING), backend_id="123")
-    merged = submitting.update_native(ExecutionStatus(RunState.QUEUED))
-    assert merged.state == RunState.RUNNING
-    assert merged.execution.backend_id == "123"
-    assert manager.store.get(original.id) == merged
-    assert running.execution.backend_id == "123"
+    assert submitting.update_native(ExecutionStatus(RunState.QUEUED)) == running
+    lost = running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
+    current = lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
+    assert lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
+    assert running.update_native(ExecutionStatus(RunState.RUNNING)) == current
+    assert store.get(record.id) == current
+    assert current.execution.backend_id == "123"
 
 
-def test_none_does_not_erase_known_completion_metadata(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    original = _record(manager, tmp_path)
-    stale = save_snapshot(original, state=RunState.RUNNING)
-    finished = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, message="complete"))
-    merged = stale.update_native(ExecutionStatus(RunState.RUNNING))
-    assert merged.state == RunState.FINISHED
-    assert merged.return_code == 0
-    assert merged.message == "complete"
-    assert manager.store.get(original.id) == merged
-    assert finished.state == RunState.FINISHED
+_EXIT_CASES = [
+    (ExecutionStatus(RunState.FINISHED, 0, message="complete"),
+     ExecutionStatus(RunState.RUNNING), (RunState.FINISHED, 0)),
+    (ExecutionStatus(RunState.FINISHED, 0),
+     ExecutionStatus(RunState.FAILED, 1), (RunState.FINISHED, 0)),
+    (ExecutionStatus(RunState.FINISHED, 0),
+     ExecutionStatus(RunState.FINISHED), (RunState.FINISHED, 0)),
+    (ExecutionStatus(RunState.FAILED, 7, failure_phase="execution"),
+     ExecutionStatus(RunState.FINISHED), (RunState.FAILED, 7)),
+    (ExecutionStatus(RunState.FINISHED),
+     ExecutionStatus(RunState.FINISHED), (RunState.FINISHED, None)),
+    (ExecutionStatus(RunState.FINISHED),
+     ExecutionStatus(RunState.FAILED, 7, failure_phase="execution"), (RunState.FAILED, 7)),
+    (ExecutionStatus(RunState.CANCELLED),
+     ExecutionStatus(RunState.FAILED, 7, failure_phase="execution"), (RunState.CANCELLED, 7)),
+    (ExecutionStatus(RunState.FINISHED),
+     ExecutionStatus(RunState.CANCELLED, 1), (RunState.CANCELLED, 1)),
+]
 
 
-def test_late_conflicting_final_state_does_not_replace_known_final_outcome(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    original = _record(manager, tmp_path)
-    running = save_snapshot(original, state=RunState.RUNNING)
-    running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    merged = running.update_native(ExecutionStatus(RunState.FAILED, return_code=1))
-    assert merged.state == RunState.FINISHED
-    assert merged.return_code == 0
-
-
-@pytest.mark.parametrize("initial, observed, expected", [
-    (RunState.FINISHED, RunState.FAILED, RunState.FAILED),
-    (RunState.CANCELLED, RunState.FAILED, RunState.CANCELLED),
-    (RunState.FINISHED, RunState.CANCELLED, RunState.CANCELLED),
+@pytest.mark.parametrize("storage, initial, observed, expected", [
+    *(("local", *case) for case in _EXIT_CASES),
+    *((storage, *_EXIT_CASES[index]) for storage in ("memory", "disk") for index in (0, 5)),
 ])
-def test_late_exit_code_refines_native_outcome(tmp_path, initial, observed, expected):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    ended = running.update_native(ExecutionStatus(initial))
-    assert ended.return_code is None
+def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, storage, initial, observed, expected):
+    from kkrunner import MemoryRunStore
 
-    refined = running.update_native(ExecutionStatus(observed, return_code=1))
-    assert (refined.state, refined.return_code) == (expected, 1)
-    assert manager.store.get(running.id) == refined
-    assert running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)) == refined
+    record = RunRecord.new(directory=tmp_path, processing_required=True)
+    store = None
+    if storage != "local":
+        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+        record = store.save(record)
+    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    ended = running.update_native(initial)
+    # The later reply was requested before the first exit was known.
+    merged = ended.update_native(observed, before=running) if store is None else running.update_native(observed)
+    assert (merged.state, merged.return_code) == expected
+    assert merged.execution == ended.execution
+    assert merged.files == ended.files
+    assert merged.file_state == ended.file_state == RunFileState.DISCOVERING
+    if initial.message is not None:
+        assert merged.message == initial.message
+    if expected[0] == RunState.CANCELLED:
+        assert merged.failure_phase is None
+    if expected[1] is not None:
+        assert merged.update_native(ExecutionStatus(RunState.FINISHED, 99)) == merged
+    if store is not None:
+        assert store.get(record.id) == merged
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -131,22 +146,6 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     assert late.files == completed.files
     assert late.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
     assert manager.store.get(running.id).files == completed.files
-
-
-def test_late_progress_cannot_publish_exit_code_before_completion(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    finished = running.update_native(ExecutionStatus(RunState.FINISHED))
-    assert finished.return_code is None
-
-    progress = running.update_native(ExecutionStatus(RunState.FINISHED))
-    assert progress.file_state == RunFileState.DISCOVERING
-    assert progress.state == finished.state
-    assert progress.return_code is None
-
-    completed = running.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
-    assert completed.state == RunState.FAILED
-    assert completed.return_code == 7
 
 
 def test_record_decodes_native_and_file_failure_phases_at_history_boundary(tmp_path):
@@ -364,16 +363,6 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
     resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
     assert resumed.state == RunState.RUNNING
     assert manager.store.get(running.id) == resumed
-
-
-def test_stale_same_state_reply_does_not_replace_native_diagnostic(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING)
-    lost = running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
-    current = lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
-    assert lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
 
 
 def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
@@ -699,7 +688,6 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     assert store.get(record.id) == failed
 
 
-
 @pytest.mark.parametrize("storage", ["local", "memory", "disk"])
 def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkeypatch):
     from kkrunner import MemoryRunStore
@@ -740,7 +728,6 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
     late = captured.update_files(files=files)
     assert late.updated_at == captured.updated_at
     assert late.files.outputs.stdout.version.fingerprint == updated.fingerprint
-
 
 
 @pytest.mark.parametrize("memory", [False, True])

@@ -556,40 +556,6 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
     assert "Output observation interrupted: follow connection lost" in caplog.messages
 
 
-def test_late_cancel_reply_does_not_replace_observed_outcome():
-    async def scenario():
-        from threading import Event
-        entered, release = Event(), Event()
-
-        from kkrunner.targets import LocalTarget
-
-        class Transport(LocalTarget):
-            def call(self, operation, token):
-                entered.set()
-                assert release.wait(5)
-                return {"state": "running"}
-
-            async def follow(self, *args, **kwargs):
-                return {"state": "finished", "return_code": 0}
-
-        backend = BackendConfig("kkrunner")
-        job = native_run(client=execution_configuration(backend, target=Transport()), backend_id="existing",
-                         initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-        cancellation = asyncio.create_task(asyncio.to_thread(job._cancel_native, job.record))
-        assert await asyncio.to_thread(entered.wait, 5)
-        assert await asyncio.to_thread(job._execute_native) is None
-        release.set()
-        status, error, interrupted = await cancellation
-        assert error is interrupted is None
-        assert status.state == RunState.RUNNING
-        assert _refresh(job) == job.record
-        assert job.record.return_code == 0
-
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    run_on_client_loop_sync(scenario)
-
-
 @pytest.mark.parametrize("detached", [False, True])
 def test_live_direct_cancellation_uses_process_owning_call(detached):
     from kkrunner.backends import DirectBackend
@@ -730,15 +696,29 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path, mon
     assert job.record.failure_phase is None
 
 
-@pytest.mark.parametrize("race", ["late_query_after_exit", "late_query_after_progress", "late_follow_after_exit"])
-def test_delayed_native_observation_cannot_replace_newer_evidence(monkeypatch, race):
+@pytest.mark.parametrize("tracked, race", [
+    (False, "late_query_after_exit"), (True, "late_query_after_exit"),
+    (False, "late_query_after_progress"), (True, "late_follow_after_exit"),
+    (False, "late_follow_after_exit"), (False, "late_cancel_after_exit"),
+    (True, "late_query_after_cancelled_exit"),
+])
+def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monkeypatch, tracked, race):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
+    from dataclasses import replace
+    from kkrunner import RunStore, RunManager
+    from kkrunner.runs.records import RunRecord
 
     execution = _BackendExecution()
     entered, release = Event(), Event()
     old = ExecutionStatus(RunState.QUEUED)
     exit_status = ExecutionStatus(RunState.FAILED, return_code=7)
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
+    record = RunRecord.new(directory=tmp_path, detached=True)
+    record = replace(record, file_state=RunFileState.WAITING)
+    if tracked:
+        record = manager.store.save(record)
+    record = record.update_native(old, backend_id="existing")
 
     def status(backend_id):
         assert backend_id == "existing"
@@ -755,45 +735,47 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(monkeypatch, r
             return ExecutionStatus(RunState.UNKNOWN), None, None
         return exit_status, None, None
 
+    @live_cancel
+    async def cancel(record):
+        assert record.execution.backend_id == "existing"
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return old
+
     execution.status = status
     execution._observe = observe
-    run = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=old, detached=True)
+    execution.cancel = cancel
+    run = _fake_run(monkeypatch, execution, record=record, manager=manager)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(drive_native, run) if race == "late_follow_after_exit" else pool.submit(run.refresh)
+        if race == "late_follow_after_exit":
+            future = pool.submit(run.wait)
+        elif race == "late_cancel_after_exit":
+            future = pool.submit(run.cancel)
+        else:
+            future = pool.submit(run.refresh)
         try:
             assert entered.wait(5)
             if race == "late_follow_after_exit":
                 run.refresh()
             elif race == "late_query_after_exit":
-                drive_native(run)
-            else:
+                assert run.wait().return_code == 7
+            elif race == "late_query_after_progress":
                 run._record_native(ExecutionStatus(RunState.RUNNING))
+            elif race == "late_query_after_cancelled_exit":
+                run._record_native(ExecutionStatus(RunState.CANCELLED))
+                run._record_native(exit_status)
+            else:
+                run._record_native(exit_status)
         finally:
             release.set()
         future.result(timeout=5)
-    assert (run.state, run.record.return_code) == (
-        (RunState.RUNNING, None) if race == "late_query_after_progress" else (RunState.FAILED, 7)
-    )
-
-
-def test_unavailable_status_does_not_restore_stale_running_state(monkeypatch):
-
-    from kkrunner.targets import LocalTarget
-
-    client = execution_configuration("direct")
-
-    def unavailable(self, operation, identities):
-        assert operation.method == "status"
-        assert identities == ["existing"]
-        raise OSError("status connection lost")
-
-    monkeypatch.setattr(LocalTarget, "call", unavailable)
-    job = native_run(client=client, backend_id="existing",
-                     initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-    job.stop_observation()
-    drive_native(job)
-    assert job.state == RunState.UNKNOWN
-    assert _refresh(job).state == RunState.UNKNOWN
+    expected = ((RunState.RUNNING, None) if race == "late_query_after_progress" else
+                (RunState.CANCELLED, 7) if race == "late_query_after_cancelled_exit" else
+                (RunState.FAILED, 7))
+    assert (run.state, run.record.return_code) == expected
+    assert run.backend_id == "existing"
+    if tracked:
+        assert manager.store.get(run.id) == run.record
 
 
 @pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])
