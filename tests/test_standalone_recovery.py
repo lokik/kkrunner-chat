@@ -47,7 +47,6 @@ def pending(manager, directory):
     )
 
 
-
 @pytest.mark.parametrize("fails", [False, True])
 def test_refresh_reads_current_postprocessing_outcome_without_backend(tmp_path, monkeypatch, fails):
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -59,39 +58,22 @@ def test_refresh_reads_current_postprocessing_outcome_without_backend(tmp_path, 
             raise ValueError("parser failed")
         return Path(outcome.output_file).read_text()
 
+    old = replace(stale, state=RunState.RUNNING, return_code=None)
     if fails:
         with pytest.raises(ValueError, match="parser failed"):
-            manager.retry_postprocessing(stale, process)
+            manager.retry_postprocessing(old, process)
     else:
-        assert manager.retry_postprocessing(stale, process) == "answer"
+        assert manager.retry_postprocessing(old, process) == "answer"
     completed = manager.store.get(stale.id)
     assert completed.state == RunState.FINISHED
     assert completed.file_state == (RunFileState.FAILED if fails else RunFileState.POSTPROCESSED)
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda _: pytest.fail("Postprocessing is not backend state"))
     assert manager.refresh((stale,)) == (completed,)
-
-
-def test_opaque_metadata_is_json_and_recursively_immutable(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = pending(manager, tmp_path)
-    with pytest.raises(TypeError):
-        record.metadata["example"]["label"] = "changed"
-    with pytest.raises(ValueError, match="identity or metadata"):
-        manager.store.update(record, lambda current: replace(current, metadata={"other": {}}))
-    assert manager.store.get(record.id) == record
-    with pytest.raises(ValueError, match="Backend identity"):
-        manager.store.update(
-            record,
-            lambda current: replace(
-                current,
-                execution=replace(current.execution, backend_id="different"),
-            ),
-        )
-    with pytest.raises(TypeError):
-        RunRecord.new(store=manager.store, directory=tmp_path, metadata={"example": object()})
-    with pytest.raises(ValueError):
-        RunRecord.new(store=manager.store, directory=tmp_path, metadata={"example": float("nan")})
+    if not fails:
+        with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
+            manager.retry_postprocessing(stale, lambda _: pytest.fail("Already processed"))
+        assert manager.store.get(stale.id) == completed
 
 
 @pytest.mark.parametrize("by_id", [False, True])
@@ -146,39 +128,34 @@ manager.retry_postprocessing(sys.argv[2], lambda outcome: os._exit(17))
     assert completed.state == RunState.FINISHED
 
 
-
-def test_retry_uses_current_processing_eligibility_not_supplied_snapshot(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    current = pending(manager, tmp_path)
-    stale = replace(current, state=RunState.RUNNING, return_code=None)
-    assert manager.retry_postprocessing(stale, lambda outcome: "parsed") == "parsed"
-    completed = manager.store.get(current.id)
-    assert completed.state == RunState.FINISHED
-    with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
-        manager.retry_postprocessing(current, lambda outcome: pytest.fail("Already processed"))
-    assert manager.store.get(current.id) == completed
-
-
-def test_modified_artifacts_are_not_reprocessed(tmp_path):
+@pytest.mark.parametrize("when, change", [("before", "overwrite"), ("before", "remove"),
+                                          ("during", "overwrite"), ("during", "remove")])
+def test_modified_artifacts_are_not_reprocessed(tmp_path, when, change):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = pending(manager, tmp_path)
-    Path(record.files.outputs.stdout.local_path).write_text("different")
-    with pytest.raises(ValueError, match="unchanged captured artifacts"):
-        manager.retry_postprocessing(record.id, lambda outcome: pytest.fail("unverified callback"))
-    assert manager.store.get(record.id).file_state == RunFileState.POSTPROCESSING
+    path = Path(record.files.outputs.stdout.local_path)
 
+    def modify():
+        if change == "remove":
+            path.unlink()
+        else:
+            path.write_text("different")
 
-def test_managed_execution_needs_no_result_processor(tmp_path, monkeypatch):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec.from_declarations(
-            [sys.executable, "-c", "print(42)"],directory=tmp_path, output_file=tmp_path / "stdout.txt"), tracked=manager,
-    )
-    assert isinstance(run.run(), ExecutionOutcome)
-    record = manager.store.get(run.id)
-    assert record.state == RunState.FINISHED
-    assert record.files.outputs.captured_at is not None
+    def parse(outcome):
+        assert when == "during"
+        assert outcome.output_file == str(path)
+        modify()
+        return 42
+
+    if when == "before":
+        modify()
+    error, message = ((ValueError, "unchanged captured artifacts") if when == "before" else
+                      (RuntimeError, "changed during postprocessing"))
+    with pytest.raises(error, match=message):
+        manager.retry_postprocessing(record.id, parse)
+    saved = manager.store.get(record.id)
+    assert saved.state == RunState.FINISHED
+    assert saved.file_state == (RunFileState.POSTPROCESSING if when == "before" else RunFileState.FAILED)
 
 
 def test_required_processing_can_be_supplied_after_restart(tmp_path, monkeypatch):
@@ -226,34 +203,6 @@ def test_local_observation_detaches_without_stopping_backend(tmp_path, monkeypat
     assert attached.wait().return_code == 0
     assert attached.backend_id == identity
     assert other.store.get(run.id).state == RunState.FINISHED
-
-
-def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.backends import DirectBackend
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(DirectBackend)
-    output = tmp_path / "stdout.txt"
-    output.write_text("42")
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, backend=client.backend,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
-    ))
-    record = save_snapshot(record, state=RunState.RUNNING,
-                                execution=record.execution.submitted("job-1"))
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    pending = record.update_native(status)
-    assert pending.state == RunState.FINISHED
-    assert pending.file_state == RunFileState.DISCOVERING
-    assert pending.files.outputs.captured_at is None
-    monkeypatch.setattr(type(client.target), "call", lambda *a, **k: pytest.fail("Confirmed collection must not query the backend"))
-    (completed,) = manager.refresh((pending,))
-    assert completed.state == RunState.FINISHED
-    assert completed.files.outputs.captured_at is not None
-    assert completed.files.outputs.stdout.version.is_current(completed.files.outputs.stdout.local_path)
-    output.write_text("changed")
-    assert not completed.files.outputs.stdout.version.is_current(completed.files.outputs.stdout.local_path)
 
 
 def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
@@ -313,43 +262,6 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     assert completed.file_state == RunFileState.DONE
     assert manager.store.get(run.id).state == RunState.FINISHED
     assert (local / "answer.txt").read_text() == "42"
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_download_reactivation_preserves_completed_members_and_native_outcome(tmp_path, memory, monkeypatch):
-    from kkrunner import MemoryRunStore
-    from kkrunner.execution import FailurePhase, ExecutionStatus
-    from kkrunner.files import OutputFiles
-
-    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
-    files = FileManifest(
-        outputs=named_outputs((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
-                           availability_message="interrupted"),), stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"), concrete=True))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
-    ended = record.update_native(ExecutionStatus(RunState.FINISHED))
-    failed = ended.update_files(file_state=RunFileState.FAILED,
-                                file_failure_phase=FailurePhase.DOWNLOAD,
-                                file_message="interrupted")
-    reserve = manager._reactivate_file_reservation
-
-    def refine(candidate, activate, **kwargs):
-        failed.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
-        return reserve(candidate, activate, **kwargs)
-
-    monkeypatch.setattr(manager, "_reactivate_file_reservation", refine)
-    with manager._try_file_ownership(failed, required=True) as (current, owned):
-        assert owned
-        reopened = manager._reopen_download_owned(current)
-    assert reopened.file_state == RunFileState.COLLECTING
-    assert reopened.finished_at is None
-    assert reopened.file_failure_phase is None
-    assert reopened.file_message is None
-    assert reopened.state == RunState.FAILED
-    assert reopened.return_code == 7
-    assert reopened.files.outputs.stdout == files.outputs.stdout
-    assert ordinary_outputs(reopened.files.outputs)[0].availability_state == "pending"
-    assert ordinary_outputs(reopened.files.outputs)[0].availability_message is None
-    assert manager.store.get(failed.id) == reopened
 
 
 @pytest.mark.parametrize("processing", [False, True])

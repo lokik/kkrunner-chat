@@ -125,9 +125,9 @@ def test_file_finalization_owns_pending_file_failures(tmp_path):
     session = attached_file_fixture(run.record.execution.target, run.record.files)
     (tmp_path / "authoritative.out").unlink()
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    discover_fixture(session, status)
     with pytest.raises(FileNotFoundError, match="was not created"):
-        collect_fixture(session, status)
+        discover_fixture(session, status)
+        collect_fixture(session)
     assert session.files.outputs.stdout.availability_state == "failed"
     assert destination.read_bytes() == b"old local output"
 

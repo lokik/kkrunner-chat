@@ -438,7 +438,8 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("tracked", [False, True])
 @pytest.mark.parametrize("during_callback", [False, True])
-def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, tracked, during_callback):
+@pytest.mark.parametrize("change", ["overwrite", "remove"])
+def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, tracked, during_callback, change):
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
     output = tmp_path / "out"
     spec = ExecutionSpec.from_declarations(
@@ -448,7 +449,10 @@ def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, track
         assert during_callback, "Processor must not receive changed captured output"
         assert outcome.output_file == str(output)
         assert output.read_text() == "original\n"
-        output.write_text("changed by processor")
+        if change == "remove":
+            output.unlink()
+        else:
+            output.write_text("changed by processor")
         return outcome
 
     run = configured_run(execution_configuration(), spec, tracked=manager, process_result=process)
@@ -458,7 +462,10 @@ def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, track
         def change_after_capture(file_state, **kwargs):
             record = set_state(file_state, **kwargs)
             if file_state == RunFileState.READY:
-                output.write_text("changed after capture")
+                if change == "remove":
+                    output.unlink()
+                else:
+                    output.write_text("changed after capture")
             return record
 
         monkeypatch.setattr(run, "_set_file_state", change_after_capture)

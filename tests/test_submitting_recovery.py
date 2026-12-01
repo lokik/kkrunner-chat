@@ -24,29 +24,22 @@ def _record(manager, client, tmp_path):
     )
 
 
-@pytest.mark.parametrize("reply", [{}, {"remote_id": ""}, {"remote_id": True},
-                                  {"remote_id": 42}, [], "invalid"])
-def test_malformed_receipt_does_not_confirm_submission(tmp_path, monkeypatch, reply):
+@pytest.mark.parametrize("reply, error, message", [
+    *[(reply, RuntimeError, "no valid remote_id") for reply in ({}, {"remote_id": ""}, {"remote_id": True},
+                                                               {"remote_id": 42}, [], "invalid")],
+    (NotImplementedError("scheduler cannot recover"), UnsupportedCapability, "scheduler cannot recover"),
+])
+def test_recovery_rejects_malformed_or_unsupported_receipts(tmp_path, monkeypatch, reply, error, message):
     client = execution_configuration(SupervisedBackend)
     record = _record(RunManager(), client, tmp_path)
 
     def recover(*args, **kwargs):
+        if isinstance(reply, Exception):
+            raise reply
         return reply
 
     monkeypatch.setattr(type(client.target), "call", recover)
-    with pytest.raises(RuntimeError, match="no valid remote_id"):
-        recover_submission(record.execution)
-
-
-def test_unsupported_recovery_uses_existing_capability_error(tmp_path, monkeypatch):
-    client = execution_configuration(SupervisedBackend)
-    record = _record(RunManager(), client, tmp_path)
-
-    def recover(*args, **kwargs):
-        raise NotImplementedError("scheduler cannot recover")
-
-    monkeypatch.setattr(type(client.target), "call", recover)
-    with pytest.raises(UnsupportedCapability, match="scheduler cannot recover"):
+    with pytest.raises(error, match=message):
         recover_submission(record.execution)
 
 

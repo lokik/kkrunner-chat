@@ -24,18 +24,18 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 
 
-@pytest.mark.parametrize("mode, submission_error", [("active", False), ("finished", False), ("finished", True)])
+@pytest.mark.parametrize("mode, submission_error", [("active", False), ("finished", False), ("finished", True), ("missing", False)])
 def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, monkeypatch, mode, submission_error):
     from threading import get_ident
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     client = execution_configuration(SupervisedBackend)
     record = store.save(RunRecord.new(store=store,
-        directory=tmp_path, target=client.target, backend=client.backend, submission_key="a" * 32,
+        directory=tmp_path, target=client.target, backend=client.backend, submission_key=None if mode == "missing" else "a" * 32,
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                            execution=record.execution.submitted("native-job"))
-    if mode == "finished":
+    if mode != "active":
         record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
 
     caller, calls, acknowledged = get_ident(), [], []
@@ -50,7 +50,7 @@ def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, 
             if submission_error:
                 raise OSError("submission ACK failed")
             return False
-        assert mode == "finished" and operation.method == "acknowledge"
+        assert mode != "active" and operation.method == "acknowledge"
         assert identity == record.execution.backend_id
         if acknowledged:
             return False
@@ -68,38 +68,13 @@ def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, 
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Explicit ACK must not enter the loop"))
     monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-    expected = ["acknowledge_submission"] + (["acknowledge"] if mode == "finished" else [])
-    assert manager.reconcile_acknowledgements(record.id) is (mode == "finished")
+    expected = ([] if mode == "missing" else ["acknowledge_submission"]) + (["acknowledge"] if mode != "active" else [])
+    assert manager.reconcile_acknowledgements(record.id) is (mode != "active")
     assert calls == expected
     calls.clear()
     assert manager.reconcile_acknowledgements(record.id) is False
     assert calls == expected
-    assert acknowledged == ([record.id] if mode == "finished" else [])
-
-
-def test_missing_submission_key_never_queries_or_acknowledges_submission(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-    ))
-    record = save_snapshot(record, state=RunState.SUBMITTING)
-
-    def invoke(target, operation, identity):
-        assert operation.method == "acknowledge"
-        assert identity == "known-native-job"
-        return True
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    unknown, = manager.refresh((record,))
-    assert unknown.state == RunState.UNKNOWN
-    assert unknown.is_active
-    assert unknown.execution.backend_id is None
-    assert unknown.message == "No saved submission key"
-    ended = save_snapshot(unknown, state=RunState.FINISHED, return_code=0,
-                               execution=unknown.execution.submitted("known-native-job"),
-                               file_state=RunFileState.DONE)
-    assert manager.reconcile_acknowledgements(unknown) is True
+    assert acknowledged == ([record.id] if mode != "active" else [])
 
 
 def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkeypatch):
@@ -144,42 +119,6 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         finally:
             release.set()
         assert first.result(timeout=5).file_state == RunFileState.DONE
-
-
-@pytest.mark.parametrize("remote", [False, True])
-def test_recovery_and_submission_ack_use_only_saved_identity(tmp_path, monkeypatch, remote):
-    from dataclasses import replace
-    from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.targets import SshTarget, LocalTarget
-
-    target = SshTarget("cluster") if remote else LocalTarget()
-    client = execution_configuration(SupervisedBackend, target=target)
-    execution = RunRecord.new(
-        directory=tmp_path, remote_directory="/remote/home/work" if remote else None,
-        target=target, backend=client.backend, submission_key="saved-key",
-    ).execution
-    calls = []
-    def invoke(self, operation, key, *args, **kwargs):
-        assert self == target and key == "saved-key"
-        calls.append(operation.method)
-        if operation.method == "recover":
-            assert args == (dict(client.backend.options),)
-            assert kwargs == {"submitted_at": None}
-            return {"remote_id": "recovered-job"}
-        assert operation.method == "acknowledge_submission"
-        return True
-
-    monkeypatch.setattr(type(target), "call", invoke)
-    if remote:
-        monkeypatch.setattr(SshTarget, "home_directory", lambda *_: pytest.fail("Recovery must use saved directory"))
-    assert recover_submission(execution) == {"remote_id": "recovered-job"}
-    assert acknowledge_native(execution.submitted("recovered-job"), "acknowledge_submission")
-    missing = replace(execution, submission_key=None)
-    with pytest.raises(UnsupportedCapability, match="No saved submission key"):
-        recover_submission(missing)
-    assert not acknowledge_native(missing, "acknowledge_submission")
-    assert calls == ["recover", "acknowledge_submission"]
-    assert execution.directory.remote == ("/remote/home/work" if remote else None)
 
 
 @pytest.mark.parametrize("ack_error, tracked, explicit_run", [

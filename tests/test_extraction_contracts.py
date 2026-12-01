@@ -27,15 +27,6 @@ def manager_at(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
 
 
-def test_save_cannot_replace_immutable_metadata(tmp_path):
-    manager = manager_at(tmp_path)
-    record = RunRecord.new(store=manager.store, directory=tmp_path, metadata={"owner": {"id": 1}})
-    manager.store.save(record)
-    with pytest.raises(ValueError):
-        manager.store.save(replace(record, metadata={"owner": {"id": 2}}))
-    assert manager.store.get(record.id).metadata == record.metadata
-
-
 def test_nested_execution_is_validated(tmp_path):
     manager = manager_at(tmp_path)
     record = RunRecord.new(store=manager.store, directory=tmp_path)

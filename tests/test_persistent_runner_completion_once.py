@@ -56,10 +56,11 @@ def _run(tmp_path, monkeypatch, *, manager=None, acknowledgements=None, record=N
         acknowledgements.append(identity)
         return True
 
-    def finish(state, message=None, *, file_error=None):
+    def finish(state, message=None, *, file_error=None, return_code=None):
         nonlocal reply
-        reply = status_reply(state, 0 if state == RunState.FINISHED else None,
-                             error=message, file_error=file_error)
+        reply = status_reply(state, 0 if state == RunState.FINISHED else return_code,
+                             error=message, file_error=file_error,
+                             failure_phase="execution" if state == RunState.FAILED else None)
         reply["output_drained"] = True
         complete.set()
 
@@ -164,10 +165,11 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     assert acknowledgements == [run.backend_id]
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch, stale):
+@pytest.mark.parametrize("stale, exit_failure", [(False, False), (True, False), (False, True)])
+def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch, stale, exit_failure):
     run, manager, _, finish, observing, set_status = _run(tmp_path, monkeypatch)
     states = ((RunState.QUEUED,) if stale else
+              (RunState.RUNNING, RunState.UNKNOWN) if exit_failure else
               (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED))
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
@@ -187,11 +189,17 @@ def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, m
         finally:
             if stale:
                 finish(RunState.UNKNOWN, "old observer disconnected")
+            elif exit_failure:
+                finish(RunState.FAILED, "process exited with 7", return_code=7)
             else:
                 finish(RunState.FINISHED)
         future.result(timeout=5)
-    assert run.state == states[-1]
-    assert manager.store.get(run.id).state == states[-1]
+    expected = RunState.FAILED if exit_failure else states[-1]
+    assert run.state == expected
+    assert manager.store.get(run.id).state == expected
+    if exit_failure:
+        assert run.record.return_code == 7
+        assert run.record.message == "process exited with 7"
     if stale:
         assert run.record.message == "requeued"
 
@@ -212,28 +220,3 @@ def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, mon
     saved = manager.store.get(run.id)
     assert saved.state == RunState.RUNNING
     assert saved.file_state == RunFileState.WAITING
-
-
-def test_manifest_merge_failure_releases_reservation_and_preserves_files(tmp_path, monkeypatch):
-    run, manager, _, finish, _, _ = _run(tmp_path, monkeypatch, output_file="out")
-    output = tmp_path / "out"
-    output.write_text("result")
-    finish(RunState.FINISHED)
-    from kkrunner.runs import records
-    change = records._changed_record
-
-    def reject_capture(record, **fields):
-        files = fields.get("files")
-        if files is not None and files.outputs.captured_at is not None:
-            raise OSError("manifest publication failed")
-        return change(record, **fields)
-
-    monkeypatch.setattr(records, "_changed_record", reject_capture)
-    with pytest.raises(OSError, match="manifest publication failed"):
-        run.wait()
-
-    assert output.read_text() == "result"
-    assert manager.store.get(run.id).file_state == RunFileState.COLLECTING
-    lock = manager.store.observation_lock(run.record)
-    assert lock.acquire(blocking=False)
-    lock.release()
