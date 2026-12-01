@@ -9,7 +9,7 @@ from ._helpers import file_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 import asyncio
 from kkrunner.targets import Target as TransportTarget
 import sys
@@ -229,7 +229,7 @@ class _Files:
         from kkrunner.files import FileEntry, FileManifest
         from kkrunner.files.manifest import FileMapping
         self.files = FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "stdout"), "/remote/work/stdout", availability_state="pending")),
+            outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "stdout"), "/remote/work/stdout", availability_state="pending")),
             mapping=FileMapping(str(tmp_path), "/remote/work"),
         )
         self.is_local = self.files_are_local = False  # Failed transfer is a DOWNLOAD failure.

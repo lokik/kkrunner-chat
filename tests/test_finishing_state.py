@@ -3,7 +3,7 @@
 from tests._helpers import execution_configuration, configured_run
 
 from kkrunner import FilePlan
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 from ._helpers import use_test_native
 
 import sys
@@ -216,7 +216,7 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state, monkey
     output = tmp_path / "run.out"
     output.write_text("diagnostic output")
     record = save_snapshot(
-        record, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output)))),
+        record, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
     )
     status, = executor.status(record.execution)
 

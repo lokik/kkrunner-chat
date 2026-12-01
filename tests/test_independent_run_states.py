@@ -1,7 +1,7 @@
 from tests._helpers import execution_configuration, configured_run, cancel_execution
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 """The execution outcome and client file lifecycle are independent."""
 
 from kkrunner import FilePlan
@@ -301,7 +301,7 @@ def test_missing_output_is_not_ready_after_collection(tmp_path):
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "out"))))))
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "out"))))))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     pending = record.update_native(status)
@@ -331,7 +331,7 @@ def test_capture_discovery_failure_does_not_freeze_partial_manifest(tmp_path):
 
     first, second = tmp_path / "present", tmp_path / "missing"
     first.write_text("available")
-    files = FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(first)), FileEntry(local_path=str(second)))))
+    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(first)), FileEntry(local_path=str(second)))))
     captured = capture_result_files(files)
     assert captured.outputs.first_failed_file is not None
     assert captured.outputs.captured_at is None
@@ -348,7 +348,7 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")),
+            outputs=OutputFiles(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")),
         )))
     record = save_snapshot(
         record,
@@ -378,7 +378,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))))
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
@@ -408,7 +408,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
     manager = RunManager(MemoryRunStore())
     stale = manager.store.save(manager.new_record(directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))))
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))))
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No execution client needed"))
@@ -499,7 +499,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     output.write_text("finished")
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(manager.new_record(directory=tmp_path,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(output)))))
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output)))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr(availability, "capture_result_files",
@@ -615,7 +615,7 @@ def test_manager_cancel_records_publication_without_collecting_files(tmp_path, m
         directory=tmp_path, remote_directory="/work" if remote else None,
         target=target, backend=client.backend, processing_required=True,
         files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(output, "/work/out" if remote else None)),
+            outputs=OutputFiles(stdout=FileEntry(output, "/work/out" if remote else None)),
             mapping=FileMapping(tmp_path, "/work") if remote else None,
         ),
     ))
@@ -651,7 +651,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     output = tmp_path / "out"
     record = manager.store.save(manager.new_record(
         directory=tmp_path, files=FileManifest(
-            outputs=OutputDeclarations(stdout=FileEntry(output, availability_state="pending")),
+            outputs=OutputFiles(stdout=FileEntry(output, availability_state="pending")),
         ),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
@@ -740,7 +740,7 @@ def test_explicit_refresh_recovers_local_collection_without_backend(tmp_path, mo
     output = tmp_path / "out"
     output.write_text("finished output")
     manager = RunManager(MemoryRunStore())
-    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))
+    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))
     record = manager.store.save(manager.new_record(
         directory=tmp_path, processing_required=processing_required,
         backend=BackendConfig("not-installed"), files=manifest,
@@ -943,7 +943,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     from kkrunner.runs.records import RunRecord
 
     path = tmp_path / "out"
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="pending")))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="pending")))
     record = RunRecord.new(directory=tmp_path, files=files)
     if decision == "captured":
         files = snapshot_result_files(files.with_outputs(files.outputs.settle_pending_files().freeze()))
@@ -977,7 +977,7 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path, pro
 
     record = RunRecord.new(
         directory=tmp_path,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(tmp_path / "out", availability_state="pending"))),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(tmp_path / "out", availability_state="pending"))),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error=producer_error))
     if producer_error is None:
         record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
@@ -1180,7 +1180,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     from kkrunner.runs.processing import collect_result_files
 
     path = tmp_path / "out"
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="pending")))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="pending")))
     record = RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ).update_files(file_state=RunFileState.COLLECTING)
@@ -1303,7 +1303,7 @@ def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, mon
     mapping = None if target_kind == "local" else FileMapping(
         str(tmp_path), "/remote", shared_filesystem=target_kind == "shared",
     )
-    files = FileManifest(mapping=mapping, outputs=OutputDeclarations(
+    files = FileManifest(mapping=mapping, outputs=OutputFiles(
         stdout=FileEntry(str(tmp_path / "out"), availability_state="failed" if failed else "pending",
                          availability_message="existing error" if failed else None),
     ))

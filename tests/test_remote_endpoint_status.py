@@ -205,7 +205,7 @@ def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_pa
         original, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.DONE, finished_at=original.updated_at,
         files=FileManifest(outputs=OutputFiles(stdout=stdout, stderr=stderr,
-                                               captured_at=original.updated_at)),
+                                               captured_at=original.updated_at, materialized=True)),
     )
     if changed:
         err.write_bytes(b"changed stderr")

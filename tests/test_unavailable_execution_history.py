@@ -1,7 +1,7 @@
 """Unsupported execution implementations do not make file history corrupt."""
 
 import json
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 from dataclasses import replace
 
 import pytest
@@ -19,7 +19,7 @@ def test_unsupported_execution_remains_browsable_and_preserves_reservations(tmp_
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "old.out"
     output.write_text("old result")
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output))))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output))))
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     from kkrunner import RunFileState
     record = save_snapshot(record, state=state, execution=record.execution.submitted("old-id"),

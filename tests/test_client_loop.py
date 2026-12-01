@@ -141,7 +141,7 @@ def test_nested_synchronous_client_loop_call_is_rejected():
 def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tmp_path):
 
     from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
-    from kkrunner.files.manifest import FileEntry, FileManifest, OutputDeclarations
+    from kkrunner.files.manifest import FileEntry, FileManifest, OutputFiles
     from kkrunner.files.queries import remote_file_cleanup
     from threading import get_ident
     from types import SimpleNamespace
@@ -154,7 +154,7 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     path.write_text("result")
     remote = str(path)
     record = SimpleNamespace(execution=execution, files=FileManifest(
-        outputs=OutputDeclarations((FileEntry(remote_path=remote),)),
+        outputs=OutputFiles((FileEntry(remote_path=remote),)),
     ))
     caller = get_ident()
     timeouts = []

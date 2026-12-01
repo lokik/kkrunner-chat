@@ -3,7 +3,7 @@
 from tests._helpers import execution_configuration
 
 from tests._helpers import open_native_run_parts
-from kkrunner.files import OutputDeclarations
+from kkrunner.files import OutputFiles
 
 import asyncio
 import subprocess
@@ -44,7 +44,7 @@ def test_direct_output_attachment_does_not_submit(tmp_path):
         LocalTarget(), WorkingDirectory(str(tmp_path)),
         backend=BackendConfig("direct"), backend_id="legacy-opaque-id",
     )
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output))))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))
     run = open_native_run_parts(endpoint, execution, files)
     assert run.backend_id == "legacy-opaque-id"
     assert not hasattr(run, "_file_session")

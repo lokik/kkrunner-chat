@@ -16,7 +16,7 @@ from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FileMapping, OutputDeclarations
+from kkrunner.files import FileMapping, OutputFiles
 from kkrunner import Run
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.conflicts import submission_conflicts
@@ -102,7 +102,7 @@ def test_cancel_and_failed_submit_do_not_deadlock(monkeypatch):
 )
 def test_local_publication_conflict_is_independent_of_backend(tmp_path, transport, backend):
     manager = manager_at(tmp_path)
-    files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(tmp_path / "same.out"))))
+    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "same.out"))))
     first = manager.new_record(directory=tmp_path, files=files)
     second = manager.new_record(
         directory=tmp_path,
@@ -119,7 +119,7 @@ def test_stdin_is_part_of_read_manifest(tmp_path):
     spec = ExecutionSpec(["reader"], file_plan=FilePlan(stdin=tmp_path / "data", directory=tmp_path))
     reader = manager.new_record(directory=tmp_path, files=FileManifest.from_plan(spec.file_plan))
     writer = manager.new_record(
-        directory=tmp_path, files=FileManifest(outputs=OutputDeclarations((FileEntry(local_path=str(tmp_path / "data")),)))
+        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "data")),)))
     )
     assert submission_conflicts(reader, writer)
 

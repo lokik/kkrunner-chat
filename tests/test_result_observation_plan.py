@@ -43,7 +43,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
                replace(entries[0], optional=True))
     files = FileManifest(
         mapping=FileMapping(local, remote), output_sync=policy,
-        outputs=OutputFiles(members) if role == "output" else OutputFiles(caches=members),
+        outputs=OutputFiles(members, materialized=True) if role == "output" else OutputFiles(caches=members, materialized=True),
     )
     result, error = file_session_module.collect_results(
         _OperationLoopbackTransport(), files, ExecutionStatus(RunState.FINISHED, return_code=0),
@@ -424,7 +424,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
 @pytest.mark.parametrize("with_cache", [False, True])
 @pytest.mark.parametrize("digest_inputs", [False, True])
 def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, with_cache, digest_inputs):
-    from kkrunner.files.manifest import OutputDeclarations
+    from kkrunner.files.manifest import OutputFiles
     from .test_remote import _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -436,7 +436,7 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
             for name in ("present", "missing", "cache")}
     present, missing, cache = plan
     files = FileManifest(inputs=(plan[present], plan[missing]),
-                         outputs=OutputDeclarations(caches=(plan[cache],) if with_cache else ()),
+                         outputs=OutputFiles(caches=(plan[cache],) if with_cache else ()),
                          mapping=FileMapping(local, remote), input_sync="never")
     calls = []
 
@@ -479,7 +479,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
 
     for entry in entries:
         Path(entry.remote_path).write_text(entry.remote_path)
-    files = FileManifest(outputs=OutputFiles(entries), mapping=FileMapping(local, remote),
+    files = FileManifest(outputs=OutputFiles(entries, materialized=True), mapping=FileMapping(local, remote),
                          output_sync="always")
     failure = error_type("partial transfer")
 
@@ -637,7 +637,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     first = local / "actual" / source.name
     second = second_dir / source.name
     files = FileManifest(
-        outputs=OutputFiles(tuple(FileEntry(path, source) for path in (first, second))),
+        outputs=OutputFiles(tuple(FileEntry(path, source) for path in (first, second)), materialized=True),
         mapping=FileMapping(local, remote), output_sync="always",
     )
     original = transport.query_target_files

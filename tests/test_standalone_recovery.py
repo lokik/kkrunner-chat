@@ -10,7 +10,7 @@ from ._helpers import save_snapshot
 from kkrunner.files.availability import capture_result_files
 from kkrunner import RunFileState
 
-from kkrunner.files import FileMapping, OutputDeclarations
+from kkrunner.files import FileMapping, OutputFiles
 import subprocess
 import sys
 from dataclasses import replace
@@ -34,7 +34,7 @@ def pending(manager, directory):
     record = manager.store.save(manager.new_record(
         directory=directory,
         processing_required=True,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
         metadata={"example": {"label": "answer", "tags": ["one"]}},
     ))
     return save_snapshot(
@@ -303,7 +303,7 @@ def test_refresh_captures_artifacts_without_result_processor(tmp_path, monkeypat
     output.write_text("42")
     record = manager.store.save(manager.new_record(
         directory=tmp_path, backend=client.backend,
-        files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("job-1"))
@@ -391,7 +391,7 @@ def test_download_reactivation_preserves_completed_members_and_native_outcome(tm
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
     files = FileManifest(
         outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "answer"), availability_state="failed",
-                           availability_message="interrupted"),), stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped")),
+                           availability_message="interrupted"),), stdout=FileEntry(local_path=str(tmp_path / "stdout"), availability_state="skipped"), materialized=True),
     )
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     ended = record.update_native(ExecutionStatus(RunState.FINISHED))
@@ -430,7 +430,7 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
     manager = RunManager(store)
     output = tmp_path / "answer"
     output.write_text("answer")
-    manifest = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(
+    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(
         local_path=str(output), availability_state="available" if processing else "failed",
     )))
     if processing:
@@ -443,7 +443,7 @@ def test_failed_file_retry_does_not_change_history_on_conflict(tmp_path, monkeyp
                                 file_failure_phase=(FailurePhase.POSTPROCESSING if processing
                                                     else FailurePhase.DOWNLOAD),
                                 file_message="interrupted")
-    writer = manager.new_record(directory=tmp_path, files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(output)))))
+    writer = manager.new_record(directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))))
     competing = manager.reserve(writer, preprocessing=True)
     monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
     with pytest.raises(DuplicateSubmissionError) as error:

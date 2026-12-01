@@ -22,7 +22,6 @@ from kkrunner.files.manifest import (
     FileEntry,
     FileSyncPolicy,
     InputFiles,
-    OutputFiles,
 )
 from kkrunner.files.paths import discovered_paths, rooted_literal_pattern
 from kkrunner.files.queries import (
@@ -117,7 +116,7 @@ def map_submission(target, files, directory, mapping):
         return directory, files
     if directory.remote is not None or files.mapping is not None:
         raise ValueError("Submission mapping is already committed")
-    if isinstance(files.inputs, InputFiles) or isinstance(files.outputs, OutputFiles) or files.outputs.failed_declarations:
+    if isinstance(files.inputs, InputFiles) or files.outputs.materialized or files.outputs.failed_declarations:
         raise ValueError("Submission mapping requires unmaterialized declarations")
     mapping = mapping.resolve(target)
     mapped_path = cache(mapping.map_local)
@@ -670,7 +669,7 @@ def discover_results(target, files, status):
 def collect_results(target, files, status, *, sync=True, digest_regular_files=True):
     """Collect the previously selected files; never expand declarations."""
     _check_finalization(files, status)
-    if not isinstance(files.outputs, OutputFiles):
+    if not files.outputs.materialized:
         raise ValueError("File collection requires materialized output membership")
     local = not file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
     try:
