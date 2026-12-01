@@ -303,6 +303,9 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     assert FileManifest.from_dict(json.loads(json.dumps(asdict(frozen)))) == frozen
 
 
+_MISSING = object()
+
+
 @pytest.mark.parametrize("keys, value, error", [
     ((), [], "must be a JSON object"),
     ((), None, "must be a JSON object"),
@@ -319,17 +322,26 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     (("id",), "../another-record", None),
     (("return_code",), "0", None),
     (("message",), {}, None),
+    (("execution", "backend"), _MISSING, "backend"),
+    (("execution", "backend", "name"), _MISSING, "backend"),
+    (("execution", "backend", "options"), _MISSING, "backend"),
 ])
 def test_history_rejects_malformed_records_without_rewriting(tmp_path, keys, value, error):
+    from kkrunner.backends import BackendConfig
+
     store = RunStore(tmp_path / "runs")
-    record = store.save(RunRecord.new(directory=tmp_path))
+    config = {"backend": BackendConfig("slurm")} if value is _MISSING else {}
+    record = store.save(RunRecord.new(directory=tmp_path, **config))
     path = store._path(record)
     data = json.loads(path.read_text())
     if keys:
         target = data
         for key in keys[:-1]:
             target = target[key]
-        target[keys[-1]] = value
+        if value is _MISSING:
+            del target[keys[-1]]
+        else:
+            target[keys[-1]] = value
     else:
         data = value
     path.write_text(json.dumps(data))
@@ -340,26 +352,6 @@ def test_history_rejects_malformed_records_without_rewriting(tmp_path, keys, val
     if keys == ("schema_version",):
         with pytest.raises(CorruptRunRecord, match=error):
             store.runs()
-    assert path.read_bytes() == original
-
-
-@pytest.mark.parametrize("missing", ["backend", "name", "options"])
-def test_history_never_defaults_missing_backend_configuration(tmp_path, missing):
-    from kkrunner.backends import BackendConfig
-
-    store = RunStore(tmp_path / "runs")
-    record = store.save(RunRecord.new(directory=tmp_path, backend=BackendConfig("slurm")))
-    path = store._path(record)
-    data = json.loads(path.read_text())
-    execution = data["execution"]
-    if missing == "backend":
-        del execution["backend"]
-    else:
-        del execution["backend"][missing]
-    path.write_text(json.dumps(data))
-    original = path.read_bytes()
-    with pytest.raises(CorruptRunRecord, match="backend"):
-        store.get(record.id)
     assert path.read_bytes() == original
 
 
