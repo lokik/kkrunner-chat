@@ -1,11 +1,8 @@
 """Read-only observation of a recorded execution, without lifecycle ownership."""
 
-import os
-
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.paths import open_regular_file
-from kkrunner.files.streams import select_stream_paths
 from kkrunner.support.growing_file_tail import close_output_sources, read_output_chunks
 
 
@@ -46,17 +43,15 @@ def follow_record(record, on_output, *, from_start=False):
     """
     if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
         if from_start:
-            entries = {kind: entry for kind, entry in (
-                ("out", record.files.outputs.stdout), ("err", record.files.outputs.stderr),
-            ) if entry is not None and entry.version is not None}
-            paths = select_stream_paths({
-                kind: os.path.abspath(entry.local_path) for kind, entry in entries.items()
-            })
-            sources, limits = {}, {}
+            paths, sources, limits = {}, {}, {}
             try:
                 # Pin and verify the whole selection before emitting bytes.
-                for kind, path in paths.items():
-                    version = entries[kind].version
+                for kind, entry in (("out", record.files.outputs.stdout),
+                                    ("err", record.files.outputs.stderr)):
+                    if entry is None or entry.version is None or entry.local_path in paths.values():
+                        continue
+                    path = paths[kind] = entry.local_path
+                    version = entry.version
                     current = version.current()
                     if current != version or current.fingerprint is None:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
