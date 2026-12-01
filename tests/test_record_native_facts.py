@@ -41,7 +41,7 @@ def test_known_producer_decision_precedes_collection(tmp_path, file_error):
         ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH,
                         file_error=file_error),
     )
-    fields, error = collect_result_files(record)
+    _, fields, error = collect_result_files(record)
     assert error is None
     assert fields["file_state"] == (RunFileState.DONE if file_error is None else RunFileState.FAILED)
     assert fields["file_message"] == file_error
@@ -78,7 +78,7 @@ def test_stale_publication_error_cannot_settle_newer_pending_exit(tmp_path, stor
     assert decided.file_state == RunFileState.DISCOVERING
     assert decided.file_failure_phase == FailurePhase.OUTPUT
     assert decided.file_message == file_error
-    fields, _ = collect_result_files(decided)
+    _, fields, _ = collect_result_files(decided)
     assert fields["file_state"] == RunFileState.FAILED
     assert fields["file_failure_phase"] == FailurePhase.OUTPUT
     if storage != "local":

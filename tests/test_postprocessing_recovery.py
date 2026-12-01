@@ -150,8 +150,8 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     assert completed.file_failure_phase is None
     assert completed.file_message is None
 
-@pytest.mark.parametrize("during_retry", ["failed", "refreshed"])
-def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retry):
+@pytest.mark.parametrize("competing", ["mark_failed", "refresh", "retry"])
+def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing):
     from kkrunner.files import FileEntry, FileManifest
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -160,73 +160,47 @@ def test_retry_does_not_overwrite_concurrent_record_update(tmp_path, during_retr
     record = manager.store.save(manager.new_record(
         directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
-        metadata={"example": {"task": "DOS".upper()}},
         processing_required=True,
     ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
-    )
     failed = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
+        record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
+        execution=record.execution.submitted("existing-backend"),
         file_failure_phase=FailurePhase.POSTPROCESSING,
         files=capture_result_files(record.files),
     )
 
-    def concurrent_change(outcome):
+    def process(outcome):
         current = manager.store.get(failed.id)
-        if during_retry == "refreshed":
+        assert current.file_state == RunFileState.POSTPROCESSING
+        if competing == "refresh":
             current.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
-        else:
+        elif competing == "mark_failed":
             with pytest.raises(RuntimeError, match="live client"):
                 manager.mark_failed(current)
+        else:
+            with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
+                manager.retry_postprocessing(failed.id, lambda _: pytest.fail("Competing processor"))
+            raise ValueError("parser error")
         return outcome
 
-    # A competing observer cannot replace the processing owner's state,
-    # even if it attempts to publish a terminal result mid-callback.
-    manager.retry_postprocessing(failed.id, concurrent_change)
+    if competing == "retry":
+        with pytest.raises(ValueError, match="parser error"):
+            manager.retry_postprocessing(failed.id, process)
+    else:
+        assert manager.retry_postprocessing(failed.id, process).return_code == 0
     latest = manager.store.get(failed.id)
     assert latest.state == RunState.FINISHED
+    assert latest.return_code == 0
     assert latest.message is None
+    if competing == "retry":
+        assert latest.file_state == RunFileState.FAILED
+        assert latest.file_failure_phase == FailurePhase.POSTPROCESSING
+        assert latest.file_message == "parser error"
+    else:
+        assert latest.file_state == RunFileState.POSTPROCESSED
+        assert latest.file_failure_phase is None
+        assert latest.file_message is None
 
-def test_retry_exception_does_not_overwrite_concurrent_completion(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "run.out"
-    output.write_text("saved data")
-    record = manager.store.save(manager.new_record(
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
-        metadata={"example": {"task": "DOS".upper()}},
-        processing_required=True,
-    ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING, execution=record.execution.submitted("existing-backend")
-    )
-    failed = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING,
-        files=capture_result_files(record.files),
-    )
-
-    def interrupted(outcome):
-        with pytest.raises(RuntimeError, match="Another client owns postprocessing"):
-            manager.retry_postprocessing(failed.id, lambda _: "competing result")
-        raise ValueError("parser error")
-
-    with pytest.raises(ValueError, match="parser error"):
-        manager.retry_postprocessing(failed.id, interrupted)
-    current = manager.store.get(failed.id)
-    assert current.state == RunState.FINISHED
-    assert current.file_state == RunFileState.FAILED
-    assert current.file_failure_phase == FailurePhase.POSTPROCESSING
-    assert current.file_message == "parser error"
 
 @pytest.mark.parametrize("input_change", ("overwritten", "missing"))
 def test_postprocessing_retry_accepts_unchanged_output_with_stale_input(tmp_path, input_change):

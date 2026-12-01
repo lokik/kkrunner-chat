@@ -285,26 +285,6 @@ def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
         assert manager.store.get(active.id) == ended
 
 
-def test_attachment_cannot_open_files_owned_by_another_client(tmp_path, monkeypatch):
-    from kkrunner.backends import SupervisedBackend
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(manager.new_record(directory=tmp_path, target=client.target,
-                                backend=client.backend))
-    active = save_snapshot(record, state=RunState.RUNNING,
-                                execution=record.execution.submitted("job"))
-    def open_owned_files(*args, **kwargs):
-        pytest.fail("attachment accessed a run owned by another client")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", open_owned_files)
-    from kkrunner import Run
-    monkeypatch.setattr(Run, "__init__", open_owned_files)
-    with manager.store.observation_lock(active):
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.attach(active)
-
-
 def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
     with (tmp_path / "input").open("w+") as handle:
         spec = ExecutionSpec(
@@ -521,38 +501,8 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-def test_processing_rejects_changed_captured_output_before_callback(tmp_path, monkeypatch, tracked):
-    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
-    output = tmp_path / "out"
-    spec = ExecutionSpec(
-        (sys.executable, "-c", "print('original')"),
-        file_plan=FilePlan(directory=tmp_path, output_file=output),
-    )
-
-    def unexpected(outcome):
-        pytest.fail("Processor must not receive changed captured output")
-
-    run = configured_run(execution_configuration(), spec, tracked=manager, process_result=unexpected)
-    set_state = run._set_file_state
-
-    def change_after_capture(file_state, **kwargs):
-        record = set_state(file_state, **kwargs)
-        if file_state == RunFileState.READY:
-            output.write_text("changed after capture")
-        return record
-
-    monkeypatch.setattr(run, "_set_file_state", change_after_capture)
-    with pytest.raises(ValueError, match="unchanged captured artifacts"):
-        run.run()
-    assert run.file_state == RunFileState.FAILED
-    assert run.file_failure_phase == FailurePhase.POSTPROCESSING
-    assert run.record.state == RunState.FINISHED
-    if tracked:
-        assert manager.store.get(run.id) == run.record
-
-
-@pytest.mark.parametrize("tracked", [False, True])
-def test_processing_rejects_output_changed_by_callback(tmp_path, tracked):
+@pytest.mark.parametrize("during_callback", [False, True])
+def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, tracked, during_callback):
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
     output = tmp_path / "out"
     spec = ExecutionSpec(
@@ -561,17 +511,32 @@ def test_processing_rejects_output_changed_by_callback(tmp_path, tracked):
     )
 
     def process(outcome):
+        assert during_callback, "Processor must not receive changed captured output"
         assert outcome.output_file == str(output)
         assert output.read_text() == "original\n"
         output.write_text("changed by processor")
         return outcome
 
     run = configured_run(execution_configuration(), spec, tracked=manager, process_result=process)
-    with pytest.raises(RuntimeError, match="changed during postprocessing"):
+    if not during_callback:
+        set_state = run._set_file_state
+
+        def change_after_capture(file_state, **kwargs):
+            record = set_state(file_state, **kwargs)
+            if file_state == RunFileState.READY:
+                output.write_text("changed after capture")
+            return record
+
+        monkeypatch.setattr(run, "_set_file_state", change_after_capture)
+    exception, message = ((RuntimeError, "changed during postprocessing") if during_callback
+                          else (ValueError, "unchanged captured artifacts"))
+    with pytest.raises(exception, match=message):
         run.run()
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.POSTPROCESSING
     assert run.record.state == RunState.FINISHED
+    if tracked:
+        assert manager.store.get(run.id) == run.record
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -700,9 +665,8 @@ def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, m
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_attach_transfers_file_ownership_only_on_success(tmp_path, monkeypatch, memory):
-    from kkrunner import MemoryRunStore
+    from kkrunner import MemoryRunStore, Run
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.execution import ExecutionStatus
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -711,19 +675,26 @@ def test_attach_transfers_file_ownership_only_on_success(tmp_path, monkeypatch, 
                                            backend=client.backend))
     active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
                            execution=record.execution.submitted("job"))
+    owner = store.observation_lock(active)
 
-    def interrupted(*args):
-        raise KeyboardInterrupt("status interrupted")
+    def unexpected(*args, **kwargs):
+        pytest.fail("Attachment must not query the backend")
 
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", interrupted)
-    with pytest.raises(KeyboardInterrupt, match="status interrupted"):
-        manager.attach(active)
+    def interrupted(*args, **kwargs):
+        assert not owner.acquire(blocking=False)
+        raise KeyboardInterrupt("construction interrupted")
 
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *args: (ExecutionStatus(RunState.RUNNING),))
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
+    with monkeypatch.context() as patch:
+        patch.setattr(Run, "__init__", interrupted)
+        with pytest.raises(KeyboardInterrupt, match="construction interrupted"):
+            manager.attach(active)
     attached = manager.attach(active)
     try:
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.attach(active)
+        with monkeypatch.context() as patch:
+            patch.setattr(Run, "__init__", lambda *a, **k: pytest.fail("Files already owned"))
+            with pytest.raises(RuntimeError, match="live client"):
+                manager.attach(active)
     finally:
         attached.close()
 
