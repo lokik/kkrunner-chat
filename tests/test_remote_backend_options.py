@@ -1,3 +1,4 @@
+from kkrunner.targets import Target as TransportTarget
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
@@ -12,7 +13,7 @@ from kkrunner import ExecutionSpec
 from kkrunner.execution import MpiSpec
 from kkrunner.client import ExecutionClient
 from kkrunner.files import FileMapping
-from kkrunner.client.backend_execution import ExecutionBinding
+from tests._helpers import native_call_run
 from kkrunner.backends import PsijBackend, DirectBackend, SupervisedBackend
 
 import pytest
@@ -27,7 +28,7 @@ def submitted_request(backend, request, *, detached):
 
     caller = get_ident()
 
-    class CaptureTarget:
+    class CaptureTarget(TransportTarget):
         def call(self, operation, request):
             assert get_ident() == caller
             assert operation.method == "submit"
@@ -46,9 +47,9 @@ def submitted_request(backend, request, *, detached):
         async def close(self):
             pass
 
-    binding = ExecutionBinding(backend, CaptureTarget())
+    binding = native_call_run(backend, CaptureTarget())
     try:
-        identity, status, interrupted = binding.submit(
+        identity, status, interrupted = binding._submit_native(
             request, lambda *_: None, detached=detached, submit_only=True,
             follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
         )
@@ -56,7 +57,7 @@ def submitted_request(backend, request, *, detached):
         assert status.state.value == "running"
         assert interrupted is None
     finally:
-        assert binding.close() == (None, None)
+        assert binding._close_call() == (None, None)
     result, = captured
     return result
 

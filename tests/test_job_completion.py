@@ -22,7 +22,7 @@ def test_run_retains_submission_failure(tmp_path, monkeypatch):
     def reject(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(run._binding, "submit", reject)
+    monkeypatch.setattr(run, "_submit_native", reject)
     try:
         with pytest.raises(SubmissionNotStarted) as original:
             run.run()

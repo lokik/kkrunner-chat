@@ -3,7 +3,7 @@ from ._helpers import use_test_native
 
 from subprocess import CalledProcessError
 from threading import Event
-from tests._helpers import live_cancel, NativeBinding
+from tests._helpers import live_cancel, inject_native_operations
 
 import pytest
 
@@ -20,10 +20,9 @@ from kkrunner.client import ExecutionClient
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-class _RawRunner(NativeBinding):
+class _RawRunner:
 
     def __init__(self, on_submit=None):
-        super().__init__()
         self.on_submit = on_submit
         self.state = RunState.NEW
         self.result = ExecutionOutcome(return_code=None)
@@ -84,7 +83,7 @@ class _Executor(ExecutionClient):
         runner = _RawRunner(on_submit=self.on_submit)
         runner.spec = spec
         self.runners.append(runner)
-        run._binding = runner
+        inject_native_operations(run, runner)
         return run
 
     def acknowledge_submission(self, execution):

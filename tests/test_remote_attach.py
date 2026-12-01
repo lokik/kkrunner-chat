@@ -49,9 +49,8 @@ def _processed(status, client, *, record, output_listener=None):
             error=b"" if outcome.error_file is None else Path(outcome.error_file).read_bytes(),
         )
 
-    from kkrunner.client.backend_execution import ExecutionBinding
 
-    return native_run(ExecutionBinding(client.backend, client.target), client=client, record=record, process_result=process,
+    return native_run(client=client, record=record, process_result=process,
                       initial_status=status, output_listener=output_listener)
 
 
@@ -265,14 +264,12 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
         "opaque-handle", backend=endpoint.backend,
     )
     files = FileManifest(outputs=OutputDeclarations(**{role: FileEntry(remote_path=path)}))
-    from kkrunner.client.backend_execution import ExecutionBinding
     from dataclasses import replace
 
     record = RunRecord.new(directory=execution.directory, target=endpoint.target,
                            backend=endpoint.backend, files=files, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)
-    run = native_run(ExecutionBinding(endpoint.backend, endpoint.target),
-                     client=endpoint, record=record, initial_status=None)
+    run = native_run(client=endpoint, record=record, initial_status=None)
     expected_paths = (path, None) if role == "stdout" else (None, path)
     assert not hasattr(run, "_file_session")
     assert files.stream_paths(remote=True) == expected_paths

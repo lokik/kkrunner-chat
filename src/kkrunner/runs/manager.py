@@ -582,7 +582,6 @@ class RunManager:
         callback=None, output_listener=None,
     ):
         """Open a tracked Run without starting execution or output observation."""
-        from kkrunner.client.backend_execution import ExecutionBinding
         from kkrunner.runs.run import Run
         with self._try_file_ownership(run, required=True, transfer=True) as (record, owner):
             if not record.is_active:
@@ -598,7 +597,7 @@ class RunManager:
             status, = backend_execution.status_executions(record.execution)
             # Successful construction transfers ownership to Run until wait() or close().
             return Run(
-                ExecutionBinding(record.execution.backend, record.execution.target), manager=self, record=record,
+                manager=self, record=record,
                 process_result=process_result, callback=callback,
                 observation_lock=owner, initial_status=status, output_listener=output_listener,
             )

@@ -37,8 +37,6 @@ def test_explicit_persistence(tmp_path):
     untracked_supervised = ExecutionClient(SupervisedBackend).create_run(spec, tracked=False)
     assert untracked_supervised.record.store is None
     assert untracked_supervised.record.execution.submission_key is None
-    assert not hasattr(untracked_supervised._binding, "_submission_key")
-    assert not hasattr(tracked._binding, "_submission_key")
 
 
 def test_tracked_direct_completes_without_recoverable_handle(tmp_path):
@@ -166,8 +164,6 @@ def test_supervised_job_never_owns_client_manifest(tmp_path):
         ExecutionSpec((sys.executable, "-c", "print('ok')"), file_plan=FilePlan(directory=str(tmp_path))),
     )
     assert job.files is job.record.files
-    assert not hasattr(job._binding, "set_manifest")
-    assert not hasattr(job._binding, "files")
 
 
 @pytest.mark.parametrize("tracked", [False, True])

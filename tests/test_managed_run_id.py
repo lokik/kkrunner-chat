@@ -32,4 +32,3 @@ def test_remote_project_submission_uses_record_key(tmp_path, monkeypatch):
     )
     assert drive_native(job, request=request, submit_only=True).state == RunState.RUNNING
     assert requests[0]["submission_key"] == job.record.execution.submission_key == "kkrunner-run-id"
-    assert not hasattr(job._binding, "_submission_key")

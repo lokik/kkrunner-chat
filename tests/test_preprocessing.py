@@ -296,8 +296,8 @@ def test_attachment_cannot_open_files_owned_by_another_client(tmp_path, monkeypa
         pytest.fail("attachment accessed a run owned by another client")
 
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", open_owned_files)
-    from kkrunner.client.backend_execution import ExecutionBinding
-    monkeypatch.setattr(ExecutionBinding, "__init__", open_owned_files)
+    from kkrunner import Run
+    monkeypatch.setattr(Run, "__init__", open_owned_files)
     with manager.store.observation_lock(active):
         with pytest.raises(RuntimeError, match="live client"):
             manager.attach(active)

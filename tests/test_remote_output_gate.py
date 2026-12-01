@@ -14,7 +14,6 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.execution import ExecutionStatus
 from kkrunner.client import ExecutionClient
 from kkrunner.files import transport as file_transport
-from kkrunner.client.backend_execution import ExecutionBinding
 from kkrunner.client import file_session
 from kkrunner.client.file_session import map_submission
 from kkrunner.targets import LocalTarget
@@ -88,10 +87,7 @@ def _run(tmp_path, state=RunState.FINISHED):
     )
     transport = _Transport(state)
     client, session = _session(tmp_path, transport, spec, files=files)
-    execution = ExecutionBinding(
-        client.backend, transport,
-    )
-    return native_run(execution, session, client=client, backend_id="opaque-handle",
+    return native_run(files=session, client=client, backend_id="opaque-handle",
                initial_status=ExecutionStatus(RunState.RUNNING)), transport, destination
 
 
@@ -274,9 +270,6 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     client = ExecutionClient(SupervisedBackend)
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(destination), availability_state="pending")))
     session = WorkingDirectory(spec.file_plan.directory), file_fixture(client.target, files)
-    execution = ExecutionBinding(
-        client.backend, client.target,
-    )
     manager = record = None
     if observer != "untracked":
         manager = RunManager(MemoryRunStore())

@@ -194,7 +194,7 @@ def test_remote_executor_local_transport_streams_output(tmp_path):
     assert result.error == b""
     assert seen == [("HELLO\n", "out")]
     assert runner.backend_id is not None
-    assert runner._binding.target is executor.target
+    assert runner.execution.target is executor.target
     assert Path(runner.execution.directory.remote) == remote_root
     assert not hasattr(runner, "_file_session")
 

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from ._helpers import save_snapshot, NativeBinding
+from ._helpers import save_snapshot, inject_native_operations
 
 from kkrunner.files.availability import capture_result_files
 from kkrunner import ProcessingPending, RunFileState
@@ -20,11 +20,10 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-class _RawRunner(NativeBinding):
+class _RawRunner:
     can_stop_observation = True
 
     def __init__(self):
-        super().__init__()
         self.state = RunState.NEW
         self.result = ExecutionOutcome(return_code=0)
         self.exception = None
@@ -73,7 +72,7 @@ class _Executor(ExecutionClient):
         run = super().create_run(spec, **kwargs)
         self.runner = _RawRunner()
         self.runner.spec = spec
-        run._binding = self.runner
+        inject_native_operations(run, self.runner)
         return run
 
 def test_finished_run_is_persisted_before_callback(tmp_path):

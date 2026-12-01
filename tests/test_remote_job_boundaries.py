@@ -9,6 +9,7 @@ import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
 from kkrunner.files import OutputDeclarations
 import asyncio
+from kkrunner.targets import Target as TransportTarget
 import sys
 from types import SimpleNamespace
 
@@ -18,7 +19,7 @@ from kkrunner.backends.config import BackendConfig
 from kkrunner import RunFileState
 from kkrunner import ExecutionOutcome, ExecutionSpec, RunState
 from kkrunner.execution import ExecutionStatus
-from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation, live_cancel, NativeBinding
+from tests._helpers import native_run, prepare_native_submission, drive_native, native_observation, live_cancel
 from kkrunner.runs.base import FailurePhase
 
 
@@ -36,11 +37,10 @@ def _refresh(job):
     return job.record.observed_status()
 
 
-class _BackendExecution(NativeBinding):
+class _BackendExecution:
     """One controllable backend binding; the Run owns its lifecycle."""
 
     def __init__(self, *, submit_error=None):
-        super().__init__()
         self.submit_error = submit_error
         self.submit_calls = 0
         self.status_calls = 0
@@ -187,10 +187,9 @@ def test_unprepared_run_does_not_publish_submission(tmp_path, monkeypatch):
     assert drive_native(job, request=request, submit_only=True).state == RunState.QUEUED
 
 
-class _FinishedExecution(NativeBinding):
+class _FinishedExecution:
 
     def __init__(self, events):
-        super().__init__()
         self.events = events
         self.state = RunState.NEW
         self.delivery_error = None
@@ -478,7 +477,6 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     from threading import Event
 
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.targets import LocalTarget
 
     started, stopped = Event(), Event()
@@ -502,9 +500,8 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     target = FollowTransport()
     # The original producer may have been attached; this historical observer
     # never owns that process lifetime.
-    execution = ExecutionBinding(BackendConfig("kkrunner"), target)
     files = WorkingDirectory(str(tmp_path)), file_fixture(target, FileManifest())
-    job = native_run(execution, client=ExecutionClient(SupervisedBackend, target=target),
+    job = native_run(client=ExecutionClient(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
                                      if terminal else ExecutionStatus(RunState.RUNNING)))
@@ -513,7 +510,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
                             pytest.fail("Confirmed terminal state needs no loss publication"))
     if when == "before_start":
         job.stop_observation()
-        monkeypatch.setattr("kkrunner.client.backend_execution.wait_on_client_loop",
+        monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop",
                             lambda *a, **k: pytest.fail("Stopped observation needs no loop"))
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -556,7 +553,7 @@ def test_interrupted_observer_does_not_publish_loss_after_native_completion(term
 @pytest.mark.parametrize("error_type", [OSError, asyncio.CancelledError, SystemExit])
 @pytest.mark.parametrize("terminal", [False, True])
 def test_observation_failure_preserves_deferred_caller_interrupt(error_type, terminal, monkeypatch):
-    from kkrunner.client import backend_execution
+    from kkrunner.runs import run as run_module
 
     execution = _BackendExecution()
     execution.native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -565,7 +562,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
                      initial_status=execution.native_status)
     error = error_type("native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
-    original_wait = backend_execution.wait_on_client_loop
+    original_wait = run_module.wait_on_client_loop
 
     async def follow(*args, **kwargs):
         raise error
@@ -576,7 +573,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
         return value, error, interruption
 
     monkeypatch.setattr(execution, "_observe", follow)
-    monkeypatch.setattr(backend_execution, "wait_on_client_loop", wait_for_native)
+    monkeypatch.setattr(run_module, "wait_on_client_loop", wait_for_native)
     with pytest.raises(KeyboardInterrupt) as caught:
         drive_native(job)
     assert caught.value is interruption
@@ -601,7 +598,7 @@ def test_observer_task_retires_before_synchronous_recovery(monkeypatch):
 
     async def follow(*args, **kwargs):
         task = asyncio.current_task()
-        assert execution._observer is task
+        assert job._observer is task
         tasks.append(task)
         raise OSError("follow connection lost")
 
@@ -617,7 +614,7 @@ def test_observer_task_retires_before_synchronous_recovery(monkeypatch):
         result = pool.submit(drive_native, job)
         try:
             assert recovering.wait(5)
-            assert execution._observer is None
+            assert job._observer is None
             assert len(tasks) == 1 and tasks[0].done()
             assert job._native_scope == "open"
             job.stop_observation()
@@ -672,7 +669,7 @@ def test_late_status_query_does_not_replace_stream_completion(tmp_path, monkeypa
 def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, initially_enabled):
     import asyncio
     from kkrunner.backends import PsijBackend
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
     from kkrunner.client.contracts import OutputSubscription
     from kkrunner.targets import LocalTarget
 
@@ -701,13 +698,13 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
 
     async def exercise():
         nonlocal enabled
-        binding = ExecutionBinding(BackendConfig("psij"), Target())
+        binding = native_call_run(BackendConfig("psij"), Target())
         for _ in range(2):
             enabled = initially_enabled
             options = dict(stdout_offset=0, stderr_offset=None,
                            stdout_path=str(path), stderr_path=None)
             seen = []
-            status, error = await binding._observe(
+            status, error = await binding._observe_native(
                 "test", lambda data, kind: seen.append((kind, data)),
                 output_requested=OutputSubscription(lambda: enabled), follow_options=options, detached=True,
             )
@@ -725,9 +722,11 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
 @pytest.mark.parametrize("reply", [None, {"state": "unknown"}, {"state": "finished", "return_code": None}])
 def test_reattached_terminal_result_survives_output_observation_failure(tmp_path, reply, monkeypatch, caplog):
     from kkrunner.backends import DirectBackend
-    from kkrunner.client.backend_execution import ExecutionBinding
 
-    class Transport:
+    from kkrunner.targets import LocalTarget
+    from kkrunner.client import ExecutionClient
+
+    class Transport(LocalTarget):
         async def follow(self, *args, **kwargs):
             if reply is None:
                 raise OSError("output connection lost")
@@ -736,10 +735,7 @@ def test_reattached_terminal_result_survives_output_observation_failure(tmp_path
         async def call_async(self, *args, **kwargs):
             pytest.fail("A known terminal outcome requires no new status query")
 
-    execution = ExecutionBinding(
-        BackendConfig("direct"), Transport(),
-    )
-    job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0), detached=True)
+    job = native_run(client=ExecutionClient("direct", target=Transport()), backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0), detached=True)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *args: pytest.fail("A known terminal outcome requires no new status query"))
     monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
                         pytest.fail("Confirmed terminal state needs no loss publication"))
@@ -790,13 +786,15 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
 
 def test_late_cancel_reply_does_not_replace_observed_outcome():
     from kkrunner.backends import SupervisedBackend
-    from kkrunner.client.backend_execution import ExecutionBinding
 
     async def scenario():
         from threading import Event
         entered, release = Event(), Event()
 
-        class Transport:
+        from kkrunner.targets import LocalTarget
+        from kkrunner.client import ExecutionClient
+
+        class Transport(LocalTarget):
             def call(self, operation, token):
                 entered.set()
                 assert release.wait(5)
@@ -806,10 +804,10 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
                 return {"state": "finished", "return_code": 0}
 
         backend = BackendConfig("kkrunner")
-        execution = ExecutionBinding(backend, Transport())
-        cancellation = asyncio.create_task(asyncio.to_thread(execution.cancel, "existing", detached=True))
+        job = native_run(client=ExecutionClient(backend, target=Transport()), backend_id="existing",
+                         initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+        cancellation = asyncio.create_task(asyncio.to_thread(job._cancel_native, "existing", detached=True))
         assert await asyncio.to_thread(entered.wait, 5)
-        job = native_run(execution, backend_id="existing", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
         assert await asyncio.to_thread(job._execute_native, follow_options=native_observation(job)) is None
         release.set()
         status, error, interrupted = await cancellation
@@ -826,7 +824,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
 @pytest.mark.parametrize("detached", [False, True])
 def test_live_direct_cancellation_uses_process_owning_call(detached):
     from kkrunner.backends import DirectBackend
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
 
     async def scenario():
         calls = []
@@ -841,14 +839,14 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
                 calls.append("outcome")
                 return {"state": "cancelled", "return_code": -15}
 
-        class Transport:
+        class Transport(TransportTarget):
             def call(self, *args):
                 pytest.fail("A live Direct call owns its native process")
 
-        execution = ExecutionBinding(BackendConfig("direct"), Transport())
+        execution = native_call_run(BackendConfig("direct"), Transport())
         # macOS/opaque identities must work while their owning call lives.
         execution._call = Call()
-        result, error, interrupted = await asyncio.to_thread(execution.cancel, "opaque-job", detached=detached)
+        result, error, interrupted = await asyncio.to_thread(execution._cancel_native, "opaque-job", detached=detached)
         assert error is interrupted is None
         if detached:
             assert calls == ["control", "outcome"]
@@ -863,7 +861,7 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
 
 def test_direct_cancel_after_observation_close_uses_native_identity():
     from kkrunner.backends import DirectBackend
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
 
     async def scenario():
         calls = []
@@ -875,16 +873,16 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
             async def cancel(self):
                 pytest.fail("Closed control channel must not be used")
 
-        class Transport:
+        class Transport(TransportTarget):
             def call(self, operation, token):
                 calls.append(token)
                 return {"state": "cancelled"}
 
-        execution = ExecutionBinding(BackendConfig("direct"), Transport())
+        execution = native_call_run(BackendConfig("direct"), Transport())
         execution._call = Call()
-        assert await asyncio.to_thread(execution.close) == (None, None)
-        assert execution.close() == (None, None)
-        status, error, interrupted = execution.cancel("native-job", detached=True)
+        assert await asyncio.to_thread(execution._close_call) == (None, None)
+        assert execution._close_call() == (None, None)
+        status, error, interrupted = execution._cancel_native("native-job", detached=True)
         assert error is interrupted is None
         assert status.state == RunState.CANCELLED
         assert calls == ["close", "native-job"]
@@ -896,26 +894,26 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
 def test_attached_cancellation_uses_native_identity(backend_name):
     from kkrunner.backends import configured_backend
     from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
 
     async def scenario():
         calls = []
 
-        class Transport:
+        class Transport(TransportTarget):
             def call(self, operation, token):
                 calls.append((operation.method, token))
                 return {"state": "cancelled", "return_code": -15}
 
-        execution = ExecutionBinding(configured_backend(backend_name), Transport())
-        status, error, interrupted = execution.cancel("native", detached=True)
+        execution = native_call_run(configured_backend(backend_name), Transport())
+        status, error, interrupted = execution._cancel_native("native", detached=True)
         assert error is interrupted is None
         assert status.state == RunState.CANCELLED
         assert status.return_code == -15
         assert calls == [("cancel", "native")]
 
-        execution = ExecutionBinding(configured_backend(backend_name), Transport())
+        execution = native_call_run(configured_backend(backend_name), Transport())
         with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-            execution.cancel(None, detached=True)
+            execution._cancel_native(None, detached=True)
         assert calls == [("cancel", "native")]
 
     asyncio.run(scenario())
@@ -1047,7 +1045,6 @@ def test_late_nonterminal_refresh_does_not_replace_newer_observation(tmp_path, m
 
 def test_unavailable_status_does_not_restore_stale_running_state(monkeypatch):
     from kkrunner.client import ExecutionClient
-    from kkrunner.client.backend_execution import ExecutionBinding
     from kkrunner.targets import LocalTarget
 
     client = ExecutionClient("direct")
@@ -1058,8 +1055,7 @@ def test_unavailable_status_does_not_restore_stale_running_state(monkeypatch):
         raise OSError("status connection lost")
 
     monkeypatch.setattr(LocalTarget, "call", unavailable)
-    execution = ExecutionBinding(client.backend, client.target)
-    job = native_run(execution, client=client, backend_id="existing",
+    job = native_run(client=client, backend_id="existing",
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
     job.stop_observation()
     drive_native(job)
@@ -1070,12 +1066,12 @@ def test_unavailable_status_does_not_restore_stale_running_state(monkeypatch):
 @pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])
 def test_observation_cannot_replace_accepted_native_identity(backend_name):
     from kkrunner.backends import configured_backend
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
 
     async def scenario():
         calls = []
 
-        class Transport:
+        class Transport(TransportTarget):
             async def follow(self, operation, token, *args, **kwargs):
                 assert token == "accepted"
                 # A completion reply may echo an identity (Direct does).
@@ -1086,13 +1082,13 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
                 calls.append((operation.method, tokens))
                 return [{"state": "finished", "return_code": 0} for _ in tokens]
 
-        execution = ExecutionBinding(configured_backend(backend_name), Transport())
+        execution = native_call_run(configured_backend(backend_name), Transport())
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-        status, error = await execution._observe("accepted", lambda *_: None, follow_options=options, detached=True)
+        status, error = await execution._observe_native("accepted", lambda *_: None, follow_options=options, detached=True)
         assert error is None
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
-        assert not hasattr(execution, "backend_id")
+        assert execution.backend_id is None
         assert not hasattr(execution, "status")
         assert calls == []
 
@@ -1101,31 +1097,31 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
 
 def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
     from kkrunner.backends.contracts import ObservationUnavailable
-    from kkrunner.client.backend_execution import ExecutionBinding
 
-    class Transport:
+    from kkrunner.targets import LocalTarget
+    from kkrunner.client import ExecutionClient
+
+    class Transport(LocalTarget):
         def call(self, operation, request):
             return {"remote_id": "accepted", "state": "not-a-native-state"}
 
-    execution = ExecutionBinding(BackendConfig("kkrunner"), Transport())
-    job = native_run(execution, detached=True)
+    job = native_run(client=ExecutionClient("kkrunner", target=Transport()), detached=True)
     request = _configure(job, tmp_path)
     with pytest.raises(ObservationUnavailable):
         drive_native(job, request=request, submit_only=True)
     assert job.backend_id == job.record.execution.backend_id == "accepted"
     assert job.state == RunState.UNKNOWN
-    assert not hasattr(execution, "backend_id")
 
 @pytest.mark.parametrize("detached", [False, True])
 def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
     from kkrunner.client.contracts import OutputSubscription
 
     async def scenario():
         subscription = OutputSubscription(lambda: True)
         received = []
 
-        class Transport:
+        class Transport(TransportTarget):
             async def follow(self, operation, identity, on_output, **options):
                 assert identity == "saved"
                 assert options["subscription"] is subscription
@@ -1133,11 +1129,10 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
                 on_output(b"ved", "out")
                 return {"state": "finished", "return_code": 0, "output_drained": True}
 
-        binding = ExecutionBinding(BackendConfig("direct"), Transport())
-        assert isinstance(binding, ExecutionBinding)
+        binding = native_call_run(BackendConfig("direct"), Transport())
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
-        status, error = await binding._observe(
+        status, error = await binding._observe_native(
             "saved", lambda data, kind: received.append((data, kind)),
             detached=detached, follow_options=options, output_requested=subscription,
         )
@@ -1150,19 +1145,19 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
 
 
 def test_direct_submission_rejects_nonempty_stream_offset_before_opening_call():
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
     from kkrunner.backends.contracts import SubmissionNotStarted
 
     def scenario():
-        class Transport:
+        class Transport(TransportTarget):
             async def open_call(self, *args, **kwargs):
                 pytest.fail("A new Direct producer must start at the beginning of its streams")
 
-        binding = ExecutionBinding(BackendConfig("direct"), Transport())
+        binding = native_call_run(BackendConfig("direct"), Transport())
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
         with pytest.raises(SubmissionNotStarted, match="requires empty output streams"):
-            binding.submit({}, lambda *_: None, detached=False, follow_options=options)
+            binding._submit_native({}, lambda *_: None, detached=False, follow_options=options)
 
     scenario()
 
@@ -1212,7 +1207,7 @@ def test_local_successful_collection_releases_staging_before_launch(tmp_path, mo
 def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp_path, drained, requested):
     import asyncio
     from kkrunner.backends import configured_backend
-    from kkrunner.client.backend_execution import ExecutionBinding
+    from tests._helpers import native_call_run
     from kkrunner.client.contracts import OutputSubscription
     from kkrunner.targets import LocalTarget
 
@@ -1235,10 +1230,10 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
             return await super().follow(operation, identity, on_output, **options)
 
     async def exercise():
-        binding = ExecutionBinding(configured_backend("kkrunner"), Target())
+        binding = native_call_run(configured_backend("kkrunner"), Target())
         binding._call = Call()
         seen = []
-        status, error = await binding._observe(
+        status, error = await binding._observe_native(
             "saved", lambda data, kind: seen.append(data), detached=True,
             follow_options=dict(stdout_path=str(path), stderr_path=None,
                                 stdout_offset=0, stderr_offset=None),

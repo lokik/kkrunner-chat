@@ -2,7 +2,7 @@ from kkrunner import FilePlan
 from threading import Event
 from types import SimpleNamespace
 
-from tests._helpers import live_cancel, NativeBinding
+from tests._helpers import live_cancel, inject_native_operations
 
 import pytest
 
@@ -15,10 +15,9 @@ from kkrunner.files import FileEntry, FileManifest, OutputDeclarations
 from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
 
-class _Runner(NativeBinding):
+class _Runner:
 
     def __init__(self):
-        super().__init__()
         self.state = RunState.NEW
         self._done = Event()
         self.result = SimpleNamespace(return_code=None)
@@ -75,7 +74,7 @@ class _Executor(ExecutionClient):
         runner = _Runner()
         runner.spec = spec
         self.runners.append(runner)
-        run._binding = runner
+        inject_native_operations(run, runner)
         return run
 
 def _run(manager, executor, directory, *, task="DOS", dataset="case"):

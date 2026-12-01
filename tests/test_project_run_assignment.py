@@ -3,7 +3,7 @@
 from kkrunner import FilePlan
 from types import SimpleNamespace
 
-from tests._helpers import NativeBinding
+from tests._helpers import inject_native_operations
 
 import pytest
 
@@ -13,11 +13,10 @@ from kkrunner.client import ExecutionClient
 from kkrunner.projects import ProjectRepository
 from kkrunner import ExecutionSpec, RunManager, RunState
 
-class _Runner(NativeBinding):
+class _Runner:
     can_stop_observation = True
 
     def __init__(self):
-        super().__init__()
         self.state = RunState.NEW
         self.result = SimpleNamespace(return_code=0)
         self.exception = None
@@ -65,7 +64,7 @@ class _Executor(ExecutionClient):
         self.run_id = run.execution.submission_key
         self.runner = _Runner()
         self.runner.spec = spec
-        run._binding = self.runner
+        inject_native_operations(run, self.runner)
         return run
 
 def _fixture(tmp_path):

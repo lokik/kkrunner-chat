@@ -55,7 +55,7 @@ def test_prepared_manifest_is_durable_before_remote_backend_submit(tmp_path, mon
         snapshots.append(manager.store.get(run.id))
         raise SubmissionNotStarted("test stopped before launching backend")
 
-    monkeypatch.setattr(run._binding, "submit", stop_at_submission)
+    monkeypatch.setattr(run, "_submit_native", stop_at_submission)
     with pytest.raises(SubmissionNotStarted, match="test stopped"):
         run.submit()
 
@@ -173,7 +173,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
         pytest.fail("Preflight failed before the native launch")
 
     monkeypatch.setattr(file_session_module, "prepare_submission", rejected)
-    monkeypatch.setattr(run._binding, "submit", unexpected_submit)
+    monkeypatch.setattr(run, "_submit_native", unexpected_submit)
     monkeypatch.setattr(run, "_execute_native", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="preflight refused") as caught:
         getattr(run, method)()
@@ -291,7 +291,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         assert (target / "input").read_text() == "data"
         raise SubmissionNotStarted("stop before native execution")
 
-    monkeypatch.setattr(run._binding, "submit", stop)
+    monkeypatch.setattr(run, "_submit_native", stop)
     with pytest.raises(SubmissionNotStarted, match="stop before native"):
         run.run()
 
@@ -410,7 +410,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
         raise SubmissionNotStarted("native rejection")
 
     monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
-    monkeypatch.setattr(run._binding, "submit", reject)
+    monkeypatch.setattr(run, "_submit_native", reject)
     with pytest.raises(SubmissionNotStarted, match="native rejection"):
         run.submit()
     assert run.state is RunState.FAILED
@@ -445,7 +445,7 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
         unexpected(*args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "run", unexpected)
-    monkeypatch.setattr(run._binding, "submit", unexpected_submit)
+    monkeypatch.setattr(run, "_submit_native", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
         run.submit()
     assert run.spec is spec

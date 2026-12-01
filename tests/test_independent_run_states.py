@@ -697,13 +697,12 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
     run = ExecutionClient(SupervisedBackend).create_run(
         ExecutionSpec(("true",), file_plan=FilePlan(directory=tmp_path, output_file=output)), tracked=manager,
     )
-    binding = run._binding
 
     def accept(request, on_output, *, output_requested=None, submit_only=False, local_io=None, follow_options=None, detached=None):
         assert run.state == RunState.SUBMITTING
         return "accepted-job", ExecutionStatus(RunState.QUEUED), None
 
-    monkeypatch.setattr(binding, "submit", accept)
+    monkeypatch.setattr(run, "_submit_native", accept)
     if tracked:
         def acknowledge(execution):
             assert execution.backend_id == "accepted-job"

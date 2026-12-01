@@ -2,14 +2,12 @@
 
 import asyncio
 
-from kkrunner.client.backend_execution import ExecutionBinding
+def native_call_run(backend, target):
+    """Use a real Run for native operation tests without staging any files."""
+    from kkrunner import Run
+    from kkrunner.runs.records import RunRecord
 
-
-class NativeBinding(ExecutionBinding):
-    """Use the real observation boundary with injected native operations."""
-
-    def __init__(self):
-        super().__init__(None, None)
+    return Run(record=RunRecord.new(directory=".", target=target, backend=backend))
 
 
 def live_cancel(function):
@@ -58,9 +56,9 @@ def mapped_file_session(client, plan):
     return directory, file_fixture(client.target, files)
 
 
-def native_run(execution, files=None, *, client=None, record=None, initial_status=None,
+def native_run(operations=None, files=None, *, client=None, record=None, initial_status=None,
                backend_id=None, submission_key=None, detached=False, spec=None, **options):
-    """Construct a test fixture around an injected native execution binding."""
+    """Construct a Run, optionally injecting native operation test doubles."""
     from dataclasses import replace
 
     from kkrunner import ExecutionSpec, Run, RunFileState, RunState
@@ -88,8 +86,21 @@ def native_run(execution, files=None, *, client=None, record=None, initial_statu
             if initial_status is None:
                 initial_status = ExecutionStatus(RunState.UNKNOWN)
     mapping = None if spec is None else spec.file_plan.mapping.canonicalized(client.target)
-    return Run(execution, record=record, spec=spec,
-               submission_mapping=mapping, initial_status=initial_status, **options)
+    run = Run(record=record, spec=spec, submission_mapping=mapping,
+              initial_status=initial_status, **options)
+    if operations is not None:
+        inject_native_operations(run, operations)
+    return run
+
+
+def inject_native_operations(run, operations):
+    """Replace only the native I/O operations provided by a test double."""
+    for name, method in (("submit", "_submit_native"), ("_observe", "_observe_native"),
+                         ("cancel", "_cancel_native"), ("close", "_close_call")):
+        if hasattr(operations, name):
+            def invoke(*args, _name=name, **kwargs):
+                return getattr(operations, _name)(*args, **kwargs)
+            setattr(run, method, invoke)
 
 
 def create_native_run_parts(client, spec, *, submission_key=None):
@@ -114,14 +125,11 @@ def open_native_run_parts(endpoint, execution, manifest, *, output_listener=None
     from kkrunner import RunFileState
     from kkrunner.runs.records import RunRecord
 
-    from kkrunner.client.backend_execution import ExecutionBinding
-
-    binding = ExecutionBinding(endpoint.backend, endpoint.target)
     status, = endpoint.status(execution)
     record = RunRecord.new(directory=execution.directory, target=execution.target,
                            backend=execution.backend, files=manifest, detached=True)
     record = replace(record, execution=execution, file_state=RunFileState.WAITING)
-    return native_run(binding, initial_status=status, client=endpoint, record=record,
+    return native_run(initial_status=status, client=endpoint, record=record,
                       output_listener=output_listener)
 
 

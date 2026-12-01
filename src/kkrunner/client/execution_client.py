@@ -13,8 +13,8 @@ from kkrunner.files.manifest import FileMapping, FileSyncPolicy
 class ExecutionClient:
     """Compose backend access, transport and per-run client resources.
 
-    Instances can serve many runs. Execution lifetime belongs to backend
-    bindings, file mapping/staging to file services, persistence to RunManager.
+    Instances can serve many runs. Run owns client-side execution lifetime,
+    file services own staging, and RunManager owns historical operations.
     """
 
     def __init__(self, backend=None, *, target=None, backend_options=None):
@@ -76,7 +76,6 @@ class ExecutionClient:
             raise ValueError("A result callback requires processing_required=True")
 
         submission_key = uuid4().hex if manager is not None else None
-        from kkrunner.client.backend_execution import ExecutionBinding
 
         plan = spec.file_plan
         directory = WorkingDirectory(plan.directory)
@@ -84,7 +83,6 @@ class ExecutionClient:
         if not self.target.is_local:
             require_named_files(plan, files, message="Remote execution requires named files")
         mapping = plan.mapping.canonicalized(self.target)
-        execution = ExecutionBinding(self.backend, self.target)
         record = RunRecord.new(
             files=files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
@@ -93,7 +91,7 @@ class ExecutionClient:
             detached=detached,
         )
         return Run(
-            execution, manager=manager, record=record, spec=spec,
+            manager=manager, record=record, spec=spec,
             submission_mapping=mapping,
             process_result=process_result, callback=callback,
             preprocess=preprocess,
