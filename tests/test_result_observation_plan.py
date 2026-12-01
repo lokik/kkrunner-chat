@@ -203,8 +203,8 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     open_file = queries.open_regular_file
     reads = []
 
-    def rewrite(path):
-        opened = open_file(path)
+    def rewrite(path, **kwargs):
+        opened = open_file(path, **kwargs)
         if Path(path) == local:
             reads.append(path)
             if len(reads) == 1:

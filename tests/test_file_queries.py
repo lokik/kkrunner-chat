@@ -175,8 +175,8 @@ def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeyp
     path.write_bytes(b"old")
     original = queries.open_regular_file
 
-    def changed_during_hash(source):
-        opened = original(source)
+    def changed_during_hash(source, **kwargs):
+        opened = original(source, **kwargs)
         if change == "resize":
             path.write_bytes(b"new contents")
         elif change == "replace":
@@ -264,9 +264,9 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
     open_file, stat_file = queries.open_regular_file, os.stat
     calls, stats = [], []
 
-    def observe(path):
+    def observe(path, **kwargs):
         calls.append(path)
-        return open_file(path)
+        return open_file(path, **kwargs)
 
     def inspect(path, *args, **kwargs):
         path = os.fspath(path)
@@ -287,7 +287,7 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
     results = queries.query_files(sources(), digest=True)
     assert [item["path"] for item in results] == list(dict.fromkeys(paths))
     assert calls == [str(first), str(second)]
-    assert stats == list(map(str, (first, first, first, missing, second, second, second, denied)))
+    assert stats == list(map(str, (first, first, missing, second, second, denied)))
     assert results[1] == {"path": str(missing), "status": "missing"}
     assert results[3]["status"] == "error"
     assert results[3]["error"]["errno"] == errno.EACCES

@@ -100,9 +100,9 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     open_file, stat_file = queries.open_regular_file, os.stat
     calls, stats = [], []
 
-    def observe(source):
+    def observe(source, **kwargs):
         calls.append(os.fspath(source))
-        return open_file(source)
+        return open_file(source, **kwargs)
 
     def inspect(source, *args, **kwargs):
         if source == path or source == str(path):
@@ -117,7 +117,9 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
 
+    stats.clear()
     refreshed = original.current()
+    assert len(stats) == 2  # initial pathname observation and final verification
     assert refreshed == original
     assert refreshed.fingerprint != original.fingerprint
     assert calls == [str(path)]
@@ -128,7 +130,9 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     assert len(stats) == 1
 
     path.write_bytes(b"new contents")
+    stats.clear()
     refreshed = refreshed.current()
+    assert len(stats) == 2
     assert refreshed.available
     assert refreshed != original
     assert calls == [str(path)]
@@ -142,8 +146,8 @@ def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
     open_file = queries.open_regular_file
     calls = []
 
-    def rewrite_once(source):
-        result = open_file(source)
+    def rewrite_once(source, **kwargs):
+        result = open_file(source, **kwargs)
         calls.append(source)
         if len(calls) == 1:
             path.write_bytes(b"new contents")
@@ -163,7 +167,7 @@ def test_directory_capture_does_not_read_children(tmp_path, monkeypatch):
     tree.mkdir()
     (tree / "data").write_bytes(b"data")
 
-    def unexpected(path):
+    def unexpected(*args, **kwargs):
         pytest.fail("A directory has no file content version")
 
     monkeypatch.setattr(queries, "open_regular_file", unexpected)
@@ -197,12 +201,12 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
             raise failure
         return fingerprint(source)
 
-    def read(source):
+    def read(source, **kwargs):
         nonlocal opened
         events.append("digest")
         if stage == "digest":
             raise failure
-        result = open_file(source)
+        result = open_file(source, **kwargs)
         opened = True
         return result
 
@@ -242,9 +246,9 @@ def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch)
     open_file = queries.open_regular_file
     calls = []
 
-    def observe(source):
+    def observe(source, **kwargs):
         calls.append(os.fspath(source))
-        return open_file(source)
+        return open_file(source, **kwargs)
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
     assert original.state() is FileState.OVERWRITTEN
