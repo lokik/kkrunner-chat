@@ -70,7 +70,8 @@ def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
     assert processed == []
     assert not manager.store.get(run.id).state.is_terminal
     assert run.wait() == 42
-    assert run.wait() == 42
+    # Completion is consumed once; subsequent reads use the retained result.
+    assert run.result == 42
     assert len(processed) == 1
     assert manager.store.get(run.id).state == RunState.FINISHED
 
