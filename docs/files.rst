@@ -195,9 +195,8 @@ Read files during a running calculation
 
 ``snapshot_file(record, file)`` reads the currently visible contents
 of a declared output, saved stdout/stderr stream, or cache. It works while the
-calculation is running and after completion. A submitted ``Run`` with a
-supported local or SSH target also offers ``run.snapshot_file(file)``,
-independently of whether it is tracked.
+calculation is running and after completion. Pass the current ``run.record``
+for a live Run, independently of whether it is tracked.
 
 .. code-block:: python
 
@@ -205,10 +204,10 @@ independently of whether it is tracked.
 
    # Given a saved RunRecord (load it from the store if necessary):
    current_bytes = snapshot_file(record, "progress.dat")
-   # Or use the live Run directly:
-   current_bytes = run.snapshot_file("progress.dat")
-   copy_path = run.snapshot_file(
-       "progress.dat", destination="/tmp/progress-snapshot.dat",
+   # Or use the record of a live Run:
+   current_bytes = snapshot_file(run.record, "progress.dat")
+   copy_path = snapshot_file(
+       run.record, "progress.dat", destination="/tmp/progress-snapshot.dat",
    )
 
 The selected file is given using the **local** working-directory namespace,

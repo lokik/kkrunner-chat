@@ -172,7 +172,7 @@ def test_failed_snapshot_does_not_replace_previous_copy(tmp_path):
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-def test_snapshot_runner_convenience(tmp_path, tracked):
+def test_snapshot_live_record_without_history_dependency(tmp_path, tracked):
     import sys
     from kkrunner import ExecutionSpec
 
@@ -185,9 +185,9 @@ def test_snapshot_runner_convenience(tmp_path, tracked):
         tracked=manager if tracked else False,
     )
     with pytest.raises(RuntimeError, match="not been submitted"):
-        run.snapshot_file("stdout.txt")
+        snapshot_file(run.record, "stdout.txt")
     run.run()
-    assert run.snapshot_file("stdout.txt") == b"done\n"
+    assert snapshot_file(run.record, "stdout.txt") == b"done\n"
     if not tracked:
         assert manager.store.runs() == ()
 
