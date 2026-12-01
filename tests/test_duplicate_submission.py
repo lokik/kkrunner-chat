@@ -37,6 +37,12 @@ def test_submitting_record_contains_submission_key_before_backend_submit(tmp_pat
     assert seen[0].metadata["test"]["task"] == "DOS"
     assert seen[0].metadata["test"]["dataset"] == "case"
     assert seen[0].execution.directory.local == str(tmp_path.resolve())
+    saved = store.get(run.id)
+    assert saved == run.record
+    assert saved.state == RunState.QUEUED
+    assert saved.execution.backend_id == "job"
+    assert saved.finished_at is None
+    assert saved.metadata == seen[0].metadata
 
 
 @pytest.mark.parametrize("overlap", [True, False], ids=["same-output", "disjoint-outputs"])
