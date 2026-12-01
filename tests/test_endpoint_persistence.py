@@ -5,10 +5,9 @@ from kkrunner.runs.records import RunRecord
 
 from ._helpers import save_snapshot
 
-from kkrunner import RunState, RunStore
+from kkrunner import RunState, RunFileState, RunStore
 from kkrunner.backends import PsijBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
-from kkrunner.execution import ExecutionStatus
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.runs.manager import RunManager
 
@@ -64,33 +63,36 @@ def test_attach_uses_persisted_configuration_without_client(tmp_path, monkeypatc
     )
     store.save(record)
     record = save_snapshot(
-        record, state=RunState.RUNNING,
+        record, state=RunState.QUEUED, file_state=RunFileState.WAITING,
         execution=record.execution.submitted("native-job-42"),
     )
 
     openings = []
 
-    def query(*executions):
-        execution, = executions
-        openings.append(execution)
-        return (ExecutionStatus(RunState.RUNNING),)
+    def query(target, operation, identities):
+        assert operation.method == "status"
+        assert identities == ["native-job-42"]
+        openings.append(target)
+        return [{"state": "running"}]
 
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", query)
+    monkeypatch.setattr(SshTarget, "call", query)
     restarted = RunManager(store)
     attached = restarted.attach(record.id, process_result=lambda outcome: outcome)
     try:
         assert attached.execution.target == transport
         assert attached.execution.backend == backend
-        assert attached.execution.target is openings[0].target
-        assert openings[0] == record.execution
-        assert attached.files == record.files
-        assert not hasattr(attached, "_file_session")
+        assert attached.record == record
         assert attached.backend_id == "native-job-42"
-        assert attached._native_scope is None
-        assert attached._call is None
-        assert len(openings) == 1
+        assert openings == []
+        lock = store.observation_lock(record)
+        assert not lock.acquire(blocking=False)
+        assert attached.refresh() == RunState.RUNNING
+        assert openings == [transport]
+        assert attached.execution.target is openings[0]
     finally:
         attached.close()
+    assert lock.acquire(blocking=False)
+    lock.release()
 
 
 def test_reconstructs_equivalent_ssh_execution_metadata():
