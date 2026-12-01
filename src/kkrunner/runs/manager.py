@@ -21,7 +21,7 @@ from kkrunner.runs.processing import (
     finish_files, publish_file_fields, verify_processing_files,
 )
 from kkrunner.runs.records import RunRecord, _now, _changed_record, validate_record_identity
-from kkrunner.runs.stores import resolve_record, store_for
+from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for
 
 # Internal, process-wide reservations are not application run history.
 _TEMPORARY_RESERVATIONS = {}
@@ -57,9 +57,6 @@ class RunManager:
         self.store = store
         self.conflict_stores = tuple(conflict_stores)
         self.project_repository = project_repository
-
-    def _store_for(self, record):
-        return store_for(record, self.store)
 
     def _reservation_stores(self, owner=None):
         # Prefer the actual owner when equivalent store instances share a key.
@@ -266,29 +263,15 @@ class RunManager:
                 target=(frozenset(), reservation_references(entries, execution.directory, remote=True)),
                 namespace=filesystem_namespace(remote_of),
             )
-            owner = self._store_for(remote_of)
+            owner = store_for(remote_of, self.store)
         with self._scoped_reservation(scope, owner=owner):
             yield
-
-    def _claim_client_files(self, record, *, required=True, busy_error=None):
-        """Claim the store's file ownership without waiting for another client."""
-        store = self._store_for(record)
-        if store is None:
-            raise RuntimeError("No run store is configured")
-        owner = store.observation_lock(record)
-        if owner.acquire(blocking=False):
-            return store, owner
-        if not required:
-            return store, None
-        if busy_error is not None:
-            raise busy_error
-        raise RuntimeError("A live client owns this run's files; cancel it or wait for completion")
 
     @contextmanager
     def _try_file_ownership(self, record, *, read_busy=True, required=False, busy_error=None,
                             transfer=False):
         """Read under file ownership; a successful attach transfers the lock."""
-        store, owner = self._claim_client_files(record, required=required, busy_error=busy_error)
+        store, owner = claim_file_ownership(record, self.store, required=required, busy_error=busy_error)
         try:
             latest = resolve_record(record, store) if owner is not None or read_busy else None
             yield latest, owner
@@ -522,7 +505,7 @@ class RunManager:
 
     def forget(self, run, *, force=False):
         """Remove stored history without touching native processes or result files."""
-        store, owner = self._claim_client_files(run)
+        store, owner = claim_file_ownership(run, self.store)
         try:
             return store.forget(run, force=force)
         finally:
