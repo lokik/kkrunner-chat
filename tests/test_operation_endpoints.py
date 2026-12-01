@@ -90,7 +90,7 @@ async def portable_controlled_start(request, stdout, stderr, *, started, control
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
 @pytest.mark.parametrize("cancel_waiter", [False, True])
 def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waiter):
-    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.client.output import OutputObservers
 
     async def verify():
         call = await endpoint_type().open_call(
@@ -99,8 +99,8 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
         )
         try:
             await asyncio.wait_for(call.submission(), 5)
-            enabled = False
-            subscription = OutputSubscription(lambda: enabled)
+            subscription = OutputObservers()
+            listener = lambda *_: None
             waiter = asyncio.create_task(call.wait(subscription))
             await asyncio.sleep(0)
             if cancel_waiter:
@@ -110,8 +110,7 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
                 # Cancellation of the waiting coroutine must not cancel the
                 # invocation. Its control channel must still be usable.
                 waiter = call.wait(subscription)
-            enabled = True
-            subscription.notify()
+            subscription.add(listener)
             assert await asyncio.wait_for(waiter, 5) == {
                 "state": "finished", "return_code": 0,
             }
@@ -122,19 +121,17 @@ def test_subscription_waiter_does_not_own_invocation(endpoint_type, cancel_waite
 
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
 def test_subscription_waiter_forwards_follow_and_unfollow(endpoint_type):
-    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.client.output import OutputObservers
 
     async def verify():
-        enabled = False
-        subscription = OutputSubscription(lambda: enabled)
+        subscription = OutputObservers()
+        listener = lambda *_: None
         received = bytearray()
 
         def output(data, kind):
-            nonlocal enabled
             received.extend(data)
             if received == b"following":
-                enabled = False
-                subscription.notify()
+                subscription.remove(listener)
 
         call = await endpoint_type().open_call(
             Operation.standalone(portable_controlled_start),
@@ -142,8 +139,7 @@ def test_subscription_waiter_forwards_follow_and_unfollow(endpoint_type):
         )
         try:
             await asyncio.wait_for(call.submission(), 5)
-            enabled = True
-            subscription.notify()
+            subscription.add(listener)
             assert await asyncio.wait_for(
                 call.wait(subscription), 5,
             ) == {"state": "finished", "return_code": 0}
@@ -275,23 +271,21 @@ async def portable_controlled_follow(identity, stdout, stderr, *, control, outpu
 
 @pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
 def test_existing_observation_has_no_submission_future(endpoint_type, monkeypatch):
-    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.client.output import OutputObservers
     seen = []
     open_call = endpoint_type.open_call
-    enabled = False
 
-    subscription = OutputSubscription(lambda: enabled)
+    subscription = OutputObservers()
+    listener = lambda *_: None
 
     async def verify_call(target, *args, **kwargs):
-        nonlocal enabled
         call = await open_call(target, *args, **kwargs)
         assert call.observe_only
         assert call._accepted is None
         with pytest.raises(RuntimeError, match="no submission"):
             await call.submission()
         seen.append(True)
-        enabled = True
-        subscription.notify()
+        subscription.add(listener)
         return call
 
     monkeypatch.setattr(endpoint_type, "open_call", verify_call)

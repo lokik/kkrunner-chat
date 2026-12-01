@@ -16,7 +16,6 @@ from threading import Condition, Event, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable, decode_job_status
 from kkrunner.client import backend_execution
-from kkrunner.client.contracts import OutputSubscription
 from kkrunner.client.output import OutputObservers
 
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState
@@ -91,9 +90,8 @@ class Run:
         self._cancel_future = None
         self._observation_stopped = Event()
         self._output_observers = OutputObservers(
-            output_listener, on_subscription_change=self._output_listeners_changed,
+            output_listener, stopped=self._observation_stopped.is_set,
         )
-        self._output_subscription = OutputSubscription(lambda: self._has_output_listeners)
         if initial_status is not None:
             self._record_native(initial_status)
 
@@ -277,7 +275,7 @@ class Run:
                 # Explicit output replay is independent of native completion.
                 observe = record.is_active and (
                     record.native_observation_pending or (
-                        record.file_state.is_finalizing and self._has_output_listeners
+                        record.file_state.is_finalizing and self._output_observers.enabled
                         and record.execution.available and record.execution.backend_id is not None
                     )
                 )
@@ -631,10 +629,6 @@ class Run:
         self._submission_mapping = None
         self._release_observation()
 
-    @property
-    def _has_output_listeners(self):
-        return self._output_observers.has_listeners and not self._observation_stopped.is_set()
-
     def _observation_lost(self, message, *, before=None, backend_id=None):
         with self._lock:
             record = self.record
@@ -654,13 +648,6 @@ class Run:
     def remove_output_listener(self, callback):
         """Unsubscribe without stopping observation of the calculation."""
         self._output_observers.remove(callback)
-
-    def _output_listeners_changed(self):
-        self._output_subscription.notify()
-
-    def _observed_output(self, data, kind):
-        if not self._observation_stopped.is_set():
-            self._output_observers.emit_bytes(data, kind)
 
     def _record_received(self, status, **facts):
         # Reapply an already confirmed native reply if its synchronous
@@ -789,8 +776,8 @@ class Run:
             try:
                 identity, status, interrupted = self._submit_native(
                     dict(request, submission_key=before.execution.submission_key),
-                    self._observed_output, detached=before.detached,
-                    output_requested=None if submit_only else self._output_subscription,
+                    self._output_observers.emit_bytes, detached=before.detached,
+                    output_requested=None if submit_only else self._output_observers,
                     submit_only=submit_only, local_io=local_io, follow_options=follow_options,
                 )
             except SubmissionNotStarted as exc:
@@ -823,9 +810,9 @@ class Run:
         interrupted = None
         try:
             reply, error, interrupted = self._wait_native(
-                before.execution.backend_id, self._observed_output,
+                before.execution.backend_id, self._output_observers.emit_bytes,
                 detached=before.detached, follow_options=follow_options,
-                output_requested=self._output_subscription,
+                output_requested=self._output_observers,
             )
             if error is not None:
                 raise error
@@ -1038,7 +1025,7 @@ class Run:
             if self._observation_stopped.is_set():
                 return
             self._observation_stopped.set()
-        self._output_listeners_changed()
+        self._output_observers.notify()
         if self._can_stop_observation():
             observer = self._observer
             if observer is not None:

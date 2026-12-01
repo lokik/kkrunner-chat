@@ -8,7 +8,7 @@ import pytest
 
 from kkrunner.backends import configured_backend
 from tests._helpers import native_call_run
-from kkrunner.client.contracts import OutputSubscription
+from kkrunner.client.output import OutputObservers
 from kkrunner.execution import RunState
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from threading import get_ident
@@ -22,8 +22,7 @@ from threading import get_ident
 ])
 def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, detached):
     def exercise():
-        enabled = False
-        subscription = OutputSubscription(lambda: enabled)
+        subscription = OutputObservers()
         calls = []
         attached_pipe = backend == "direct" and not detached
 
@@ -57,8 +56,7 @@ def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, d
             {}, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
         )
-        enabled = True
-        subscription.notify()
+        subscription.add(lambda *_: None)
         reply, native_error, observation_interrupt = binding._wait_native(
             identity, lambda *_: None, detached=detached, follow_options=options,
             output_requested=subscription,
@@ -214,7 +212,7 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure():
 def test_existing_call_ownership_drives_observation_and_cancellation(observe_only):
     """The live invocation, not the backend's methods, owns these decisions."""
     async def exercise():
-        subscription = OutputSubscription(lambda: True)
+        subscription = OutputObservers(lambda *_: None)
         calls = []
 
         class Call:

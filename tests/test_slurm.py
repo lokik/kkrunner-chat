@@ -19,7 +19,7 @@ from kkrunner.backends.implementations.slurm import scheduler as slurm
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.client import slurm as waits
 from kkrunner.client.backend_execution import follow_native
-from kkrunner.client.contracts import OutputSubscription
+from kkrunner.client.output import OutputObservers
 from kkrunner.execution import FailurePhase, MpiSpec
 from kkrunner.remote.handles import decode_handle, encode_handle
 from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -397,7 +397,7 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, output)
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         SlurmBackend, LocalTarget(), handle(), lambda chunk, kind: data.append(chunk),
-        subscription=None if output is None else OutputSubscription(lambda: output),
+        subscription=None if output is None else OutputObservers((lambda *_: None) if output else None),
         stdout_path=str(path), stderr_path=None,
         stdout_offset=0, stderr_offset=None,
     ), 2)
@@ -901,7 +901,7 @@ def test_slurm_file_observation_is_standalone_portable_rpc(monkeypatch, tmp_path
     data = []
     facts = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         SlurmBackend, target, handle(), lambda chunk, kind: data.append((kind, chunk)),
-        stdout_path=str(path), subscription=OutputSubscription(lambda: True),
+        stdout_path=str(path), subscription=OutputObservers(lambda *_: None),
     ), 5)
     assert observed == [handle()]
     assert facts["state"] == "finished"
