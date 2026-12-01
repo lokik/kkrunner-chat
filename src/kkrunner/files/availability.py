@@ -411,7 +411,6 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         raise ValueError("File capture requires materialized output membership")
     # Only the concrete entries selected by discovery or transfer belong to
     # this calculation, regardless of which filesystem they came from.
-    published = outputs.versions_by_path()
     versions = {}
     directories = []
     for entry in outputs.collected():
@@ -419,11 +418,16 @@ def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True)
         if path is None or entry.availability_state != "available":
             continue
         if entry.kind == "file":
-            versions[path] = published.get(path)
+            versions[path] = None
         elif entry.kind == "directory":
             if not stat.S_ISDIR(os.lstat(path).st_mode):
                 raise FileVersionCaptureError(f"Expected directory at {path}")
             directories.append(path)
+    # Membership and receipt precedence are independent: a later unavailable
+    # alias can still carry the last confirmed identity of a selected path.
+    for entry in outputs.collected():
+        if entry.version is not None and entry.local_path in versions:
+            versions[entry.local_path] = entry.version
     snapshot_paths(versions, sync=sync, digest_regular_files=digest_regular_files,
                    directories=directories)
     return result_files.with_outputs(outputs.publish_results({path: {"version": version} for path, version in versions.items()},
