@@ -69,7 +69,7 @@ def test_refresh_does_not_retry_historical_acknowledgements(tmp_path, monkeypatc
     monkeypatch.setattr(type(client.target), "call", invoke)
 
     assert manager.refresh() == ()
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Explicit ACK must not enter the loop"))
     assert acknowledged == []
     assert clients == []
@@ -460,7 +460,7 @@ def test_no_eligible_historical_receipts_need_no_client_loop(
 
     monkeypatch.setattr(store, "get", read)
     monkeypatch.setattr(manager, "client_for", lambda *_: pytest.fail("No eligible receipt"))
-    monkeypatch.setattr("kkrunner.runs.manager.run_on_client_loop_sync",
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("No receipt operation needs the client loop"))
     assert manager.reconcile_acknowledgements(record) is False
     assert reads == [record.id]
