@@ -37,32 +37,95 @@ def test_missing_output_respects_optionality(tmp_path, optional):
     assert record.file_state == (RunFileState.DONE if optional else RunFileState.FAILED)
 
 
-@pytest.mark.parametrize("terminal_state", [RunState.FINISHED, RunState.FAILED, RunState.CANCELLED])
-def test_refresh_acknowledges_terminal_receipt_after_commit(tmp_path, monkeypatch, terminal_state):
+@pytest.mark.parametrize("operation, terminal_state", [
+    ("refresh", RunState.FINISHED),
+    ("refresh", RunState.FAILED),
+    ("refresh", RunState.CANCELLED),
+    ("complete", RunState.FINISHED),
+    ("collect", RunState.FINISHED),
+    ("recover", RunState.FINISHED),
+])
+@pytest.mark.parametrize("release_fails", [False, True])
+def test_history_acknowledges_terminal_receipt_after_commit_and_release(
+    tmp_path, monkeypatch, operation, terminal_state, release_fails,
+):
     manager = RunManager(RunStore(tmp_path / "runs"))
-    calls = []
     client = ExecutionClient(SupervisedBackend)
+    store = manager.store
+    record = store.save(manager.new_record(
+        directory=tmp_path, target=client.target, backend=client.backend,
+        submission_key="b" * 32,
+    ))
+    if operation == "recover":
+        record = record.update_native(ExecutionStatus(RunState.SUBMITTING))
+        record = record.update_files(file_state=RunFileState.WAITING)
+    else:
+        record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="receipt")
+        record = record.update_files(file_state=RunFileState.WAITING)
+    status = ExecutionStatus(terminal_state, return_code=0)
+    if operation == "collect":
+        record = record.update_native(status)
 
-    def acknowledge(execution):
-        assert manager.store.get(record.id).state == terminal_state
-        lock = manager.store.observation_lock(record)
+    calls = []
+    reply = {"state": terminal_state.value, "return_code": 0}
+    observation_lock = store.observation_lock
+    failure = OSError("ownership release failed")
+
+    def invoke(self, native, *args, **kwargs):
+        calls.append(native.method)
+        if native.method == "status":
+            assert args == (["receipt"],)
+            return [reply]
+        if native.method == "recover":
+            assert args[0] == record.execution.submission_key
+            return {"remote_id": "receipt", "status": reply}
+        if native.method == "acknowledge_submission":
+            assert store.get(record.id).execution.backend_id == "receipt"
+            return True
+        assert native.method == "acknowledge"
+        assert not release_fails
+        saved = store.get(record.id)
+        assert saved.state == terminal_state
+        assert saved.file_state == RunFileState.DONE
+        assert saved.files.captured_at is not None
+        lock = observation_lock(record)
         assert lock.acquire(blocking=False)
         lock.release()
-        calls.append(execution.backend_id)
+        assert args == ("receipt",)
+        return True
 
-    monkeypatch.setattr(client, "acknowledge", acknowledge)
-    use_test_native(monkeypatch, client)
-    record = manager.store.save(manager.new_record(
-        directory=tmp_path, target=client.target, backend=client.backend,
-    ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING, execution=record.execution.submitted("receipt"),
-    )
-    status = ExecutionStatus(terminal_state, return_code=0)
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (status,)))
-    (finished,) = manager.refresh((record,))
-    assert finished.state == terminal_state
-    assert calls == ["receipt"]
+    if release_fails:
+        class InterruptedRelease:
+            def __init__(self, run):
+                self.lock = observation_lock(run)
+
+            def acquire(self, *, blocking=True):
+                return self.lock.acquire(blocking=blocking)
+
+            def release(self):
+                self.lock.release()
+                raise failure
+
+        monkeypatch.setattr(store, "observation_lock", InterruptedRelease)
+    monkeypatch.setattr(type(client.target), "call", invoke)
+
+    def complete():
+        if operation == "complete":
+            return manager.complete(record, status)
+        if operation == "collect":
+            return manager.collect_files(record)
+        return manager.refresh((record,))[0]
+
+    if release_fails:
+        with pytest.raises(OSError) as exc:
+            complete()
+        assert exc.value is failure
+    else:
+        assert complete() == store.get(record.id)
+    assert store.get(record.id).state == terminal_state
+    assert store.get(record.id).file_state == RunFileState.DONE
+    expected = {"refresh": ["status"], "recover": ["recover", "acknowledge_submission"]}.get(operation, [])
+    assert calls == expected + ([] if release_fails else ["acknowledge"])
 
 
 def test_completion_callback_receives_finished_result(tmp_path):
