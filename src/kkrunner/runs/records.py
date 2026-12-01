@@ -269,6 +269,9 @@ class RunRecord:
         if files is not None and self.files.outputs.captured_at is None:
             changes["files"] = files
         if file_state is not None:
+            if file_state == RunFileState.POSTPROCESSING and self.state == RunState.CANCELLED:
+                # The claim observes the latest native facts inside the transaction.
+                file_state = RunFileState.DONE
             changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
                            file_message=file_message)
             if not file_state.is_terminal:

@@ -126,7 +126,13 @@ A verified direct-process termination can have no recoverable OS exit code.
 ``finished`` with ``return_code=None`` therefore does not assert exit code zero.
 An already known exit code is retained when a later observation only establishes
 liveness. Application readers may still parse historical OUT files without a
-known OS outcome.
+known OS outcome. The processing claim selects the confirmed native snapshot
+for that attempt. If cancellation is already confirmed at the claim, the file
+state becomes ``done`` directly and the processor is not invoked. A later
+native refinement is independent of an already claimed attempt: it updates the
+record without restarting the processor or rewriting its returned snapshot.
+``postprocessed`` describes the completed application attempt, not the native
+exit classification.
 
 Unknown backend names and transport kinds remain readable execution metadata.
 Their local files and captured versions can be browsed, but target operations

@@ -190,19 +190,18 @@ def complete_processing(record, process_result, *, publish=None):
     """Execute and publish one claimed attempt, without reclassifying a write error."""
     from kkrunner.files.versions import FileState
 
+    if record.file_state == RunFileState.DONE:
+        # The claim settled a cancelled calculation without starting processing.
+        return record, None, None
     result = error = None
-    # The claim can confirm cancellation; never invoke its processor.
-    if record.state == RunState.CANCELLED:
-        fields = dict(file_state=RunFileState.DONE)
+    try:
+        result = process_result(captured_outcome(record))
+        if record.files.outputs.state is not FileState.CURRENT:
+            raise RuntimeError("Historical files changed during postprocessing")
+    except BaseException as exc:
+        fields, result, error = failed_file_fields(record, exc), None, exc
     else:
-        try:
-            result = process_result(captured_outcome(record))
-            if record.files.outputs.state is not FileState.CURRENT:
-                raise RuntimeError("Historical artifacts changed during postprocessing")
-        except BaseException as exc:
-            fields, result, error = failed_file_fields(record, exc), None, exc
-        else:
-            fields = dict(file_state=RunFileState.POSTPROCESSED)
+        fields = dict(file_state=RunFileState.POSTPROCESSED)
     return publish_file_fields(record, fields, publish=publish), result, error
 
 

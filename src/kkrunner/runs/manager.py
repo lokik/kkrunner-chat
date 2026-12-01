@@ -327,7 +327,8 @@ class RunManager:
         with self._reservation_transaction(record.store) as check:
             def update(latest):
                 candidate = latest._with_files(file_state=file_state, files=files)
-                check(candidate)
+                if candidate.is_active:
+                    check(candidate)
                 return candidate
 
             return record.update(update)
@@ -381,7 +382,8 @@ class RunManager:
             else:
                 try:
                     claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
-                    verify_processing_files(claimed)
+                    if claimed.file_state == RunFileState.POSTPROCESSING:
+                        verify_processing_files(claimed)
                 except BaseException:
                     # An interrupted waiter may have lost the return value of
                     # an already committed claim. File ownership excludes any
