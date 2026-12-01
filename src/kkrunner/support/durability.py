@@ -38,28 +38,17 @@ def fsync_directory(directory):
         os.close(descriptor)
 
 
-def directory_barrier_paths(directory, root=None):
-    """Include the ancestor chain within an established durability boundary.
-
-    With no boundary, or a lexical name outside it, only the immediate
-    directory is known to belong to the requested publication.
-    """
-    path = Path(directory).absolute()
-    yield os.fspath(path)
-    if root is not None:
-        root = Path(root).absolute()
-        if path.is_relative_to(root):
-            for parent in path.parents:
-                if not parent.is_relative_to(root):
-                    break
-                yield os.fspath(parent)
-
-
 def sync_directories(directories, *, root=None):
-    """Flush selected directories once before committing a captured result."""
-    parents = {parent for path in directories for parent in directory_barrier_paths(path, root)}
-    for parent in sorted(parents, key=lambda path: (-len(Path(path).parts), path)):
-        fsync_directory(parent)
+    """Flush selected directories and their bounded ancestors once."""
+    root = Path(root).absolute() if root is not None else None
+    parents = set()
+    for directory in directories:
+        path = Path(directory).absolute()
+        parents.add(path)
+        if root is not None and path.is_relative_to(root):
+            parents.update(parent for parent in path.parents if parent.is_relative_to(root))
+    for parent in sorted(parents, key=lambda path: (-len(path.parts), os.fspath(path))):
+        fsync_directory(os.fspath(parent))
 
 
 def durable_mkdir(path):

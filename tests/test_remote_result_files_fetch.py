@@ -1978,7 +1978,8 @@ def test_historical_paths_observed_once_across_input_and_output_entries(tmp_path
         return original(value, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", observe)
-    missing, versions, _ = _historical_files(files)
+    missing, versions, _, existing, directories = _historical_files(files)
+    assert not existing and not directories
     assert tuple(missing) == (() if exists else (str(path),))
     assert calls == [str(path)]
     if captured:
@@ -2647,7 +2648,8 @@ def test_excluded_output_evidence_still_protects_historical_input(tmp_path):
         outputs=OutputFiles((FileEntry(path, "/remote/output", version=final),),
                             captured_at="2026-11-30T12:00:00+00:00", materialized=True),
     )
-    missing, versions, result_paths = _historical_files(files, include_outputs=False)
+    missing, versions, result_paths, existing, directories = _historical_files(files, include_outputs=False)
+    assert not existing and not directories
     assert missing == {str(path): "/remote/input"}
     assert versions == {str(path): final}
     assert result_paths == {str(path)}
@@ -2674,7 +2676,8 @@ def test_captured_history_selects_final_source_without_reordering_inputs(tmp_pat
         ), stdout=FileEntry(shared, "/remote/stream", version=before),
             captured_at="2026-11-30T12:00:00+00:00", materialized=True),
     )
-    missing, versions, result_paths = _historical_files(files)
+    missing, versions, result_paths, existing, directories = _historical_files(files)
+    assert not existing and not directories
     assert list(missing.items()) == [
         (str(first), "/remote/input"),
         (str(shared), "/remote/final"),
