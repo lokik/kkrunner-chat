@@ -14,7 +14,7 @@ from tests._helpers import native_run, live_cancel
 
 class Binding:
     @live_cancel
-    async def cancel(self, identity, *, detached):
+    async def cancel(self, record):
         raise AssertionError("Unexpected native cancellation")
 
 
@@ -35,9 +35,9 @@ def test_confirmed_cancellation_is_committed_on_requester_after_publication_inte
     original = run._publish_cancellation
 
     @live_cancel
-    async def cancel(identity, *, detached):
+    async def cancel(record):
         assert get_ident() != caller
-        calls.append(identity)
+        calls.append(record.execution.backend_id)
         return status
 
     def publish(reply, before):
@@ -69,9 +69,9 @@ def test_interrupted_requester_does_not_replace_shared_confirmed_reply(monkeypat
     original_wait = client_loop.wait_on_client_loop
 
     @live_cancel
-    async def cancel(identity, *, detached):
+    async def cancel(record):
         import asyncio
-        calls.append(identity)
+        calls.append(record.execution.backend_id)
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return status

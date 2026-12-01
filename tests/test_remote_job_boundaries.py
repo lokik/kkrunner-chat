@@ -66,7 +66,7 @@ class _BackendExecution:
         return self.native_status
 
     @live_cancel
-    async def cancel(self, backend_id, *, detached):
+    async def cancel(self, record):
         return None
 
     def close(self):
@@ -770,7 +770,7 @@ def test_late_cancel_reply_does_not_replace_observed_outcome():
         backend = BackendConfig("kkrunner")
         job = native_run(client=execution_configuration(backend, target=Transport()), backend_id="existing",
                          initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-        cancellation = asyncio.create_task(asyncio.to_thread(job._cancel_native, "existing", detached=True))
+        cancellation = asyncio.create_task(asyncio.to_thread(job._cancel_native, job.record))
         assert await asyncio.to_thread(entered.wait, 5)
         assert await asyncio.to_thread(job._execute_native) is None
         release.set()
@@ -807,10 +807,10 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
             def call(self, *args):
                 pytest.fail("A live Direct call owns its native process")
 
-        execution = native_call_run(BackendConfig("direct"), Transport())
+        execution = native_call_run(BackendConfig("direct"), Transport(), backend_id="opaque-job", detached=detached)
         # macOS/opaque identities must work while their owning call lives.
         execution._call = Call()
-        result, error, interrupted = await asyncio.to_thread(execution._cancel_native, "opaque-job", detached=detached)
+        result, error, interrupted = await asyncio.to_thread(execution._cancel_native, execution.record)
         assert error is interrupted is None
         if detached:
             assert calls == ["control", "outcome"]
@@ -842,11 +842,11 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
                 calls.append(token)
                 return {"state": "cancelled"}
 
-        execution = native_call_run(BackendConfig("direct"), Transport())
+        execution = native_call_run(BackendConfig("direct"), Transport(), backend_id="native-job", detached=True)
         execution._call = Call()
         assert await asyncio.to_thread(execution._close_call) == (None, None)
         assert execution._close_call() == (None, None)
-        status, error, interrupted = execution._cancel_native("native-job", detached=True)
+        status, error, interrupted = execution._cancel_native(execution.record)
         assert error is interrupted is None
         assert status.state == RunState.CANCELLED
         assert calls == ["close", "native-job"]
@@ -868,8 +868,8 @@ def test_attached_cancellation_uses_native_identity(backend_name):
                 calls.append((operation.method, token))
                 return {"state": "cancelled", "return_code": -15}
 
-        execution = native_call_run(configured_backend(backend_name), Transport())
-        status, error, interrupted = execution._cancel_native("native", detached=True)
+        execution = native_call_run(configured_backend(backend_name), Transport(), backend_id="native", detached=True)
+        status, error, interrupted = execution._cancel_native(execution.record)
         assert error is interrupted is None
         assert status.state == RunState.CANCELLED
         assert status.return_code == -15
@@ -877,7 +877,7 @@ def test_attached_cancellation_uses_native_identity(backend_name):
 
         execution = native_call_run(configured_backend(backend_name), Transport())
         with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-            execution._cancel_native(None, detached=True)
+            execution._cancel_native(execution.record)
         assert calls == [("cancel", "native")]
 
     asyncio.run(scenario())
@@ -958,7 +958,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path, mon
     execution.native_status = ExecutionStatus(RunState.RUNNING)
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
+    async def cancel(record):
         return ExecutionStatus(RunState.FINISHED, return_code=0)
 
     execution.cancel = cancel

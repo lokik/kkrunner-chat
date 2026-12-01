@@ -95,13 +95,14 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
                 calls.append((operation.method, identity))
                 return {"state": "cancelled", "return_code": -15}
 
-        binding = native_call_run(configured_backend("kkrunner"), Target())
+        binding = native_call_run(configured_backend("kkrunner"), Target(), detached=detached)
         options = dict(stdout_path=None, stderr_path=None, stdout_offset=0, stderr_offset=0)
-        identity, _, interrupted = binding._submit_native(
+        identity, accepted, interrupted = binding._submit_native(
             {}, lambda *_: None, detached=detached, follow_options=options,
         )
         assert interrupted is None
-        status, error, interrupted = binding._cancel_native(identity, detached=detached)
+        binding._record_native(accepted, backend_id=identity)
+        status, error, interrupted = binding._cancel_native(binding.record)
         assert error is interrupted is None
         assert calls == [("cancel", "accepted")]
         assert status.state is RunState.CANCELLED
@@ -178,9 +179,9 @@ def test_detached_cancel_reads_native_outcome_after_control_write_failure():
         send = AsyncMock(side_effect=fail_control)
         call = Call(lambda _: terminal, send)
         call.close = AsyncMock()
-        binding = native_call_run(configured_backend("direct"), TransportTarget())
+        binding = native_call_run(configured_backend("direct"), TransportTarget(), backend_id="accepted", detached=True)
         binding._call = call
-        cancel = asyncio.create_task(asyncio.to_thread(binding._cancel_native, "accepted", detached=True))
+        cancel = asyncio.create_task(asyncio.to_thread(binding._cancel_native, binding.record))
         try:
             await asyncio.wait_for(entered.wait(), 5)
             send.assert_awaited_once_with(b"cancel")
@@ -226,7 +227,7 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
         # Deliberately use the opposite backend shape so a backend method
         # probe cannot accidentally satisfy either assertion.
         backend = "direct" if observe_only else "kkrunner"
-        binding = native_call_run(configured_backend(backend), Target())
+        binding = native_call_run(configured_backend(backend), Target(), backend_id="accepted")
         binding._call = Call()
         binding._call.observe_only = observe_only
         status, error = await binding._observe_native(
@@ -237,7 +238,7 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
         )
         assert status.state is RunState.FINISHED
         assert error is None
-        _, error, interrupted = await asyncio.to_thread(binding._cancel_native, "accepted", detached=False)
+        _, error, interrupted = await asyncio.to_thread(binding._cancel_native, binding.record)
         assert error is interrupted is None
         assert calls == ([("cancel", "accepted")] if observe_only else ["control"])
 

@@ -68,10 +68,10 @@ class _RawRunner:
         self._done.set()
 
     @live_cancel
-    async def cancel(self, backend_id, *, detached):
+    async def cancel(self, record):
         self.state = RunState.CANCELLED
         self._done.set()
-        return self.status(backend_id)
+        return self.status(record.execution.backend_id)
 
 class _Executor:
     def __init__(self):

@@ -561,12 +561,9 @@ class RunManager:
             return record
         # The live observer retains its file ownership. Without one, confirmed
         # publication makes collection available as a separate operation.
-        execution = record.execution
-        if not execution.available:
-            raise ValueError("Unsupported backend or transport; only local history is available")
         from kkrunner.client.backend_execution import cancel_native
 
-        status = cancel_native(execution.backend, execution.target, execution.backend_id)
+        status = cancel_native(record.execution)
         return self._apply_file_observation(record.update_native(status))
 
     def attach(

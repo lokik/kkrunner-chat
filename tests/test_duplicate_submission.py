@@ -47,10 +47,10 @@ class _Runner:
         return self.status(backend_id), None
 
     @live_cancel
-    async def cancel(self, backend_id, *, detached):
+    async def cancel(self, record):
         self.state = RunState.CANCELLED
         self._done.set()
-        return self.status(backend_id)
+        return self.status(record.execution.backend_id)
 
     def close(self):
         return None, None

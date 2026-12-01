@@ -84,7 +84,7 @@ class _ControlledExecution:
         return self.native_status
 
     @live_cancel
-    async def cancel(self, backend_id, *, detached):
+    async def cancel(self, record):
         self.cancel_calls += 1
         self.cancelled.set()
 
@@ -220,7 +220,7 @@ def test_cancel_can_be_retried_while_job_remains_active(observe, first_fails, mo
         return await original_observe(*args, **kwargs)
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
+    async def cancel(record):
         execution.cancel_calls += 1
         if execution.cancel_calls == 1:
             entered.set()
@@ -272,8 +272,8 @@ def test_idle_cancel_publishes_before_resolving_request(in_loop, monkeypatch):
     caller = get_ident()
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
-        assert backend_id == "job-1"
+    async def cancel(record):
+        assert record.execution.backend_id == "job-1"
         assert get_ident() != caller
         return ExecutionStatus(RunState.CANCELLED, return_code=1)
 
@@ -310,7 +310,7 @@ def test_cancel_reply_uses_native_observation_merge(newer_observation):
     run._record_native(ExecutionStatus(RunState.UNKNOWN))
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
+    async def cancel(record):
         if newer_observation:
             run._record_native(ExecutionStatus(RunState.RUNNING))
         return ExecutionStatus(RunState.QUEUED)
@@ -399,7 +399,7 @@ def test_observation_cleanup_waits_for_cancellation_dispatched_while_idle():
     closed = []
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
+    async def cancel(record):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return ExecutionStatus(RunState.CANCELLED)
@@ -580,7 +580,7 @@ def test_native_cleanup_waits_for_dispatched_cancellation_even_when_cleanup_is_c
     original_wait = run_module.wait
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
+    async def cancel(record):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         return ExecutionStatus(RunState.CANCELLED)
@@ -658,9 +658,8 @@ def test_idle_cancel_uses_record_identity_and_detachment(monkeypatch):
         pytest.fail("Cancellation must use the committed record")
 
     @live_cancel
-    async def cancel(identity, *, detached):
-        assert identity == before.execution.backend_id
-        assert detached is before.detached
+    async def cancel(record):
+        assert record is before
         return ExecutionStatus(RunState.CANCELLED)
 
     monkeypatch.setattr(type(run), "backend_id", property(unexpected))
@@ -761,7 +760,7 @@ def test_native_cleanup_drains_failed_cancellation_without_replacing_observation
     closed = []
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
+    async def cancel(record):
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
         raise error
@@ -981,7 +980,7 @@ def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only,
     events = []
 
     @live_cancel
-    async def cancel(backend_id, *, detached):
+    async def cancel(record):
         execution.cancel_calls += 1
         execution.cancelled.set()
         events.append("cancelled")
