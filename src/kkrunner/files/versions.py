@@ -73,13 +73,13 @@ class FileVersion:
     @classmethod
     def capture(
         cls,
-        path: str | Path,
+        path: str | Path | FileVersion,
         *,
         digest: bool = True,
         require_digest: bool = False,
         before: FileFingerprint | None = None,
     ) -> "FileVersion":
-        """Capture *path*, optionally requiring a stable content digest.
+        """Capture a path or refresh an existing version using live evidence.
 
         A digest is never associated with metadata observed before or after a
         concurrent rewrite. Strict callers such as persistent-history capture
@@ -90,20 +90,18 @@ class FileVersion:
         """
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
-        if before is not None and not require_digest:
-            raise ValueError("Reusing an observed fingerprint requires strict capture")
-        return cls._capture(Path(normalized_local_path(path)),
-                            digest=digest, require_digest=require_digest, fingerprint=before)
-
-    @classmethod
-    def _capture(cls, resolved, *, digest=True, require_digest=False, previous=None, fingerprint=None):
+        previous = path if isinstance(path, FileVersion) else None
+        if before is not None and (not require_digest or previous is not None):
+            raise ValueError("An observed fingerprint requires strict capture of a path")
+        resolved = previous.path if previous is not None else Path(normalized_local_path(path))
+        fingerprint = before
         try:
             if fingerprint is None:
                 fingerprint = file_fingerprint(resolved)
             if not stat_module.S_ISREG(fingerprint.mode):
                 if require_digest:
                     raise FileVersionCaptureError(f"Expected file at {resolved}")
-            elif (previous is not None and fingerprint == previous.fingerprint
+            elif (digest and previous is not None and fingerprint == previous.fingerprint
                     and (not require_digest or previous.digest is not None)):
                 return previous
             elif digest:
@@ -140,11 +138,6 @@ class FileVersion:
     def __hash__(self) -> int:
         identity = self.digest if self.digest is not None else self.fingerprint
         return hash((self.path, identity))
-
-    def current(self, *, require_digest=False) -> "FileVersion":
-        """Return the current disk version, reusing an unchanged file fingerprint."""
-        return type(self)._capture(self.path, previous=self,
-                                   require_digest=require_digest)
 
     def is_current(self) -> bool:
         return self.state() is FileState.CURRENT

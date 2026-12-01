@@ -377,7 +377,7 @@ def snapshot_paths(versions, *, sync, digest_regular_files=True):
             if version.fingerprint is None or not stat.S_ISREG(version.fingerprint.mode):
                 raise FileVersionCaptureError(f"Expected regular file at {path}")
         elif version.digest is not None:
-            current = version.current(require_digest=True)
+            current = FileVersion.capture(version, require_digest=True)
             if current.digest != version.digest:
                 raise FileVersionCaptureError(f"Published output changed before capture: {path}")
             version = current

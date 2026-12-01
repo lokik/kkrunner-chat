@@ -2,6 +2,7 @@
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.files.fingerprints import FileFingerprint
+from kkrunner.files.versions import FileVersion
 from kkrunner.files.paths import open_regular_file
 from kkrunner.support.growing_file_tail import close_output_sources, read_output_chunks
 
@@ -52,7 +53,7 @@ def follow_record(record, on_output, *, from_start=False):
                         continue
                     path = paths[kind] = entry.local_path
                     version = entry.version
-                    current = version.current()
+                    current = FileVersion.capture(version)
                     if current != version or current.fingerprint is None:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}")
                     try:

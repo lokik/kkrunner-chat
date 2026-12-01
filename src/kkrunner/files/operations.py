@@ -89,8 +89,8 @@ class FileOperations:
             return FileVersion(path, fingerprint)
 
         try:
-            version = (FileVersion.capture(path, require_digest=require_digest)
-                       if previous is None else previous.current(require_digest=require_digest))
+            version = FileVersion.capture(previous if previous is not None else path,
+                                          require_digest=require_digest)
         except OSError:
             self._fingerprints.pop(path, None)
             raise
