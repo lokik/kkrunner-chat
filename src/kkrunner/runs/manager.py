@@ -109,7 +109,7 @@ class RunManager:
     def _needs_submission_recovery(record):
         return record.state == RunState.SUBMITTING and record.execution.backend_id is None
 
-    def _recover_submitting(self, record):
+    def _recover_submitting(self, record, *, retrieve_ended=False):
         """Return the current record and whether submission recovery handled this refresh."""
         with self._try_file_ownership(record) as (record, owned):
             if (not self._needs_submission_recovery(record) or not record.is_active
@@ -153,7 +153,7 @@ class RunManager:
                 recovered = recovered.update_native(status)
             if not self._collection_pending(recovered):
                 return recovered, True
-            recovered = self._collect_observed_files_owned(recovered)
+            recovered = self._collect_observed_files_owned(recovered, retrieve_ended=retrieve_ended)
         run_files.acknowledge_receipts(recovered, result=True, client=client)
         return recovered, True
 
@@ -495,7 +495,7 @@ class RunManager:
                 if record.file_state == RunFileState.PREPROCESSING:
                     continue
             if record.is_active and record.execution.available and self._needs_submission_recovery(record):
-                record, handled = self._recover_submitting(record)
+                record, handled = self._recover_submitting(record, retrieve_ended=retrieve_ended)
                 current[key] = record
                 if handled:
                     continue
