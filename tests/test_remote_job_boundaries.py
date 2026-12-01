@@ -670,22 +670,21 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
     import asyncio
     from kkrunner.backends import PsijBackend
     from tests._helpers import native_call_run
-    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.client.output import OutputObservers
     from kkrunner.targets import LocalTarget
 
     path = tmp_path / "out"
     path.write_bytes(b"saved\n")
     calls = []
-    enabled = initially_enabled
+    listener = lambda *_: None
 
     class Target(LocalTarget):
         async def follow(self, operation, identity, on_output, *, subscription=None, **options):
-            nonlocal enabled
             if operation.backend is not None:
                 calls.append("native wait")
                 assert subscription.enabled is initially_enabled
-                enabled = True
-                subscription.notify()
+                if not subscription.enabled:
+                    subscription.add(listener)
                 assert options["stdout_offset"] == 0
                 if delivered:
                     on_output(b"saved\n"[:delivered], "out")
@@ -697,16 +696,14 @@ def test_subscription_replays_only_missing_terminal_output(tmp_path, delivered, 
             )
 
     async def exercise():
-        nonlocal enabled
         binding = native_call_run(BackendConfig("psij"), Target())
         for _ in range(2):
-            enabled = initially_enabled
             options = dict(stdout_offset=0, stderr_offset=None,
                            stdout_path=str(path), stderr_path=None)
             seen = []
             status, error = await binding._observe_native(
                 "test", lambda data, kind: seen.append((kind, data)),
-                output_requested=OutputSubscription(lambda: enabled), follow_options=options, detached=True,
+                output_requested=OutputObservers(listener if initially_enabled else None), follow_options=options, detached=True,
             )
             assert error is None
             assert status.return_code == 0
@@ -1115,10 +1112,10 @@ def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
 @pytest.mark.parametrize("detached", [False, True])
 def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
     from tests._helpers import native_call_run
-    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.client.output import OutputObservers
 
     async def scenario():
-        subscription = OutputSubscription(lambda: True)
+        subscription = OutputObservers(lambda *_: None)
         received = []
 
         class Transport(TransportTarget):
@@ -1208,7 +1205,7 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
     import asyncio
     from kkrunner.backends import configured_backend
     from tests._helpers import native_call_run
-    from kkrunner.client.contracts import OutputSubscription
+    from kkrunner.client.output import OutputObservers
     from kkrunner.targets import LocalTarget
 
     path = tmp_path / "out"
@@ -1237,7 +1234,7 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
             "saved", lambda data, kind: seen.append(data), detached=True,
             follow_options=dict(stdout_path=str(path), stderr_path=None,
                                 stdout_offset=0, stderr_offset=None),
-            output_requested=OutputSubscription(lambda: requested),
+            output_requested=OutputObservers((lambda *_: None) if requested else None),
         )
         assert status.return_code == 0
         assert error is None

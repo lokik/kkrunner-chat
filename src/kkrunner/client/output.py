@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import warnings
 from threading import Lock
@@ -14,24 +15,47 @@ class OutputObserverWarning(RuntimeWarning):
 class OutputObservers:
     """Deliver raw output without allowing observers to affect execution."""
 
-    def __init__(self, listener=None, *, on_subscription_change=None):
+    def __init__(self, listener=None, *, stopped=lambda: False):
         # Immutable registration snapshot; only subscription changes copy it.
         self._listeners = () if listener is None else (listener,)
         self._lock = Lock()
         self._decoders = {}
-        self._on_subscription_change = on_subscription_change
+        self._stopped = stopped
+        self._waiting = None
 
     @property
-    def has_listeners(self):
+    def enabled(self):
         with self._lock:
-            return bool(self._listeners)
+            return bool(self._listeners) and not self._stopped()
+
+    def notify(self):
+        """Wake a live transport waiter after registration or observation stops."""
+        with self._lock:
+            if self._waiting is not None:
+                loop, changed = self._waiting
+                loop.call_soon_threadsafe(changed.set)
+
+    async def wait_for_change(self, previous):
+        # Register before reading the authoritative predicate, including changes
+        # made before observation starts or while a control write is pending.
+        changed = asyncio.Event()
+        with self._lock:
+            self._waiting = (asyncio.get_running_loop(), changed)
+        try:
+            while (enabled := self.enabled) == previous:
+                await changed.wait()
+                changed.clear()
+            return enabled
+        finally:
+            with self._lock:
+                self._waiting = None
 
     def add(self, callback):
         with self._lock:
             first = not self._listeners
             self._listeners += (callback,)
-        if first and self._on_subscription_change is not None:
-            self._on_subscription_change()
+        if first:
+            self.notify()
 
     def remove(self, callback):
         """Remove a registration, if it is still present."""
@@ -44,15 +68,14 @@ class OutputObservers:
             if self._listeners:
                 return
             self._decoders.clear()
-        if self._on_subscription_change is not None:
-            self._on_subscription_change()
+        self.notify()
 
     def emit_bytes(self, data, kind):
         """Preserve UTF-8 characters spanning successive byte chunks."""
         if not data:
             return
         with self._lock:
-            if not self._listeners:
+            if not self._listeners or self._stopped():
                 return
             decoder = self._decoders.get(kind)
             if decoder is None:

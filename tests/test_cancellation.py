@@ -500,11 +500,11 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
 
     def monitor(*args, **kwargs):
         assert run._native_scope == "open"
-        assert run._output_subscription._waiting is None
+        assert run._output_observers._waiting is None
         raise RuntimeError("native operation failed before backend call")
 
     def close():
-        closed.append((run._observer, run._output_subscription._waiting, run._native_scope))
+        closed.append((run._observer, run._output_observers._waiting, run._native_scope))
         return None, None
 
     monkeypatch.setattr(run, "_monitor_native", monitor)
@@ -520,7 +520,7 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
     from kkrunner.support import client_loop
 
     run, execution, request = _controlled_job()
-    subscription = run._output_subscription
+    subscription = run._output_observers
     seen = []
 
     def listener(*_):
@@ -556,11 +556,11 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
     monkeypatch.setattr(execution, "_observe", observe)
     execution.release.set()
     drive_native(run, request=request, submit_only=True)
-    assert run._output_subscription is subscription
+    assert run._output_observers is subscription
     assert subscription._waiting is None
     drive_native(run)
     assert seen == [subscription]
-    assert run._output_subscription is subscription
+    assert run._output_observers is subscription
     assert subscription._waiting is None
     with monkeypatch.context() as patch:
         patch.setattr(client_loop, "_client_loop", unexpected)
