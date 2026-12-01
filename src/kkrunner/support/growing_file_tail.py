@@ -234,8 +234,9 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 
 @portable
 @depends_on(follow_growing_files, close_output_sources, deliver_output, validate_offsets, select_stream_paths)
-async def observe_file_subscription(completion, paths, sinks, offsets, control, *,
-                                    output, poll_interval, cancel=None):
+async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None, stderr_path=None,
+                                 stdout_offset=0, stderr_offset=0, poll_interval=0.2,
+                                 output=True, control=None, cancel=None):
     """Wait for native completion independently of an optional file reader.
 
     The reader is created only for an active subscription. It is stopped
@@ -260,6 +261,8 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         waiting = None
     else:
         waiting = asyncio.ensure_future(completion)
+    paths = {"out": stdout_path, "err": stderr_path}
+    offsets = {"out": stdout_offset, "err": stderr_offset}
     controls = tail = stop = None
     drained = False
     output_error = None
@@ -275,7 +278,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         return facts
 
     async def emit(kind, data):
-        await deliver_output(sinks[kind], data)
+        await deliver_output(stdout if kind == "out" else stderr, data)
 
     async def read(stop=None):
         nonlocal output_error
@@ -366,17 +369,4 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
                 await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             close_output_sources(sources)
-
-
-@portable
-@depends_on(observe_file_subscription)
-async def controlled_named_files(completion, stdout, stderr, *, stdout_path=None, stderr_path=None,
-                                 stdout_offset=0, stderr_offset=0, poll_interval=0.2,
-                                 output=True, control=None):
-    """Observe named output with pending or already known native completion."""
-    return await observe_file_subscription(
-        completion, {"out": stdout_path, "err": stderr_path},
-        {"out": stdout, "err": stderr}, {"out": stdout_offset, "err": stderr_offset},
-        control, output=output, poll_interval=poll_interval,
-    )
 
