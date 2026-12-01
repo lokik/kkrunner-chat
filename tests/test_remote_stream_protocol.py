@@ -293,7 +293,7 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
             "output_file": str(output), "error_file": str(error),
         }
         command = operation_command(
-            Operation.for_backend(SupervisedBackend, "submit_and_follow"),
+            Operation.for_backend(SupervisedBackend, "stream"),
             python=(sys.executable,), submitting=True,
         )
         process = await asyncio.create_subprocess_exec(

@@ -948,7 +948,7 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
                         lambda *args, **kwargs: pytest.fail("No observer was started"))
     request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"], "detached": not attached}
     if attached:
-        operation = lambda: asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
+        operation = lambda: asyncio.run(process_operations.SupervisedBackend.stream(
             request, stdout=io.BytesIO(), stderr=io.BytesIO(), started=started.append,
         ))
     else:

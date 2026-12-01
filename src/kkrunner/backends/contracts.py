@@ -75,8 +75,12 @@ class ControlReader(Protocol):
 class Backend:
     """Static native operation namespace and common option validation.
 
-    Session-bound backends implement asynchronous ``stream(request, **options)``
-    for native execution. Durable backends implement submit, status and cancel,
+    Backends with a live submission operation implement asynchronous
+    ``stream(request, **options)``. Backends supporting standalone submission
+    implement synchronous ``submit(request)``; a live caller prefers stream
+    when present. Independent-outcome backends own execution and cancellation
+    separately from their stream observer; session-bound backends own both
+    through the live invocation. Durable backends implement status and cancel,
     with recover where supported. Slurm's client-side scheduler wait uses a
     standalone output observation instead of a native follow operation.
     Receipt-owning backends expose acknowledgement operations.

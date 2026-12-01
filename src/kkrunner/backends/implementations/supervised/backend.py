@@ -57,7 +57,7 @@ class SupervisedBackend(Backend):
         return reply
 
     @staticmethod
-    async def submit_and_follow(request, *, stdout, stderr, started, output=True, control=None):
+    async def stream(request, *, stdout, stderr, started, output=True, control=None):
         """Launch with an inherited FOLLOW connection; no later attach is needed."""
         try:
             client, supervisor = socket.socketpair()

@@ -150,7 +150,7 @@ def test_untracked_detached_completion_skips_empty_resource_handoffs(tmp_path, m
         return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_observe_native", observe)
@@ -328,7 +328,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
 
     async def observe(*args, **kwargs):
         assert not hasattr(run, "_file_session")
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     def unexpected_collection(*args, **kwargs):
         pytest.fail("Collection requires successful stream closure")
@@ -354,7 +354,7 @@ def test_live_completion_consumes_committed_record_not_job_status(tmp_path, monk
         return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_observe_native", observe)
@@ -376,7 +376,7 @@ def test_failed_collection_never_exposes_unverified_result_paths(tmp_path, monke
         return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     def collect(record, **kwargs):
         assert run.result is None
@@ -406,7 +406,7 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
         return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), None, None
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_observe_native", observe)
@@ -654,7 +654,7 @@ def test_confirmed_identity_is_durable_before_observation(tmp_path, monkeypatch)
     async def observe(record, *, follow_options=None):
         observed.append(manager.store.get(run.id))
         assert run.state == run.record.state == RunState.FINISHED
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
 
     monkeypatch.setattr(job, "_submit_native", submit)
     monkeypatch.setattr(job, "_observe_native", observe)
@@ -1352,7 +1352,7 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
         saved = manager.store.get(run.id)
         assert saved.state == RunState.CANCELLED
         assert run._observation_lock is not None
-        return status, None
+        return status, None, None
 
     def unexpected(*args, **kwargs):
         pytest.fail("The live Run already owns file completion")

@@ -246,7 +246,7 @@ def test_initial_follow_uses_normalized_channel_projection(tmp_path, monkeypatch
         logs.mkdir()
         (logs / "stale").write_bytes(b"old")
         target = logs / "merged"
-        reply = await asyncio.wait_for(backend.SupervisedBackend.submit_and_follow(
+        reply = await asyncio.wait_for(backend.SupervisedBackend.stream(
             {
                 "directory": str(tmp_path),
                 "argv": [sys.executable, "-c", "import os; os.write(1, b'out'); os.write(2, b'err')"],

@@ -44,7 +44,7 @@ class _Runner:
 
     async def _observe(self, record, **options):
         assert self._done.is_set(), "The test must complete the native job before waiting"
-        return self.status(record.execution.backend_id), None
+        return self.status(record.execution.backend_id), None, None
 
     @live_cancel
     async def cancel(self, record):

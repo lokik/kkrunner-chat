@@ -41,7 +41,7 @@ def test_live_call_uses_subscription_without_replaying_attached_pipes(backend, d
             async def open_call(self, operation, request, on_output, **options):
                 assert options["output"] is False
                 assert options["observe_only"] is (backend != "direct")
-                assert operation.method == ("stream" if backend == "direct" else "submit_and_follow")
+                assert operation.method == "stream"
                 return Call()
 
             async def follow(self, *args, **kwargs):
@@ -80,7 +80,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
 
         class Target(TransportTarget):
             async def open_call(self, operation, request, on_output, **options):
-                assert operation.method == "submit_and_follow"
+                assert operation.method == "stream"
                 assert options["observe_only"]
                 return Call()
 
@@ -107,7 +107,7 @@ def test_supervised_live_observer_does_not_own_cancellation(detached):
 @pytest.mark.parametrize("backend, submit_only, operation", [
     ("direct", False, "stream"),
     ("direct", True, "stream"),
-    ("kkrunner", False, "submit_and_follow"),
+    ("kkrunner", False, "stream"),
     ("kkrunner", True, "submit"),
     ("psij", False, "submit"),
     ("psij", True, "submit"),
@@ -225,13 +225,13 @@ def test_existing_call_ownership_drives_observation_and_cancellation(observe_onl
         subscription = binding._output_observers
         binding._call = Call()
         binding._call.observe_only = observe_only
-        status, error = await binding._observe_native(
+        status, error, replay = await binding._observe_native(
             binding.record,
             follow_options=dict(stdout_path=None, stderr_path=None,
                                 stdout_offset=0, stderr_offset=0),
         )
         assert status.state is RunState.FINISHED
-        assert error is None
+        assert error is replay is None
         _, error, interrupted = await asyncio.to_thread(binding._cancel_native, binding.record)
         assert error is interrupted is None
         assert calls == ([("cancel", "accepted")] if observe_only else ["control"])

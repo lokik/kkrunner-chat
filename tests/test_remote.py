@@ -769,7 +769,7 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
         return original_call(target, operation, *args, **kwargs)
 
     async def open_call(target, operation, request, *args, **kwargs):
-        assert operation.method == "submit_and_follow"
+        assert operation.method == "stream"
         fail_after_preparation(operation, request)
 
     monkeypatch.setattr(type(target), "call", call)
@@ -777,7 +777,7 @@ def test_remote_submit_failure_is_not_misclassified_as_failed_preparation(tmp_pa
     with pytest.raises(OSError, match="backend submission uncertain") as caught:
         getattr(runner, method)()
     assert caught.value is runner.exception is failure
-    assert calls == ["submit_and_follow" if method == "run" else "submit"]
+    assert calls == ["stream" if method == "run" else "submit"]
     assert runner.failure_phase is None
     assert runner.file_failure_phase is None
     assert runner.backend_id is None
