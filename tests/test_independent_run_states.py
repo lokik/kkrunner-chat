@@ -182,24 +182,22 @@ def test_output_publication_failure_does_not_change_native_exit(tmp_path):
 
 @pytest.mark.parametrize("marker", [True, False])
 def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path, monkeypatch, marker):
-    import json
     from kkrunner.backends.implementations.supervised import backend
+    from kkrunner.backends.support.messages import status_reply
     from kkrunner.execution import ExecutionStatus
+    from kkrunner.remote.handles import encode_handle
+    from kkrunner.support.process_identity import ProcessIdentity
 
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    key = "a" * 32
     if marker:
-        (tmp_path / "active").write_text(json.dumps({
-            "state": "finished", "return_code": 0, "output_pending": True,
-        }))
-    monkeypatch.setattr(backend, "decode_handle", lambda _: {
-        "kind": "kkrunner", "receipt_id": "test", "socket_path": str(tmp_path / "socket"),
-        "identity": {},
+        backend.mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True))
+    handle = encode_handle({
+        "kind": "kkrunner", "receipt_id": key, "socket_path": str(tmp_path / "socket"),
+        "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
     })
-    monkeypatch.setattr(backend.mailbox, "read_outcome", lambda _: None)
-    from types import SimpleNamespace
-    monkeypatch.setattr(backend, "ProcessIdentity", SimpleNamespace(
-        from_dict=lambda _: SimpleNamespace(is_running=lambda: False),
-    ))
-    facts = backend.SupervisedBackend.status(["test"])[0]
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
+    facts = backend.SupervisedBackend.status([handle])[0]
     assert facts["state"] == ("finished" if marker else "unknown")
     assert not facts.get("output_pending")
     assert facts["file_error"]

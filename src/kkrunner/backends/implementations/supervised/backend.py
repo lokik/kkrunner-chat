@@ -119,9 +119,7 @@ class SupervisedBackend(Backend):
     @staticmethod
     def acknowledge(remote_id: str) -> bool:
         handle = decode_handle(remote_id, expected_kind="kkrunner")
-        return mailbox.acknowledge_outcome(
-            handle["receipt_id"], active_path=Path(handle["socket_path"]).with_name("active"),
-        )
+        return mailbox.acknowledge_outcome(handle["receipt_id"])
 
     @staticmethod
     def recover(
@@ -198,32 +196,21 @@ def _status_for_identity(remote_id):
 
 def _status(handle) -> StatusReply:
     """Observe an already validated supervisor handle."""
-    outcome = mailbox.read_outcome(handle["receipt_id"])
-    if outcome is None:
-        active = Path(handle["socket_path"]).with_name("active")
-        try:
-            facts = json.loads(active.read_text())
-        except FileNotFoundError:
-            facts = None
-        running = ProcessIdentity.from_dict(handle["identity"]).is_running()
-        if facts is not None and running is True:
+    # Probe first: a confirmed dead worker cannot publish a later state.
+    # An alive worker may advance during the read; either snapshot is valid.
+    running = ProcessIdentity.from_dict(handle["identity"]).is_running()
+    facts = mailbox.read_state(handle["receipt_id"])
+    if facts is not None:
+        if running is True or (RunState(facts["state"]).is_terminal
+                               and (running is None or not facts.get("output_pending"))):
             return facts
-        # Completion may have been published while checking liveness.
-        outcome = mailbox.read_outcome(handle["receipt_id"])
-        if outcome is None:
-            if running is not False:
-                # Already published native termination is still authoritative;
-                # an unavailable liveness probe cannot settle pending output.
-                if facts is not None and RunState(facts["state"]).is_terminal:
-                    return facts
-                return status_reply(RunState.UNKNOWN)
-            error = "Supervisor exited without an available output receipt"
-            if facts is not None and facts.get("output_pending"):
-                return dict(facts, output_pending=False, file_error=error)
-            # The receipt may already have been acknowledged. Only a
-            # client awaiting publication can interpret its absence.
-            return status_reply(RunState.UNKNOWN, file_error=error)
-    return outcome
+    if running is not False:
+        return status_reply(RunState.UNKNOWN)
+    error = "Supervisor exited without an available output receipt"
+    if facts is not None and facts.get("output_pending"):
+        return dict(facts, output_pending=False, file_error=error)
+    # The receipt may already have been acknowledged.
+    return status_reply(RunState.UNKNOWN, file_error=error)
 
 
 def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=True) -> tuple[SubmissionReply, dict[str, str | None]]:
