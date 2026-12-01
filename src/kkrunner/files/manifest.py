@@ -408,27 +408,6 @@ class FileManifest:
                 entry = replace(entry, write=previous.write or entry.write)
             inputs[key] = entry
 
-        for value in (plan.output_file, plan.error_file):
-            if isinstance(value, FileSpec) and not value.collect:
-                raise ValueError("collect=False is not supported for output streams")
-        stdout = declared_entry(plan.output_file, stream=True)
-        stderr = declared_entry(plan.error_file, stream=True)
-        stream_keys = {entry._local_identity() for entry in (stdout, stderr) if entry is not None}
-
-        outputs = {}
-        for value in plan.output_files:
-            entry = declared_entry(value, required=True, result=True)
-            if entry is None:
-                continue
-            key = entry._local_identity()
-            if key in stream_keys:
-                if entry.kind == "file":
-                    continue
-                raise ValueError(f"Duplicate file declaration: output stream collision {entry.local_path}")
-            if key in outputs:
-                raise ValueError(f"Duplicate file declaration: output {entry.local_path}")
-            outputs[key] = entry
-
         stdin = declared_entry(plan.stdin, literal=True)
         if stdin is not None:
             if not stdin.collect:
@@ -438,22 +417,39 @@ class FileManifest:
             if previous is not None and previous.kind != stdin.kind:
                 raise ValueError(f"Conflicting file kinds for input {stdin.local_path}")
             inputs[key] = replace(stdin, optional=False, write=stdin.write or (previous is not None and previous.write))
-        read_keys = set(inputs)
-        write_keys = outputs.keys() | stream_keys
-        if read_keys & write_keys:
+
+        for value in (plan.output_file, plan.error_file):
+            if isinstance(value, FileSpec) and not value.collect:
+                raise ValueError("collect=False is not supported for output streams")
+        stdout = declared_entry(plan.output_file, stream=True)
+        stderr = declared_entry(plan.error_file, stream=True)
+        stream_keys = {entry._local_identity() for entry in (stdout, stderr) if entry is not None}
+        if inputs.keys() & stream_keys:
             raise ValueError("Duplicate file declaration: input/output collision")
 
-        caches = {}
-        for value in plan.cache_files:
-            entry = declared_entry(value, required=True, result=True)
-            if entry is None:
-                continue
-            if not entry.collect:
-                raise ValueError("collect=False is only supported for output_files")
-            key = entry._local_identity()
-            if key in caches or key in read_keys or key in write_keys:
-                raise ValueError(f"Duplicate file declaration: cache {entry.local_path}")
-            caches[key] = entry
+        outputs, caches = {}, {}
+        for role, values, members in (("output", plan.output_files, outputs),
+                                     ("cache", plan.cache_files, caches)):
+            for value in values:
+                entry = declared_entry(value, required=True, result=True)
+                if entry is None:
+                    continue
+                key = entry._local_identity()
+                if role == "output":
+                    if key in stream_keys:
+                        if entry.kind == "file":
+                            continue
+                        raise ValueError(f"Duplicate file declaration: output stream collision {entry.local_path}")
+                    if key in inputs:
+                        raise ValueError("Duplicate file declaration: input/output collision")
+                else:
+                    if not entry.collect:
+                        raise ValueError("collect=False is only supported for output_files")
+                    if key in inputs or key in stream_keys or key in outputs:
+                        raise ValueError(f"Duplicate file declaration: cache {entry.local_path}")
+                if key in members:
+                    raise ValueError(f"Duplicate file declaration: {role} {entry.local_path}")
+                members[key] = entry
         # Keep the named roles first, as in the staging order. A shared role
         # or auxiliary declaration addresses the same entry, not a second copy.
         keys = dict.fromkeys((*[entry._local_identity() for entry in (primary, stdin) if entry is not None], *inputs))
