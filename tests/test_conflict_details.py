@@ -695,3 +695,43 @@ def test_scoped_read_write_resolves_each_local_path_once(tmp_path, monkeypatch):
     }
     assert calls.count(str(alias)) == 1
     assert calls.count(str(actual)) == 1
+
+
+@pytest.mark.parametrize("directory, path", [(None, "/work/tree[1]"), ("/work", "tree[1]")])
+def test_remote_mutation_reserves_paths_in_target_namespace(tmp_path, directory, path):
+    from kkrunner import MemoryRunStore
+    from kkrunner.files import FileMapping
+    from kkrunner.runs import DuplicateSubmissionError
+    from kkrunner.targets import SshTarget
+
+    store = MemoryRunStore()
+    manager = RunManager(store)
+    owner = manager.new_record(
+        directory=tmp_path, remote_directory=directory, target=SshTarget("cluster"),
+        files=FileManifest(mapping=FileMapping(str(tmp_path), "/work", filesystem_id="cluster-fs")),
+    )
+
+    def writer(filesystem_id, name):
+        return manager.new_record(
+            directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
+            files=FileManifest(
+                outputs=OutputDeclarations((FileEntry(remote_path=name),)),
+                mapping=FileMapping(str(tmp_path), "/work", filesystem_id=filesystem_id),
+            ),
+        )
+
+    matching = writer("cluster-fs", "/work/tree[1]/result")
+    with manager.file_mutation((FileEntry(remote_path=path, kind="directory"),), remote_of=owner):
+        scope, = manager.conflicts(matching)
+        assert scope.remote_writes == frozenset((FileReference("/work/tree[1]", directory=True),))
+        assert not scope.local_reads and not scope.local_writes and not scope.remote_reads
+        with pytest.raises(DuplicateSubmissionError):
+            manager.reserve(matching)
+        assert not manager.conflicts(writer("cluster-fs", "/work/tree1/result"))
+        assert not manager.conflicts(writer("other-fs", "/work/tree[1]/result"))
+
+    assert not manager.conflicts(matching)
+    if directory is None:
+        with pytest.raises(ValueError, match="target working directory"):
+            with manager.file_mutation((FileEntry(remote_path="relative"),), remote_of=owner):
+                pytest.fail("A relative path requires a known root")
