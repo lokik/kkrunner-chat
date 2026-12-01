@@ -15,7 +15,7 @@ def encode_handle(data):
 
 
 def decode_handle(value, *, expected_kind=None):
-    """Decode and validate a handle, optionally requiring its owning backend."""
+    """Decode a native handle, including its validated supervisor process identity."""
     if not isinstance(value, str):
         raise ValueError("Invalid remote execution id")
     padding = "=" * (-len(value) % 4)
@@ -33,7 +33,7 @@ def decode_handle(value, *, expected_kind=None):
         from kkrunner.support.process_identity import ProcessIdentity
 
         try:
-            ProcessIdentity.from_dict(data.get("identity"))
+            data["identity"] = ProcessIdentity.from_dict(data.get("identity"))
         except ValueError as exc:
             raise ValueError("Invalid remote execution id") from exc
         valid = (
