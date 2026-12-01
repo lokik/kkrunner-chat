@@ -197,7 +197,7 @@ def test_discovery_rejects_incomplete_target_reply(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     files = FileManifest(
         mapping=FileMapping(local, remote),
-        outputs=OutputDeclarations((
+        outputs=OutputFiles((
             FileEntry(local / "part-*.dat", remote / "part-*.dat", kind="pattern"),
             FileEntry(local / "other-*.dat", remote / "other-*.dat", kind="pattern"),
         )),
@@ -210,3 +210,35 @@ def test_discovery_rejects_incomplete_target_reply(tmp_path):
     with pytest.raises(ValueError):
         discover_result_files(files, remote_target=Target())
     assert all(entry.kind == "pattern" for entry in files.outputs.entries)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("required_first", [False, True])
+def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_path, remote, required_first):
+    local, target = tmp_path / "local", tmp_path / "remote"
+    root = target if remote else local
+    explicit = FileEntry(local / "explicit", target / "explicit",
+                         availability_state="available")
+    optional = FileEntry(local / "part-*", target / "part-*", kind="pattern", optional=True)
+    required = FileEntry(local / "part-[ab]", target / "part-[ab]", kind="pattern")
+    cache = FileEntry(local / "cache-*", target / "cache-*", kind="pattern")
+    declarations = (required, optional) if required_first else (optional, required)
+    files = FileManifest(outputs=OutputFiles((explicit, *declarations), caches=(cache,)))
+    matches = {
+        optional: [(str(root / name), "file") for name in ("part-b", "part-a", "part-c")],
+        required: [(str(root / name), "file") for name in ("part-a", "part-b")],
+        cache: [(str(root / "cache-one"), "file")],
+    }
+    observations = [("output", declarations[0], matches[declarations[0]]),
+                    ("cache", cache, matches[cache]),
+                    ("output", declarations[1], matches[declarations[1]])]
+    mapping = (lambda path: local / Path(path).name) if remote else None
+    result = record_result_patterns(files, observations, remote_to_local=mapping)
+    members = result.outputs.entries
+    order = ("part-a", "part-b", "part-c") if required_first else ("part-b", "part-a", "part-c")
+    assert [entry.local_path for entry in members] == [explicit.local_path, *(str(local / name) for name in order)]
+    assert members[0] is explicit
+    assert [entry.optional for entry in members[1:]] == [False, False, True]
+    cache_member, = result.outputs.caches
+    assert cache_member.local_path == str(local / "cache-one")
+    assert cache_member.optional

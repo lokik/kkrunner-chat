@@ -201,11 +201,12 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
     remote = remote_to_local is not None
     # A glob expression is not an identity: another glob can match a literal
     # pathname containing exactly the same characters.
-    known = {entry.local_path: entry for _, entries in files.outputs.result_groups()
+    # Existing declarations retain their positions. Only newly discovered
+    # members have an append role in this ordered index.
+    known = {entry.local_path: (None, entry) for _, entries in files.outputs.result_groups()
              for entry in entries if entry.kind != "pattern"}
     map_other = cache(remote_to_local) if remote else None
     exclude = None
-    members = {"output": [], "cache": []}
     replacements = {}
     diagnostics = []
     required_paths = set()
@@ -230,15 +231,14 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                     continue
             collected = True
             local, target = discovered_paths(declaration, path, remote=remote, map_other=map_other)
-            previous = known.get(local)
+            _, previous = known.get(local, (None, None))
             if previous is None:
                 previous = replace(declaration, local_path=local, remote_path=target,
                                    kind=member_kind,
                                    availability_state="pending" if remote else "available",
                                    availability_message=None, optional=kind == "cache" or declaration.optional,
                                    write=False)
-                known[local] = previous
-                members[kind].append(previous)
+                known[local] = kind, previous
             elif ("directory" if previous.kind == "tree" else previous.kind) != member_kind:
                 raise ValueError(f"Conflicting result member kinds: {local}")
             if kind == "output" and not declaration.optional:
@@ -273,12 +273,13 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 replacement = replace(declaration, kind="directory",
                                       availability_state=state, availability_message=message)
                 if result is not None and not remote:
-                    known[pattern] = replacement
+                    known[pattern] = None, replacement
         replacements[declaration_key(kind, declaration)] = replacement
 
     def resolved_entries(role, entries):
         selected = (replacements.get(declaration_key(role, entry), entry) for entry in entries)
-        for entry in chain(selected, members[role]):
+        discovered = (entry for owner, entry in known.values() if owner == role)
+        for entry in chain(selected, discovered):
             if entry is None:
                 continue
             source = entry.remote_path if remote else entry.local_path
