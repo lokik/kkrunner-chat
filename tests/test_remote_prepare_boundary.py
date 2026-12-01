@@ -174,6 +174,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
 
     monkeypatch.setattr(file_session_module, "prepare_submission", rejected)
     monkeypatch.setattr(run._binding, "submit", unexpected_submit)
+    monkeypatch.setattr(run, "_execute_native", unexpected_submit)
     with pytest.raises(SubmissionNotStarted, match="preflight refused") as caught:
         getattr(run, method)()
     assert caught.value is failure
@@ -183,7 +184,7 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     assert run.state == RunState.NEW
     assert run.file_state == RunFileState.FAILED
     assert run.file_failure_phase == FailurePhase.PREPROCESSING
-    assert not run._native_active
+    assert run._native_scope is None
 
 
 @pytest.mark.parametrize("conflict", ["mixed_input_optionality", "duplicate_output", "duplicate_cache"])
@@ -260,7 +261,6 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     run = client.create_run(spec, tracked=manager)
     calls = []
     reserved_directories = []
-    from kkrunner.files.manifest import FileMapping
     original = FileMapping.map_footprint
 
     def mapped(self, manifest, directory):
