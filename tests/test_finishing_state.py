@@ -173,29 +173,33 @@ def test_cancelled_remote_job_keeps_transfer_reservation(tmp_path):
 
 @pytest.mark.parametrize("transfer_error", [None, OSError("remote stream unavailable")])
 def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkeypatch, transfer_error):
-    from kkrunner.client.file_session import FileSession
+    from kkrunner.client import backend_execution, file_session
 
     executor = _Executor(RunState.FINISHED, remote=True, backend=DirectBackend)
     manager, record = _record(tmp_path, executor)
     calls = []
 
-    async def cancel(execution):
+    def cancel(backend, target, backend_id):
+        assert (backend, target, backend_id) == (
+            record.execution.backend, record.execution.target, record.execution.backend_id,
+        )
         return ExecutionStatus(RunState.CANCELLED)
-    monkeypatch.setattr(executor, "cancel_async", cancel)
+    monkeypatch.setattr(backend_execution, "cancel_native", cancel)
 
-    async def collect(session, status, **kwargs):
-        assert session.context.target == record.execution.target
+    def collect(target, files, status, **kwargs):
+        assert target == record.execution.target
         assert status.state == RunState.CANCELLED
         current = manager.store.get(record.id)
         assert current.state == RunState.CANCELLED
         assert current.file_state == RunFileState.COLLECTING
         calls.append(current.id)
+        assert current.files == files
         if transfer_error is not None:
-            raise transfer_error
+            return files, transfer_error
         from kkrunner.files.availability import snapshot_result_files
-        session._files = snapshot_result_files(session.files.skip_pending_files())
+        return snapshot_result_files(files.skip_pending_files()), None
 
-    monkeypatch.setattr(FileSession, "finalize_async", collect)
+    monkeypatch.setattr(file_session, "collect_results", collect)
     cancelled = manager.cancel(record.id)
     assert calls == []
     assert cancelled.state == RunState.CANCELLED
@@ -206,7 +210,8 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
         assert str(transfer_error) in collected.file_message
         assert collected.file_state == RunFileState.FAILED
     else:
-        assert collected.file_state == RunFileState.READY
+        assert collected.file_state == RunFileState.DONE
+        assert not collected.is_active
     (refreshed,) = manager.refresh((collected,))
     assert refreshed.state == RunState.CANCELLED
     assert calls == [record.id]
@@ -254,8 +259,9 @@ def test_update_reserves_local_diagnostics_until_refresh(tmp_path, state):
     assert refreshed.state == state
     assert refreshed.files.captured_at is not None
     assert len(refreshed.files.output_versions) == 1
-    assert refreshed.file_state == RunFileState.READY
-    assert refreshed in manager.store.runs(active=True)
+    expected = RunFileState.DONE if state == RunState.CANCELLED else RunFileState.READY
+    assert refreshed.file_state == expected
+    assert refreshed in manager.store.runs(active=not expected.is_terminal)
 
 
 def test_lost_supervisor_cannot_retract_confirmed_native_exit(tmp_path):

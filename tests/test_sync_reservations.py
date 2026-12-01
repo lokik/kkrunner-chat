@@ -64,7 +64,7 @@ def test_explicit_local_write_is_reserved_even_without_transfer(tmp_path):
     with path.open("wb") as stream:
         manifest = FileManifest.from_plan(ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=stream)).file_plan)
         manifest = replace(
-            manifest, stdout=replace(manifest.stdout, remote_path="/work/out"),
+            manifest, outputs=replace(manifest.outputs, stdout=replace(manifest.stdout, remote_path="/work/out")),
             mapping=FileMapping(str(tmp_path), "/work"), output_sync="never",
         )
         remote = manager.new_record(
@@ -122,7 +122,7 @@ def test_collection_reserves_remote_reads_and_local_transfers(tmp_path, policy):
             directory=destination, remote_directory="/work", target=target,
             files=FileManifest(
                 mapping=FileMapping(destination, "/work"), input_sync="never",
-                **({"outputs": (entry,)} if write else {"inputs": (entry,)}),
+                **({"outputs": OutputDeclarations((entry,))} if write else {"inputs": (entry,)}),
             ),
         )
 
