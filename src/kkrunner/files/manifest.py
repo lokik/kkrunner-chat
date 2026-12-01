@@ -68,7 +68,8 @@ class FileEntry:
         if self.remote_baseline is not None:
             if self.remote_path is None:
                 raise ValueError("A remote baseline requires a remote path")
-            object.__setattr__(self, "remote_baseline", tuple(self.remote_baseline))
+            if type(self.remote_baseline) is not tuple:
+                raise TypeError("remote_baseline must be a tuple or None")
         if self.version is not None:
             if not isinstance(self.version, FileVersion):
                 raise TypeError("FileEntry.version must be a FileVersion or None")
@@ -472,6 +473,8 @@ class FileManifest:
             fields = dict(value)
             if fields.get("version") is not None:
                 fields["version"] = FileVersion.from_dict(fields["version"])
+            if fields.get("remote_baseline") is not None:
+                fields["remote_baseline"] = tuple(fields["remote_baseline"])
             return FileEntry(**fields)
 
         def entries(values):
