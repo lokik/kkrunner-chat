@@ -5,10 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryFile
 
 from kkrunner.targets import LocalTarget
-from kkrunner.targets.contracts import Operation
 from kkrunner.files.transport import get_files as download_files, put_files as upload_files
 from kkrunner.files.transfer import relative_file_pairs, transfer_path
-from kkrunner.files.queries import checked_files, query_files
+from kkrunner.files.transport import query_target_files
 
 
 class LoopbackFileTransfer(LocalTarget):
@@ -78,7 +77,6 @@ class LoopbackFileTransfer(LocalTarget):
         return download_files(self, files, source_directory, destination_directory, **kwargs)
 
 
-def local_query_files(target, sources, *, root=None, digest=False):
-    return checked_files(LocalTarget().call(
-        Operation.standalone(query_files), sources, root=root, digest=digest,
-    ))
+def local_query_files(target, sources, *, root=None, digest=False, additional_sources=None):
+    return query_target_files(LocalTarget(), sources, root=root, digest=digest,
+                              additional_sources=additional_sources)

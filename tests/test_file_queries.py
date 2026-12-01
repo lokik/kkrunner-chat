@@ -20,6 +20,7 @@ from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget
 
 from .test_transport import _LoopbackSshTransport
+from .transfer_helpers import local_query_files
 
 
 def _matching_paths(target, sources, root):
@@ -845,13 +846,17 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
 
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_additional_query_sources_preserve_primary_membership(tmp_path, factory):
+@pytest.mark.parametrize("factory, observe", [
+    (LocalTarget, query_target_files),
+    (_LoopbackSshTransport, query_target_files),
+    (LocalTarget, local_query_files),
+])
+def test_additional_query_sources_preserve_primary_membership(tmp_path, factory, observe):
     root = tmp_path / "work[1]"
     root.mkdir()
     for name in ("a.dat", "b.dat", "a.txt"):
         (root / name).write_text(name)
-    observed = query_target_files(
+    observed = observe(
         factory(), ["*.dat", "./*.dat", "missing-*", "*.dat"], root=root,
         additional_sources=(root / name for name in ("a.*", "*.dat", "absent.txt")),
     )
