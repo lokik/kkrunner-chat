@@ -259,7 +259,7 @@ def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
 def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     from kkrunner import FileSpec
     from kkrunner.backends.support.messages import normalize_request
-    from kkrunner.files.availability import prepare_target_outputs, discover_local_files
+    from kkrunner.files.availability import prepare_target_outputs, discover_result_files
     from kkrunner.files.manifest import FileManifest
 
     output = tmp_path / name
@@ -276,7 +276,7 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     assert (other / "data").read_text() == "old"
     output.mkdir()
     (output / "data").write_text("new")
-    found = discover_local_files(FileManifest.from_plan(spec.file_plan))
+    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
     assert {(entry.local_path, entry.kind) for entry in found.outputs.entries} == {
         (str(output), "directory"), (str(output / "data"), "file"),
     }
@@ -961,7 +961,7 @@ def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
 def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp_path):
     from kkrunner import FileSpec
     from kkrunner.files import FileManifest
-    from kkrunner.files.availability import discover_local_files, prepare_target_outputs
+    from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
     spec = ExecutionSpec(
@@ -981,7 +981,7 @@ def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp
     assert not literal.exists() and not member.exists()
     for path in (literal, member):
         path.write_text("result")
-    found = discover_local_files(FileManifest.from_plan(spec.file_plan))
+    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
     assert {entry.local_path for entry in found.outputs.entries} == {str(literal), str(member)}
     assert all(entry.kind == "file" for entry in found.outputs.entries)
     assert found.outputs.availability_state == "available"
@@ -990,7 +990,7 @@ def test_literal_and_pattern_outputs_share_spelling_without_sharing_identity(tmp
 def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):
     from kkrunner import FileSpec
     from kkrunner.files import FileManifest
-    from kkrunner.files.availability import discover_local_files, prepare_target_outputs
+    from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
     literal.write_text("input")
@@ -1004,7 +1004,7 @@ def test_primary_input_and_output_pattern_can_share_spelling(tmp_path):
     assert literal.read_text() == "input"
     assert not member.exists()
     member.write_text("result")
-    found = discover_local_files(FileManifest.from_plan(spec.file_plan))
+    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
     assert found.input.local_path == str(literal)
     output, = found.outputs.entries
     assert output.local_path == str(member)

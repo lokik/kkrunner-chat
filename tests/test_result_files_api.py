@@ -38,13 +38,13 @@ def test_result_file_retrieval_is_target_only():
 def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path):
     """An old local match is not an output version of the new remote run."""
     from kkrunner.files import FileEntry
-    from kkrunner.files.availability import capture_result_files, discover_local_files
+    from kkrunner.files.availability import capture_result_files, discover_result_files
 
     stale = tmp_path / "artifact-old.dat"
     current = tmp_path / "artifact-new.dat"
     wildcard = tmp_path / "artifact-*.dat"
     current.write_text("new run")
-    manifest = discover_local_files(FileManifest(outputs=OutputDeclarations((
+    manifest = discover_result_files(FileManifest(outputs=OutputDeclarations((
         FileEntry(local_path=str(wildcard), kind="pattern", availability_state="pending"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
     ))))

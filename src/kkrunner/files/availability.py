@@ -1,7 +1,7 @@
 """Local file discovery shared by process and PSI/J runners.
 
-No transport or execution state lives here. The caller decides whether the
-producer's output streams are safe to consider published.
+Discovery depends only on filesystem observations. The caller decides whether
+the producer's output streams are safe to consider published.
 """
 
 from __future__ import annotations
@@ -320,12 +320,22 @@ def result_discovery_plan(outputs, *, remote=False):
     return exact, expansions, requests
 
 
-def discover_local_files(files, *, require_outputs=True):
-    """Resolve pending local declarations and retain individual wildcard matches."""
-    exact, patterns, requests = result_discovery_plan(files.outputs)
+def discover_result_files(files, *, remote_target=None, require_outputs=True):
+    """Freeze result membership using local or remote filesystem observations."""
+    exact, patterns, requests = result_discovery_plan(files.outputs, remote=remote_target is not None)
     if not requests:
         return files.with_outputs(files.outputs.freeze())
-    discovered = dict(zip(requests, discover_members(requests)))
+    remote_to_local = None
+    if remote_target is None:
+        observations = discover_members(requests)
+    else:
+        from kkrunner.targets.contracts import Operation
+
+        observations = remote_target.call(
+            Operation.standalone(discover_members), requests, root=files.mapping.remote_root,
+        )
+        remote_to_local = files.mapping.map_remote
+    discovered = dict(zip(requests, observations))
 
     # Explicit paths retain their existing priority over expanded members.
     files = files.with_outputs(files.outputs.publish_results(availability={
@@ -337,7 +347,7 @@ def discover_local_files(files, *, require_outputs=True):
     if patterns:
         return record_result_patterns(
             files, ((role, entry, discovered[request]) for role, entry, request in patterns),
-            require_outputs=require_outputs,
+            remote_to_local=remote_to_local, require_outputs=require_outputs,
         )
     return files.with_outputs(files.outputs.freeze())
 
@@ -351,11 +361,11 @@ def local_manifest(files, status):
         decision = "failed", status.message or "Output publication failed"
     elif status.state in (RunState.FINISHED, RunState.CANCELLED) or (
             status.state == RunState.FAILED and status.failure_phase == FailurePhase.EXECUTION):
-        return discover_local_files(files, require_outputs=required)
+        return discover_result_files(files, require_outputs=required)
     else:
         decision = "skipped", None
 
-    return discover_local_files(
+    return discover_result_files(
         files.with_outputs(files.outputs.publish_results(availability={
             path: decision for path in files.stream_paths() if path is not None
         })),
@@ -394,7 +404,7 @@ def capture_result_files(result_files, *, require_outputs=True):
     """Discover and capture existing local files for an explicit import."""
     if result_files is None or result_files.outputs.captured_at is not None:
         return result_files
-    return snapshot_result_files(discover_local_files(result_files, require_outputs=require_outputs))
+    return snapshot_result_files(discover_result_files(result_files, require_outputs=require_outputs))
 
 
 def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True):

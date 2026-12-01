@@ -643,24 +643,10 @@ def discover_results(target, files, status):
             from kkrunner.files.availability import local_manifest
             files = local_manifest(files, status)
         else:
-            manifest = files
-            required = required and FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER
-            from kkrunner.files.availability import record_result_patterns, result_discovery_plan
+            from kkrunner.files.availability import discover_result_files
 
-            _, patterns, requests = result_discovery_plan(manifest.outputs, remote=True)
-            if requests:
-                root = manifest.mapping.remote_root
-                discovered = dict(zip(requests, target.call(
-                    Operation.standalone(discover_members), requests, root=root,
-                )))
-                files = record_result_patterns(
-                    manifest, ((role, entry, discovered[request])
-                               for role, entry, request in patterns),
-                    remote_to_local=manifest.mapping.map_remote,
-                    require_outputs=required,
-                )
-            else:
-                files = manifest.with_outputs(manifest.outputs.freeze())
+            required = required and FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER
+            files = discover_result_files(files, remote_target=target, require_outputs=required)
         if failure := files.outputs.first_failed_file:
             raise FileNotFoundError(failure.availability_message or "File discovery failed")
         if not required:

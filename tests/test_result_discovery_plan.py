@@ -156,3 +156,34 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
             validate_collection(SshTarget("cluster"), files)
     else:
         validate_collection(SshTarget("cluster"), files)
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, remote):
+    from kkrunner.files.availability import discover_result_files
+    from kkrunner.files.manifest import FileMapping
+    from .test_remote import _OperationLoopbackTransport
+
+    local, target = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    target.mkdir()
+    source = target if remote else local
+    (source / "part-a.dat").write_text("result")
+    (source / "literal.dat").write_text("literal")
+    files = FileManifest(
+        mapping=FileMapping(local, target) if remote else None,
+        outputs=OutputDeclarations((
+            FileEntry(local / "part-*.dat", target / "part-*.dat" if remote else None, kind="pattern"),
+            FileEntry(local / "literal.dat", target / "literal.dat" if remote else None),
+        )),
+    )
+    endpoint = _OperationLoopbackTransport() if remote else None
+    frozen = discover_result_files(files, remote_target=endpoint)
+    assert isinstance(frozen.outputs, OutputFiles)
+    literal, member = frozen.outputs.entries
+    assert literal.local_path == str(local / "literal.dat")
+    assert literal.availability_state == (None if remote else "available")
+    assert member.local_path == str(local / "part-a.dat")
+    assert member.availability_state == ("pending" if remote else "available")
+    (source / "part-b.dat").write_text("later")
+    assert discover_result_files(frozen, remote_target=endpoint) is frozen
