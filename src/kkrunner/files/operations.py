@@ -73,24 +73,23 @@ class FileOperations:
             self._directories[directory] = tuple(sorted(os.listdir(directory)))
         return self._directories[directory]
 
-    def capture_version(self, path: str | os.PathLike | FileVersion, *, digest: bool = True,
+    def capture_version(self, path: str | os.PathLike, *, previous: FileVersion | None = None,
+                        digest: bool = True,
                         require_digest: bool = False,
                         refresh: bool = False) -> FileVersion:
         """Capture a path or refresh an existing version using live content evidence."""
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
-        previous = path if isinstance(path, FileVersion) else None
-        path = previous.path if previous is not None else self._path(path)
+        path = self._path(path)
         if not digest:
             try:
                 fingerprint = self.fingerprint(path, refresh=refresh)
             except OSError:
                 fingerprint = None
-            return FileVersion(path, fingerprint)
+            return FileVersion(fingerprint)
 
         try:
-            version = FileVersion.capture(previous if previous is not None else path,
-                                          require_digest=require_digest)
+            version = FileVersion.capture(path, previous=previous, require_digest=require_digest)
         except OSError:
             self._fingerprints.pop(path, None)
             raise

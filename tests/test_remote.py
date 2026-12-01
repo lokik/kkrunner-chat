@@ -1,3 +1,4 @@
+from tests._helpers import ordinary_outputs
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration, configured_run
 
@@ -158,7 +159,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     part_files = attached_file_fixture(part_files.target, staged_files)
     version = input_version(part_files.files, local / "input.txt")
     assert version.digest == file_digest(target_input)
-    assert not version.is_current()
+    assert not version.is_current(local / "input.txt")
 
     target_input.write_bytes(b"changed after launch")
     target_cache.write_bytes(b"new cache")
@@ -442,7 +443,7 @@ def test_remote_output_file_policies(tmp_path, policy, case, local_value, genera
         "available" if generated_value is not None
         and (download or local_value == generated_value) else "skipped"
     )
-    entry = next(x for x in runner.record.files.outputs.entries if x.local_path == str(artifact))
+    entry = next(x for x in ordinary_outputs(runner.record.files.outputs) if x.local_path == str(artifact))
     assert entry.availability_state == state
 
 
@@ -466,7 +467,7 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path, policy):
         runner.run()
     assert not remote_artifact.exists()
     assert artifact.read_text() == "old local result"
-    entry = next(x for x in runner.record.files.outputs.entries if x.local_path == str(artifact))
+    entry = next(x for x in ordinary_outputs(runner.record.files.outputs) if x.local_path == str(artifact))
     assert entry.availability_state == "failed"
 
 
@@ -512,7 +513,7 @@ def test_remote_directory_output_policies(tmp_path, policy, local_value, generat
     else:
         assert (local / "value.dat").read_text() == expected
     assert ((remote / "value.dat", local / "value.dat") in transfer_log.downloads) == transfer
-    entry = next(x for x in runner.record.files.outputs.entries if x.local_path == str(local))
+    entry = next(x for x in ordinary_outputs(runner.record.files.outputs) if x.local_path == str(local))
     assert entry.availability_state == state
 
 
@@ -1061,16 +1062,17 @@ def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatc
 
     files = discover_and_collect(session, status)
     assert sorted(hashes) == sorted(expected_hashes)
-    captured = tuple(files.outputs.versions_by_path().values())
+    captured = files.outputs.versions_by_path()
     if scenario == "different_size" and policy != FileSyncPolicy.CHANGED:
         assert not captured
         assert all((local / name).read_text() == "old" for name in names)
     else:
-        assert {version.path.name for version in captured} == set(names)
-        for version in captured:
-            assert version.path.read_text() == (remote / version.path.name).read_text()
-            assert version.digest == digest(version.path)
-            assert version.is_current()
+        assert {Path(path).name for path in captured} == set(names)
+        for path, version in captured.items():
+            path = Path(path)
+            assert path.read_text() == (remote / path.name).read_text()
+            assert version.digest == digest(path)
+            assert version.is_current(path)
 
 
 def test_run_uses_resolved_mapping_through_finalization(tmp_path):
@@ -1109,7 +1111,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert (local / "result-one.dat").read_text() == "result"
     assert (local / "cache-one.dat").read_text() == "cache"
-    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {"result-one.dat"}
+    assert {Path(_path).name for _path, version in files.outputs.versions_by_path().items()} == {"result-one.dat"}
     assert any(cache.local_path == str(local / "cache-one.dat")
                and cache.availability_state == "available" for cache in files.outputs.caches)
 
@@ -1181,7 +1183,7 @@ def test_directory_input_members_are_captured_as_regular_files(tmp_path):
     staging_directory, session = mapped_file_session(_executor(Target()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert calls == [((str(remote / "first"), "tree"), (str(remote / "second"), "tree"))]
-    assert {version.path: version.digest for version in input_versions(staged_files)} == {
+    assert {Path(_entry.local_path): _entry.version.digest for _entry in staged_files.inputs if _entry.version is not None} == {
         local / name / "data": file_digest(remote / name / "data")
         for name in ("first", "second")
     }
@@ -1277,7 +1279,7 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     else:
         assert set(sources) == input_members
         assert options["digest"] is True
-    assert {version.path: version.digest for version in input_versions(staged_files)} == {
+    assert {Path(_entry.local_path): _entry.version.digest for _entry in staged_files.inputs if _entry.version is not None} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
     assert dict(staged_files.outputs.cache_baselines) == (
@@ -1391,7 +1393,7 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
     assert observed == ([first, True] if len(copy) == len("remote") else [first])
     assert artifact.read_text() == copy
     assert all(destination != artifact for _, destination in transfer_log.downloads)
-    entry = next(entry for entry in runner.record.files.outputs.entries if entry.local_path == str(artifact))
+    entry = next(entry for entry in ordinary_outputs(runner.record.files.outputs) if entry.local_path == str(artifact))
     assert entry.availability_state == "skipped"
 
 
@@ -1473,7 +1475,7 @@ def test_prepare_inputs_resolves_overlapping_input_and_cache_declarations_once(t
     expected_uploads = names if policy == FileSyncPolicy.CHANGED else ()
     assert sorted(destination.name for _, destination in transfer_log.uploads) == sorted(expected_uploads)
     assert set(request["protected_files"]) == {str(remote / name) for name in names}
-    assert {version.path.name for version in input_versions(staged_files)} == set(names[:2])
+    assert {Path(_entry.local_path).name for _entry in staged_files.inputs if _entry.version is not None} == set(names[:2])
     comparisons = [item for item in target.queries if item[1] is None]
     assert len(comparisons) == 1
     assert set(comparisons[0][0]) == {str(remote / name) for name in names}
@@ -1545,7 +1547,7 @@ def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
     )
     staging_directory, session = mapped_file_session(_executor(), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
-    assert {version.path: version.digest for version in input_versions(staged_files)} == {
+    assert {Path(_entry.local_path): _entry.version.digest for _entry in staged_files.inputs if _entry.version is not None} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
     assert dict(staged_files.outputs.cache_baselines) == {
@@ -1575,7 +1577,7 @@ def test_directory_and_explicit_input_share_one_upload(tmp_path, transfer_log):
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert (remote / "tree" / "child.dat").read_text() == "new"
     assert transfer_log.uploads == [(local / "tree" / "child.dat", remote / "tree" / "child.dat")]
-    assert {version.path.name for version in input_versions(staged_files)} == {"child.dat"}
+    assert {Path(_entry.local_path).name for _entry in staged_files.inputs if _entry.version is not None} == {"child.dat"}
 
 
 def test_disjoint_directory_does_not_split_regular_input_queries(tmp_path):
@@ -1680,12 +1682,12 @@ def test_exact_mapped_result_download_respects_source_root(tmp_path, inside):
     if inside:
         result = discover_and_collect(session, status, sync=False)
         assert destination.read_bytes() == b"payload"
-        assert result.outputs.entries[0].availability_state == "available"
+        assert ordinary_outputs(result.outputs)[0].availability_state == "available"
     else:
         with pytest.raises(ValueError):
             discover_and_collect(session, status, sync=False)
         assert not destination.exists()
-        assert session.files.outputs.entries[0].availability_state == "failed"
+        assert ordinary_outputs(session.files.outputs)[0].availability_state == "failed"
     assert source.read_bytes() == b"payload"
 
 
@@ -1711,12 +1713,12 @@ def test_mapped_directory_download_respects_source_root(tmp_path, inside):
     if inside:
         result = discover_and_collect(session, status, sync=False)
         assert (destination / "data").read_bytes() == b"payload"
-        assert result.outputs.entries[0].availability_state == "available"
+        assert ordinary_outputs(result.outputs)[0].availability_state == "available"
     else:
         with pytest.raises(ValueError):
             discover_and_collect(session, status, sync=False)
         assert not destination.exists()
-        assert not session.files.outputs.entries
+        assert not ordinary_outputs(session.files.outputs)
         failed, = session.files.outputs.failed_declarations
         assert failed.local_path == str(destination)
         assert failed.availability_state == "failed"
@@ -1875,7 +1877,7 @@ def test_output_directory_members_have_individual_versions(tmp_path, remote_run,
     expected = {local / "tree" / name for name in (".hidden", "changed")}
     if not remote_run:
         expected.add(local / "tree" / "extra")
-    assert {version.path for version in result.outputs.versions_by_path().values()} == expected
+    assert {Path(_path) for _path, version in result.outputs.versions_by_path().items()} == expected
     assert (local / "tree" / "empty").is_dir()
     assert (local / "tree" / "extra").read_bytes() == b"preserve"
     if remote_run:
@@ -2007,7 +2009,7 @@ def test_missing_directory_input_fills_missing_members_in_existing_tree(tmp_path
     assert transfer_log.uploads == [(local / "tree" / "missing", remote / "tree" / "missing")]
     assert (remote / "tree" / "common").read_text() == "remote"
     assert (remote / "tree" / "remote-only").read_text() == "keep"
-    assert {version.path.name for version in input_versions(staged_files)} == {
+    assert {Path(_entry.local_path).name for _entry in staged_files.inputs if _entry.version is not None} == {
         "common", "missing", "remote-only",
     }
 
@@ -2056,7 +2058,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     assert options["digest"] == dict.fromkeys(str(remote / name) for name in names[:2])
     # The explicit cache path, wildcard and input request share one observation.
     assert sorted(hashes) == sorted(names[:2])
-    assert {version.path.name: version.digest for version in input_versions(staged_files)} == {
+    assert {Path(_entry.local_path).name: _entry.version.digest for _entry in staged_files.inputs if _entry.version is not None} == {
         name: original(remote / name) for name in names[:2]
     }
     baselines = dict(staged_files.outputs.cache_baselines)
@@ -2114,11 +2116,11 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
     )
     assert [options["digest"] for direction, _, options in transfer_log.batches if direction == "get"] == [digest]
     assert len(hashes) == (len(names) if digest else 0)
-    assert {version.path.name for version in files.outputs.versions_by_path().values()} == set(names)
-    for version in files.outputs.versions_by_path().values():
+    assert {Path(_path).name for _path, version in files.outputs.versions_by_path().items()} == set(names)
+    for path, version in files.outputs.versions_by_path().items():
         assert (version.digest is not None) == digest
-        assert version.is_current()
-        assert version.path.read_text() == version.path.name
+        assert version.is_current(path)
+        assert Path(path).read_text() == Path(path).name
 
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING, FileSyncPolicy.ALWAYS))
@@ -2142,7 +2144,7 @@ def test_staging_excludes_missing_optional_paths_from_execution_mapping(tmp_path
     staging_directory, session = mapped_file_session(_executor(), spec.file_plan)
     request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec, sync=False)
     assert request["argv"] == ["unused", str(remote / "kept.dat"), "missing.dat"]
-    assert {version.path for version in input_versions(staged_files)} == {local / "kept.dat"}
+    assert {Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None} == {local / "kept.dat"}
     assert staged_files.inputs_materialized
     assert {entry.local_path for entry in staged_files.inputs} == {str(local / "kept.dat")}
     assert all(entry.optional for entry in staged_files.inputs)
@@ -2221,7 +2223,7 @@ def test_never_materializes_only_present_inputs_without_hashing_auxiliaries(tmp_
         str(local / "main.dat"), str(local / "retained.dat"),
     ]
     assert main.availability_state == retained.availability_state == "available"
-    assert main.version.path == local / "main.dat"
+    assert main.local_path == str(local / "main.dat")
     assert main.version.fingerprint is None
     assert main.version.digest is not None
     assert retained.version is None

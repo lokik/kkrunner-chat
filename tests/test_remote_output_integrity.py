@@ -1,5 +1,6 @@
 """Primary output files use ordinary terminal synchronization policies."""
 
+from tests._helpers import named_outputs
 import pytest
 from ._helpers import collect_fixture, file_fixture
 from kkrunner.files import OutputFiles
@@ -21,7 +22,7 @@ def _session(tmp_path, *, stdout=b"same", stderr=b"error"):
     remote_out.write_bytes(b"same")
     remote_err.write_bytes(b"error")
     manifest = FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(local_out), str(remote_out), availability_state="pending"), stderr=FileEntry(str(local_err), str(remote_err), availability_state="pending")),
+        outputs=named_outputs(stdout=FileEntry(str(local_out), str(remote_out), availability_state="pending"), stderr=FileEntry(str(local_err), str(remote_err), availability_state="pending")),
         mapping=FileMapping(tmp_path, tmp_path),
     )
     session = file_fixture(

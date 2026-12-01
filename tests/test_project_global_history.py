@@ -45,7 +45,7 @@ def test_cross_project_active_conflict_and_project_deletion(tmp_path):
     manager = RunManager(project_repository=projects)
     first_record = RunRecord.new(store=manager.store,
         project_id=first.id, directory=tmp_path / "work",
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "shared.out")))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "shared.out")),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )

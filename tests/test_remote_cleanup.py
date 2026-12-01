@@ -1,3 +1,4 @@
+from tests._helpers import named_outputs, ordinary_outputs
 from kkrunner.files import OutputFiles
 """Guarded remote deletion operates on exact persisted files, without a remote install."""
 from kkrunner import FilePlan
@@ -346,7 +347,7 @@ def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
     ),
     )
     manifest = FileManifest.from_plan(spec.file_plan)
-    kinds = {entry.local_path: entry.kind for entry in manifest.outputs.entries}
+    kinds = {entry.local_path: entry.kind for entry in ordinary_outputs(manifest.outputs)}
     assert kinds[str(tmp_path / "tau")] == "tree"
     assert kinds[str(tmp_path / "filename.dir")] == "file"
     assert FileManifest.from_dict({"outputs": {"entries": [{"remote_path": "/tmp/literal"}]}}).outputs.entries[0].kind == "file"
@@ -570,7 +571,7 @@ def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
     for path in (stream, scratch, cache):
         path.write_text("result")
     files = FileManifest(
-        outputs=OutputFiles((FileEntry(scratch, scratch, collect=False),), caches=(FileEntry(remote_path=cache),), stdout=FileEntry(stream, stream)),
+        outputs=named_outputs((FileEntry(scratch, scratch, collect=False),), caches=(FileEntry(remote_path=cache),), stdout=FileEntry(stream, stream)),
     )
     record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
     paths = tuple(map(str, (stream, scratch, cache)))

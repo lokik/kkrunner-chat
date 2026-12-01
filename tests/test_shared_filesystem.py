@@ -1,6 +1,7 @@
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
 from kkrunner.runs.records import RunRecord
+from tests._helpers import ordinary_outputs
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
@@ -88,8 +89,8 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert request["input_file"] == str(remote / "in")
     assert request["output_file"] == str(remote / "stdout")
     assert request["argv"][-1] == str(remote / "in")
-    assert input_version(session.files, local / "in").is_current()
-    assert input_version(session.files, local / "tree" / "data").is_current()
+    assert input_version(session.files, local / "in").is_current(local / "in")
+    assert input_version(session.files, local / "tree" / "data").is_current(local / "tree" / "data")
     assert not (local / "stdout").exists()
 
     (remote / "stdout").write_text("out")
@@ -103,11 +104,12 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     files = collect_fixture(session)
     assert files.shared_filesystem
     assert files.outputs.first_failed_file is None
-    assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
+    assert {Path(_path).name for _path, version in files.outputs.versions_by_path().items()} == {
         "stdout", "stderr", "result.dat", "alias.dat", "result",
     }
     assert any(cache.availability_state == "available" for cache in files.outputs.caches)
-    assert all(version.is_current() for version in (*input_versions(files), *files.outputs.versions_by_path().values()))
+    assert all(entry.version.is_current(entry.local_path) for entry in files.inputs if entry.version is not None)
+    assert all(version.is_current(path) for path, version in files.outputs.versions_by_path().items())
     assert FileManifest.from_dict(asdict(files)).mapping == files.mapping
 
     # Discovery on the local mount must retain the target names of newly
@@ -125,7 +127,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
         replace(record, state=RunState.FINISHED, file_state=RunFileState.READY),
     )
     for name in ("result.dat", "alias.dat", "outdir/result", "cache-one"):
-        member, = [entry for entry in (*files.outputs.entries, *files.outputs.caches)
+        member, = [entry for entry in (*ordinary_outputs(files.outputs), *files.outputs.caches)
                    if entry.local_path == str(local / name)]
         assert member.remote_path == str(remote / name)
 
@@ -261,7 +263,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     use_test_native(monkeypatch, client)
     output = tmp_path / "result.out"
     files = FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(output), "/work/result.out")),
+        outputs=OutputFiles((FileEntry(str(output), "/work/result.out"),), stdout_index=0),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     )
     record = manager.store.save(RunRecord.new(store=manager.store,
@@ -289,7 +291,8 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     finished = manager.refresh((record,))[0]
     assert finished.state == RunState.FINISHED
     assert finished.files.shared_filesystem
-    assert tuple(finished.files.outputs.versions_by_path().values())[0].is_current()
+    _path, _version = next(iter(finished.files.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
     assert snapshot_file(finished, output) == b"shared result"
 
     # No separate copy is available if a shared result is later deleted.
@@ -324,7 +327,7 @@ def test_update_with_captured_shared_results_needs_no_download(tmp_path):
     output = tmp_path / "result.out"
     output.write_text("shared result")
     files = capture_result_files(FileManifest(
-        outputs=OutputFiles(stdout=FileEntry(str(output), "/work/result.out")),
+        outputs=OutputFiles((FileEntry(str(output), "/work/result.out"),), stdout_index=0),
         mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True),
     ))
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -372,8 +375,8 @@ def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, 
     )
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount() if shared else LocalTarget()), spec.file_plan)
     _, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
-    assert tuple(version.path for version in input_versions(staged_files)) == (original,)
-    assert input_versions(staged_files)[0].is_current()
+    assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (original,)
+    assert input_version(staged_files, original).is_current(original)
     assert synced == [str(original)]
     assert later.exists()
 

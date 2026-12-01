@@ -2,6 +2,7 @@
 
 from kkrunner.files import FileMapping
 
+from tests._helpers import named_outputs
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission
 
@@ -206,7 +207,7 @@ def test_historical_replay_pins_distinct_captured_streams_before_delivery(tmp_pa
     record = replace(
         original, state=RunState.FINISHED, return_code=0,
         file_state=RunFileState.DONE, finished_at=original.updated_at,
-        files=FileManifest(outputs=OutputFiles(stdout=stdout, stderr=stderr,
+        files=FileManifest(outputs=named_outputs(stdout=stdout, stderr=stderr,
                                                captured_at=original.updated_at, materialized=True)),
     )
     if changed:
@@ -260,7 +261,7 @@ def test_read_only_live_follow_uses_saved_execution_and_streams(monkeypatch, fro
     record = _run("native")
     stream = FileEntry(local_path="/local/case/out", remote_path="/work/case/out")
     record = replace(record, files=replace(
-        record.files, outputs=replace(record.files.outputs, stdout=stream),
+        record.files, outputs=replace(record.files.outputs, entries=(stream,), stdout_index=0),
     ))
     received = []
 

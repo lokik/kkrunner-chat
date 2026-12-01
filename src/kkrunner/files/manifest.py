@@ -66,8 +66,7 @@ class FileEntry:
         if self.version is not None:
             if not isinstance(self.version, FileVersion):
                 raise TypeError("FileEntry.version must be a FileVersion or None")
-            if (self.kind != "file" or self.local_path is None
-                    or self.local_path != os.fspath(self.version.path)):
+            if self.kind != "file" or self.local_path is None:
                 raise ValueError("A file version must identify its concrete local file")
 
 
@@ -205,8 +204,9 @@ class OutputFiles:
 
     entries: tuple[FileEntry, ...] = ()
     caches: tuple[FileEntry, ...] = ()
-    stdout: Optional[FileEntry] = None
-    stderr: Optional[FileEntry] = None
+    # Named members occupy a stable prefix; expansion and publication preserve it.
+    stdout_index: Optional[int] = field(default=None, kw_only=True)
+    stderr_index: Optional[int] = field(default=None, kw_only=True)
     failed_declarations: tuple[FileEntry, ...] = field(default=(), kw_only=True)
     # Pre-launch remote observations, independent of declaration and alias identity.
     cache_baselines: tuple[tuple[str, tuple], ...] = field(default=(), kw_only=True)
@@ -234,31 +234,32 @@ class OutputFiles:
                 raise ValueError("File collection requires a concrete result manifest")
         elif self.captured_at is not None:
             raise ValueError("Final capture requires materialized outputs")
-        for name in ("stdout", "stderr"):
-            entry = getattr(self, name)
-            if entry is not None and not isinstance(entry, FileEntry):
-                raise TypeError(f"OutputFiles.{name} must be a FileEntry or None")
-            if entry is not None:
-                if entry.kind != "file":
-                    raise ValueError(f"{name} must identify a literal file")
-                if not entry.collect:
-                    raise ValueError("collect=False is not supported for output streams")
+        indices = tuple(index for index in (self.stdout_index, self.stderr_index)
+                        if index is not None)
+        if any(type(index) is not int for index in indices) or set(indices) != set(range(len(set(indices)))):
+            raise ValueError("Named stream indices must select the output prefix")
+        for index in set(indices):
+            if index >= len(self.entries) or self.entries[index].kind != "file":
+                raise ValueError("Named streams must identify literal files")
+            if not self.entries[index].collect:
+                raise ValueError("collect=False is not supported for output streams")
 
     @property
-    def stream_entries(self):
-        return tuple(entry for entry in (self.stdout, self.stderr) if entry is not None)
+    def stdout(self):
+        return None if self.stdout_index is None else self.entries[self.stdout_index]
+
+    @property
+    def stderr(self):
+        return None if self.stderr_index is None else self.entries[self.stderr_index]
 
     def stream_paths(self, *, remote=False):
         """Named stdout/stderr paths on the filesystem of the observer."""
-        return tuple(
-            None if entry is None else (entry.remote_path if remote else entry.local_path)
-            for entry in (self.stdout, self.stderr)
-        )
+        return tuple(None if entry is None else (entry.remote_path if remote else entry.local_path)
+                     for entry in (self.stdout, self.stderr))
 
     def collected(self):
         """Iterate collected outputs, including remote-only entries and named streams."""
-        return chain(self.stream_entries,
-                     (entry for entry in self.entries if entry.collect))
+        return (entry for entry in self.entries if entry.collect)
 
     def result_groups(self, *, remote=False):
         """Iterate local result destinations by role; remote collection requires both paths."""
@@ -324,8 +325,6 @@ class OutputFiles:
         baselines = dict(self.cache_baselines) if diagnostics is not None else {}
 
         def mapped(entry, role):
-            if entry is None:
-                return None
             if entry.collect and entry.local_path is not None:
                 facts = {} if entry.kind in ("pattern", "tree") else updates.get(entry.local_path, {})
                 state, message = entry.availability_state, entry.availability_message
@@ -365,15 +364,14 @@ class OutputFiles:
                     transformed.append(member)
             return tuple(transformed) if changed else entries
 
-        stdout, stderr = mapped(self.stdout, "output"), mapped(self.stderr, "output")
         entries = mapped_collection(self.entries, "output")
         caches = mapped_collection(self.caches, "cache")
         if unmatched:
             raise ValueError("An output version requires a concrete collected file")
         if (captured_at is None and not diagnostics and entries is self.entries
-                and caches is self.caches and stdout is self.stdout and stderr is self.stderr):
+                and caches is self.caches):
             return self
-        changes = dict(entries=entries, caches=caches, stdout=stdout, stderr=stderr)
+        changes = dict(entries=entries, caches=caches)
         if captured_at is not None:
             changes.update(captured_at=captured_at, cache_baselines=())
         return replace(self, **changes,
@@ -389,7 +387,7 @@ class OutputFiles:
                        and entry.local_path is not None)
         state = FileState.CURRENT
         for observed in chain(map(directory_state, directories),
-                              (version.state() for version in self.versions_by_path().values())):
+                              (version.state(path) for path, version in self.versions_by_path().items())):
             if observed is FileState.OVERWRITTEN:
                 return observed
             if observed is FileState.UNAVAILABLE or (
@@ -484,7 +482,16 @@ class FileManifest:
                 raise ValueError("collect=False is not supported for output streams")
         stdout = declared_entry(plan.output_file, stream=True)
         stderr = declared_entry(plan.error_file, stream=True)
-        stream_keys = {entry._local_identity() for entry in (stdout, stderr) if entry is not None}
+        streams = {}
+        for entry in (stdout, stderr):
+            if entry is None:
+                continue
+            key = entry._local_identity()
+            if key in streams:
+                entry = replace(entry, write=entry.write or streams[key].write)
+            streams[key] = entry
+        stream_keys = streams.keys()
+        stream_indices = {key: index for index, key in enumerate(streams)}
         if inputs.keys() & stream_keys:
             raise ValueError("Duplicate file declaration: input/output collision")
 
@@ -518,8 +525,9 @@ class FileManifest:
             input_path=named.get("primary", (None, False))[0],
             stdin_path=named.get("stdin", (None, False))[0],
             inputs=tuple(inputs[key] for key in keys),
-            outputs=OutputFiles(tuple(outputs.values()), tuple(caches.values()),
-                                       stdout=stdout, stderr=stderr),
+            outputs=OutputFiles((*streams.values(), *outputs.values()), tuple(caches.values()),
+                                stdout_index=None if stdout is None else stream_indices[stdout._local_identity()],
+                                stderr_index=None if stderr is None else stream_indices[stderr._local_identity()]),
             input_sync=plan.input_sync, output_sync=plan.output_sync,
         )
 
@@ -550,9 +558,6 @@ class FileManifest:
                         or not isinstance(item[1], (list, tuple)) for item in observations):
                     raise TypeError("Recorded cache baselines must be pathname/signature arrays")
                 outputs["cache_baselines"] = tuple((path, tuple(signature)) for path, signature in observations)
-            for name in ("stdout", "stderr"):
-                if outputs.get(name) is not None:
-                    outputs[name] = entry(outputs[name])
             fields["outputs"] = OutputFiles(**outputs)
         if fields.get("mapping") is not None:
             fields["mapping"] = FileMapping(**fields["mapping"])
@@ -602,4 +607,4 @@ class FileManifest:
 
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
-        return chain(self.inputs, self.outputs.entries, self.outputs.caches, self.outputs.stream_entries)
+        return chain(self.inputs, self.outputs.entries, self.outputs.caches)

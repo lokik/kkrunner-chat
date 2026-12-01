@@ -225,7 +225,7 @@ def test_digest_cannot_describe_an_unrelated_opened_file(tmp_path, monkeypatch, 
             FileVersion.capture(path, require_digest=True)
         assert not FileVersion.capture(path).available
     elif operation == "state":
-        assert replace(captured, fingerprint=None).state() is FileState.OVERWRITTEN
+        assert replace(captured, fingerprint=None).state(path) is FileState.OVERWRITTEN
     elif operation == "query":
         reply, = queries.query_files([str(path)], digest=True)
         assert reply["status"] == "error"
@@ -456,7 +456,7 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
         transfers = get_files(transport, "file.dat", alias, destination)
         version = transfers[str(destination / "file.dat")]
         assert version.digest == hashlib.sha256(b"payload").hexdigest()
-        assert version.is_current()
+        assert version.is_current(destination / "file.dat")
         assert (destination / "file.dat").read_bytes() == b"payload"
 
     check()
@@ -776,7 +776,7 @@ def test_remote_input_versions_capture_only_regular_members(tmp_path):
     assert [operation for operation, _ in calls] == [queries.query_files]
     assert calls[0][1] == ([str(remote / name) for name in ("first/data", "input.dat", "second/data")],)
     assert {entry.local_path for entry in captured.inputs} == {local for local, _ in paths.values()}
-    assert {entry.version.path: entry.version.digest for entry in captured.inputs
+    assert {Path(entry.local_path): entry.version.digest for entry in captured.inputs
             if entry.version is not None} == {
         tmp_path / name: queries.file_digest(remote / name)
         for name in ("first/data", "input.dat", "second/data")

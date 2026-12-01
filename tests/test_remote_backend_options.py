@@ -1,3 +1,4 @@
+from tests._helpers import ordinary_outputs
 from tests._helpers import execution_configuration
 
 from kkrunner.targets import Target as TransportTarget
@@ -170,7 +171,7 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     assert complete["output_file"] == str(remote_dir / "run.out")
     assert "client_sync" not in complete
     assert "staging" not in complete
-    assert manifest.outputs.entries[0].remote_path == str(remote_dir / "plot-*.dat")
+    assert ordinary_outputs(manifest.outputs)[0].remote_path == str(remote_dir / "plot-*.dat")
     assert manifest.outputs.caches[0].remote_path == str(remote_dir / "restart.dat")
 
 

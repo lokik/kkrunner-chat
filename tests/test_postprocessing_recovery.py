@@ -1,4 +1,5 @@
 """Durable completion and retry ownership without application result readers."""
+from tests._helpers import named_outputs
 
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
@@ -33,7 +34,7 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record,
@@ -68,7 +69,7 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing
     output.write_text("saved data")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
         processing_required=True,
     ))
     failed = save_snapshot(
@@ -127,7 +128,7 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, input_change
     files = FileManifest(
         input_path=source, inputs_materialized=True,
         inputs=(FileEntry(source, version=FileVersion.capture(source)),),
-        outputs=OutputFiles(stdout=FileEntry(output)),
+        outputs=named_outputs(stdout=FileEntry(output)),
     )
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=files, processing_required=True,
@@ -192,7 +193,7 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     other = RunManager(memory, conflict_stores=(disk,))
     output = tmp_path / "result.out"
     output.write_text("saved result")
-    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output))))
+    manifest = FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest, processing_required=True))
     failed = save_snapshot(
         record,
@@ -207,17 +208,17 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     validating, release = Event(), Event()
     original_state = FileVersion.state
 
-    def state(version):
-        if str(version.path) == str(output) and not release.is_set():
+    def state(version, path):
+        if str(path) == str(output) and not release.is_set():
             validating.set()
             assert release.wait(5)
-        return original_state(version)
+        return original_state(version, path)
 
     monkeypatch.setattr(FileVersion, "state", state)
 
     def reserve_other():
         unrelated = RunRecord.new(store=other.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(str(tmp_path / "unrelated.out"))),
+            outputs=OutputFiles((FileEntry(str(tmp_path / "unrelated.out")),), stdout_index=0),
         ))
         assert reserve_submitting(other, unrelated).state == RunState.SUBMITTING
         competing = RunRecord.new(store=other.store, directory=tmp_path, files=manifest)
@@ -320,7 +321,7 @@ def test_owned_processing_uses_collected_manifest_and_preserves_project_reassign
     output.write_text("result")
     record = store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
     ))
     ready = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
@@ -403,7 +404,7 @@ def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, fi
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
     ))
     ready = save_snapshot(
         record, state=RunState.FINISHED, return_code=0, file_state=file_state,
@@ -429,7 +430,7 @@ def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, mo
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
     ))
     failed = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
@@ -485,7 +486,7 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
     files = FileManifest(
         input_path=source, inputs_materialized=True,
         inputs=(FileEntry(source, version=FileVersion.capture(source)),),
-        outputs=OutputFiles((FileEntry(auxiliary),), stdout=FileEntry(output), stderr=FileEntry(stderr)),
+        outputs=named_outputs((FileEntry(auxiliary),), stdout=FileEntry(output), stderr=FileEntry(stderr)),
     )
     record = manager.store.save(manager.new_record(directory=tmp_path, files=files))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,

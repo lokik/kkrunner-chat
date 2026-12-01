@@ -120,7 +120,7 @@ def test_file_availability_failure_does_not_change_finished_state(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "out")))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "out")),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )

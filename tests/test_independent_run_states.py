@@ -1,6 +1,7 @@
 from kkrunner.runs import observation as run_observation
 from kkrunner.files import FileManifest, FileMapping
 from tests._helpers import reserve_submitting
+from tests._helpers import named_outputs, ordinary_outputs
 from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run, cancel_execution
 
@@ -305,7 +306,7 @@ def test_missing_output_is_not_ready_after_collection(tmp_path):
 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "out"))))))
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "out")),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     pending = record.update_native(status)
@@ -352,7 +353,7 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")),
+            outputs=named_outputs(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")),
         )))
     record = save_snapshot(
         record,
@@ -382,7 +383,7 @@ def test_confirmed_local_collection_does_not_require_backend_identity(tmp_path, 
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))))
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     assert not record.execution.available
@@ -412,7 +413,7 @@ def test_collect_files_uses_current_record_and_requires_ownership(tmp_path, monk
     manager = RunManager(MemoryRunStore())
     stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
         backend=BackendConfig("not-installed"),
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))))
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0))))
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No execution client needed"))
@@ -503,7 +504,7 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     output.write_text("finished")
     manager = RunManager(MemoryRunStore())
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output)))))
+        files=FileManifest(outputs=OutputFiles((FileEntry(output),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     monkeypatch.setattr(availability, "capture_result_files",
@@ -511,7 +512,8 @@ def test_recovered_collection_does_not_import_local_files(tmp_path, monkeypatch)
     completed = manager.collect_files(record)
     assert completed.file_state == RunFileState.DONE
     assert len(completed.files.outputs.versions_by_path()) == 1
-    assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
+    _path, _version = next(iter(completed.files.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
 
 
 @pytest.mark.parametrize("tracked", [False, True])
@@ -552,7 +554,8 @@ def test_detached_submission_releases_staging_session(tmp_path, tracked, monkeyp
     assert (tmp_path / "out").read_text() == "output\n"
     assert run.spec is spec
     assert (tuple(run.record.files.outputs.versions_by_path().values())[0].digest is not None) == tracked
-    assert tuple(run.record.files.outputs.versions_by_path().values())[0].is_current()
+    _path, _version = next(iter(run.record.files.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
 
 
 def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
@@ -600,7 +603,7 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     assert not hasattr(run, "_file_session")
     completed = first.store.get(run.id)
     assert completed.file_state == RunFileState.DONE
-    assert {str(version.path) for version in completed.files.outputs.versions_by_path().values()} == {original}
+    assert {_path for _path, version in completed.files.outputs.versions_by_path().items()} == {original}
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -622,7 +625,7 @@ def test_cancel_records_publication_without_collecting_files(tmp_path, monkeypat
         directory=tmp_path, remote_directory="/work" if remote else None,
         target=target, backend=client.backend, processing_required=True,
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(output, "/work/out" if remote else None)),
+            outputs=named_outputs(stdout=FileEntry(output, "/work/out" if remote else None)),
             mapping=FileMapping(tmp_path, "/work") if remote else None,
         ),
     )
@@ -677,7 +680,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     output = tmp_path / "out"
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(output, availability_state="pending")),
+            outputs=OutputFiles((FileEntry(output, availability_state="pending"),), stdout_index=0),
         ),
     ))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
@@ -695,7 +698,8 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     completed = manager.collect_files(current)
     assert completed.file_state == RunFileState.DONE
     assert completed.files.outputs.stdout.availability_state == "available"
-    assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
+    _path, _version = next(iter(completed.files.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
 
 
 @pytest.mark.parametrize("tracked", [False, True])
@@ -766,7 +770,7 @@ def test_explicit_refresh_recovers_local_collection_without_backend(tmp_path, mo
     output = tmp_path / "out"
     output.write_text("finished output")
     manager = RunManager(MemoryRunStore())
-    manifest = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output))))
+    manifest = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=processing_required,
         backend=BackendConfig("not-installed"), files=manifest,
@@ -904,7 +908,7 @@ def test_live_and_recovered_collection_publish_same_file_progress(tmp_path, proc
     recovered = manager.collect_files(record)
     assert recovered.file_state == live.file_state
     assert recovered.file_failure_phase == live.record.file_failure_phase
-    assert recovered.files.outputs.entries[0].availability_state == live.record.files.outputs.entries[0].availability_state
+    assert ordinary_outputs(recovered.files.outputs)[0].availability_state == ordinary_outputs(live.record.files.outputs)[0].availability_state
     assert recovered.state == live.state == RunState.FINISHED
     assert recovered.return_code == live.record.return_code == 0
     assert bool(recovered.files.outputs.captured_at) == bool(live.record.files.outputs.captured_at)
@@ -977,7 +981,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     from kkrunner import RunStore
 
     path = tmp_path / "out"
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="pending")))
+    files = FileManifest(outputs=OutputFiles((FileEntry(path, availability_state="pending"),), stdout_index=0))
     target = LocalTarget() if available else target_from_dict({"kind": "retired-transport", "host": "cluster"})
     manager = RunManager(RunStore(tmp_path / "runs")) if route != "direct" else None
     record = RunRecord.new(directory=tmp_path, files=files, target=target)
@@ -1039,7 +1043,7 @@ def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, 
 
     record = RunRecord.new(
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(tmp_path / "out", availability_state="pending"))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(tmp_path / "out", availability_state="pending"),), stdout_index=0)),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error=producer_error))
     if producer_error is None:
         record = replace(record, file_failure_phase=FailurePhase.OUTPUT)
@@ -1213,8 +1217,9 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     assert result.input_file == str(source)
     assert result.output_file == str(output)
     assert run.record.files.outputs.captured_at is not None
-    assert input_version(run.record.files, source).is_current()
-    assert tuple(run.record.files.outputs.versions_by_path().values())[0].is_current()
+    assert input_version(run.record.files, source).is_current(source)
+    _path, _version = next(iter(run.record.files.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
     expected = {"raw": [], "tracked": ["input.dat", "out"],
                 "processor": [], "validator": ["input.dat"]}[mode]
     assert hashed == expected
@@ -1253,7 +1258,7 @@ def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tm
     assert len(calls) == int(validate)
     assert input_version(run.record.files, tree) is None
     version = input_version(run.record.files, tree / "data")
-    assert version.is_current()
+    assert version.is_current(tree / "data")
     assert version.digest == (original(tree / "data") if validate else None)
 
 
@@ -1262,7 +1267,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     from kkrunner.runs.processing import finish_files
 
     path = tmp_path / "out"
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="pending")))
+    files = FileManifest(outputs=OutputFiles((FileEntry(path, availability_state="pending"),), stdout_index=0))
     record = RunRecord.new(directory=tmp_path, files=files).update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ).update_files(file_state=RunFileState.COLLECTING)
@@ -1385,7 +1390,7 @@ def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, mon
     mapping = None if target_kind == "local" else FileMapping(
         str(tmp_path), "/remote", shared_filesystem=target_kind == "shared",
     )
-    files = FileManifest(mapping=mapping, outputs=OutputFiles(
+    files = FileManifest(mapping=mapping, outputs=named_outputs(
         stdout=FileEntry(str(tmp_path / "out"), availability_state="failed" if failed else "pending",
                          availability_message="existing error" if failed else None),
     ))

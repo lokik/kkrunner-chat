@@ -1,6 +1,7 @@
 """Public result-file terminology and client ownership."""
 
 from kkrunner.runs.records import RunRecord
+from tests._helpers import ordinary_outputs
 from ._helpers import input_version, input_versions
 from tests._helpers import execution_configuration
 
@@ -53,9 +54,9 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     # A new match after discovery must not enter the frozen result set.
     stale.write_text("older run")
     captured = capture_result_files(manifest)
-    assert tuple(str(version.path) for version in captured.outputs.versions_by_path().values()) == (str(current),)
-    assert captured.outputs.entries[0].availability_state == "skipped"
-    assert captured.outputs.entries[1].availability_state == "available"
+    assert tuple(_path for _path, version in captured.outputs.versions_by_path().items()) == (str(current),)
+    assert ordinary_outputs(captured.outputs)[0].availability_state == "skipped"
+    assert ordinary_outputs(captured.outputs)[1].availability_state == "available"
 
 
 def test_capture_still_discovers_pending_local_outputs(tmp_path):
@@ -67,8 +68,8 @@ def test_capture_still_discovers_pending_local_outputs(tmp_path):
     captured = capture_result_files(FileManifest(outputs=OutputFiles((
         FileEntry(local_path=str(output), availability_state="pending"),
     ))))
-    assert tuple(str(version.path) for version in captured.outputs.versions_by_path().values()) == (str(output),)
-    assert captured.outputs.entries[0].availability_state == "available"
+    assert tuple(_path for _path, version in captured.outputs.versions_by_path().items()) == (str(output),)
+    assert ordinary_outputs(captured.outputs)[0].availability_state == "available"
 
 
 def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_path):
@@ -105,7 +106,7 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
         part_files = attached_file_fixture(staging.target, before)
         assert source.read_text() == "launch input"
         assert input_version(before, source).digest == file_digest(source)
-    assert input_version(before, tau / "mesh").is_current()
+    assert input_version(before, tau / "mesh").is_current(tau / "mesh")
     assert not before.outputs.versions_by_path()
 
     source.write_text("different input")
@@ -114,8 +115,9 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     cache.write_text("new cache")
     result = discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert input_versions(result) == input_versions(before)
-    assert all(version.state() is FileState.OVERWRITTEN for version in input_versions(result))
-    assert tuple(result.outputs.versions_by_path().values())[0].is_current()
+    assert all(_entry.version.state(_entry.local_path) is FileState.OVERWRITTEN for _entry in result.inputs if _entry.version is not None)
+    _path, _version = next(iter(result.outputs.versions_by_path().items()))
+    assert _version.is_current(_path)
     assert result.outputs.caches[0].availability_state == "available"
     assert cache.read_text() == "new cache"
 
@@ -127,7 +129,7 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
 
     output = tmp_path / "output"
     output.write_text("result")
-    files = capture_result_files(FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))))
+    files = capture_result_files(FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)))
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=LocalTarget(), files=files))
@@ -137,7 +139,8 @@ def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_p
 
     assert manager.retrieve_result_files(record) == record
     assert store.get(record.id) == record
-    assert tuple(record.files.outputs.versions_by_path().values())[0].state() is FileState.MISSING
+    _path, _version = next(iter(record.files.outputs.versions_by_path().items()))
+    assert _version.state(_path) is FileState.MISSING
 
 
 def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
@@ -166,7 +169,7 @@ def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
         record = RunRecord.new(store=manager.store,
             directory=tmp_path, remote_directory=None if mapping is None else "/work",
             target=target,
-            files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(destination))), mapping=mapping),
+            files=FileManifest(outputs=OutputFiles((FileEntry(str(destination)),), stdout_index=0), mapping=mapping),
         )
         record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
                          execution=record.execution.submitted("native"))
@@ -183,15 +186,15 @@ def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monke
     overwritten.write_bytes(b"old")
     untouched.write_bytes(b"other")
     versions = tuple(FileVersion.capture(path) for path in (overwritten, untouched))
-    manifest = FileManifest(outputs=OutputFiles(tuple(FileEntry(v.path, version=v) for v in versions),
+    manifest = FileManifest(outputs=OutputFiles(tuple(FileEntry(path, version=v) for path, v in zip((overwritten, untouched), versions, strict=True)),
                                                 captured_at="2026-01-01T00:00:00+00:00", materialized=True))
     overwritten.write_bytes(b"new content")
     original_state = FileVersion.state
 
-    def observe(version):
-        if version.path == untouched:
+    def observe(version, path):
+        if Path(path) == untouched:
             raise AssertionError("No further filesystem observation is needed")
-        return original_state(version)
+        return original_state(version, path)
 
     monkeypatch.setattr(FileVersion, "state", observe)
     assert manifest.outputs.state is FileState.OVERWRITTEN

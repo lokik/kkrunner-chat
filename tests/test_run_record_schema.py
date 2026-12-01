@@ -1,3 +1,4 @@
+from tests._helpers import named_outputs
 from kkrunner.files import OutputFiles
 import json
 from dataclasses import replace
@@ -84,7 +85,8 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert data["files"]["outputs"]["cache_baselines"] == baselines
     assert "remote_baseline" not in data["files"]["outputs"]["caches"][0]
     assert data["files"]["inputs_materialized"] is True
-    assert data["files"]["inputs"][0]["version"]["path"] == str(path)
+    assert data["files"]["inputs"][0]["local_path"] == str(path)
+    assert "path" not in data["files"]["inputs"][0]["version"]
     assert data["files"]["inputs"][0]["version"]["digest"] == record.files.inputs[0].version.digest
     assert RunRecord.from_dict(json.loads(json.dumps(data))) == record
     with pytest.raises(TypeError, match="ExecutionMetadata"):
@@ -292,13 +294,16 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     cache = FileEntry(tmp_path / "cache", "/remote/cache")
     baselines = ((cache.remote_path, (1, 2)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    declared = FileManifest(outputs=OutputFiles((output,), (cache,), stdout=stream, stderr=stream,
+    declared = FileManifest(outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream,
                                                      cache_baselines=baselines))
     data = asdict(declared)
     assert "stdout" not in data and "stderr" not in data
+    assert "stdout" not in data["outputs"] and "stderr" not in data["outputs"]
+    assert data["outputs"]["stdout_index"] == data["outputs"]["stderr_index"] == 0
+    assert len(data["outputs"]["entries"]) == 2
     assert FileManifest.from_dict(json.loads(json.dumps(data))) == declared
     frozen = declared.with_outputs(declared.outputs.freeze())
-    assert frozen.outputs == OutputFiles((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines, materialized=True)
+    assert frozen.outputs == named_outputs((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines, materialized=True)
     assert frozen.outputs.cache_baselines == baselines
     with pytest.raises(TypeError):
         FileManifest(stdout=stream)

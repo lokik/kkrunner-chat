@@ -38,10 +38,11 @@ class FileReservation:
             root = os.path.abspath(os.path.expanduser(root))
         files = FileManifest.from_plan(plan)
         project = reference_projector(None, files, remote=False, local_root=root)
+        streams = (entry for entry in (files.outputs.stdout, files.outputs.stderr) if entry is not None)
         writable = (entry for entry in chain(files.inputs, files.outputs.entries, files.outputs.caches)
                     if entry.write)
         return cls(local=(frozenset(map(project, files.inputs)),
-                          frozenset(map(project, chain(files.outputs.stream_entries, writable)))))
+                          frozenset(map(project, chain(streams, writable)))))
 
     @classmethod
     def from_record(cls, record, *, other_namespace=None):
@@ -105,7 +106,7 @@ def _accesses(files, directory, *, phase, include_target):
             group(files.inputs, read, both if upload else read),
             group(outputs.caches, both if produce else read, both),
             ((entry, none if separate and not entry.collect else write if produce else read, write)
-             for entry in chain(outputs.stream_entries, outputs.entries)),
+             for entry in outputs.entries),
         )
 
     local = (set(), set())

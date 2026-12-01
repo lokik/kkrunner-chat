@@ -1,3 +1,4 @@
+from tests._helpers import named_outputs, ordinary_outputs
 from ._helpers import collect_fixture, file_fixture
 from kkrunner.files import OutputFiles
 """The same result declaration policy applies before local or remote capture."""
@@ -37,7 +38,7 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
             record_result_patterns(files, observations, remote_to_local=mapping,
                                    require_outputs=require_outputs)
         # No successful prefix of a failed remote discovery becomes a plan.
-        assert files.outputs.entries[0] == first
+        assert ordinary_outputs(files.outputs)[0] == first
         assert all(entry.kind in ("pattern", "tree") for _, entries in files.outputs.result_groups() for entry in entries)
         return
 
@@ -45,11 +46,11 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
                                     require_outputs=require_outputs)
     assert result.outputs.materialized
     assert result.with_outputs(result.outputs.freeze()) is result
-    member, = [entry for entry in result.outputs.entries if entry.local_path == str(local / "first-one.dat")]
+    member, = [entry for entry in ordinary_outputs(result.outputs) if entry.local_path == str(local / "first-one.dat")]
     assert member.kind == "file"
     assert member.availability_state == ("pending" if remote else "available")
     assert (result.outputs.first_failed_file is not None) == required
-    remaining = [entry for entry in (*result.outputs.entries, *result.outputs.caches, *result.outputs.failed_declarations)
+    remaining = [entry for entry in (*ordinary_outputs(result.outputs), *result.outputs.caches, *result.outputs.failed_declarations)
                  if entry.local_path == missing.local_path]
     if required:
         assert remaining[0].availability_state == "failed"
@@ -71,7 +72,7 @@ def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote
     excluded = FileEntry(local / "scratch", target / "scratch", kind="tree", collect=False)
     done = FileEntry(local / "done", target / "done", availability_state="available")
     remote_only = FileEntry(remote_path=target / "cache")
-    files = FileManifest( outputs=OutputFiles((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
+    files = FileManifest( outputs=named_outputs((pattern, alias, literal, tree, excluded, done), caches=(remote_only, pattern), stdout=stream),)
 
     exact, expansions, requests = result_discovery_plan(files.outputs, remote=remote)
     assert [(role, entry) for role, entry, _ in exact] == ([] if remote else [("output", literal)])
@@ -98,7 +99,7 @@ def test_result_discovery_rejects_kind_conflict_with_known_literal(tmp_path, rem
     mapping = (lambda path: local / Path(path).relative_to(target)) if remote else None
     with pytest.raises(ValueError, match="Conflicting result member kinds"):
         record_result_patterns(files, [("output", tree, matches)], remote_to_local=mapping)
-    assert files.outputs.entries == (tree, literal)
+    assert ordinary_outputs(files.outputs) == (tree, literal)
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -112,7 +113,7 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
     mapping = (lambda path: local / Path(path).name) if remote else None
     result = record_result_patterns(files, [("output", declaration, [(match, "file")])],
                                     remote_to_local=mapping)
-    member, = result.outputs.entries
+    member, = ordinary_outputs(result.outputs)
     assert member.local_path == known.local_path
     assert member.remote_path == known.remote_path
     assert member.write
@@ -178,7 +179,7 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
     endpoint = _OperationLoopbackTransport() if remote else None
     frozen = discover_result_files(files, remote_target=endpoint)
     assert frozen.outputs.materialized
-    literal, member = frozen.outputs.entries
+    literal, member = ordinary_outputs(frozen.outputs)
     assert literal.local_path == str(local / "literal.dat")
     assert literal.availability_state == (None if remote else "available")
     assert member.local_path == str(local / "part-a.dat")
@@ -206,7 +207,7 @@ def test_discovery_rejects_incomplete_target_reply(tmp_path):
 
     with pytest.raises(ValueError):
         discover_result_files(files, remote_target=Target())
-    assert all(entry.kind == "pattern" for entry in files.outputs.entries)
+    assert all(entry.kind == "pattern" for entry in ordinary_outputs(files.outputs))
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -231,7 +232,7 @@ def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_pat
                     ("output", declarations[1], matches[declarations[1]])]
     mapping = (lambda path: local / Path(path).name) if remote else None
     result = record_result_patterns(files, observations, remote_to_local=mapping)
-    members = result.outputs.entries
+    members = ordinary_outputs(result.outputs)
     order = ("part-a", "part-b", "part-c") if required_first else ("part-b", "part-a", "part-c")
     assert [entry.local_path for entry in members] == [explicit.local_path, *(str(local / name) for name in order)]
     assert members[0] is explicit
@@ -260,13 +261,13 @@ def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_
     status = ExecutionStatus(RunState.FAILED if return_code == 1 else RunState.FINISHED, return_code=return_code)
     discover_fixture(session, status)
     assert session.files.outputs.materialized
-    assert session.files.outputs.entries[0].optional is not required
+    assert ordinary_outputs(session.files.outputs)[0].optional is not required
     if required:
         with pytest.raises(FileNotFoundError, match="was not created"):
             collect_fixture(session)
     else:
         collect_fixture(session)
-    assert session.files.outputs.entries[0].availability_state == ("failed" if required else "skipped")
+    assert ordinary_outputs(session.files.outputs)[0].availability_state == ("failed" if required else "skipped")
     assert not local.exists()
 
 

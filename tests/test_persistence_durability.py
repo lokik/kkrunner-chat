@@ -190,7 +190,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     manager = RunManager(store)
     record = RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output_file)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output_file)),), stdout_index=0)),
         metadata={"test": {"task": "SCF"}},
         processing_required=True,
     )
@@ -344,7 +344,7 @@ def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch)
                         lambda path: events.append(("directory", Path(path))))
     names = dict.fromkeys((*map(str, paths), str(paths[0])))
     versions = snapshot_paths(names, sync=True)
-    assert {version.path for version in versions.values()} == set(paths)
+    assert set(versions) == set(map(str, paths))
     assert events == ([("file", path) for path in sorted(paths)] +
                       [("directory", nested), ("directory", tmp_path)])
 

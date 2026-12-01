@@ -29,7 +29,7 @@ def _client_and_metadata(tmp_path, monkeypatch, backend_type=SupervisedBackend):
         client.target, WorkingDirectory(str(tmp_path)),
         backend_id, backend=client.backend,
     )
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(tmp_path / "run.out"))))
+    files = FileManifest(outputs=OutputFiles((FileEntry(local_path=str(tmp_path / "run.out")),), stdout_index=0))
 
     def status(identities):
         assert identities == [backend_id]

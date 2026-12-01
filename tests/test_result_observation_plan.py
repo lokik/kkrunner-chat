@@ -1,5 +1,6 @@
 """The concrete result observation is selected once, independently of discovery."""
 
+from tests._helpers import ordinary_outputs
 import pytest
 
 from ._helpers import file_fixture
@@ -56,7 +57,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
              [present, absent])
     compare = (role == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
     assert calls == [(paths, {present: 4} if compare else False)]
-    selected = result.outputs.entries if role == "output" else result.outputs.caches
+    selected = ordinary_outputs(result.outputs) if role == "output" else result.outputs.caches
     assert [entry.availability_state for entry in selected] == [
         "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available",
         "skipped" if policy == FileSyncPolicy.NEVER else "available",
@@ -121,7 +122,7 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     assert len(opens) == attempts
     assert len(stats) == (0 if case == "disappeared" else attempts)
     if version is not None:
-        assert version.is_current()
+        assert version.is_current(local)
     source = None if case == "missing-source" else "source"
     destination = (None if case in ("missing-destination", "disappeared") else
                    "source" if case == "equal-content" else "different")
@@ -497,13 +498,14 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     )
     assert error is failure
     assert result.outputs.captured_at is None
-    assert result.outputs.entries[0].availability_state == "available"
-    assert result.outputs.entries[0].version.is_current()
-    assert result.outputs.entries[1].availability_state == (
+    assert ordinary_outputs(result.outputs)[0].availability_state == "available"
+    entry = ordinary_outputs(result.outputs)[0]
+    assert entry.version.is_current(entry.local_path)
+    assert ordinary_outputs(result.outputs)[1].availability_state == (
         "failed" if error_type is OSError else "pending"
     )
-    assert result.outputs.entries[1].version is None
-    assert files.outputs.entries[0].availability_state == "pending"
+    assert ordinary_outputs(result.outputs)[1].version is None
+    assert ordinary_outputs(files.outputs)[0].availability_state == "pending"
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
@@ -524,8 +526,8 @@ def test_materialized_download_shares_aliases_and_partial_receipts(
     source = str(remote / "result[1]")
     requests = {first: source, alias: source, second: str(remote / "second")}
     mapping = FileMapping(local, remote)
-    version = FileVersion(first, None, "a" * 64)
-    transfers, errors = plan_result_downloads(mapping, requests, {alias: FileVersion(alias, None, version.digest)}.get, overwrite=overwrite)
+    version = FileVersion(None, "a" * 64)
+    transfers, errors = plan_result_downloads(mapping, requests, {alias: FileVersion(None, version.digest)}.get, overwrite=overwrite)
     assert not errors
     failure = OSError("interrupted batch")
 
@@ -660,10 +662,9 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     )
     assert error is None
     assert calls == [(str(source),)]
-    for entry in collected.outputs.entries:
+    for entry in ordinary_outputs(collected.outputs):
         assert entry.availability_state == "available"
-        assert entry.version.is_current()
-        assert entry.version.path == Path(entry.local_path)
+        assert entry.version.is_current(entry.local_path)
         assert Path(entry.local_path).read_text() == "result"
         if entry.local_path in receipts:
             assert entry.version is receipts[entry.local_path]

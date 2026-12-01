@@ -1,5 +1,6 @@
 """Staging and persistence contracts at the backend submission boundary."""
 
+from tests._helpers import ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
 from dataclasses import replace
@@ -99,13 +100,13 @@ def test_remote_manifest_uses_same_declarations_as_local(tmp_path):
     assert manifest.input.remote_path == str(remote / "local" / "main.inp")
     assert tuple(e.local_path for e in manifest.inputs) == tuple(str(directory / name) for name in ("main.inp", "extra.inp"))
     assert tuple(e.remote_path for e in manifest.inputs) == tuple(str(remote / "local" / name) for name in ("main.inp", "extra.inp"))
-    assert tuple(e.local_path for e in manifest.outputs.entries) == tuple(e.local_path for e in local.outputs.entries)
-    assert tuple(e.local_path for e in manifest.outputs.entries) == (
+    assert tuple(e.local_path for e in ordinary_outputs(manifest.outputs)) == tuple(e.local_path for e in ordinary_outputs(local.outputs))
+    assert tuple(e.local_path for e in ordinary_outputs(manifest.outputs)) == (
         str(directory / "one.dat"), str(directory / "two.dat"),
     )
     assert manifest.outputs.stdout.remote_path == str(remote / "local" / "main.out")
     assert manifest.outputs.stderr.remote_path == str(remote / "local" / "main.err")
-    assert manifest.outputs.entries[0].remote_path == str(remote / "local" / "one.dat")
+    assert ordinary_outputs(manifest.outputs)[0].remote_path == str(remote / "local" / "one.dat")
     assert manifest.outputs.caches[0].remote_path == str(remote / "local" / "restart.pot")
     assert len(manifest.outputs.caches) == 1
     assert manifest.mapping.local_root == str(tmp_path)
@@ -150,7 +151,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
     ]
     assert request["protected_files"] == [str(remote / "work" / "restart.dat")]
     assert request["protected_patterns"] == [str(remote / "work" / "checkpoint-*.dat")]
-    assert [[entry.remote_path, entry.kind] for entry in staged_files.outputs.entries] == request["output_declarations"]
+    assert [[entry.remote_path, entry.kind] for entry in ordinary_outputs(staged_files.outputs)] == request["output_declarations"]
     assert [cache.remote_path for cache in staged_files.outputs.caches] == [
         *request["protected_files"], *request["protected_patterns"],
     ]
@@ -495,7 +496,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
     # Supply a prepared diagnostic to exercise rejection after the mapping
     # has been committed and the remote staging session released.
     def prepare(endpoint, manifest, directory, **kwargs):
-        return {"directory": directory.target}, manifest.with_outputs(manifest.outputs.settle_pending_files("existing file failure"))
+        return {"directory": directory.target}, manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "existing file failure")))
 
     def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")

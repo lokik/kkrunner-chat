@@ -103,7 +103,8 @@ def read_captured_result(record, process_result, *, primary_only=False):
         stdout = outputs.stdout
         if stdout is None or stdout.local_path is None or stdout.version is None:
             raise CapturedResultUnavailable("output result file is unavailable")
-        outputs = replace(outputs, entries=(), caches=(), stderr=None, failed_declarations=())
+        outputs = replace(outputs, entries=(stdout,), caches=(), stdout_index=0,
+                          stderr_index=None, failed_declarations=())
 
     try:
         verify_processing_files(outputs, require_complete=not primary_only)

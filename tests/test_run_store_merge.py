@@ -1,4 +1,5 @@
 from kkrunner.runs import observation as run_observation
+from tests._helpers import named_outputs
 from kkrunner.files import FileManifest, FileMapping
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
@@ -118,7 +119,7 @@ def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
     output.write_bytes(b"historical contents")
     original = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(local_path=str(output)))),
+        files=FileManifest(outputs=OutputFiles((FileEntry(local_path=str(output)),), stdout_index=0)),
         metadata={"test": {"task": "DOS"}},
         processing_required=True,
     ))
@@ -252,7 +253,7 @@ def test_stale_publication_error_cannot_fail_confirmed_collection(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = str(tmp_path / "out")
     stale = save_snapshot(manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output))))), state=RunState.RUNNING,
+        files=FileManifest(outputs=OutputFiles((FileEntry(output),), stdout_index=0)))), state=RunState.RUNNING,
         file_state=RunFileState.WAITING)
     current = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, file_error="old reply")) == current
@@ -317,7 +318,7 @@ def test_historical_retrieval_cannot_change_active_collection(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(path)))))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=named_outputs(stdout=FileEntry(path)))))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                 file_state=RunFileState.DISCOVERING)
     with pytest.raises(RuntimeError, match="not finished"):
@@ -488,7 +489,7 @@ def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
     output = tmp_path / "result"
     output.write_text("answer")
     original = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(output))),
+        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(output),), stdout_index=0)),
         processing_required=False,
     ))
     collecting = save_snapshot(original, state=RunState.FINISHED, return_code=0,
@@ -668,7 +669,7 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     output = tmp_path / "out"
     output.write_text("answer")
     record = store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(stdout=FileEntry(str(output)))),
+        directory=tmp_path, files=FileManifest(outputs=OutputFiles((FileEntry(str(output)),), stdout_index=0)),
     ))
     completed = save_snapshot(
         record, state=RunState.FINISHED, return_code=0,
@@ -711,7 +712,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
     updated = replace(version, fingerprint=version.fingerprint._replace(
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version)))
+    files = FileManifest(outputs=OutputFiles((FileEntry(path, availability_state="available", version=version),), stdout_index=0))
     requested = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
     assert requested == files
     record = RunRecord.new(directory=tmp_path, files=files)
@@ -756,7 +757,7 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
     updated = replace(version, fingerprint=version.fingerprint._replace(
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version)))
+    files = FileManifest(outputs=OutputFiles((FileEntry(path, availability_state="available", version=version),), stdout_index=0))
     record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=files))
     record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.COLLECTING)

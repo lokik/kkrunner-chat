@@ -1,3 +1,4 @@
+from tests._helpers import named_outputs
 from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
@@ -229,7 +230,7 @@ def test_remote_attach_does_not_use_existing_local_file_as_observation_offset(tm
             backend=endpoint.backend
         ),
         files=FileManifest(
-            outputs=OutputFiles(stdout=FileEntry(local_path=str(local_output), remote_path=str(remote_root / "run.out"))),
+            outputs=OutputFiles((FileEntry(local_path=str(local_output), remote_path=str(remote_root / "run.out")),), stdout_index=0),
             mapping=FileMapping(str(local_root), str(remote_root)),
         ),
         metadata={"example": {"task": "SCF"}},
@@ -266,7 +267,7 @@ def test_remote_only_named_stream_is_replayed_from_start(tmp_path, role, kind):
         endpoint.target, WorkingDirectory(str(tmp_path), "/remote/calculation"),
         "opaque-handle", backend=endpoint.backend,
     )
-    files = FileManifest(outputs=OutputFiles(**{role: FileEntry(remote_path=path)}))
+    files = FileManifest(outputs=named_outputs(**{role: FileEntry(remote_path=path)}))
     from dataclasses import replace
 
     record = RunRecord.new(directory=execution.directory, target=endpoint.target,
