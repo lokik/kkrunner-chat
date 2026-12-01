@@ -359,27 +359,6 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     return files.with_outputs(files.outputs.freeze())
 
 
-def local_manifest(files, status):
-    """Discover published streams together with the other local results."""
-    from kkrunner.execution import FailurePhase, RunState
-
-    required = status.state == RunState.FINISHED and status.return_code == 0
-    if status.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
-        decision = "failed", status.message or "Output publication failed"
-    elif status.state in (RunState.FINISHED, RunState.CANCELLED) or (
-            status.state == RunState.FAILED and status.failure_phase == FailurePhase.EXECUTION):
-        return discover_result_files(files, require_outputs=required)
-    else:
-        decision = "skipped", None
-
-    return discover_result_files(
-        files.with_outputs(files.outputs.publish_results(availability={
-            entry.local_path: decision for entry in files.outputs.stream_entries if entry.local_path is not None
-        })),
-        require_outputs=required,
-    )
-
-
 def snapshot_paths(versions, *, sync, digest_regular_files=True):
     """Replace the selected paths' previous versions with verified versions in place."""
     directories = set()

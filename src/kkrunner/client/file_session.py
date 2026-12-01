@@ -28,7 +28,7 @@ from kkrunner.files.availability import observe_members
 from kkrunner.files.queries import ensure_directories
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
-from kkrunner.runs.base import RunState, SubmissionNotStarted
+from kkrunner.runs.base import SubmissionNotStarted
 from kkrunner.targets.contracts import Operation
 
 
@@ -620,27 +620,22 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
     return manifest.with_outputs(manifest.outputs.publish_results(availability=availability, versions=published)), error
 
 
-def _check_finalization(files, status):
-    from kkrunner.execution import NO_EXECUTION_FAILURES
+def discover_results(target, files, *, require_outputs, local_stream_decision=None):
+    """Resolve membership using the owner's confirmed publication decision."""
+    from kkrunner.files.availability import discover_result_files
 
-    if (not status.state.is_terminal or status.output_pending or status.file_error is not None
-            or status.failure_phase in NO_EXECUTION_FAILURES or files.outputs.captured_at is not None):
-        raise RuntimeError("File finalization requires confirmed uncaptured producer output")
-
-
-def discover_results(target, files, status):
-    """Resolve the result set before the owner commits its collection phase."""
-    _check_finalization(files, status)
-    required = status.state == RunState.FINISHED and status.return_code == 0
+    if files.outputs.captured_at is not None:
+        raise RuntimeError("File finalization requires uncaptured output")
+    remote = file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
+    required = require_outputs and (not remote or FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER)
     try:
-        if not file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem):
-            from kkrunner.files.availability import local_manifest
-            files = local_manifest(files, status)
-        else:
-            from kkrunner.files.availability import discover_result_files
-
-            required = required and FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER
-            files = discover_result_files(files, remote_target=target, require_outputs=required)
+        if not remote and local_stream_decision is not None:
+            files = files.with_outputs(files.outputs.publish_results(availability={
+                entry.local_path: local_stream_decision for entry in files.outputs.stream_entries
+                if entry.local_path is not None
+            }))
+        files = discover_result_files(files, remote_target=target if remote else None,
+                                      require_outputs=required)
         if failure := files.outputs.first_failed_file:
             raise FileNotFoundError(failure.availability_message or "File discovery failed")
         if not required:
@@ -660,9 +655,10 @@ def discover_results(target, files, status):
     return files, None
 
 
-def collect_results(target, files, status, *, sync=True, digest_regular_files=True):
-    """Collect the previously selected files; never expand declarations."""
-    _check_finalization(files, status)
+def collect_results(target, files, *, sync=True, digest_regular_files=True):
+    """Collect the materialized membership; execution status is irrelevant."""
+    if files.outputs.captured_at is not None:
+        raise RuntimeError("File finalization requires uncaptured output")
     if not files.outputs.materialized:
         raise ValueError("File collection requires materialized output membership")
     local = not file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem)

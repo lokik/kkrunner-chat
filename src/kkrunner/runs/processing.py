@@ -82,8 +82,16 @@ def collect_result_files(record, *, publish=None, retrieve_ended=True):
         return record, collection_fields(record, collection_error=exc), exc
 
     if record.file_state == RunFileState.DISCOVERING:
+        stream_decision = None
+        if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
+            stream_decision = "failed", record.message or "Output publication failed"
+        elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
+            stream_decision = "skipped", None
         try:
-            files, error = discover_results(target, files, record.observed_status())
+            files, error = discover_results(
+                target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
+                local_stream_decision=stream_decision,
+            )
         except Exception as exc:
             error = exc
         if error is not None:
@@ -92,10 +100,14 @@ def collect_result_files(record, *, publish=None, retrieve_ended=True):
             return record, collection_fields(record, files=files, collection_error=error), error
         record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
         files = record.files
+        # A concurrent native refinement can confirm that no producer ran.
+        # Do not transfer in that case, even after membership was committed.
+        if record.failure_phase in NO_EXECUTION_FAILURES:
+            return record, collection_fields(record), None
 
     try:
         files, error = collect_results(
-            target, files, record.observed_status(), sync=record.durable,
+            target, files, sync=record.durable,
             digest_regular_files=record.requires_file_digests,
         )
     except BaseException as exc:

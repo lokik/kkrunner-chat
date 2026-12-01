@@ -205,11 +205,11 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
     assert not hasattr(run, "_file_session")
     finalize = file_session_module.collect_results
 
-    def blocked_finalize(target, files, status, **kwargs):
+    def blocked_finalize(target, files, **kwargs):
         assert run.state == terminal
         entered.set()
         assert release.wait(5), "Finalization was never released"
-        return finalize(target, files, status, **kwargs)
+        return finalize(target, files, **kwargs)
 
     monkeypatch.setattr(file_session_module, "collect_results", blocked_finalize)
     job.finish(terminal)

@@ -49,7 +49,7 @@ def test_interrupted_collection_checkpoint_is_not_reclassified(
     writes = []
     acknowledged = []
 
-    def interrupted(target, files, status, **kwargs):
+    def interrupted(target, files, **kwargs):
         progress = files.with_outputs(files.outputs.publish_results(
             availability={str(output): ("failed", "partial transfer diagnostic")},
         ))

@@ -447,7 +447,7 @@ def test_fresh_run_only_exposes_captured_output(tmp_path, monkeypatch, tracked, 
     )
 
 
-    def finalize(target, files, status, **kwargs):
+    def finalize(target, files, **kwargs):
         # A collection policy can skip an output even when a local path exists.
         assert not hasattr(run, "_file_session")
         return capture_result_files(
@@ -1085,9 +1085,9 @@ def test_live_collection_uses_record_owner_durability(tmp_path, monkeypatch, tra
     finalize = file_session_module.collect_results
     calls = []
 
-    def observe(target, files, status, *, sync=True, **kwargs):
+    def observe(target, files, *, sync=True, **kwargs):
         calls.append(sync)
-        return finalize(target, files, status, sync=sync, **kwargs)
+        return finalize(target, files, sync=sync, **kwargs)
 
     monkeypatch.setattr(file_session_module, "collect_results", observe)
     run = configured_run(execution_configuration(DirectBackend), 
@@ -1187,7 +1187,7 @@ def test_interrupted_lazy_collection_preserves_concrete_file_progress(tmp_path, 
     progress = files.with_outputs(files.outputs.publish_results(availability={str(path): ("available", None)}))
     saved = []
 
-    def interrupted(target, files, status, **kwargs):
+    def interrupted(target, files, **kwargs):
         return progress, asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(file_session_module, "collect_results", interrupted)
@@ -1218,9 +1218,9 @@ def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monke
         run.submit()
         assert not hasattr(run, "_file_session")
 
-    def interrupted(target, files, status, **kwargs):
+    def interrupted(target, files, **kwargs):
         assert not hasattr(run, "_file_session")
-        assert status.state is RunState.FINISHED
+        assert run.state is RunState.FINISHED
         return files.with_outputs(files.outputs.publish_results(availability={str(output): ("available", None)})), asyncio.CancelledError("collection interrupted")
 
     monkeypatch.setattr(file_session_module, "collect_results", interrupted)
@@ -1267,7 +1267,8 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     events = []
 
-    def discover(target, files, status):
+    def discover(target, files, *, require_outputs, local_stream_decision):
+        assert require_outputs and local_stream_decision is None
         events.append("discover")
         return files, OSError("discovery started")
 

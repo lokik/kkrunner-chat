@@ -940,7 +940,7 @@ def test_typed_literal_output_cleanup_does_not_expand_brackets(tmp_path):
 def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
     from kkrunner import FileSpec
     from kkrunner.files import FileManifest
-    from kkrunner.files.availability import local_manifest
+    from kkrunner.files.availability import discover_result_files
     from kkrunner.execution import ExecutionStatus, RunState
 
     stream, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
@@ -950,7 +950,7 @@ def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
         ("true",),
         file_plan=FilePlan(directory=tmp_path, output_file=stream, output_files=(FileSpec(stream, kind="pattern"),)),
     )
-    found = local_manifest(FileManifest.from_plan(spec.file_plan), ExecutionStatus(RunState.FINISHED, return_code=0))
+    found = discover_result_files(FileManifest.from_plan(spec.file_plan))
     assert found.outputs.stdout.local_path == str(stream)
     output, = found.outputs.entries
     assert output.local_path == str(member)
