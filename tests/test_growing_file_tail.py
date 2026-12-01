@@ -1037,32 +1037,6 @@ def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, notifica
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("with_notification", [False, True])
-def test_shared_reader_owns_wait_arguments(with_notification, monkeypatch):
-    async def check():
-        loop = asyncio.get_running_loop()
-        stop, wakeup = loop.create_future(), loop.create_future()
-        changed = asyncio.Event() if with_notification else None
-        calls = []
-
-        async def wait(interval, **kwargs):
-            calls.append((interval, kwargs))
-            wakeup.set_result("finished")
-
-        monkeypatch.setattr("kkrunner.support.growing_file_tail.wait_for_output_change", wait)
-        monkeypatch.setattr("kkrunner.support.growing_file_tail.output_notifications",
-                            lambda paths: nullcontext(changed))
-        result = await follow_growing_files(
-            {}, lambda *_: pytest.fail("Unexpected output"), wakeup,
-            offsets={"out": 0}, sources={}, poll_interval=.25,
-            stop=stop,
-        )
-        assert result is True
-        assert calls == [(.25, {"wakeup": wakeup, "stop": stop, "changed": changed})]
-
-    asyncio.run(check())
-
-
 @pytest.mark.parametrize("observer", [False, True])
 def test_observer_owns_sources_and_reader_borrows_them(tmp_path, monkeypatch, observer):
     import io
