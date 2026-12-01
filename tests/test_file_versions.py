@@ -250,30 +250,43 @@ def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch)
     assert calls == [path]
 
 
+@pytest.mark.parametrize("digest", [False, True])
 @pytest.mark.parametrize("changed", [False, True])
-def test_result_capture_uses_manifest_publication_identity(tmp_path, monkeypatch, changed):
+def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypatch, digest, changed):
     from kkrunner.files import FileEntry, FileManifest, versions
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files.versions import FileVersionCaptureError
 
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
-    version = FileVersion.capture(path, require_digest=True)
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version)))
-    if changed:
-        path.write_bytes(b"replaced after publication")
-        with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
-            snapshot_result_files(files, sync=False)
-        assert files.captured_at is None
-        assert tuple(files.outputs.versions_by_path().values()) == (version,)
-    else:
-        def unexpected_digest(path):
-            pytest.fail("Unchanged published file should not be hashed again")
+    version = FileVersion.capture(path, digest=digest)
+    files = FileManifest(outputs=OutputFiles(
+        stdout=FileEntry(path, availability_state="available", version=version),
+        stderr=FileEntry(path, availability_state="available"),
+    ))
 
-        monkeypatch.setattr(versions, "file_digest", unexpected_digest)
-        captured = snapshot_result_files(files, sync=False)
+    def unexpected(*args, **kwargs):
+        pytest.fail("Final capture must reuse the entry's publication evidence")
+
+    if not changed or not digest:
+        monkeypatch.setattr(versions, "file_digest", unexpected)
+    if changed:
+        if digest:
+            path.write_bytes(b"replaced after publication")
+        else:
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"published")
+            replacement.replace(path)
+        with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
+            snapshot_result_files(files, sync=False, digest_regular_files=digest)
+    else:
+        captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
         assert captured.captured_at is not None
-        assert tuple(captured.outputs.versions_by_path().values())[0] is version
+        assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
+        assert captured.outputs.stdout.version.is_current()
+    assert files.captured_at is None
+    assert files.outputs.stdout.version is version
+    assert files.outputs.stderr.version is None
 
 
 def test_input_version_normalizes_names_without_resolving_symlinks(tmp_path, monkeypatch):
@@ -344,34 +357,6 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
             if entry.remote_baseline is not None} == baselines
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_metadata_only_publication_is_verified_without_hashing(tmp_path, monkeypatch, changed):
-    from kkrunner.files import FileEntry, FileManifest, versions
-    from kkrunner.files.availability import snapshot_result_files
-    from kkrunner.files.versions import FileVersionCaptureError
-
-    path = tmp_path / "output.dat"
-    path.write_bytes(b"published")
-    version = FileVersion.capture(path, digest=False)
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version)))
-
-    def unexpected_digest(*args, **kwargs):
-        pytest.fail("A metadata-only receipt cannot be verified using a new digest")
-
-    monkeypatch.setattr(versions, "file_digest", unexpected_digest)
-    if changed:
-        replacement = tmp_path / "replacement"
-        replacement.write_bytes(b"published")
-        replacement.replace(path)
-        with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
-            snapshot_result_files(files, sync=False, digest_regular_files=False)
-    else:
-        captured = snapshot_result_files(files, sync=False, digest_regular_files=False)
-        assert tuple(captured.outputs.versions_by_path().values())[0] is version
-        assert tuple(captured.outputs.versions_by_path().values())[0].is_current()
-    assert files.captured_at is None
-
-
 def test_input_version_is_owned_by_its_concrete_file(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
 
@@ -417,26 +402,6 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     assert updated == version
     assert captured.publish_results(versions={str(path): updated}).outputs.stdout.version is updated
 
-
-
-@pytest.mark.parametrize("digest", [False, True])
-def test_final_capture_reads_publication_directly_from_entries(tmp_path, monkeypatch, digest):
-    from kkrunner.files import FileEntry, FileManifest, versions
-    from kkrunner.files.availability import snapshot_result_files
-
-    path = tmp_path / "out"
-    path.write_text("published")
-    version = FileVersion.capture(path, digest=digest)
-    files = FileManifest(outputs=OutputFiles(stdout=FileEntry(path, availability_state="available", version=version), stderr=FileEntry(path, availability_state="available")))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Final capture must reuse the entry's publication evidence")
-
-    monkeypatch.setattr(OutputFiles, "versions_by_path", unexpected)
-    monkeypatch.setattr(versions, "file_digest", unexpected)
-    captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
-    assert captured.captured_at is not None
-    assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
 
 
 def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path):
