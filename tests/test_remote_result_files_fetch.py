@@ -1594,13 +1594,14 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     monkeypatch.setattr(SshTarget, "call", discover)
     monkeypatch.setattr(file_transport, "get_files", unexpected_transfer)
     failures = []
-    fail_pending = FileManifest.fail_pending_files
+    settle_pending = FileManifest.settle_pending_files
 
-    def mark_failure(manifest, message):
-        failures.append(message)
-        return fail_pending(manifest, message)
+    def mark_failure(manifest, message=None):
+        if message is not None:
+            failures.append(message)
+        return settle_pending(manifest, message)
 
-    monkeypatch.setattr(FileManifest, "fail_pending_files", mark_failure)
+    monkeypatch.setattr(FileManifest, "settle_pending_files", mark_failure)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     fields, error = collect_result_files(record.update_native(status))
     files = fields["files"]

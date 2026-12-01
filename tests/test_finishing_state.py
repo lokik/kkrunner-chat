@@ -197,7 +197,7 @@ def test_direct_remote_cancellation_preserves_confirmed_outcome(tmp_path, monkey
         if transfer_error is not None:
             return files, transfer_error
         from kkrunner.files.availability import snapshot_result_files
-        return snapshot_result_files(files.skip_pending_files()), None
+        return snapshot_result_files(files.settle_pending_files()), None
 
     monkeypatch.setattr(file_session, "collect_results", collect)
     cancelled = manager.cancel(record.id)

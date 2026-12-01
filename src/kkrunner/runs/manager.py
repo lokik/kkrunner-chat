@@ -162,7 +162,7 @@ class RunManager:
             if owned is None or latest.file_state != RunFileState.PREPROCESSING:
                 return latest
             return latest.update_files(
-                files=latest.files.skip_pending_files(),
+                files=latest.files.settle_pending_files(),
                 file_state=RunFileState.FAILED,
                 file_failure_phase=FailurePhase.PREPROCESSING,
                 file_message="Client preprocessing was interrupted before submission",

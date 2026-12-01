@@ -1462,7 +1462,7 @@ def test_collection_classifies_new_progress_without_replacing_committed_record(t
         directory=tmp_path, processing_required=processing_required,
         files=FileManifest(outputs=OutputDeclarations(stdout=FileEntry(str(tmp_path / "out"), availability_state="pending"))),
     ).update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    captured = capture_result_files(record.files.skip_pending_files())
+    captured = capture_result_files(record.files.settle_pending_files())
     fields = collection_fields(record, files=captured, file_state=RunFileState.COLLECTING)
     assert fields["files"] == captured
     assert fields["file_state"] is (RunFileState.READY if processing_required else RunFileState.DONE)

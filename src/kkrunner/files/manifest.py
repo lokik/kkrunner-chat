@@ -636,11 +636,13 @@ class FileManifest:
         failed = self.first_failed_file
         return None if failed is None else failed.availability_message
 
-    def skip_pending_files(self):
-        """Skip unresolved files without retracting already published files."""
+    def settle_pending_files(self, message=None):
+        """Skip unresolved files, or fail them with the supplied error message."""
+        state = "skipped" if message is None else "failed"
         return self._map_results(
-            lambda item, role: replace(item, availability_state="skipped", availability_message=None)
+            lambda item, role: replace(item, availability_state=state, availability_message=message)
             if item.availability_state in (None, "pending") else item,
+            retire_failed=message is not None,
         )
 
     def retry_failed_files(self):
@@ -648,14 +650,6 @@ class FileManifest:
         return self._map_results(
             lambda item, role: replace(item, availability_state="pending", availability_message=None)
             if item.availability_state == "failed" else item,
-        )
-
-    def fail_pending_files(self, message):
-        """Mark unresolved files failed without retracting published files."""
-        return self._map_results(
-            lambda item, role: replace(item, availability_state="failed", availability_message=message)
-            if item.availability_state in (None, "pending") else item,
-            retire_failed=True,
         )
 
     def _map_results(self, transform, *, captured_at=None, retire_failed=False):

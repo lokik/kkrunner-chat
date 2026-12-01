@@ -243,10 +243,10 @@ class _Files:
         self.events.append("sync")
         assert status.state == RunState.FINISHED
         if self.error is not None:
-            self.files = self.files.fail_pending_files(str(self.error))
+            self.files = self.files.settle_pending_files(str(self.error))
             raise self.error
         from kkrunner.files.availability import snapshot_result_files
-        self.files = snapshot_result_files(self.files.skip_pending_files(), sync=sync,
+        self.files = snapshot_result_files(self.files.settle_pending_files(), sync=sync,
                                            digest_regular_files=digest_regular_files)
 
     def close(self):
