@@ -13,7 +13,7 @@ from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import snapshot_request
 from kkrunner.files import transport
-from kkrunner.support.durability import directory_barrier_paths, sync_file_data, fsync_directory
+from kkrunner.support.durability import sync_directories, sync_file_data
 
 
 def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, existing=()):
@@ -96,12 +96,12 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             raise
         batch_error = str(exc)
     finally:
+        failures = {}
         if sync:
             # The batch has published its completed receipts. Synchronize their
             # verified identities, then each affected parent, before reporting
             # availability. A failed barrier affects only its own receipts.
-            parents = dict.fromkeys(parent for directory in directories
-                                    for parent in directory_barrier_paths(directory, destination_directory))
+            parents = set(directories)
             for destination, receipt in received.items():
                 if not isinstance(receipt, FileVersion):
                     continue
@@ -112,25 +112,10 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                 except (OSError, ValueError) as exc:
                     received[destination] = str(exc)
                 else:
-                    parents.update(dict.fromkeys(directory_barrier_paths(
-                        os.path.dirname(destination), destination_directory)))
-            for parent in sorted(parents, key=lambda path: (-len(Path(path).parts), path)):
-                try:
-                    fsync_directory(parent)
-                except OSError as exc:
-                    parents[parent] = str(exc)
-            for destination, receipt in received.items():
-                if isinstance(receipt, FileVersion):
-                    failure = next((parents[parent] for parent in directory_barrier_paths(
-                        os.path.dirname(destination), destination_directory) if parents[parent] is not None), None)
-                    if failure is not None:
-                        received[destination] = failure
-            # A directory is itself captured membership, not a file receipt.
-            # Keep the original membership and report an unconfirmed barrier
-            # after publishing independently successful regular files.
+                    parents.add(os.path.dirname(destination))
+            failures = sync_directories(parents, root=destination_directory, best_effort=True)
         for directory in directories:
-            failure = next((parents[parent] for parent in directory_barrier_paths(
-                directory, destination_directory) if parents[parent] is not None), None) if sync else None
+            failure = failures.get(directory)
             mark(directory, "failed" if failure is not None else "available", failure)
             if directory_error is None:
                 directory_error = failure
@@ -138,6 +123,8 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             if destination not in received and batch_error is None:
                 continue
             result = received.get(destination, batch_error)
+            if isinstance(result, FileVersion):
+                result = failures.get(os.path.dirname(destination), result)
             for path in aliases:
                 try:
                     if isinstance(result, FileVersion):
