@@ -12,6 +12,7 @@ import stat
 from itertools import repeat
 from subprocess import SubprocessError
 
+from kkrunner.client.backend_execution import receipt_identity
 from kkrunner.client.file_access import FileAccess
 from kkrunner.files.manifest import FileAvailabilityState, InputFiles
 from kkrunner.files.versions import FileVersion
@@ -33,38 +34,27 @@ def receipt_ready_to_acknowledge(run):
     return run.file_failure_phase != FailurePhase.DOWNLOAD
 
 
-def receipt_acknowledgements(record, *, submission=False, result=False):
-    """Select eligible receipt operations using only recorded facts."""
+def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
+    """Reconcile eligible receipts on the calling thread, without a client loop."""
     execution = record.execution
-    if execution.backend_id is None or not execution.backend.available:
-        return False, False
-    backend = execution.backend.implementation
-    return (
-        submission and execution.submission_key is not None and hasattr(backend, "acknowledge_submission"),
-        result and hasattr(backend, "acknowledge") and receipt_ready_to_acknowledge(record),
-    )
-
-
-def _receipt_client(record, submission, client, client_for):
+    if execution.backend_id is None or not execution.available:
+        return False
+    submission = submission and receipt_identity(execution, "acknowledge_submission") is not None
+    result = (result and receipt_identity(execution, "acknowledge") is not None
+              and receipt_ready_to_acknowledge(record))
+    if not (submission or result):
+        return False
     try:
-        return client if client is not None else client_for(record)
+        if client is None:
+            client = client_for(record)
     except (OSError, SubprocessError, RuntimeError):
-        return None
+        return False
     except ValueError:
         if submission:
             raise
-        return None
-
-
-def acknowledge_receipts(record, *, submission=False, result=False, client=None, client_for=None):
-    """Reconcile eligible receipts on the calling thread, without a client loop."""
-    submission, result = receipt_acknowledgements(record, submission=submission, result=result)
-    if not (submission or result):
         return False
-    client = _receipt_client(record, submission, client, client_for)
     if client is None:
         return False
-    execution = record.execution
     if submission:
         try:
             client.acknowledge_submission(execution)

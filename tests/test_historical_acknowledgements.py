@@ -242,17 +242,19 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         assert first.result(timeout=5).state == RunState.FINISHED
 
 
+@pytest.mark.parametrize("client_backend", ["kkrunner", "direct"])
 @pytest.mark.parametrize("mismatch", ["target", "backend"])
-def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monkeypatch, mismatch):
+def test_submission_receipt_operations_reject_another_clients_run(tmp_path, monkeypatch, mismatch, client_backend):
     from kkrunner.backends.config import BackendConfig
     from kkrunner.targets import SshTarget
 
-    client = ExecutionClient(SupervisedBackend)
+    client = ExecutionClient(client_backend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.new_record(
         directory=tmp_path,
         target=SshTarget("other-host") if mismatch == "target" else client.target,
-        backend=BackendConfig("direct") if mismatch == "backend" else client.backend,
+        backend=BackendConfig("direct" if client_backend == "kkrunner" else "kkrunner")
+        if mismatch == "backend" else client.backend,
         submission_key="submission",
     )
 
