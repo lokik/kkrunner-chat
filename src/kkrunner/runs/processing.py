@@ -129,14 +129,14 @@ def read_captured_result(record, process_result, *, primary_only=False):
 
 
 def complete_processing(record, process_result, *, publish=None):
-    """Execute and publish one claimed attempt, without reclassifying a write error."""
+    """Publish a completed attempt; interruption retains its processing claim."""
     if record.file_state == RunFileState.DONE:
         # The claim settled a cancelled calculation without starting processing.
         return record, None, None
     result = error = None
     try:
         result = read_captured_result(record, process_result)
-    except BaseException as exc:
+    except Exception as exc:
         fields = dict(file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING,
                       file_message=str(exc))
         result, error = None, exc
