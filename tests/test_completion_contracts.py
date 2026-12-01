@@ -745,6 +745,52 @@ def test_submission_cleanup_failure_cannot_hide_pre_submit_error_or_skip_persist
     assert "submission never reached backend" in saved.message
 
 
+@pytest.mark.parametrize("operation", ["run", "submit"])
+@pytest.mark.parametrize("definite", [False, True])
+def test_native_close_interrupt_does_not_replace_submission_failure(
+    tmp_path, monkeypatch, operation, definite,
+):
+    from kkrunner.runs.base import FailurePhase, SubmissionNotStarted
+
+    failure = (SubmissionNotStarted("submission rejected") if definite
+               else OSError("submission reply lost"))
+    interruption = KeyboardInterrupt("interrupted during binding cleanup")
+    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file="out")
+    closed = []
+
+    def reject(*args, **kwargs):
+        raise failure
+
+    def close():
+        assert run._native_scope == "closing"
+        closed.append(True)
+        return None, interruption
+
+    monkeypatch.setattr(run._binding, "submit", reject)
+    monkeypatch.setattr(run._binding, "close", close)
+    with pytest.raises(type(failure)) as caught:
+        getattr(run, operation)()
+    assert caught.value is failure
+    assert closed == [True]
+    assert run._native_scope is None
+    saved = manager.store.get(run.id)
+    assert saved.execution.backend_id is None
+    if definite:
+        assert saved.state is RunState.FAILED
+        assert saved.failure_phase is FailurePhase.SUBMISSION
+        assert saved.file_state is RunFileState.DONE
+        assert saved.files.stdout.availability_state == "skipped"
+        assert not saved.is_active
+    else:
+        assert saved.state is RunState.SUBMITTING
+        assert saved.is_active
+        assert saved.files.stdout.availability_state == "pending"
+    assert saved.message == str(failure)
+    owner = manager.store.observation_lock(saved)
+    assert owner.acquire(blocking=False)
+    owner.release()
+
+
 @pytest.mark.parametrize("operation", ["download", "processing"])
 def test_historical_retry_uses_the_same_conflict_reservation(tmp_path, operation):
     from kkrunner import MemoryRunStore
