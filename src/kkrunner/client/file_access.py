@@ -58,12 +58,13 @@ def download_result_files(target, transfers, *, source_directory, destination_di
     if not transfers:
         return
     received = {}
-    conditions = {path: (overwrite, expected)
-                  for path, (_, expected, _) in transfers.items()
-                  if not overwrite or expected is not None}
+    expected_digests = {path: expected for path, (_, expected, _) in transfers.items()
+                        if expected is not None}
     options = dict(results=received, digest=digest)
-    if conditions:
-        options["conditions"] = conditions
+    if not overwrite:
+        options["overwrite"] = False
+    if expected_digests:
+        options["expected_digests"] = expected_digests
     if best_effort:
         options["best_effort"] = True
     error = batch_error = None

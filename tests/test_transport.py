@@ -27,7 +27,7 @@ def _download_one(target, source, destination, *, source_directory=None,
     root = Path(source.anchor) if source_directory is None else source_directory
     versions = file_transport.get_files(
         target, [(source, destination.name)], root, destination.parent,
-        conditions={destination.name: (overwrite, expected_digest)}, **options,
+        overwrite=overwrite, expected_digests={destination.name: expected_digest} if expected_digest is not None else None, **options,
     )
     version, = versions.values()
     return version
@@ -1379,14 +1379,14 @@ def test_archive_receive_and_publish_are_separate_operations(tmp_path):
     assert digest == hashlib.sha256(b"payload").hexdigest()
     assert fingerprint == stat_identity(temporary.stat())
     with pytest.raises(OSError, match="overwritten"):
-        publish_archive(receipts, conditions={"result": (True, "wrong")})
+        publish_archive(receipts, expected_digests={"result": "wrong"})
     assert not receipts
     assert result.read_bytes() == b"old"
     assert list(destination.iterdir()) == [result]
 
     archive.seek(0)
     receipts = receive_archive(destination, stream=archive, names=["result"])
-    assert publish_archive(receipts, conditions={"result": (True, digest)}) is receipts
+    assert publish_archive(receipts, expected_digests={"result": digest}) is receipts
     assert receipts == {"result": (None, result, stat_identity(result.stat()), digest)}
     discard_archive(receipts)
     assert receipts == {"result": (None, result, stat_identity(result.stat()), digest)}
@@ -1539,7 +1539,7 @@ def test_expected_digest_requires_hashing_even_without_optional_digests(tmp_path
     results = file_transport.get_files(
         LoopbackFileTransfer(), [("file", "verified"), ("file", "unchecked")],
         source, destination, digest=False, best_effort=True,
-        conditions={"verified": (False, expected if matches else "0" * 64)},
+        overwrite=False, expected_digests={"verified": expected if matches else "0" * 64},
     )
     assert results[str(destination / "unchecked")].digest is None
     if matches:
@@ -1647,7 +1647,7 @@ def test_policy_loopback_uses_production_archive_operations(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("failure", ["digest", "exists"])
-def test_archive_publication_conditions_apply_to_individual_members(tmp_path, failure):
+def test_archive_preserves_independent_publications_on_member_failure(tmp_path, failure):
     from io import BytesIO
     from kkrunner.files.transfer import send_archive, receive_archive, publish_archive
 
@@ -1656,7 +1656,7 @@ def test_archive_publication_conditions_apply_to_individual_members(tmp_path, fa
     destination.mkdir()
     (source / "blocked").write_bytes(b"first")
     (source / "accepted").write_bytes(b"second")
-    (destination / "accepted").write_bytes(b"old")
+
     blocked = destination / "blocked"
     if failure == "exists":
         blocked.write_bytes(b"keep")
@@ -1664,12 +1664,12 @@ def test_archive_publication_conditions_apply_to_individual_members(tmp_path, fa
     send_archive(source, stream=archive, files={"blocked": "blocked", "accepted": "accepted"})
     archive.seek(0)
     receipts = receive_archive(destination, stream=archive, names=["blocked", "accepted"])
-    conditions = {
-        "blocked": (False, "wrong" if failure == "digest" else file_digest(source / "blocked")),
-        "accepted": (True, file_digest(source / "accepted")),
+    expected_digests = {
+        "blocked": "wrong" if failure == "digest" else file_digest(source / "blocked"),
+        "accepted": file_digest(source / "accepted"),
     }
     with pytest.raises(OSError if failure == "digest" else FileExistsError):
-        publish_archive(receipts, conditions=conditions)
+        publish_archive(receipts, overwrite=False, expected_digests=expected_digests)
     assert set(receipts) == {"accepted"}
     assert receipts["accepted"][0] is None
     assert (destination / "accepted").read_bytes() == b"second"
@@ -1699,11 +1699,11 @@ def test_archive_reports_member_failures_without_blocking_other_publications(tmp
     receipts = receive_archive(destination, compression, stream=archive, names=names, best_effort=True)
     assert isinstance(receipts["missing"], str)
     assert not (destination / "valid").exists()
-    assert publish_archive(receipts, conditions={
-        "valid": (False, file_digest(source / "valid")),
-        "missing": (False, "missing"),
-        "changed": (False, "old"),
-        "collision": (False, file_digest(source / "collision")),
+    assert publish_archive(receipts, overwrite=False, expected_digests={
+        "valid": file_digest(source / "valid"),
+        "missing": "missing",
+        "changed": "old",
+        "collision": file_digest(source / "collision"),
     }, best_effort=True) is receipts
     assert receipts["valid"][0] is None
     assert {name for name, value in receipts.items() if isinstance(value, str)} == {
@@ -1753,10 +1753,9 @@ def test_get_files_batches_independently_verified_destinations(tmp_path):
     results = {}
     returned = file_transport.get_files(
         Target(), [("good", good), ("changed", changed), ("missing", missing)],
-        source, destination, conditions={
-            good: (False, file_digest(source / "good")),
-            changed: (False, "old"),
-            missing: (False, None),
+        source, destination, overwrite=False, expected_digests={
+            good: file_digest(source / "good"),
+            changed: "old",
         }, results=results, best_effort=True,
     )
     assert operations == [send_archive]
@@ -1914,13 +1913,13 @@ def test_digest_selection_normalizes_exact_destination_names(tmp_path, selection
     results = file_transport.get_files(
         LoopbackFileTransfer(), [("file", "other"), ("file", selected)],
         source, destination, digest=digest,
-        conditions={selected: (False, hashlib.sha256(b"payload").hexdigest())},
+        overwrite=False, expected_digests={selected: hashlib.sha256(b"payload").hexdigest()},
     )
     assert results[str(selected)].digest == hashlib.sha256(b"payload").hexdigest()
     assert results[str(destination / "other")].digest is None
 
 
-@pytest.mark.parametrize("option", ["digest", "conditions"])
+@pytest.mark.parametrize("option", ["digest", "expected_digests"])
 @pytest.mark.parametrize("path", ["../outside", "unknown"])
 def test_transfer_selection_rejects_unknown_destinations_before_rpc(tmp_path, option, path):
     from .transfer_helpers import LoopbackFileTransfer
@@ -1929,7 +1928,7 @@ def test_transfer_selection_rejects_unknown_destinations_before_rpc(tmp_path, op
         def call_stream(self, *args, **kwargs):
             pytest.fail("Invalid destination selection must not start a transfer")
 
-    options = {option: [path] if option == "digest" else {path: (False, None)}}
+    options = {option: [path] if option == "digest" else {path: "0" * 64}}
     with pytest.raises(ValueError):
         file_transport.get_files(
             Target(), ["file"], tmp_path / "source", tmp_path / "destination", **options,
