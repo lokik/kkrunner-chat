@@ -363,8 +363,18 @@ def _observe_staged_files(endpoint, manifest, plan, observation_paths, digests):
 
 def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True):
     """Stage concrete paths and capture the resulting input identities."""
-    local = not file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem)
-    if not local:
+    if not file_transport.requires_file_transfer(endpoint, shared_filesystem=manifest.shared_filesystem):
+        outputs = manifest.outputs
+        from kkrunner.files.availability import snapshot_paths
+
+        versions = snapshot_paths(
+            dict.fromkeys(entry.local_path for target, entry in plan.items()
+                          if target in input_targets and entry.kind == "file"),
+            sync=sync, digest_regular_files=digest_inputs,
+        )
+        selected = ((entry, versions.get(entry.local_path))
+                    for target, entry in plan.items() if target in input_targets)
+    else:
         # The named main input is also part of the immediate ExecutionOutcome.
         # None marks a requested digest until staging or observation supplies it.
         primary = manifest.input
@@ -384,18 +394,6 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
                 endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
             _stage_regular_inputs(endpoint, manifest, plan, digests)
 
-    outputs = manifest.outputs
-    if local:
-        from kkrunner.files.availability import snapshot_paths
-
-        versions = snapshot_paths(
-            dict.fromkeys(entry.local_path for target, entry in plan.items()
-                          if target in input_targets and entry.kind == "file"),
-            sync=sync, digest_regular_files=digest_inputs,
-        )
-        selected = ((entry, versions.get(entry.local_path))
-                    for target, entry in plan.items() if target in input_targets)
-    else:
         # NEVER suppresses transfer, not observation of the materialized
         # set. A named input may be absent without blocking execution.
         observation_paths = [
