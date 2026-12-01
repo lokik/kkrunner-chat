@@ -278,9 +278,10 @@ class RunRecord:
                     raise ValueError("Only ready, failed or interrupted postprocessing can be retried")
                 if self.files.outputs.captured_at is None:
                     raise ValueError("Postprocessing requires captured artifacts")
-                if self.state == RunState.CANCELLED:
-                    # Cancellation may have been confirmed after the caller resolved the record.
-                    file_state = RunFileState.DONE
+            if (file_state in (RunFileState.READY, RunFileState.POSTPROCESSING)
+                    and self.state == RunState.CANCELLED):
+                # Settle cancellation against the native facts at publication.
+                file_state = RunFileState.DONE
             changes.update(file_state=file_state, file_failure_phase=file_failure_phase,
                            file_message=file_message)
             if not file_state.is_terminal:
