@@ -310,13 +310,17 @@ def test_supervisor_output_failure_is_reported_without_losing_diagnosis(
         assert len(read_attempts) == 1
 
 
-def test_output_error_survives_native_state_publication_failure(tmp_path, monkeypatch, _spec):
+@pytest.mark.parametrize("additional_failure", ["native_publication", "stop"])
+def test_output_failure_preserves_diagnosis_with_concurrent_failure(tmp_path, monkeypatch, _spec, additional_failure):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
 
     reported = []
     original = remote_process_worker.publish_state
 
     async def fail_output(self, kind, data):
+        if additional_failure == "stop":
+            # Both events occur before the worker can handle the stop request.
+            self.request_stop()
         raise OSError("output unavailable")
 
     def fail_state(active, facts):
@@ -325,7 +329,8 @@ def test_output_error_survives_native_state_publication_failure(tmp_path, monkey
         original(active, facts)
 
     monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
-    monkeypatch.setattr(remote_process_worker, "publish_state", fail_state)
+    if additional_failure == "native_publication":
+        monkeypatch.setattr(remote_process_worker, "publish_state", fail_state)
     _mock_terminal_publication(monkeypatch, lambda _, outcome: reported.append(outcome))
 
     async def check():
@@ -340,37 +345,10 @@ def test_output_error_survives_native_state_publication_failure(tmp_path, monkey
     asyncio.run(check())
     outcome, = reported
     assert outcome["state"] == "failed"
-    assert outcome["error"] == "cannot publish native state"
-    assert outcome["file_error"] == "Failed to write process output: output unavailable"
-
-
-def test_output_failure_and_stop_request_share_one_notification(tmp_path, monkeypatch, _spec):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-
-    reported = []
-
-    async def fail_output(self, kind, data):
-        # Both events occur before the worker can handle the stop request.
-        self.request_stop()
-        raise OSError("output unavailable")
-
-    monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
-    _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: reported.append(outcome)
-    )
-
-    async def check():
-        rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=True, argv=[
-            sys.executable, "-c", "import time; print('payload', flush=True); time.sleep(20)",
-        ])
-        with os.fdopen(rd, "rb") as pipe:
-            await asyncio.wait_for(remote_process_worker._run(spec, "test-identity"), 5)
-            assert json.load(pipe)["remote_id"] == "test-identity"
-
-    asyncio.run(check())
-    outcome, = reported
-    assert outcome["state"] == "failed"
-    assert outcome["failure_phase"] == "execution"
+    if additional_failure == "native_publication":
+        assert outcome["error"] == "cannot publish native state"
+    else:
+        assert outcome["failure_phase"] == "execution"
     assert outcome["file_error"] == "Failed to write process output: output unavailable"
 
 

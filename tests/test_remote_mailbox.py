@@ -50,7 +50,8 @@ def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch):
     assert remote_mailbox.read_state(key) is None
 
 
-def test_state_replacement_syncs_only_receipt_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_state_publication_syncs_only_required_directories(tmp_path, monkeypatch, interrupted):
     from kkrunner.support import durability
 
     key = uuid4().hex
@@ -60,38 +61,25 @@ def test_state_replacement_syncs_only_receipt_directory(tmp_path, monkeypatch):
 
     def sync(directory):
         synced.append(directory)
-        real_sync(directory)
-
-    monkeypatch.setattr(durability, "fsync_directory", sync)
-    remote_mailbox.publish_state(key, status_reply(RunState.RUNNING))
-    assert synced == [path.parent.parent, path.parent]
-    synced.clear()
-    remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True))
-    remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0))
-    assert synced == [path.parent, path.parent]
-
-
-def test_initial_state_retries_directory_barrier_before_publication(tmp_path, monkeypatch):
-    from kkrunner.support import durability
-
-    key = uuid4().hex
-    path = remote_mailbox._path(key)
-    synced = []
-    real_sync = durability.fsync_directory
-
-    def sync(directory):
-        synced.append(directory)
-        if len(synced) == 1:
+        if interrupted and len(synced) == 1:
             raise OSError("directory preparation failed")
         real_sync(directory)
 
     monkeypatch.setattr(durability, "fsync_directory", sync)
-    with pytest.raises(OSError, match="directory preparation failed"):
+    if interrupted:
+        with pytest.raises(OSError, match="directory preparation failed"):
+            remote_mailbox.publish_state(key, status_reply(RunState.RUNNING))
+        assert path.parent.is_dir()
+        assert not path.exists()
+        remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0))
+        assert synced == [path.parent.parent, path.parent.parent, path.parent]
+    else:
         remote_mailbox.publish_state(key, status_reply(RunState.RUNNING))
-    assert path.parent.is_dir()
-    assert not path.exists()
-    remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0))
-    assert synced == [path.parent.parent, path.parent.parent, path.parent]
+        assert synced == [path.parent.parent, path.parent]
+        synced.clear()
+        remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True))
+        remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0))
+        assert synced == [path.parent, path.parent]
 
 
 @pytest.mark.parametrize("changes", [

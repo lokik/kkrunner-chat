@@ -967,71 +967,58 @@ def test_legacy_seconds_identity_is_not_reinterpreted_as_ticks():
 
 
 @pytest.mark.parametrize("attached", [False, True])
-@pytest.mark.parametrize("reply", [
-    json.dumps(dict(messages.status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
-                                         error="Unable to verify"), remote_id=None)).encode(),
-    b"", b'{"state":"running","remote_id":"partial',
-])
-def test_launcher_distinguishes_rejection_from_lost_reply(tmp_path, monkeypatch, attached, reply):
+@pytest.mark.parametrize("reply_kind", ["rejected", "empty", "partial", "accepted"])
+def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached, reply_kind):
     import os
 
-    inherited = []
+    rejected = dict(messages.status_reply(
+        RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, error="Unable to verify",
+    ), remote_id=None)
+    accepted = dict(messages.status_reply(
+        RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH, error="socket initialization failed",
+    ), remote_id="accepted")
+    wire = {
+        "rejected": json.dumps(rejected).encode(),
+        "empty": b"",
+        "partial": b'{"state":"running","remote_id":"partial',
+        "accepted": json.dumps(accepted).encode(),
+    }[reply_kind]
+    inherited, started = [], []
 
     def popen(*args, **kwargs):
         inherited.extend(kwargs["pass_fds"])
         assert len(inherited) == (2 if attached else 1)
-        os.write(inherited[0], reply)
-
-    monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
-    request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"], "detached": not attached}
-    if attached:
-        operation = lambda: asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
-            request, stdout=io.BytesIO(), stderr=io.BytesIO(),
-            started=lambda *_: pytest.fail("submission must not be confirmed"),
-        ))
-    else:
-        operation = lambda: process_operations.SupervisedBackend.submit(request)
-    rejected = b"Unable to verify" in reply
-    if attached and rejected:
-        result = operation()
-        assert result["failure_phase"] == "submission"
-        assert result["error"] == "Unable to verify"
-        assert result["remote_id"] is None
-    elif rejected:
-        with pytest.raises(SubmissionNotStarted, match="Unable to verify"):
-            operation()
-    else:
-        with pytest.raises(RuntimeError, match="incomplete supervisor submission reply") as error:
-            operation()
-        assert not isinstance(error.value, SubmissionNotStarted)
-    for fd in inherited:
-        with pytest.raises(OSError):
-            os.fstat(fd)
-
-
-@pytest.mark.parametrize("attached", [False, True])
-def test_launcher_preserves_accepted_startup_failure(tmp_path, monkeypatch, attached):
-    import os
-
-    reply = dict(messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH,
-                                      error="socket initialization failed"), remote_id="accepted")
-
-    def popen(*args, **kwargs):
-        os.write(kwargs["pass_fds"][0], json.dumps(reply).encode())
+        os.write(inherited[0], wire)
 
     monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
     monkeypatch.setattr(process_operations, "follow_socket",
                         lambda *args, **kwargs: pytest.fail("No observer was started"))
     request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"], "detached": not attached}
     if attached:
-        started = []
-        result = asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
+        operation = lambda: asyncio.run(process_operations.SupervisedBackend.submit_and_follow(
             request, stdout=io.BytesIO(), stderr=io.BytesIO(), started=started.append,
         ))
-        assert started == [reply]
     else:
-        result = process_operations.SupervisedBackend.submit(request)
-    assert result == reply
+        operation = lambda: process_operations.SupervisedBackend.submit(request)
+    if reply_kind == "accepted":
+        assert operation() == accepted
+    elif reply_kind == "rejected":
+        if attached:
+            result = operation()
+            assert result["failure_phase"] == "submission"
+            assert result["error"] == "Unable to verify"
+            assert result["remote_id"] is None
+        else:
+            with pytest.raises(SubmissionNotStarted, match="Unable to verify"):
+                operation()
+    else:
+        with pytest.raises(RuntimeError, match="incomplete supervisor submission reply") as error:
+            operation()
+        assert not isinstance(error.value, SubmissionNotStarted)
+    assert started == ([accepted] if attached and reply_kind == "accepted" else [])
+    for fd in inherited:
+        with pytest.raises(OSError):
+            os.fstat(fd)
 
 
 @pytest.mark.parametrize(
