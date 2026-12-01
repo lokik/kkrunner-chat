@@ -29,7 +29,7 @@ def loopback_remote_snapshots(monkeypatch):
     monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
 
 
-def running_run(tmp_path, remote=False, output="result.dat"):
+def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="file"):
     local = tmp_path / "local" / "job"
     target = tmp_path / "remote" / "job"
     local.mkdir(parents=True)
@@ -42,7 +42,7 @@ def running_run(tmp_path, remote=False, output="result.dat"):
         mapping = None
     manager = RunManager(RunStore(tmp_path / "history"))
     files = FileManifest(
-        outputs=OutputDeclarations((FileEntry(str(local / output), str(target / output) if remote else None),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
+        outputs=OutputDeclarations((FileEntry(str(local / output), str(target / output) if remote else None, kind=output_kind),), caches=(FileEntry(str(local / "cache.bin"), str(target / "cache.bin") if remote else None),)),
         inputs=(FileEntry(str(local / "input.dat"), str(target / "input.dat") if remote else None),),
         mapping=mapping,
     )
@@ -115,7 +115,7 @@ def test_snapshot_destination_cannot_overwrite_run_files(tmp_path):
 
 
 def test_snapshot_cache_and_wildcard_concrete_file(tmp_path):
-    manager, run, local, target = running_run(tmp_path, True, "nested/**/*.dat")
+    manager, run, local, target = running_run(tmp_path, True, "nested/**/*.dat", output_kind="pattern")
     cache = target / "cache.bin"
     cache.write_bytes(b"cache")
     assert FileAccess(run.execution.target).snapshot_file(run, "cache.bin") == b"cache"
@@ -149,8 +149,11 @@ def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(
 
     transport = factory()
     if transport.is_local:
-        monkeypatch.setattr(file_transport, "run_on_client_loop_sync",
-                            lambda *a, **k: pytest.fail("Local snapshot needs no event loop"))
+        def unexpected_call(*args, **kwargs):
+            pytest.fail("Local snapshot must not invoke a transport operation")
+
+        monkeypatch.setattr(transport, "call", unexpected_call)
+        monkeypatch.setattr(transport, "call_stream", unexpected_call)
     assert file_transport.snapshot_file(transport, source) == b"first"
     assert file_transport.snapshot_file(transport, source, destination=target) == target
     source.write_bytes(b"second")
@@ -269,7 +272,9 @@ def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
     alias.symlink_to(local.parent, target_is_directory=True)
     alias_source = alias / local.name / source.name
     files = replace(
-        run.files, outputs=(replace(run.files.outputs[0], local_path=str(alias_source)),),
+        run.files, outputs=replace(run.files.outputs, entries=(
+            replace(run.files.outputs[0], local_path=str(alias_source)),
+        )),
         mapping=replace(run.files.mapping, shared_filesystem=True),
     )
     run = manager.store.update(run, lambda latest: replace(latest, files=files))
@@ -309,7 +314,7 @@ def test_snapshot_does_not_depend_on_execution_backend(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_snapshot_uses_literal_discovered_member(tmp_path, remote):
-    manager, run, local, source_root = running_run(tmp_path, remote, "result*.dat")
+    manager, run, local, source_root = running_run(tmp_path, remote, "result*.dat", output_kind="pattern")
     name = "result[1].dat"
     (source_root / name).write_bytes(b"literal")
     (source_root / "result1.dat").write_bytes(b"other")
@@ -547,9 +552,9 @@ def test_snapshot_and_restore_preserve_recorded_target_name(tmp_path, monkeypatc
     access = FileAccess(run.execution.target)
     assert access.snapshot_file(run, "result.dat") == b"recorded"
     path = str(local / "result.dat")
-    root, resolved = access.resolve_result_files(run, (path,))
+    root, resolved = access.resolve_result_files(run, {path: entry.remote_path})
     assert root == str(remote.parent)
-    assert resolved[path] == FileEntry(path, str(recorded))
+    assert list(resolved) == [(path, FileEntry(path, str(recorded)))]
 
 
 def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):
