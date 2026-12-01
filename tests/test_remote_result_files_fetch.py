@@ -5,7 +5,6 @@ from tests._helpers import execution_configuration
 
 from kkrunner.files import OutputFiles
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
-from ._helpers import use_test_native
 
 import asyncio
 from unittest.mock import Mock
@@ -243,7 +242,6 @@ def test_missing_historical_auxiliary_does_not_block_other_file_retrieval(tmp_pa
     store = RunStore(tmp_path / "runs")
     record = store.save(record)
     manager = RunManager(store)
-    use_test_native(monkeypatch, execution_configuration(target=SshTarget("loopback")))
     from threading import get_ident
     caller = get_ident()
     transfers = []
@@ -314,7 +312,6 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     source = remote / "result.out"
     source.write_text("wrong version" if concurrent == "mismatch" else "historical")
     client = execution_configuration(target=SshTarget("loopback"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=work, remote_directory=remote,
         target=client.target, backend=client.backend,
@@ -431,7 +428,6 @@ def test_historical_wildcard_download_uses_transport_staging(tmp_path, monkeypat
     else:
         manager = RunManager(RunStore(tmp_path / "runs"))
         project_id = None
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, project_id=project_id, target=client.target, backend=client.backend,
         remote_directory=remote,
@@ -479,7 +475,6 @@ def test_directory_reservation_prevents_historical_download(tmp_path, monkeypatc
     remote.mkdir()
     (remote / path.name).write_text("historical")
     client = execution_configuration(target=SshTarget("loopback"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=work, remote_directory=remote, target=client.target, backend=client.backend,
         files=FileManifest(outputs=OutputFiles((FileEntry(str(path), str(remote / path.name)),), stdout_index=0),
@@ -540,7 +535,6 @@ def test_restore_wildcard_alias_conflicts_with_canonical_destination(tmp_path, m
     (remote / "actual" / "result.dat").write_text("historical")
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend, files=FileManifest(
@@ -626,7 +620,6 @@ def test_uncaptured_history_only_restores_regular_file_declarations(
     (remote / "exact.out").write_text("exact")
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -689,7 +682,6 @@ def test_restore_does_not_read_existing_result_contents(tmp_path, monkeypatch, r
     (remote / missing.name).write_text(remote_content)
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -773,7 +765,6 @@ def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, ex
         (local / "scratch.dat").write_text("local scratch")
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     pattern = str(local / "*.dat")
     run = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
@@ -818,7 +809,6 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
         (remote / source.name).write_text("original input")
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -858,7 +848,6 @@ def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
     (remote / output.name).write_text("result")
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -1120,7 +1109,6 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     monkeypatch.setattr(file_transport, "get_files", _batch_download(download))
     client = execution_configuration(target=SshTarget("loopback"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
         backend=client.backend,
@@ -1132,14 +1120,22 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
     status = ExecutionStatus(state)
-    observe = Mock(return_value=(status,))
-    monkeypatch.setattr(client, "status", observe, raising=False)
+    original_call = SshTarget.call
+    queries = []
+
+    def call(target, operation, *args, **kwargs):
+        if operation.method == "status":
+            queries.append(args[0])
+            return [{"state": state.value}]
+        return original_call(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "call", call)
     if operation == "collect":
         updated = manager.collect_files(record.update_native(status))
-        observe.assert_not_called()
+        assert not queries
     else:
         updated = manager.refresh((record,), retrieve_ended=True)[0]
-        observe.assert_called_once()
+        assert queries == [["native-job"]]
     saved = manager.store.get(record.id)
     assert saved == updated
     assert saved.state == state
@@ -1573,7 +1569,6 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     target = SshTarget("loopback")
     client = execution_configuration(target=target)
     manager = RunManager(RunStore(tmp_path / "runs"))
-    use_test_native(monkeypatch, client)
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=target,
         backend=client.backend,
@@ -1588,9 +1583,15 @@ def test_manager_persists_complete_pattern_plan_before_first_download(tmp_path, 
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *runs: (
-        ExecutionStatus(RunState.FINISHED),
-    )), raising=False)
+    original_call = SshTarget.call
+
+    def call(target, operation, *args, **kwargs):
+        if operation.method == "status":
+            assert args[0] == ["native-job"]
+            return [{"state": "finished"}]
+        return original_call(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(SshTarget, "call", call)
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
 
     def fail_first(self, source, destination, **kwargs):
