@@ -17,7 +17,7 @@ def collection_failure_phase(transfers_files, file_state=RunFileState.COLLECTING
 
 def skipped_collection_fields(files, *, transfers_files):
     """No producer ran; skip pending outputs but retain existing file failures."""
-    files = files.skip_pending_files()
+    files = files.settle_pending_files()
     failed = files.first_failed_file
     return dict(
         files=files,
@@ -36,7 +36,7 @@ def collection_fields(record, *, files=None, file_state=None, collection_error=N
     state = RunFileState.FAILED
     if record.file_failure_phase == FailurePhase.OUTPUT and record.file_message is not None:
         phase, message = FailurePhase.OUTPUT, record.file_message
-        files = files.fail_pending_files(message)
+        files = files.settle_pending_files(message)
     elif collection_error is not None:
         phase, message = collection_failure_phase(transfers_files, file_state), str(collection_error)
     elif record.failure_phase in NO_EXECUTION_FAILURES:
@@ -81,7 +81,7 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
             # A stream-close error cannot replace the producer error.
             return fields, OSError(fields["file_message"])
         return collection_fields(
-            record, files=files.fail_pending_files(str(close_error)), collection_error=close_error,
+            record, files=files.settle_pending_files(str(close_error)), collection_error=close_error,
         ), close_error
     if not fields["file_state"].is_finalizing or (transfers and not retrieve_ended):
         return fields, None
@@ -91,7 +91,7 @@ def collect_result_files(record, *, close_error=None, publish_progress=None,
         files = validate_collection(target, files)
     except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
         return collection_fields(
-            record, files=files.fail_pending_files(str(exc)), collection_error=exc,
+            record, files=files.settle_pending_files(str(exc)), collection_error=exc,
         ), exc
 
     error = None

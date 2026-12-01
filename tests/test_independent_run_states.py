@@ -961,7 +961,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(path, availability_state="pending")))
     record = RunRecord.new(directory=tmp_path, files=files)
     if decision == "captured":
-        files = snapshot_result_files(files.skip_pending_files().freeze_outputs())
+        files = snapshot_result_files(files.settle_pending_files().freeze_outputs())
         record = replace(record, files=files)
     status = (
         ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)

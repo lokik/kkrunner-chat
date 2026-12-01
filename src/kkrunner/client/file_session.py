@@ -663,7 +663,7 @@ def discover_results(target, files, status):
         if failure := files.first_failed_file:
             raise FileNotFoundError(failure.availability_message or "File discovery failed")
     except Exception as exc:
-        return files.fail_pending_files(str(exc)), exc
+        return files.settle_pending_files(str(exc)), exc
     return files, None
 
 
@@ -682,9 +682,9 @@ def collect_results(target, files, status, *, sync=True, digest_regular_files=Tr
             )
             if error is not None:
                 if isinstance(error, Exception):
-                    files = files.fail_pending_files(str(error))
+                    files = files.settle_pending_files(str(error))
                 return files, error
-            files = files.skip_pending_files()
+            files = files.settle_pending_files()
         if failure := files.first_failed_file:
             error = FileNotFoundError if local else OSError
             raise error(failure.availability_message or "File collection failed")
@@ -695,6 +695,6 @@ def collect_results(target, files, status, *, sync=True, digest_regular_files=Tr
         )
         return files, None
     except Exception as exc:
-        return files.fail_pending_files(str(exc)), exc
+        return files.settle_pending_files(str(exc)), exc
     except BaseException as exc:
         return files, exc

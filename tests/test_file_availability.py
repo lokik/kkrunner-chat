@@ -604,8 +604,8 @@ def test_repeated_artifact_updates_preserve_published_manifest_and_cache_baselin
     output = FileEntry(tmp_path / "output", availability_state="available")
     files = FileManifest(
                          outputs=OutputDeclarations((output,), caches=(cache,), stdout=stream, stderr=stream)).freeze_outputs()
-    assert files.skip_pending_files() is files
-    assert files.fail_pending_files("irrelevant") is files
+    assert files.settle_pending_files() is files
+    assert files.settle_pending_files("irrelevant") is files
     assert files.retry_failed_files() is files
     assert files.publish_results(availability={stream.local_path: ("available", None)}) is files
 
@@ -891,7 +891,7 @@ def test_collected_output_entries_preserve_roles_without_deduplicating(tmp_path)
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
         ("output", (duplicate,)), ("cache", ()),
     )
-    skipped_files = files.skip_pending_files()
+    skipped_files = files.settle_pending_files()
     assert skipped_files.outputs[1:] == (remote, skipped)
     assert skipped_files.caches[1] is remote_cache
     assert {remote, remote_cache} <= set(files.namespace_entries())
@@ -975,12 +975,12 @@ def test_manifest_mapping_preserves_roles_and_result_updates_only_change_artifac
         for item in files.namespace_entries()
     )
     assert tuple(item.remote_baseline for item in mapped.caches) == ((10, 20), (30, 40))
-    skipped = mapped.skip_pending_files()
+    skipped = mapped.settle_pending_files()
     assert skipped.inputs is mapped.inputs
     assert skipped.outputs[1] == mapped.outputs[1]
     assert all(item.availability_state == "skipped" for item in skipped.result_files)
     assert skipped.mapping == mapped.mapping
-    assert skipped.skip_pending_files() is skipped
+    assert skipped.settle_pending_files() is skipped
 
 
 def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path):
@@ -1201,7 +1201,7 @@ def test_output_files_reject_unresolved_collectable_declarations(tmp_path):
     assert {entry.local_path for entry in frozen.outputs if entry.collect} == {str(first)}
     (tmp_path / "later.dat").write_text("later")
     assert discover_local_files(frozen) is frozen
-    assert isinstance(frozen.skip_pending_files().outputs, OutputFiles)
+    assert isinstance(frozen.settle_pending_files().outputs, OutputFiles)
 
 
 
@@ -1252,7 +1252,7 @@ def test_output_boundary_rejects_unexpanded_caches(tmp_path):
 def test_failed_cache_tree_retains_observed_root_for_cleanup(tmp_path):
     root = FileEntry(tmp_path / "cache", "/remote/cache", kind="tree",
                      remote_baseline=("directory",))
-    failed = FileManifest(outputs=OutputDeclarations(caches=(root,))).fail_pending_files("discovery failed")
+    failed = FileManifest(outputs=OutputDeclarations(caches=(root,))).settle_pending_files("discovery failed")
     assert len(failed.failed_declarations) == 1
     assert failed.caches == (FileEntry(remote_path="/remote/cache", kind="directory",
                                       remote_baseline=("directory",)),)
@@ -1391,7 +1391,7 @@ def test_failed_discovery_updates_members_and_diagnostics_once(tmp_path, monkeyp
         return original_replace(instance, **changes)
 
     monkeypatch.setattr(model, "replace", observe_replace)
-    failed = files.fail_pending_files("discovery error")
+    failed = files.settle_pending_files("discovery error")
     assert updates == [OutputDeclarations, FileManifest]
     assert failed.outputs[0].availability_message == "discovery error"
     assert failed.outputs[1] is published
@@ -1406,7 +1406,28 @@ def test_failed_discovery_updates_members_and_diagnostics_once(tmp_path, monkeyp
                                           availability_message="discovery error")
     assert cache == original_replace(root, availability_state="failed",
                                      availability_message="discovery error")
-    assert failed.fail_pending_files("different error") is failed
+    assert failed.settle_pending_files("different error") is failed
     assert updates == [OutputDeclarations, FileManifest]
     assert files.outputs[0] is literal
     assert files.failed_declarations == (previous,)
+
+
+@pytest.mark.parametrize("message", [None, "", "error"])
+def test_settle_pending_files_distinguishes_skip_from_empty_error(tmp_path, message):
+    pending = FileEntry(tmp_path / "out")
+    published = FileEntry(tmp_path / "published", availability_state="available")
+    pattern = FileEntry(tmp_path / "*.dat", kind="pattern")
+    files = FileManifest(outputs=OutputDeclarations((pending, published, pattern)))
+    settled = files.settle_pending_files(message)
+    expected = "skipped" if message is None else "failed"
+    assert settled.outputs[0].availability_state == expected
+    assert settled.outputs[0].availability_message == message
+    assert settled.outputs[1] is published
+    if message is None:
+        assert settled.outputs[2].availability_state == "skipped"
+        assert not settled.failed_declarations
+    else:
+        assert len(settled.outputs) == 2
+        diagnostic, = settled.failed_declarations
+        assert diagnostic.availability_state == "failed"
+        assert diagnostic.availability_message == message
