@@ -278,13 +278,15 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         await deliver_output(sinks[kind], data)
 
     async def read(stop=None):
+        nonlocal output_error
         try:
             return await follow_growing_files(
                 paths, emit, waiting, offsets=offsets, poll_interval=poll_interval,
                 stop=stop, sources=sources,
-            ), None
+            )
         except Exception as exc:
-            return False, str(exc)
+            output_error = str(exc)
+            return False
 
     def start():
         nonlocal tail, stop, drained
@@ -295,11 +297,8 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         tail = asyncio.create_task(read(stop))
 
     def retire_tail():
-        nonlocal tail, stop, drained, output_error
-        delivered, error = tail.result()
-        drained = delivered and (stop is None or not stop.done())
-        if error is not None:
-            output_error = error
+        nonlocal tail, stop, drained
+        drained = tail.result() and (stop is None or not stop.done())
         tail = stop = None
 
     def native_pending():
@@ -313,7 +312,7 @@ async def observe_file_subscription(completion, paths, sinks, offsets, control, 
         if waiting is None and control is None:
             drained = output
             if output and paths:
-                drained, output_error = await read()
+                drained = await read()
             return reply(completion)
         if output:
             start()
