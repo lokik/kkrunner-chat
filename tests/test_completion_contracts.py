@@ -1542,6 +1542,8 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         assert caught.value is failure
 
     assert len(attempts) == 1
+    assert attempts[0]["id"] == run_id
+    assert attempts[0]["file_state"] == phase
     saved = RunStore(manager.store.directory).get(run_id)
     assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
     assert saved.file_state == (phase if committed else previous)
