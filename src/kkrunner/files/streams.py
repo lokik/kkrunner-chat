@@ -74,9 +74,11 @@ async def deliver_output(sink, data):
     """Deliver a chunk completely before the caller advances its cursor."""
     import inspect
 
-    pending = sink.write(data)
-    if inspect.isawaitable(pending):
-        await pending
+    written = sink.write(data)
+    if inspect.isawaitable(written):
+        written = await written
+    if written is not None and written != len(data):
+        raise OSError("Incomplete process output write")
     sink.flush()
 
 

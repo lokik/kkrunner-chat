@@ -200,6 +200,32 @@ def test_named_direct_output_preserves_previous_hardlinked_artifact(tmp_path):
     assert not os.path.samefile(path, alias)
 
 
+def test_attached_direct_short_producer_write_reports_file_error(tmp_path):
+    import io
+
+    class ShortSink(io.BytesIO):
+        def write(self, data):
+            return super().write(data[:1])
+
+    async def check():
+        producer = ShortSink()
+        observed = io.BytesIO()
+        facts = await asyncio.wait_for(DirectBackend.stream(
+            {"directory": str(tmp_path), "argv": [sys.executable, "-c", "print('output')"],
+             "detached": False},
+            stdout=observed, stderr=io.BytesIO(), control=asyncio.StreamReader(),
+            files={"out": producer},
+        ), 5)
+        assert facts["state"] in ("finished", "failed")
+        assert facts["return_code"] is not None
+        assert facts["file_error"] == "Failed to write process output: Incomplete process output write"
+        assert "output_error" not in facts
+        assert producer.getvalue() == b"o"
+        assert observed.getvalue() == b""
+
+    asyncio.run(check())
+
+
 def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
     path = tmp_path / "out"
     delivered = bytearray()

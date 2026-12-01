@@ -258,8 +258,7 @@ class DirectBackend(Backend):
                     nonlocal output, output_error
                     target = outputs.get(kind)
                     if target is not None:
-                        target.write(data)
-                        target.flush()
+                        await deliver_output(target, data)
                     if output:
                         try:
                             await deliver_output(stdout if kind == "out" else stderr, data)

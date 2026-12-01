@@ -94,8 +94,8 @@ class SupervisorStreams:
         data = bytes(data)
         offset = self._sizes[kind]
         spool = self._spools.get(kind)
-        if spool is not None and spool.write(data) != len(data):
-            raise OSError("Incomplete process output write")
+        if spool is not None:
+            await deliver_output(spool, data)
         self._sizes[kind] += len(data)
         wire = None
         drain_writer = None
