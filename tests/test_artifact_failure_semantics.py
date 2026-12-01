@@ -51,9 +51,7 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
         str(tmp_path / "run.out"): ("failed", "SFTP connection lost"),
     }))
     record = save_snapshot(record, files=failed_files)
-    saved = manager.complete(
-        record, ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
-    )
+    saved = manager.collect_files(record.update_native(ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome")))
     assert manager.store.get(record.id) == saved
     assert saved.state is state
     assert saved.failure_phase is phase
@@ -69,7 +67,7 @@ def test_backend_outcome_and_transfer_availability_are_independent(tmp_path, sta
 def test_successful_run_captures_available_files(tmp_path):
     manager, record = _record(tmp_path, local=True)
     (tmp_path / "run.out").write_text("complete")
-    saved = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
+    saved = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert saved.state is RunState.FINISHED
     assert saved.return_code == 0
     assert saved.files.outputs.availability_state == FileAvailabilityState.AVAILABLE.value
@@ -238,9 +236,7 @@ def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch
         raise OSError("cannot synchronize diagnostic")
 
     monkeypatch.setattr(availability, "sync_file_data", fail_sync)
-    saved = manager.complete(
-        record, ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome"),
-    )
+    saved = manager.collect_files(record.update_native(ExecutionStatus(state, return_code=code, failure_phase=phase, message="native outcome")))
     assert saved.state is state
     assert saved.return_code == code
     assert saved.failure_phase is phase
@@ -311,7 +307,7 @@ def test_completion_failure_phase_follows_file_transfer_capability(tmp_path, mod
         directory=tmp_path, remote_directory=None if mode == "local" else "/work",
         target=target, files=files,
     ))
-    saved = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
+    saved = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert saved.state == RunState.FINISHED
     assert saved.file_state == RunFileState.FAILED
     assert saved.file_failure_phase == expected_phase

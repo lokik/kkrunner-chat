@@ -506,7 +506,7 @@ def test_only_save_creates_record(store, tmp_path):
     with pytest.raises(FileNotFoundError):
         record.update_native(ExecutionStatus(RunState.RUNNING))
     with pytest.raises(FileNotFoundError):
-        manager.complete(record, ExecutionStatus(RunState.FAILED))
+        manager.collect_files(record)
     assert store.runs() == ()
     saved = store.save(record)
     assert store.update(saved, lambda current: current) == saved
@@ -514,7 +514,7 @@ def test_only_save_creates_record(store, tmp_path):
     with pytest.raises(FileNotFoundError):
         store.update(record, lambda current: current)
     with pytest.raises(FileNotFoundError):
-        manager.complete(record, ExecutionStatus(RunState.FAILED))
+        manager.collect_files(record)
     assert store.runs() == ()
 
 
@@ -527,7 +527,7 @@ def test_reused_id_rejects_stale_record(store, tmp_path):
     with pytest.raises(ValueError, match="different persistent identity"):
         store.update(old, lambda current: pytest.fail("Stale record reached updater"))
     with pytest.raises(ValueError, match="different persistent identity"):
-        manager.complete(old, ExecutionStatus(RunState.FAILED))
+        manager.collect_files(old)
     with pytest.raises(ValueError, match="different persistent identity"):
         manager.forget(old, force=True)
     with pytest.raises(ValueError, match="different persistent identity"):

@@ -350,19 +350,6 @@ class RunManager:
             run_files.acknowledge_receipts(current, result=True)
         return current
 
-    def complete(self, record, status: ExecutionStatus):
-        """Finalize supplied terminal facts without querying the backend or processing results."""
-        if not status.state.is_terminal:
-            raise ValueError("Completion requires a confirmed terminal execution state")
-        with ExitStack() as ownership:
-            current, _ = ownership.enter_context(self._try_file_ownership(record, required=True))
-            if current.is_active and (current.file_state != record.file_state or current.files != record.files):
-                raise ProcessingPending("File progress changed before completion")
-            current = current.update_native(status)
-            if self._completion_pending(current):
-                return self._finish_observed_files(current, ownership, retrieve_ended=True)
-            return current
-
     def _reactivate_file_reservation(self, record, file_state, *, files=None):
         """Check the new phase's footprint and publish it under the same reservation locks."""
         stores = self._reservation_stores(record.store)

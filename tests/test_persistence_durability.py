@@ -189,7 +189,7 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
         return real_update(current, observe)
 
     monkeypatch.setattr(store, "update", tracked_update)
-    finalized = manager.complete(record, ExecutionStatus(RunState.FINISHED, return_code=0))
+    finalized = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert finalized.state == RunState.FINISHED
     assert events[0] == (("sync", "output.out") if durable else ("capture", "committed"))
     if durable:

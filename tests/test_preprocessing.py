@@ -223,7 +223,7 @@ def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
         with pytest.raises(DuplicateSubmissionError):
             manager.reserve(proposed)
         with pytest.raises(RuntimeError, match="live client"):
-            manager.complete(reserved, ExecutionStatus(RunState.FINISHED))
+            manager.collect_files(reserved)
         assert manager.conflicts(proposed) == (reserved,)
     recovered = manager.recover_preprocessing(reserved)
     assert recovered.state == RunState.NEW

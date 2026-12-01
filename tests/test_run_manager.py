@@ -633,7 +633,7 @@ def test_refresh_resolves_unavailable_native_configuration(
 
 @pytest.mark.parametrize("memory", [False, True])
 @pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
-@pytest.mark.parametrize("operation", ["refresh", "refresh_confirmed", "complete", "collect"])
+@pytest.mark.parametrize("operation", ["refresh", "refresh_confirmed", "collect"])
 def test_settles_cancelled_processing_only_after_owner_releases(
     tmp_path, monkeypatch, memory, phase, operation,
 ):
@@ -659,8 +659,6 @@ def test_settles_cancelled_processing_only_after_owner_releases(
     monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
 
     def settle():
-        if operation == "complete":
-            return manager.complete(cancelled, ExecutionStatus(RunState.CANCELLED))
         if operation == "collect":
             return manager.collect_files(cancelled)
         if operation == "refresh":
