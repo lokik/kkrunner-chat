@@ -23,7 +23,7 @@ from kkrunner.files.manifest import (
     InputFiles,
     OutputFiles,
 )
-from kkrunner.files.paths import rooted_literal_pattern
+from kkrunner.files.paths import discovered_paths, rooted_literal_pattern
 from kkrunner.files.queries import (
     discover_members, ensure_directories,
 )
@@ -230,10 +230,12 @@ def _resolve_inputs(endpoint, manifest):
         for observed, on_target in ((local_members, False), (remote_members, True)):
             member_required = required and not (on_target and separate and policy == FileSyncPolicy.ALWAYS)
             for observed_path, kind in observed:
-                select(entry.discovered_member(
-                    observed_path, kind, remote=on_target,
+                local_path, remote_path = discovered_paths(
+                    entry, observed_path, remote=on_target,
                     map_other=map_source if on_target else map_other,
-                ), role, member_required)
+                )
+                select(replace(entry, local_path=local_path, remote_path=remote_path,
+                               kind=kind, remote_baseline=None), role, member_required)
     if not separate:
         # Discovery already established local member paths and kinds.
         # Only literal declarations not covered by that observation need

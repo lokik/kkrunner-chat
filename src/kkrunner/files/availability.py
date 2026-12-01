@@ -16,7 +16,7 @@ from functools import cache
 from kkrunner.files.manifest import OutputFiles
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import fsync_directory, sync_file_data
-from kkrunner.files.paths import directory_entry_path
+from kkrunner.files.paths import directory_entry_path, discovered_paths
 from kkrunner.files.queries import discover_members
 from kkrunner.support.decorators import depends_on, portable
 
@@ -250,15 +250,14 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 if excluded[path]:
                     continue
             collected = True
-            member = declaration.discovered_member(
-                path, member_kind, remote=remote, map_other=map_other,
-            )
-            local = member.local_path
+            local, target = discovered_paths(declaration, path, remote=remote, map_other=map_other)
             previous = known.get(local)
             if previous is None:
-                previous = replace(member, availability_state="pending" if remote else "available",
-                                 availability_message=None, optional=kind == "cache" or declaration.optional,
-                                 write=False)
+                previous = replace(declaration, local_path=local, remote_path=target,
+                                   kind=member_kind, remote_baseline=None,
+                                   availability_state="pending" if remote else "available",
+                                   availability_message=None, optional=kind == "cache" or declaration.optional,
+                                   write=False)
                 known[local] = previous
                 members[kind].append(previous)
             elif ("directory" if previous.kind == "tree" else previous.kind) != member_kind:
