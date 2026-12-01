@@ -26,20 +26,6 @@ def _validate_status_replies(identities, replies):
     return replies
 
 
-def query_native_status(backend, target, identities):
-    """Return decoded native facts, using shared polling for Slurm."""
-    if not identities:
-        return []
-    if backend.name == "slurm":
-        from kkrunner.client.slurm import status_slurm
-        return run_on_client_loop_sync(status_slurm, target, identities)
-    try:
-        replies = target.call(Operation.for_backend(backend, "status"), identities)
-    except (OSError, SubprocessError) as exc:
-        replies = _unavailable_status_replies(identities, exc)
-    return [decode_job_status(reply) for reply in _validate_status_replies(identities, replies)]
-
-
 def status_executions(*executions):
     """Query distinct identities in one configuration and return typed facts in input order."""
     if not executions:
@@ -54,7 +40,17 @@ def status_executions(*executions):
             raise ValueError("Run lacks a backend identity")
     identities = [execution.backend_id for execution in executions]
     unique = list(dict.fromkeys(identities))
-    observed = dict(zip(unique, query_native_status(first.backend.implementation, first.target, unique)))
+    backend, target = first.backend.implementation, first.target
+    if backend.name == "slurm":
+        from kkrunner.client.slurm import status_slurm
+        statuses = run_on_client_loop_sync(status_slurm, target, unique)
+    else:
+        try:
+            replies = target.call(Operation.for_backend(backend, "status"), unique)
+        except (OSError, SubprocessError) as exc:
+            replies = _unavailable_status_replies(unique, exc)
+        statuses = map(decode_job_status, _validate_status_replies(unique, replies))
+    observed = dict(zip(unique, statuses))
     return tuple(observed[identity] for identity in identities)
 
 
