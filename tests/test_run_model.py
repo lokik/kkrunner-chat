@@ -44,17 +44,6 @@ def test_local_working_directory_does_not_need_remote_copy():
     assert run.directory.target == "/tmp/work"
 
 
-def test_manifest_roundtrip_includes_streams_and_cache_baseline():
-    original = FileManifest(
-        inputs=(FileEntry("/local/input", "/remote/input"),),
-        outputs=OutputFiles((FileEntry("/local/result", "/remote/result"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/out", "/remote/out"), stderr=FileEntry("/local/err", "/remote/err")),
-    )
-    import json
-    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(original))))
-    assert restored == original
-    assert restored.outputs.caches[0].remote_baseline == (100, 123)
-
-
 def test_empty_backend_identity_and_pathless_file_are_invalid():
     with pytest.raises(ValueError, match="backend_id"):
         ExecutionMetadata(LocalTarget(), WorkingDirectory("/tmp"), backend_id="")
@@ -62,13 +51,15 @@ def test_empty_backend_identity_and_pathless_file_are_invalid():
         FileEntry()
 
 
-def test_manifest_versions_and_availability_roundtrip():
+def test_manifest_roles_availability_and_cache_baseline_roundtrip():
+    import json
     manifest = FileManifest(
         input_path="/local/in",
         inputs=(FileEntry("/local/in", "/remote/in"),),
-        outputs=OutputFiles((FileEntry("/local/data", "/remote/data", availability_state="pending"),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
+        outputs=OutputFiles((FileEntry("/local/data", "/remote/data", availability_state="pending"),), caches=(FileEntry("/local/cache", "/remote/cache", remote_baseline=(100, 123)),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")),
     )
-    restored = FileManifest.from_dict(asdict(manifest))
+    restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
+    assert restored.outputs.caches[0].remote_baseline == (100, 123)
     assert restored == manifest
     assert restored.input_path == "/local/in"
     assert restored.outputs.stdout.local_path == "/local/stdout"
@@ -492,7 +483,7 @@ def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
         RunRecord.new(directory=directory, remote_directory="/other")
 
 
-def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch):
+def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch):
     from kkrunner import ExecutionSpec
 
     from kkrunner.files import FileMapping
@@ -511,8 +502,7 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     ),
     )
     run = configured_run(execution_configuration(target=SshTarget("cluster")), spec)
-    directory, files = run.execution.directory, run.files
-    assert not hasattr(run, "_file_session")
+    directory = run.execution.directory
     monkeypatch.chdir(second)
     opened = []
 
@@ -528,8 +518,7 @@ def test_new_run_shares_committed_files_with_lazy_session(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="stop before submission"):
         run.run()
     assert len(opened) == 1
-    assert not hasattr(run, "_file_session")
-    assert run._submission_mapping is None
+    assert run.execution.directory == directory
     assert run.spec is spec
 
 

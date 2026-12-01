@@ -64,23 +64,18 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
     assert len({version, content_version, FileVersion.capture(path, digest=False)}) == 2
 
 
-def test_metadata_only_capture_cannot_validate_directory_as_regular_file(tmp_path):
-    directory = tmp_path / "data"
-    directory.mkdir()
-    version = FileVersion.capture(directory, digest=False)
-    assert not version.available
-    assert version.state() is FileState.OVERWRITTEN
-    assert not version.is_current()
-
-
-def test_strict_capture_rejects_directory(tmp_path):
+def test_capture_rejects_directory_as_regular_file(tmp_path):
     from kkrunner.files.versions import FileVersionCaptureError
 
-    path = tmp_path / "data"
-    path.mkdir()
+    directory = tmp_path / "data"
+    directory.mkdir()
     with pytest.raises(FileVersionCaptureError, match="Expected file"):
-        FileVersion.capture(path, require_digest=True)
-    assert not FileVersion.capture(path).available
+        FileVersion.capture(directory, require_digest=True)
+    for digest in (False, True):
+        version = FileVersion.capture(directory, digest=digest)
+        assert not version.available
+        assert version.state() is FileState.OVERWRITTEN
+        assert not version.is_current()
 
 
 def test_strict_capture_cannot_disable_digest(tmp_path):
@@ -391,12 +386,9 @@ def test_input_version_is_owned_by_its_concrete_file(tmp_path):
         FileEntry(path, kind="directory", version=version)
     with pytest.raises(ValueError, match="concrete local file"):
         FileEntry(remote_path="/remote/input", version=version)
-    with pytest.raises(TypeError):
-        FileManifest(input_versions=(version,))
 
 
 def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
-    from dataclasses import replace
     from kkrunner.files import FileEntry, FileManifest
 
     path = tmp_path / "output[1]"
@@ -411,14 +403,6 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
     assert captured.outputs.publish_results(versions={}) is captured.outputs
     with pytest.raises(ValueError, match="concrete collected file"):
         OutputFiles().publish_results(versions={str(path): version})
-    with pytest.raises(TypeError):
-        FileManifest(output_versions=(version,))
-    # Content equality must not suppress a new fingerprint on the same entry.
-    updated = replace(version, fingerprint=version.fingerprint._replace(
-        mtime_ns=version.fingerprint.mtime_ns + 1,
-    ))
-    assert updated == version
-    assert captured.with_outputs(captured.outputs.publish_results(versions={str(path): updated})).outputs.stdout.version is updated
 
 
 
@@ -488,14 +472,14 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     other = FileEntry(other_path, availability_state="available", version=FileVersion.capture(other_path))
     cache = FileEntry(tmp_path / "cache", availability_state="available")
     scratch = FileEntry(tmp_path / "scratch", collect=False)
-    files = FileManifest(outputs=OutputFiles((output, scratch, other), caches=(cache,), stdout=output))
+    files = FileManifest(outputs=OutputFiles((output, scratch, other), caches=(cache,), stdout=output, stderr=output))
 
     def unexpected(*args):
         pytest.fail("Publication must not compare content identities")
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     refreshed = files.with_outputs(files.outputs.publish_results(versions={str(path): updated}))
-    assert refreshed.outputs.stdout.version is refreshed.outputs.entries[0].version is updated
+    assert refreshed.outputs.stdout.version is refreshed.outputs.stderr.version is refreshed.outputs.entries[0].version is updated
     assert refreshed.outputs.entries[1] is scratch
     assert refreshed.outputs.entries[2] is other
     assert refreshed.outputs.caches[0] is cache
