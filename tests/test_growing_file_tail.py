@@ -134,6 +134,29 @@ def test_bounded_chunks(tmp_path, sources):
     assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == []
 
 
+@pytest.mark.parametrize("frozen", [False, True])
+def test_read_batch_respects_observed_end_during_append(tmp_path, monkeypatch, sources, frozen):
+    path = tmp_path / "out"
+    path.write_bytes(b"first")
+    paths, offsets = {"out": path}, {"out": 0}
+    limits = output_sizes(paths, sources)
+    original_stat = os.fstat
+
+    def observe(fd):
+        info = original_stat(fd)
+        if fd == sources["out"].fileno() and info.st_size == 5:
+            with path.open("ab") as stream:
+                stream.write(b"second")
+        return info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", observe)
+        assert list(read_output_chunks(
+            paths, offsets, sources, max_sizes=limits if frozen else None,
+        )) == [("out", b"first")]
+    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
+
+
 def test_replaced_path_keeps_original_inode(tmp_path, sources):
     path = tmp_path / "out"
     path.write_bytes(b"old")
