@@ -2,7 +2,7 @@ Declare the files a run uses
 ==============================
 
 A file manifest lists the files a run may read, create or modify. KKRunner
-builds it from the file fields of :class:`~kkrunner.ExecutionSpec` and uses it
+builds it from :class:`~kkrunner.files.FilePlan` and uses it
 for transfers, output checks, captured file versions and managed-run
 reservations. Declare all files the program uses; these declarations do not
 restrict the process's filesystem access.
@@ -102,20 +102,20 @@ still needs. They cover the declared read and write paths, including caches,
 stdout/stderr and transfer destinations; sharing a working directory does not
 reserve the entire directory.
 
-A tracked run reserves its files at ``submit()``,
+A tracked run reserves its files during ``run()`` or ``submit()``,
 before uploads, opening outputs or starting the command. The reservation lasts
 until the managed run reaches a terminal state, including any transfers and
 required result processing. Detaching observation does not release it.
 
 Coordination applies to runs in the same ``RunStore``, even when different
-manager instances or projects use that store. ``ProjectRunManager`` uses
-the same mechanism. Untracked ``tracked=False`` calls and separate stores do
+manager instances or projects use that store. A RunManager associated with a
+ProjectRepository uses the same mechanism. Untracked ``tracked=False`` calls and separate stores do
 not coordinate these reservations.
 
 Historical result retrieval and save-only preprocessing check active runs in
-the configured stores and use a single internal, process-wide memory store
-for their temporary reservations. All run managers in the process check this
-store automatically; callers need no special memory-backed manager or
+the configured stores and use scoped, process-local file reservations.
+All run managers in the process check these reservations automatically;
+callers need no special memory-backed manager or
 project assignment. No fictitious calculation is added to application
 history. Other processes cannot see these temporary reservations. Historical
 retrieval never replaces existing destination files. It restores only concrete
@@ -183,16 +183,17 @@ file policy, and empty directories are retained. Destination-only files
 are not deleted by synchronization. Captured identities belong to regular
 files; directories record existence only. A directory remains a recursive
 reservation even when its members have been resolved.
-Historical applications should verify captured files before interpreting them.
-:class:`~kkrunner.runs.HistoricalFileMismatchError` indicates that historical content
-was replaced. A missing required local output is an ``FILES`` failure;
-a failed remote transfer is a ``DOWNLOAD`` failure. Optional missing outputs
+Historical applications should check ``record.files.state`` before interpreting
+captured files. It distinguishes current, missing, overwritten and unavailable
+files. A missing required declaration is a ``DISCOVERY`` failure; a later local
+collection failure is a ``FILES`` failure and a failed remote transfer is a
+``DOWNLOAD`` failure. Optional missing outputs
 are recorded as skipped.
 
 Read files during a running calculation
 ----------------------------------------
 
-``kkrunner.runs.files.snapshot_file(record, file)`` reads the currently visible contents
+``FileAccess(record.execution.target).snapshot_file(record, file)`` reads the currently visible contents
 of a declared output, saved stdout/stderr stream, or cache. It works while the
 calculation is running and after completion. A submitted ``Run`` with a
 supported local or SSH target also offers ``run.snapshot_file(file)``,
@@ -200,10 +201,11 @@ independently of whether it is tracked.
 
 .. code-block:: python
 
-   from kkrunner.runs.files import snapshot_file
+   from kkrunner.client import FileAccess
 
    # Given a saved RunRecord (load it from the store if necessary):
-   current_bytes = snapshot_file(record, "progress.dat")
+   access = FileAccess(record.execution.target)
+   current_bytes = access.snapshot_file(record, "progress.dat")
    # Or use the live Run directly:
    current_bytes = run.snapshot_file("progress.dat")
    copy_path = run.snapshot_file(
@@ -226,4 +228,4 @@ of any local output already synchronized.
 **A snapshot is not a consistent point-in-time copy.** The producer may
 continue appending or rewriting while it is being read. This observational
 API intentionally differs from the verified, terminal-only
-``retrieve_result_files()`` and final output synchronization.
+``RunManager.retrieve_result_files()`` and final output synchronization.
