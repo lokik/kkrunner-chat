@@ -94,7 +94,7 @@ def _manifest_accesses(files, directory, *, remote, collecting=False):
     def accesses(entries):
         return {ref for _, ref in _manifest_references(files, directory, entries, remote=remote)}
 
-    caches = files.caches
+    caches = files.outputs.caches
     outputs = chain(files.outputs.stream_entries, files.outputs.entries)
     if collecting:
         # Collection reads the producer's results. The client may also
@@ -176,7 +176,7 @@ def _record_accesses(record, *, remote):
     # Cache paths remain reserved during processing, without hashing their
     # mutable contents or expanding the original wildcard declarations.
     reads = {ref for _, ref in _manifest_references(
-        files, directory, (entry for entry in files.caches if not entry.is_pattern()),
+        files, directory, (entry for entry in files.outputs.caches if not entry.is_pattern()),
         remote=False,
     )}
     # A recorded directory is a namespace declaration, not a content version.

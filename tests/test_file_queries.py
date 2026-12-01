@@ -476,7 +476,7 @@ def test_cache_preparation_batches_patterns_and_exact_metadata(tmp_path):
     for name in ("one.pot", "two.pot", "three.cache"):
         (local / name).write_bytes(b"cache")
     _, staged_files = file_session_module.prepare_submission(files.target, files.files, staging_directory, spec=spec)
-    caches = {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
+    caches = {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
               if entry.remote_baseline is not None}
     assert calls == [
         ((str(remote / "*.pot"), str(remote / "*.cache"), str(remote / "exact"), str(remote / "missing")),
@@ -534,7 +534,7 @@ def test_final_cache_discovery_does_not_hash_contents(tmp_path):
     calls.clear()
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert set(names) <= {Path(cache.remote_path).name
-                          for cache in files.caches if cache.remote_path is not None}
+                          for cache in files.outputs.caches if cache.remote_path is not None}
     # Discovery freezes membership without historical cache hashing.
     assert [(sources, root, digest) for sources, root, digest in calls if root is not None] == [
         (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),

@@ -489,12 +489,12 @@ def test_unchanged_file_availability_keeps_history_timestamp(store, tmp_path):
     ))
     record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE)
     failed = _update_file_availabilities(record, {output: ("failed", "missing")})
-    assert failed.files.stdout.availability_state == "failed"
+    assert failed.files.outputs.stdout.availability_state == "failed"
     assert _update_file_availabilities(failed, {output: ("failed", "missing")}) == failed
     assert store.get(record.id) == failed
     restored = _update_file_availabilities(failed, {output: ("available", None)})
-    assert restored.files.stdout.availability_state == "available"
-    assert restored.files.stdout.availability_message is None
+    assert restored.files.outputs.stdout.availability_state == "available"
+    assert restored.files.outputs.stdout.availability_message is None
     assert store.get(record.id) == restored
 
 

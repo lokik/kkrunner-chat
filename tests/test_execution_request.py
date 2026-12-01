@@ -121,7 +121,7 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert manifest.inputs[-1].kind == "tree" and manifest.inputs[-1].optional
     assert manifest.outputs[0].kind == "file" and manifest.outputs[0].collect
     assert manifest.outputs[1].kind == "tree" and not manifest.outputs[1].collect
-    assert manifest.caches[0].optional
+    assert manifest.outputs.caches[0].optional
     assert all(entry.availability_state is None for entry in manifest.inputs)
     assert manifest.outputs[1].availability_state is None
     assert all(entry.availability_state == "pending" for _, entries in manifest.outputs.result_groups() for entry in entries)
@@ -975,7 +975,7 @@ def test_output_pattern_with_stream_spelling_is_not_removed(tmp_path):
         file_plan=FilePlan(directory=tmp_path, output_file=stream, output_files=(FileSpec(stream, kind="pattern"),)),
     )
     found = local_manifest(FileManifest.from_plan(spec.file_plan), ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert found.stdout.local_path == str(stream)
+    assert found.outputs.stdout.local_path == str(stream)
     output, = found.outputs
     assert output.local_path == str(member)
     assert output.kind == "file"

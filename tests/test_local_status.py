@@ -98,10 +98,10 @@ def test_local_status_projection_and_identity_recovery_are_independent(
     assert queried.message == "backend message"
     assert queried.failure_phase == phase
     if stream_state is None:
-        assert files.stdout.availability_state == "pending"
+        assert files.outputs.stdout.availability_state == "pending"
     else:
-        assert projected.stdout.availability_state == stream_state
-        assert files.stdout.availability_state == "pending"
+        assert projected.outputs.stdout.availability_state == stream_state
+        assert files.outputs.stdout.availability_state == "pending"
 
 
 def test_local_status_without_manifest_keeps_backend_facts(monkeypatch, tmp_path):

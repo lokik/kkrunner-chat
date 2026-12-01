@@ -127,8 +127,8 @@ def test_retry_failed_download_preserves_backend_then_captures_clean_snapshot(tm
         assert resumed.state is RunState.FINISHED
         assert resumed.file_state is RunFileState.COLLECTING
         assert resumed.execution == failed.execution
-        assert resumed.files.stdout.availability_state == "pending"
-        assert resumed.files.stdout.availability_message is None
+        assert resumed.files.outputs.stdout.availability_state == "pending"
+        assert resumed.files.outputs.stdout.availability_message is None
         assert resumed.finished_at is None
         assert resumed.file_failure_phase is None
         assert output.read_bytes() == b"partial"
@@ -179,7 +179,7 @@ def test_collect_files_retains_previously_available_artifacts(tmp_path, monkeypa
     def collect(target, manifest, status, **kwargs):
         retried = manager.store.get(record.id)
         assert manifest == retried.files
-        assert retried.files.stdout.availability_state == "available"
+        assert retried.files.outputs.stdout.availability_state == "available"
         assert retried.files.outputs[0].availability_state == "pending"
         assert retried.files.outputs[0].availability_message is None
         output.write_text("already available")
@@ -245,7 +245,7 @@ def test_diagnostic_capture_error_preserves_native_outcome(tmp_path, monkeypatch
     assert saved.failure_phase is phase
     assert saved.message == "native outcome"
     assert saved.files.captured_at is None
-    assert saved.files.stdout.availability_state == "available"
+    assert saved.files.outputs.stdout.availability_state == "available"
 
 
 @pytest.mark.parametrize("operation", ("update", "refresh"))
@@ -277,7 +277,7 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
     saved = manager._apply_file_observation(record.update_native(status)) if operation == "update" else manager.refresh((record,), retrieve_ended=True)[0]
     assert saved.state == RunState.FAILED
     assert saved.failure_phase == FailurePhase.LAUNCH
-    assert saved.files.stdout.availability_state == "skipped"
+    assert saved.files.outputs.stdout.availability_state == "skipped"
     assert saved.files.captured_at is None
     assert not saved.files.outputs.versions_by_path()
     assert output.read_text() == "old output"

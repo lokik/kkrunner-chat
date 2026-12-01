@@ -679,7 +679,7 @@ def test_file_completion_does_not_reinterpret_late_launch_failure(tmp_path):
     output.write_text("confirmed output")
     completed = manager.collect_files(current)
     assert completed.file_state == RunFileState.DONE
-    assert completed.files.stdout.availability_state == "available"
+    assert completed.files.outputs.stdout.availability_state == "available"
     assert tuple(completed.files.outputs.versions_by_path().values())[0].is_current()
 
 
@@ -975,10 +975,10 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     if decision == "publication_error":
         assert fields["file_state"] == RunFileState.FAILED
         assert fields["file_failure_phase"] == FailurePhase.OUTPUT
-        assert fields["files"].stdout.availability_state == "failed"
+        assert fields["files"].outputs.stdout.availability_state == "failed"
     else:
         assert fields["file_state"] == RunFileState.DONE
-        assert fields["files"].stdout.availability_state == "skipped"
+        assert fields["files"].outputs.stdout.availability_state == "skipped"
 
 
 def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
@@ -993,7 +993,7 @@ def test_publication_error_is_not_replaced_by_stream_cleanup_error(tmp_path):
     fields, error = collect_result_files(record, close_error=OSError("close failed"))
     assert str(error) == fields["file_message"] == "publisher lost"
     assert fields["file_failure_phase"] == FailurePhase.OUTPUT
-    assert fields["files"].stdout.availability_state == "failed"
+    assert fields["files"].outputs.stdout.availability_state == "failed"
 
 
 def test_refresh_delegates_status_eligibility_to_client(tmp_path, monkeypatch):
@@ -1244,7 +1244,7 @@ def test_interrupted_collection_keeps_confirmed_partial_progress(tmp_path, monke
     assert run.return_code == 0
     assert run.file_state is RunFileState.COLLECTING
     assert run.file_failure_phase is None
-    assert run.files.stdout.availability_state == "available"
+    assert run.files.outputs.stdout.availability_state == "available"
     assert not hasattr(run, "_file_session")
     if tracked:
         assert manager.store.get(run.id).files == run.files

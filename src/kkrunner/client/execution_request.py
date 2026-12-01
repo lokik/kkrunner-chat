@@ -20,8 +20,8 @@ def require_named_files(plan, files, *, allow_live_streams=False,
     for value, entry, live in (
         (plan.input_file, files.input, False),
         (plan.stdin, files.stdin, allow_live_streams),
-        (plan.output_file, files.stdout, allow_live_streams),
-        (plan.error_file, files.stderr, allow_live_streams),
+        (plan.output_file, files.outputs.stdout, allow_live_streams),
+        (plan.error_file, files.outputs.stderr, allow_live_streams),
     ):
         if value is not None and not live and (entry is None or entry.local_path is None):
             raise ValueError(message)
@@ -46,7 +46,7 @@ def target_request(spec, directory, files, *, selected_entries):
         # Keep literal declarations protected even if no input was staged.
         if entry is not primary and entry is not stdin and not entry.is_pattern():
             protected[path(entry)] = None
-    for entry in files.caches:
+    for entry in files.outputs.caches:
         (patterns if entry.is_pattern() else protected)[path(entry)] = None
 
     def arguments(argv):
@@ -62,8 +62,8 @@ def target_request(spec, directory, files, *, selected_entries):
         "directory": directory.target,
         "input_file": None if primary is None else path(primary),
         "stdin": None if stdin is None else path(stdin),
-        "output_file": None if files.stdout is None else path(files.stdout),
-        "error_file": None if files.stderr is None else path(files.stderr),
+        "output_file": None if files.outputs.stdout is None else path(files.outputs.stdout),
+        "error_file": None if files.outputs.stderr is None else path(files.outputs.stderr),
         "protected_files": list(protected),
         "protected_patterns": list(patterns),
         "output_declarations": [[path(entry), entry.kind] for entry in files.outputs],

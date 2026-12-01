@@ -703,7 +703,7 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     failed = _update_file_availabilities(completed, updates)
     assert failed.updated_at == stamps[0]
     assert len(stamps) == 1
-    assert failed.files.stdout.availability_state == "failed"
+    assert failed.files.outputs.stdout.availability_state == "failed"
     assert failed.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
     assert failed.finished_at == completed.finished_at
     assert failed.state == completed.state
@@ -740,9 +740,9 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
 
     monkeypatch.setattr(FileVersion, "__eq__", unexpected)
     refreshed = record.update_files(files=requested)
-    assert refreshed.files.stdout.version.fingerprint == updated.fingerprint
+    assert refreshed.files.outputs.stdout.version.fingerprint == updated.fingerprint
     if store is not None:
-        assert store.get(record.id).files.stdout.version.fingerprint == updated.fingerprint
+        assert store.get(record.id).files.outputs.stdout.version.fingerprint == updated.fingerprint
     if storage != "disk":
         assert refreshed.update_files(files=refreshed.files) is refreshed
 
@@ -753,7 +753,7 @@ def test_file_progress_publishes_refreshed_fingerprint(tmp_path, storage, monkey
     ))
     late = captured.update_files(files=files)
     assert late.updated_at == captured.updated_at
-    assert late.files.stdout.version.fingerprint == updated.fingerprint
+    assert late.files.outputs.stdout.version.fingerprint == updated.fingerprint
 
 
 
@@ -793,8 +793,8 @@ def test_collection_publication_uses_record_change_predicate(tmp_path, memory, m
     fields["files"] = files.publish_results(versions={str(path): updated})
     refreshed = publish_file_fields(record, fields)
     assert writes == [True]
-    assert refreshed.files.stdout.version.fingerprint == updated.fingerprint
-    assert store.get(record.id).files.stdout.version.fingerprint == updated.fingerprint
+    assert refreshed.files.outputs.stdout.version.fingerprint == updated.fingerprint
+    assert store.get(record.id).files.outputs.stdout.version.fingerprint == updated.fingerprint
 
 
 @pytest.mark.parametrize("memory", [False, True])

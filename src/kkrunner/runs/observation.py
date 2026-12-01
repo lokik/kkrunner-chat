@@ -47,7 +47,7 @@ def follow_record(record, on_output, *, from_start=False):
     if record.state.is_terminal and (record.files.captured_at is not None or not record.is_active):
         if from_start:
             entries = {kind: entry for kind, entry in (
-                ("out", record.files.stdout), ("err", record.files.stderr),
+                ("out", record.files.outputs.stdout), ("err", record.files.outputs.stderr),
             ) if entry is not None and entry.version is not None}
             paths = select_stream_paths({
                 kind: os.path.abspath(entry.local_path) for kind, entry in entries.items()

@@ -166,7 +166,7 @@ def test_remote_file_declarations_are_target_only_and_single_sourced(tmp_path):
     assert "client_sync" not in complete
     assert "staging" not in complete
     assert manifest.outputs[0].remote_path == str(remote_dir / "plot-*.dat")
-    assert manifest.caches[0].remote_path == str(remote_dir / "restart.dat")
+    assert manifest.outputs.caches[0].remote_path == str(remote_dir / "restart.dat")
 
 
 @pytest.mark.parametrize("backend,detached", [(DirectBackend, True), (SupervisedBackend, False)])

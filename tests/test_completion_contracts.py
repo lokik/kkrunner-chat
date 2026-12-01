@@ -279,7 +279,7 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
     saved = manager.store.get(run.id)
     assert saved.file_state == RunFileState.FAILED
     assert saved.files.captured_at is None
-    assert saved.files.stdout.availability_state == "failed"
+    assert saved.files.outputs.stdout.availability_state == "failed"
     assert saved.state == RunState.FINISHED
     assert saved.return_code == 0
     assert not hasattr(run, "_file_session")
@@ -778,12 +778,12 @@ def test_native_close_interrupt_does_not_replace_submission_failure(
         assert saved.state is RunState.FAILED
         assert saved.failure_phase is FailurePhase.SUBMISSION
         assert saved.file_state is RunFileState.DONE
-        assert saved.files.stdout.availability_state == "skipped"
+        assert saved.files.outputs.stdout.availability_state == "skipped"
         assert not saved.is_active
     else:
         assert saved.state is RunState.SUBMITTING
         assert saved.is_active
-        assert saved.files.stdout.availability_state == "pending"
+        assert saved.files.outputs.stdout.availability_state == "pending"
     assert saved.message == str(failure)
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
@@ -829,7 +829,7 @@ def test_interrupted_rejection_publication_settles_without_resubmitting(
     assert saved.message == str(failure)
     assert saved.execution.backend_id is None
     assert saved.file_state is RunFileState.DONE
-    assert saved.files.stdout.availability_state == "skipped"
+    assert saved.files.outputs.stdout.availability_state == "skipped"
     assert not saved.is_active
     assert run._native_scope is None
     owner = manager.store.observation_lock(saved)
@@ -994,7 +994,7 @@ def test_completion_publishes_owned_manifest_once_and_retains_native_progress(tm
         run._set_file_state(files=manifest, file_state=RunFileState.DONE)
     assert run.exception is None
     assert len(calls) == 1 and calls[0] is manifest
-    assert run.files.stdout.local_path == str(path)
+    assert run.files.outputs.stdout.local_path == str(path)
     assert run.return_code == 0
     assert run.file_state == RunFileState.DONE
 

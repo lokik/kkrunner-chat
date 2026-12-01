@@ -275,11 +275,11 @@ def record_result_patterns(files, observations, *, remote_to_local=None, require
                 entry = replace(entry, optional=False)
             yield entry
 
-    caches = resolved_entries("cache", files.caches)
+    caches = resolved_entries("cache", files.outputs.caches)
     outputs = tuple(resolved_entries("output", files.outputs))
     return replace(files, outputs=OutputFiles(outputs,
                                               bind_cache_baselines(caches) if remote else tuple(caches),
-                                              stdout=files.stdout, stderr=files.stderr),
+                                              stdout=files.outputs.stdout, stderr=files.outputs.stderr),
                    failed_declarations=(*files.failed_declarations, *diagnostics))
 
 

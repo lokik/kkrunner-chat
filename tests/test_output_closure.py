@@ -344,7 +344,7 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     assert not hasattr(run, "_file_session")
     if remote:
         assert run.execution.directory.remote == "/remote"
-        assert run.files.stdout.remote_path == "/remote/out"
+        assert run.files.outputs.stdout.remote_path == "/remote/out"
         assert run.file_state == RunFileState.FAILED
     else:
         assert run.backend_id == "native-1"

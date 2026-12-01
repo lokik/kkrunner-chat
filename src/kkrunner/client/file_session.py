@@ -153,7 +153,7 @@ def _resolve_inputs(endpoint, manifest):
         (role, entry)
         for role, entries in (
             ("input", manifest.inputs),
-            ("cache", () if is_local else manifest.caches),
+            ("cache", () if is_local else manifest.outputs.caches),
         )
         for entry in entries if entry is not None
     ]
@@ -304,7 +304,7 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
 
 def _observe_staged_files(endpoint, manifest, plan, observation_paths, digest_paths, digests):
     """Consume input identity and cache baseline evidence in one pass."""
-    caches = manifest.caches
+    caches = manifest.outputs.caches
     capture_caches = bool(caches) and FileSyncPolicy(manifest.output_sync) != FileSyncPolicy.NEVER
     if capture_caches:
         remote_root = manifest.mapping.remote_root
@@ -382,7 +382,7 @@ def _materialize_inputs(endpoint, manifest, plan, input_targets, *, sync, digest
                 endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
             _stage_regular_inputs(endpoint, manifest, plan, digests)
 
-    caches = manifest.caches
+    caches = manifest.outputs.caches
     if local:
         from kkrunner.files.availability import snapshot_paths
 
@@ -446,8 +446,8 @@ def prepare_submission(endpoint, manifest, directory, *, spec, allow_live_stream
             raise ValueError("Submission requires a committed file mapping")
         if endpoint.is_local:
             require_named_files(spec.file_plan, manifest, allow_live_streams=allow_live_streams)
-        elif (manifest.stdout is not None and manifest.stderr is not None
-                and manifest.stdout.local_path == manifest.stderr.local_path):
+        elif (manifest.outputs.stdout is not None and manifest.outputs.stderr is not None
+                and manifest.outputs.stdout.local_path == manifest.outputs.stderr.local_path):
             raise ValueError("Remote stdout and stderr must have distinct output files")
         _flush_declared_handles(spec.file_plan)
         if not endpoint.is_local:

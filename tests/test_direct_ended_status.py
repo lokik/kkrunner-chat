@@ -124,7 +124,7 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     completed = manager.store.get(record.id)
     assert completed.state == RunState.FINISHED
     assert completed.return_code is None
-    assert completed.files.stdout.availability_state == "skipped"
+    assert completed.files.outputs.stdout.availability_state == "skipped"
     assert completed.file_state == RunFileState.READY
     manager.retry_postprocessing(completed, lambda outcome: None)
     assert manager.store.get(completed.id).file_state == RunFileState.POSTPROCESSED

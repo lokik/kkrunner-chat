@@ -220,8 +220,8 @@ def test_none_stream_paths_are_live_only(tmp_path, monkeypatch):
     assert not (tmp_path / "err.txt").exists()
     attached = open_native_run(ExecutionClient(SupervisedBackend), _record(tmp_path, runner.backend_id, stdout=False, stderr=False))
     assert attached.backend_id == runner.backend_id
-    assert attached.files.stdout is None
-    assert attached.files.stderr is None
+    assert attached.files.outputs.stdout is None
+    assert attached.files.outputs.stderr is None
     assert attached.state == RunState.FINISHED
 
 
@@ -279,7 +279,7 @@ def test_cancelled_run_preserves_partial_stream_availability(tmp_path):
     out.write_bytes(b"partial output\n")
     files = FileManifest(outputs=OutputDeclarations(stdout=FileEntry(local_path=str(out), availability_state="pending")))
     manifest = local_manifest(files, ExecutionStatus(RunState.CANCELLED))
-    assert manifest.stdout.availability_state == "available"
+    assert manifest.outputs.stdout.availability_state == "available"
     assert out.read_bytes() == b"partial output\n"
 
 

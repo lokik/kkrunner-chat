@@ -91,7 +91,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert {version.path.name for version in files.outputs.versions_by_path().values()} == {
         "stdout", "stderr", "result.dat", "result",
     }
-    assert any(cache.availability_state == "available" for cache in files.caches)
+    assert any(cache.availability_state == "available" for cache in files.outputs.caches)
     assert all(version.is_current() for version in (*files.inputs.versions, *files.outputs.versions_by_path().values()))
     assert FileManifest.from_dict(asdict(files)).mapping == files.mapping
 
@@ -246,7 +246,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     assert failed.state == RunState.FINISHED
     assert failed.file_state == RunFileState.FAILED
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
-    assert failed.files.stdout.availability_state == "failed"
+    assert failed.files.outputs.stdout.availability_state == "failed"
     assert failed.files.captured_at is None
 
 

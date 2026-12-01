@@ -161,7 +161,7 @@ def test_remote_provenance_uses_target_input_and_final_cache_without_sync(tmp_pa
     target_cache.write_bytes(b"new cache")
     manifest = discover_and_collect(part_files, ExecutionStatus(RunState.FINISHED, return_code=None))
     assert manifest.inputs.version(local / "input.txt") == version
-    assert manifest.caches[0].local_path == str(local / "cache.dat")
+    assert manifest.outputs.caches[0].local_path == str(local / "cache.dat")
     assert target_cache.read_bytes() == b"new cache"
 
 
@@ -1187,7 +1187,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
     assert (local / "cache-one.dat").read_text() == "cache"
     assert {version.path.name for version in files.outputs.versions_by_path().values()} == {"result-one.dat"}
     assert any(cache.local_path == str(local / "cache-one.dat")
-               and cache.availability_state == "available" for cache in files.caches)
+               and cache.availability_state == "available" for cache in files.outputs.caches)
 
 
 @pytest.mark.parametrize("sync", [False, True])
@@ -1302,7 +1302,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
         assert not queries
         return
     assert len(queries) == 1 and queries[0][1] is False
-    before = {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
+    before = {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
                   if entry.remote_baseline is not None}
     assert before == {
         **{str(remote / name): ("directory",) for name in ("first", "second")},
@@ -1357,7 +1357,7 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
     assert {version.path: version.digest for version in staged_files.inputs.versions} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
-    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
+    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
               if entry.remote_baseline is not None} == (
         {str(remote / "cache-only"): ("directory",),
          str(remote / "cache-only" / "data"): tuple(file_fingerprint(remote / "cache-only" / "data"))}
@@ -1387,7 +1387,7 @@ def test_cache_tree_baselines_follow_path_components_and_overlap(tmp_path):
     _, captured = file_session_module.prepare_submission(
         session.target, session.files, directory, spec=spec, sync=False,
     )
-    assert {entry.remote_path: entry.remote_baseline for entry in captured.caches
+    assert {entry.remote_path: entry.remote_baseline for entry in captured.outputs.caches
             if entry.remote_baseline is not None} == {
         **{str(remote / name): ("directory",) for name in ("tree", "tree/nested")},
         **{str(remote / name / "data"): tuple(file_fingerprint(remote / name / "data"))
@@ -1429,7 +1429,7 @@ def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
     assert len(calls) == 1
     assert calls[0][1]["digest"] == {str(remote / "input[1].dat"): None}
     assert staged_files.inputs.version(local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
-    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
+    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
               if entry.remote_baseline is not None} == {
         str(remote / "cache-one.dat"): tuple(file_fingerprint(remote / "cache-one.dat")),
     }
@@ -1658,7 +1658,7 @@ def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
     assert {version.path: version.digest for version in staged_files.inputs.versions} == {
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
-    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
+    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
               if entry.remote_baseline is not None} == {
         str(remote / names[2]): ("directory",),
         str(remote / names[2] / "data"): tuple(file_fingerprint(remote / names[2] / "data")),
@@ -1880,7 +1880,7 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
         assert not local.exists()
     else:
         assert (local / "data").read_bytes() == (b"changed cache" if changed else b"cache")
-        root = next(cache for cache in session.files.caches if cache.local_path == str(local))
+        root = next(cache for cache in session.files.outputs.caches if cache.local_path == str(local))
         assert root.availability_state == "available"
 
 def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
@@ -1909,8 +1909,8 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
     session = file_fixture(target, files)
     discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
     assert transfer_log.downloads == [(remote / "changed", local / "changed")]
-    assert all(entry.remote_baseline is None for entry in session.files.caches)
-    assert len({entry.remote_path for entry in session.files.caches}) == len(session.files.caches)
+    assert all(entry.remote_baseline is None for entry in session.files.outputs.caches)
+    assert len({entry.remote_path for entry in session.files.outputs.caches}) == len(session.files.outputs.caches)
     assert (local / "same").read_text() == "same"
     assert (local / "changed").read_text() == "new and longer"
 
@@ -2042,7 +2042,7 @@ def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeyp
         assert auxiliary.digest == original(remote / "aux" / "data")
     else:
         assert auxiliary is None
-    before = {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
+    before = {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
                   if entry.remote_baseline is not None}
     assert before == {str(remote / "cache"): ("directory",),
                       str(remote / "cache" / "data"): tuple(file_fingerprint(remote / "cache" / "data"))}
@@ -2176,7 +2176,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     assert {version.path.name: version.digest for version in staged_files.inputs.versions} == {
         name: original(remote / name) for name in names[:2]
     }
-    baselines = {entry.remote_path: entry.remote_baseline for entry in staged_files.caches
+    baselines = {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches
               if entry.remote_baseline is not None}
     assert baselines == {
         str(remote / name): tuple(file_fingerprint(remote / name))
