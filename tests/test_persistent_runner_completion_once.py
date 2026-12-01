@@ -1,114 +1,83 @@
 """Durable Run completion: passive reads, once-only commits and observation recovery."""
 
 from kkrunner.runs.records import RunRecord
-from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner import FilePlan
-from ._helpers import use_test_native
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-
-from unittest.mock import AsyncMock, Mock
-
-from tests._helpers import live_cancel
 
 import pytest
 
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
-from kkrunner import ExecutionSpec, Run, RunState, RunStore
+from kkrunner import RunState, RunStore
 from kkrunner.backends import SupervisedBackend
-from kkrunner.execution import ExecutionStatus
 
 from kkrunner.runs.manager import RunManager
 from kkrunner.files import FileManifest
 
 
-def _run(tmp_path, monkeypatch, *, manager=None, client=None, record=None, callback=None, output_file=None):
-    """Use an attached Run, controlling only backend observation."""
+def _run(tmp_path, monkeypatch, *, manager=None, acknowledgements=None, record=None,
+         callback=None, output_file=None):
+    """Attach to a record and control only the native transport replies."""
+    from kkrunner.targets import LocalTarget
+    from kkrunner.backends.config import BackendConfig
+    from kkrunner.backends.support.messages import status_reply
+
     manager = manager or RunManager(RunStore(tmp_path / "runs"))
-    client = client or execution_configuration(SupervisedBackend)
-    acknowledgements = getattr(client, "_test_acknowledgements", None)
-    if acknowledgements is None:
-        acknowledgements = []
-        client._test_acknowledgements = acknowledgements
-        def acknowledge(execution):
-            acknowledgements.append(execution.backend_id)
-
-        def acknowledge_submission(execution):
-            pass
-
-        client.acknowledge = acknowledge
-        client.acknowledge_submission = acknowledge_submission
-    use_test_native(monkeypatch, client)
-
-    spec = ExecutionSpec(("true",), file_plan=FilePlan(directory=str(tmp_path), output_file=output_file))
+    acknowledgements = [] if acknowledgements is None else acknowledgements
     if record is None:
-        record = manager.store.save(RunRecord.new(store=manager.store,
-            directory=tmp_path, target=client.target, backend=client.backend,
-            files=FileManifest.from_plan(spec.file_plan),
+        files = FileManifest.from_plan(FilePlan(directory=tmp_path, output_file=output_file))
+        record = manager.store.save(RunRecord.new(
+            store=manager.store, directory=tmp_path, backend=BackendConfig(SupervisedBackend.name),
+            files=files, detached=True,
         ))
-        record = save_snapshot(
-            record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-            execution=record.execution.submitted("backend-job"),
-        )
-    record = record.update_native(ExecutionStatus(RunState.RUNNING))
-    run = Run(manager=manager, record=record, callback=callback)
-    job = run
-    complete = Event()
+        record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                               execution=record.execution.submitted("backend-job"))
+    run = manager.attach(record, callback=callback)
+    complete, observing = Event(), Event()
+    reply = None
+    status = {"state": "running"}
 
-    observed = None
-    observation_entered = Event()
+    async def follow(target, operation, identity, receive, **options):
+        assert operation.method == "follow" and identity == run.backend_id
+        observing.set()
+        assert await asyncio.to_thread(complete.wait, 5)
+        return reply
 
-    def wait_for_backend(**kwargs):
-        nonlocal observed
-        observed = run.record
-        observation_entered.set()
-        assert complete.wait(5), "fake backend never completed"
+    def call(target, operation, identity, *args, **kwargs):
+        if operation.method == "status":
+            assert identity == [run.backend_id]
+            return [status]
+        assert operation.method == "acknowledge" and identity == run.backend_id
+        acknowledgements.append(identity)
+        return True
 
     def finish(state, message=None, *, file_error=None):
-        run._record_native(ExecutionStatus(
-            state,
-            return_code=0 if state == RunState.FINISHED else None,
-            message=message, file_error=file_error,
-        ), before=observed)
+        nonlocal reply
+        reply = status_reply(state, 0 if state == RunState.FINISHED else None,
+                             error=message, file_error=file_error)
+        reply["output_drained"] = True
         complete.set()
 
-    job._execute_native = wait_for_backend
-    job.observation_entered = observation_entered
-    job.finish = finish
-    return run, job, manager, client
+    def set_status(value):
+        nonlocal status
+        status = value
 
-
-def test_finalization_publishes_one_result_and_releases_resources(tmp_path, monkeypatch):
-    completed = []
-    run, job, manager, client = _run(tmp_path, monkeypatch, callback=completed.append)
-    job.finish(RunState.FINISHED)
-    with monkeypatch.context() as patch:
-        patch.setattr(manager.store, "update", lambda *args: pytest.fail("Reading state must not persist anything"))
-        assert run.state == run.record.state == RunState.FINISHED
-        assert run.record.return_code == 0
-        assert run.file_state == RunFileState.DISCOVERING
-        assert manager.store.get(run.id) == run.record
-    result = run.wait()
-    saved = manager.store.get(run.id)
-    assert saved.state == RunState.FINISHED
-    assert saved.file_state == RunFileState.DONE
-    assert run.result is result
-    assert manager.store.get(run.id) == saved
-    assert completed == [result]
-    assert client._test_acknowledgements == [run.backend_id]
+    monkeypatch.setattr(LocalTarget, "follow", follow)
+    monkeypatch.setattr(LocalTarget, "call", call)
+    return run, manager, acknowledgements, finish, observing, set_status
 
 
 def test_publication_failure_is_persisted_without_changing_native_exit(tmp_path, monkeypatch):
     from kkrunner.runs import FailurePhase
 
-    run, job, manager, _ = _run(tmp_path, monkeypatch, output_file=tmp_path / "stdout")
-    job.finish(RunState.FINISHED, file_error="publisher lost")
+    run, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, output_file=tmp_path / "stdout")
+    finish(RunState.FINISHED, file_error="publisher lost")
     with pytest.raises(OSError, match="publisher lost"):
         run.wait()
 
@@ -120,25 +89,13 @@ def test_publication_failure_is_persisted_without_changing_native_exit(tmp_path,
     assert saved.files.outputs.stdout.availability_message == "publisher lost"
 
 
-def test_unknown_observation_does_not_finalize_execution(tmp_path, monkeypatch):
-    run, job, manager, client = _run(tmp_path, monkeypatch)
-    job.finish(RunState.UNKNOWN, "scheduler disconnected")
-    run.wait()
-    stored = manager.store.get(run.id)
-    assert stored.state == RunState.UNKNOWN
-    assert stored.message == "scheduler disconnected"
-    assert stored.file_state == RunFileState.WAITING
-    assert stored.finished_at is None
-    assert client._test_acknowledgements == []
-
-
 @pytest.mark.parametrize("return_code", [0, 7])
 def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeypatch, return_code):
     from kkrunner.runs import FailurePhase
     from kkrunner.execution import ExecutionStatus
 
-    run, job, manager, client = _run(tmp_path, monkeypatch)
-    job.finish(RunState.UNKNOWN, "connection lost")
+    run, manager, acknowledgements, finish, _, set_status = _run(tmp_path, monkeypatch)
+    finish(RunState.UNKNOWN, "connection lost")
     result = run.wait()
     assert run.record.message == "connection lost"
     assert run.record.return_code is None
@@ -146,11 +103,10 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     state = RunState.FINISHED if return_code == 0 else RunState.FAILED
     phase = None if return_code == 0 else FailurePhase.EXECUTION
     message = None if return_code == 0 else "program failed"
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *records: tuple(
-        ExecutionStatus(state,
-                  return_code=return_code, failure_phase=phase, message=message)
-        for record in records
-    )), raising=False)
+    assert run.file_state == RunFileState.WAITING
+    assert not acknowledgements
+    set_status({"state": state.value, "return_code": return_code,
+                "failure_phase": None if phase is None else phase.value, "error": message})
     assert run.refresh() == state
     assert run.record == manager.store.get(run.id)
     assert run.record.return_code == return_code
@@ -163,40 +119,37 @@ def test_refresh_of_settled_run_exposes_current_terminal_facts(tmp_path, monkeyp
     with pytest.raises(RuntimeError, match="observation already completed"):
         run.wait()
 
-    @live_cancel
-    async def unexpected_cancel(record):
-        pytest.fail("Native execution already finished")
-
-    monkeypatch.setattr(job, "_cancel_native", unexpected_cancel)
     assert run.cancel() is None
 
 
 def test_new_observer_can_complete_after_unknown_observation(tmp_path, monkeypatch):
     delivered = []
-    first, job, manager, client = _run(tmp_path, monkeypatch, callback=delivered.append)
-    job.finish(RunState.UNKNOWN, "connection lost")
+    first, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, callback=delivered.append)
+    finish(RunState.UNKNOWN, "connection lost")
     first.wait()
     assert len(delivered) == 1
-    assert manager.store.get(first.id).state == RunState.UNKNOWN
+    saved = manager.store.get(first.id)
+    assert (saved.state, saved.file_state, saved.finished_at) == (RunState.UNKNOWN, RunFileState.WAITING, None)
+    assert not acknowledgements
 
-    second, second_job, _, _ = _run(
-        tmp_path, monkeypatch, manager=manager, client=client,
-        record=manager.store.get(first.id), callback=delivered.append,
+    second, _, _, finish, _, _ = _run(
+        tmp_path, monkeypatch, manager=manager, acknowledgements=acknowledgements,
+        record=saved, callback=delivered.append,
     )
-    second_job.finish(RunState.FINISHED)
+    finish(RunState.FINISHED)
     second.wait()
 
     assert len(delivered) == 2
     assert manager.store.get(first.id).state == RunState.FINISHED
-    assert client._test_acknowledgements == [first.backend_id]
+    assert acknowledgements == [first.backend_id]
 
 
 @pytest.mark.parametrize("terminal", [RunState.FINISHED, RunState.CANCELLED])
 def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypatch, terminal):
-    run, job, manager, _ = _run(tmp_path, monkeypatch)
+    completed = []
+    run, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, callback=completed.append)
     entered, release = Event(), Event()
 
-    assert not hasattr(run, "_file_session")
     finalize = file_session_module.collect_results
 
     def blocked_finalize(target, files, **kwargs):
@@ -206,70 +159,76 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
         return finalize(target, files, **kwargs)
 
     monkeypatch.setattr(file_session_module, "collect_results", blocked_finalize)
-    job.finish(terminal)
+    finish(terminal)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
         try:
             assert entered.wait(5), "Native completion was not observed"
-            assert run.state == terminal
-            assert run.file_state == RunFileState.COLLECTING
-            stored = manager.store.get(run.id)
-            assert stored.state == terminal
-            assert stored.file_state == RunFileState.COLLECTING
-            assert stored.return_code == (0 if terminal == RunState.FINISHED else None)
-            assert stored.finished_at is None
+            with monkeypatch.context() as patch:
+                patch.setattr(manager.store, "update", lambda *args: pytest.fail("Reading state must not persist anything"))
+                assert run.state == terminal
+                assert run.file_state == RunFileState.COLLECTING
+                stored = manager.store.get(run.id)
+                assert stored == run.record
+                assert stored.return_code == (0 if terminal == RunState.FINISHED else None)
+                assert stored.finished_at is None
+            assert not completed and not acknowledgements
         finally:
             release.set()
-        future.result(timeout=5)
-    assert manager.store.get(run.id).state == terminal
+        result = future.result(timeout=5)
+    saved = manager.store.get(run.id)
+    assert saved.state == terminal
+    assert saved.file_state == RunFileState.DONE
+    assert completed == [result] and run.result is result
+    assert acknowledgements == [run.backend_id]
 
 
 @pytest.mark.parametrize("stale", [False, True])
 def test_refresh_is_authoritative_while_original_observer_is_running(tmp_path, monkeypatch, stale):
-    run, job, manager, client = _run(tmp_path, monkeypatch)
+    run, manager, _, finish, observing, set_status = _run(tmp_path, monkeypatch)
     states = ((RunState.QUEUED,) if stale else
               (RunState.RUNNING, RunState.UNKNOWN, RunState.RUNNING, RunState.FINISHED))
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
         try:
-            assert job.observation_entered.wait(5)
+            assert observing.wait(5)
             for state in states:
-                status = ExecutionStatus(
-                    state, return_code=0 if state == RunState.FINISHED else None,
-                    message="requeued" if stale else None,
-                )
-                monkeypatch.setattr(client, "status", Mock(return_value=(status,)), raising=False)
+                message = "requeued" if stale else None
+                set_status({"state": state.value, "return_code": 0 if state == RunState.FINISHED else None,
+                            "error": message})
                 assert run.refresh() == state
                 assert run.record.state == run.state == state
-                assert run.record.message == status.message
+                assert run.record.message == message
                 assert run.record.is_active
                 assert run.record.file_state == (
                     RunFileState.DISCOVERING if state.is_terminal else RunFileState.WAITING
                 )
         finally:
             if stale:
-                job.finish(RunState.UNKNOWN, "old observer disconnected")
+                finish(RunState.UNKNOWN, "old observer disconnected")
             else:
-                job.finish(RunState.FINISHED)
+                finish(RunState.FINISHED)
         future.result(timeout=5)
     assert run.state == states[-1]
     assert manager.store.get(run.id).state == states[-1]
     if stale:
-        assert run.record.message == job.record.message == "requeued"
+        assert run.record.message == "requeued"
 
 
 def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
-    run, job, manager, client = _run(tmp_path, monkeypatch)
+    from kkrunner.targets import LocalTarget
+
+    run, manager, _, finish, _, _ = _run(tmp_path, monkeypatch)
     entered, release = Event(), Event()
 
-    def acknowledge(execution):
-        assert execution.backend_id == run.backend_id
+    def acknowledge(target, operation, identity):
+        assert operation.method == "acknowledge" and identity == run.backend_id
         assert manager.store.get(run.id).file_state == RunFileState.DONE
         entered.set()
         assert release.wait(5)
 
-    monkeypatch.setattr(client, "acknowledge", acknowledge, raising=False)
-    job.finish(RunState.FINISHED)
+    monkeypatch.setattr(LocalTarget, "call", acknowledge)
+    finish(RunState.FINISHED)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.wait)
         try:
@@ -285,13 +244,8 @@ def test_result_ack_does_not_hold_file_ownership(tmp_path, monkeypatch):
 
 
 def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, monkeypatch):
-    run, job, manager, _ = _run(tmp_path, monkeypatch)
-    job._execute_native = Run._execute_native.__get__(job)
-
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    monkeypatch.setattr(job, "_observe_native", observe)
+    run, manager, _, finish, _, _ = _run(tmp_path, monkeypatch)
+    finish(RunState.FINISHED)
     attempted = []
 
     def fail_commit(record, updater):
@@ -308,10 +262,10 @@ def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, mon
 
 
 def test_manifest_merge_failure_releases_reservation_and_preserves_files(tmp_path, monkeypatch):
-    run, job, manager, _ = _run(tmp_path, monkeypatch, output_file="out")
+    run, manager, _, finish, _, _ = _run(tmp_path, monkeypatch, output_file="out")
     output = tmp_path / "out"
     output.write_text("result")
-    job.finish(RunState.FINISHED)
+    finish(RunState.FINISHED)
     from kkrunner.runs import records
     change = records._changed_record
 

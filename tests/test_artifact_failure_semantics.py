@@ -4,7 +4,6 @@ from kkrunner.runs.records import RunRecord
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
-from ._helpers import use_test_native
 
 from unittest.mock import AsyncMock, Mock
 
@@ -201,7 +200,6 @@ def test_refresh_captures_local_diagnostics(tmp_path, monkeypatch, state, code, 
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
-    use_test_native(monkeypatch, client)
     path = tmp_path / "run.out"
     path.write_text("diagnostic")
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=client.backend,
@@ -253,7 +251,6 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend, target=SshTarget("cluster"))
-    use_test_native(monkeypatch, client)
     output = tmp_path / "stale.out"
     output.write_text("old output")
     record = manager.store.save(RunRecord.new(store=manager.store,
@@ -266,13 +263,20 @@ def test_failed_launch_is_terminal_without_result_collection(tmp_path, monkeypat
                                 execution=record.execution.submitted("launch-failed"))
     status = ExecutionStatus(RunState.FAILED, return_code=127, failure_phase=FailurePhase.LAUNCH,
                        message="Executable not found")
-    monkeypatch.setattr(client, "status", Mock(side_effect=lambda *args: (status,)), raising=False)
-    monkeypatch.setattr(client, "acknowledge", Mock(side_effect=lambda *args: None), raising=False)
+    def call(target, operation, identity):
+        if operation.method == "status":
+            assert identity == ["launch-failed"]
+            return [{"state": "failed", "return_code": 127, "failure_phase": "launch",
+                     "error": "Executable not found"}]
+        assert operation.method == "acknowledge" and identity == "launch-failed"
+        return True
+
+    monkeypatch.setattr(SshTarget, "call", call)
     monkeypatch.setattr(file_session_module, "discover_results",
                         lambda *args: pytest.fail("No execution files to discover"))
     monkeypatch.setattr(file_session_module, "collect_results",
                         lambda *args: pytest.fail("No execution files to retrieve"))
-    saved = manager._apply_file_observation(record.update_native(status)) if operation == "update" else manager.refresh((record,), retrieve_ended=True)[0]
+    saved = manager.collect_files(record.update_native(status)) if operation == "update" else manager.refresh((record,), retrieve_ended=True)[0]
     assert saved.state == RunState.FAILED
     assert saved.failure_phase == FailurePhase.LAUNCH
     assert saved.files.outputs.stdout.availability_state == "skipped"
