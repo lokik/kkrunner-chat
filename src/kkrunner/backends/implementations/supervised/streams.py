@@ -55,7 +55,7 @@ class _Channel:
 @dataclass(eq=False)
 class _Connection:
     writer: asyncio.StreamWriter
-    offsets: dict | None = None
+    offsets: dict | None = None  # Named replay cursors; None until registered.
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     enabled: bool = True
     owner: bool = False
@@ -122,7 +122,6 @@ class SupervisorStreams:
                 if wire is None:
                     wire = encode_frame(kind, data, offset=offset)
                 writer.write(wire)
-                follower.offsets[kind] += len(data)
                 if writer.transport.get_write_buffer_size() >= _HIGH:
                     if follower.owner:
                         drain_writer = writer
@@ -151,15 +150,15 @@ class SupervisorStreams:
         cursors = {}
         for kind, offset in offsets.items():
             channel = self.channels[kind]
-            if offset is None:
-                # from_bytes=None means observe only newly arriving bytes.
-                cursors[kind] = channel.size
-                continue
-            if channel.path is not None and offset > channel.size:
-                raise ValueError("Offset is beyond the spool")
-            if output and channel.path is None and offset != channel.size:
-                raise ValueError("Requested live-only output is no longer available")
-            cursors[kind] = offset
+            # from_bytes=None means observe only newly arriving bytes.
+            offset = channel.size if offset is None else offset
+            if channel.path is None:
+                if output and offset != channel.size:
+                    raise ValueError("Requested live-only output is no longer available")
+            else:
+                if offset > channel.size:
+                    raise ValueError("Offset is beyond the spool")
+                cursors[kind] = offset
         connection.writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
         connection.writer.write(STREAM_MAGIC)
         connection.offsets = cursors
@@ -238,17 +237,8 @@ class SupervisorStreams:
             async def read_control():
                 while line := await reader.readline():
                     command = line.strip()
-                    if command == b"unfollow":
-                        follower.enabled = False
-                    elif command == b"follow":
-                        if not follower.enabled:
-                            # Named files resume at their previous cursor.
-                            # Unrecorded bytes from an unsubscribed interval
-                            # cannot be replayed.
-                            for kind, channel in self.channels.items():
-                                if channel.path is None:
-                                    follower.offsets[kind] = channel.size
-                            follower.enabled = True
+                    if command in (b"follow", b"unfollow"):
+                        follower.enabled = command == b"follow"
                     else:
                         raise ValueError("Unknown supervisor control command")
                     follower.wake.set()
