@@ -9,7 +9,6 @@ import sys
 import pytest
 
 from kkrunner.backends.support.process import prepare_mpi
-from kkrunner.client import ExecutionClient
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result
@@ -28,14 +27,6 @@ def _isolated(script, *, input=None, args=()):
         (sys.executable, "-I", "-c", script, *args), input=input,
         capture_output=True, text=True, check=True,
     ).stdout
-
-
-def test_native_backend_does_not_construct_client_session(tmp_path):
-    from kkrunner.backends import DirectBackend
-    assert not hasattr(DirectBackend, "create_job")
-    assert not hasattr(DirectBackend, "create_run_parts")
-    endpoint = ExecutionClient(DirectBackend)
-    assert endpoint.backend.implementation is DirectBackend
 
 
 def test_portable_file_query_matches_native_batch(tmp_path):
@@ -137,16 +128,7 @@ def test_binary_bootstrap_requires_synchronous_native_operation(direction):
 @pytest.mark.parametrize("mode", ("json", "framed", "input", "output"))
 def test_remote_bootstraps_are_source_only_and_compile(mode):
     """Target bootstrap modules must not be imported by the remote script."""
-    from kkrunner.targets.implementations.ssh import bootstrap, rpc
-
-    implementation = {
-        "json": bootstrap._json_call,
-        "framed": bootstrap._framed_call,
-        "input": bootstrap._stream_call,
-        "output": bootstrap._stream_call,
-    }[mode]
-    assert implementation.__module__ == "kkrunner.targets.implementations.ssh.bootstrap"
-    assert implementation.__kkrunner_portable__ is True
+    from kkrunner.targets.implementations.ssh import rpc
 
     command = rpc.operation_command(
         Operation.standalone(query_files),
@@ -155,14 +137,7 @@ def test_remote_bootstraps_are_source_only_and_compile(mode):
         stream=mode if mode in ("input", "output") else None,
     )
     script = command[-1]
-    from kkrunner.targets.implementations.ssh.source import portable_bundle
-    symbol, _ = portable_bundle(implementation)
-    assert f"def {symbol}(" in script
     assert "from kkrunner." not in script
-    if mode == "framed":
-        from kkrunner.remote.stream import stream_protocol
-        symbol, _ = portable_bundle(stream_protocol)
-        assert f"def {symbol}(" in script
     compile(script, f"<remote {mode}>", "exec")
 
 

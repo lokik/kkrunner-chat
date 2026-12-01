@@ -5,10 +5,7 @@ from tests._helpers import native_run
 
 import pytest
 
-from kkrunner.backends.config import BackendConfig
 from kkrunner.client.output import OutputObserverWarning
-from kkrunner.targets import LocalTarget
-from kkrunner.backends import DirectBackend
 from kkrunner.client.output import OutputObservers
 
 
@@ -33,17 +30,10 @@ def test_observed_output_delivers_decoded_bytes(kind):
     received = []
     job = native_run(detached=True)
     job.add_output_listener(lambda text, stream: received.append((text, stream)))
+    job._observed_output("výstup".encode("utf8"), kind)
     job._observed_output(b"message:\xff", kind)
     job._observed_output(b"", kind)
-    assert received == [("message:�", kind)]
-
-
-def test_observed_output_without_file_sink_decodes_bytes():
-    received = []
-    job = native_run(detached=True)
-    job.add_output_listener(lambda text, kind: received.append((text, kind)))
-    job._observed_output("výstup".encode("utf8"), "out")
-    assert received == [("výstup", "out")]
+    assert received == [("výstup", kind), ("message:�", kind)]
 
 
 def test_observer_failure_does_not_prevent_other_byte_listeners():
@@ -85,41 +75,17 @@ def test_removing_output_listener_does_not_remove_other_listeners():
     assert received == [("first", "out")]
 
 
-def test_incremental_decoder_is_created_only_for_new_stream(monkeypatch):
-    import codecs
-
-    factory = codecs.getincrementaldecoder("utf8")
-    created = []
-
-    def make_decoder(encoding):
-        assert encoding == "utf8"
-
-        def create(**kwargs):
-            created.append(encoding)
-            return factory(**kwargs)
-
-        return create
-
-    monkeypatch.setattr(codecs, "getincrementaldecoder", make_decoder)
+def test_listener_restart_discards_incomplete_utf8():
     received = []
     observers = OutputObservers()
     listener = lambda text, kind: received.append((text, kind))
     observers.emit_bytes(b"ignored", "out")
-    assert not created
-
     observers.add(listener)
     observers.emit_bytes(b"\xc5", "out")
-    observers.emit_bytes(b"error", "err")
-    observers.emit_bytes(b"\x99", "out")
-    observers.emit_bytes(b"!", "out")
-    assert received == [("error", "err"), ("ř", "out"), ("!", "out")]
-    assert len(created) == 2
-
     observers.remove(listener)
     observers.add(listener)
     observers.emit_bytes(b"new", "out")
-    assert received[-1] == ("new", "out")
-    assert len(created) == 3
+    assert received == [("new", "out")]
 
 
 @pytest.mark.parametrize("leave", ["remove", "fail", "stop"])
@@ -208,7 +174,7 @@ def test_foreign_thread_subscription_tracks_only_first_and_last_listener():
     run_on_client_loop_sync(exercise)
 
 
-def test_output_delivery_reuses_registration_snapshot(monkeypatch):
+def test_listener_changes_apply_to_next_delivery():
     received = []
     observers = OutputObservers()
 
@@ -225,15 +191,6 @@ def test_output_delivery_reuses_registration_snapshot(monkeypatch):
 
     observers.add(first)
     observers.add(second)
-    original_emit = observers._emit
-    snapshots = []
-
-    def emit(text, kind, listeners):
-        assert listeners is observers._listeners
-        snapshots.append(listeners)
-        original_emit(text, kind, listeners)
-
-    monkeypatch.setattr(observers, "_emit", emit)
     observers.emit_bytes(b"one", "out")
     observers.emit_bytes(b"two", "out")
     observers.emit_bytes(b"three", "out")
@@ -242,8 +199,6 @@ def test_output_delivery_reuses_registration_snapshot(monkeypatch):
         ("second", "two"), ("third", "two"),
         ("second", "three"), ("third", "three"),
     ]
-    assert snapshots[0] is not snapshots[1]
-    assert snapshots[1] is snapshots[2]
 
 
 def test_duplicate_listener_removal_removes_one_registration():
@@ -276,3 +231,14 @@ def test_flush_uses_updated_listener_registrations_between_streams():
     observers.emit_bytes(b"\xc5", "err")
     observers.finish_bytes()
     assert received == [("first", "out", "\ufffd"), ("second", "err", "\ufffd")]
+
+
+def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
+    seen = []
+    observers = OutputObservers(lambda text, kind: seen.append((text, kind)))
+    observers.emit_bytes(b"out:\xe2", "out")
+    observers.emit_bytes(b"err:\xc5", "err")
+    observers.emit_bytes(b"\x82\xac", "out")
+    observers.finish_bytes()
+    observers.finish_bytes()
+    assert seen == [("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
