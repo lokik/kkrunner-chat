@@ -166,22 +166,18 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
         raise ValueError("Completion requires a confirmed terminal execution state")
     if not record.is_active:
         return record, None
-    if close_error is not None:
-        if not record.file_state.is_finalizing:
-            # Observer cleanup cannot settle unconfirmed producer publication
-            # or fail an application processing attempt that it did not run.
-            return record, close_error
-        fields = collection_fields(record, collection_error=close_error)
-        if fields["file_failure_phase"] == FailurePhase.OUTPUT:
-            close_error = OSError(fields["file_message"])
-        return publish_file_fields(record, fields, publish=publish), close_error
-    if record.file_state == RunFileState.WAITING:
-        return record, None
+    if record.file_state == RunFileState.WAITING or (
+            close_error is not None and not record.file_state.is_finalizing):
+        # Observer cleanup cannot settle unconfirmed producer publication
+        # or fail an application processing attempt that it did not run.
+        return record, close_error
 
-    error = None
+    error = close_error
     if record.file_state not in (RunFileState.READY, RunFileState.POSTPROCESSING):
         files, target = record.files, record.execution.target
-        fields = collection_fields(record)
+        fields = collection_fields(record, collection_error=error)
+        if close_error is not None and fields["file_failure_phase"] == FailurePhase.OUTPUT:
+            error = OSError(fields["file_message"])
         if collect and fields["file_state"].is_finalizing and target.available and (
             retrieve_ended or not requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
