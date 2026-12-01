@@ -25,9 +25,8 @@ from kkrunner.files.manifest import (
     OutputFiles,
 )
 from kkrunner.files.paths import discovered_paths, rooted_literal_pattern
-from kkrunner.files.queries import (
-    discover_members, ensure_directories,
-)
+from kkrunner.files.availability import observe_members
+from kkrunner.files.queries import ensure_directories
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import RunState, SubmissionNotStarted
@@ -166,20 +165,15 @@ def _resolve_inputs(endpoint, manifest):
                 if entry.kind == "pattern" and map_source is not None else entry.local_path)
         return path, entry.kind
 
-    local_requests, remote_requests = {}, {}
+    local, remote = {}, {}
     for _, entry in declarations:
         if entry.kind == "pattern" or (
                 entry.kind == "tree" and (not separate or policy != FileSyncPolicy.NEVER)):
-            local_requests[local_request(entry)] = None
+            local[local_request(entry)] = None
         if entry.kind == "tree" and separate:
-            remote_requests[entry.remote_path, entry.kind] = None
-    local = dict(zip(local_requests, discover_members(
-        local_requests, root=local_root,
-        reject_file_aliases=not is_local,
-    ))) if local_requests else {}
-    remote = dict(zip(remote_requests, endpoint.call(
-        Operation.standalone(discover_members), list(remote_requests), root=remote_root,
-    ))) if remote_requests else {}
+            remote[entry.remote_path, entry.kind] = None
+    observe_members(local, root=local_root, reject_file_aliases=not is_local)
+    observe_members(remote, target=endpoint, root=remote_root)
 
     @cache
     def map_target(path):
