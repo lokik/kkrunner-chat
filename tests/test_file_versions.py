@@ -384,7 +384,8 @@ def test_output_versions_belong_to_concrete_collected_entries(tmp_path):
 
 
 @pytest.mark.parametrize("last_state", ["available", "skipped"])
-def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state):
+@pytest.mark.parametrize("first_receipt", [False, True])
+def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state, first_receipt):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
 
@@ -397,7 +398,8 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
     unused = tmp_path / "skipped"
     unused.write_text("not selected")
     unused_version = FileVersion.capture(unused, require_digest=True)
-    entries = (FileEntry(alias, availability_state="available", version=stale),
+    unused.unlink()
+    entries = (FileEntry(alias, availability_state="available", version=stale if first_receipt else None),
                FileEntry(path, availability_state=last_state, version=current),
                FileEntry(unused, availability_state="skipped", version=unused_version))
     assert stale.path == current.path == path
