@@ -524,16 +524,16 @@ def _collect_result_group(target, mapping, entries, *, policy, kind, required,
         local_observe=_local_stat if compare and policy != FileSyncPolicy.ALWAYS else None,
     )
     if required and output:
-        failures = []
+        failure = None
         for entry in regular.values():
             item = observed.get(entry.remote_path)
             if (not entry.optional and item is not None
                     and (item["status"] != "ok" or item["type"] != "file")):
                 message = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
                 mark(entry.local_path, "failed", message)
-                failures.append(message)
-        if failures:
-            raise FileNotFoundError(failures[0])
+                failure = failure or message
+        if failure is not None:
+            raise FileNotFoundError(failure)
 
     root = Path(mapping.local_root)
     synchronize = policy != FileSyncPolicy.NEVER
