@@ -1,3 +1,4 @@
+from tests._helpers import stage_request
 """Staging and persistence contracts at the backend submission boundary."""
 
 from tests._helpers import ordinary_outputs
@@ -137,7 +138,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
 
     client = execution_configuration("kkrunner", target=NoTransferTransport("cluster"))
     staging_directory, session = mapped_file_session(client, spec)
-    request, staged_files = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+    request, staged_files = stage_request(session.target, session.files, staging_directory, spec=spec)
     assert request["output_declarations"] == [
         [str(remote / "work" / "one.dat"), "file"],
         [str(remote / "work" / "cut-*.dat"), "pattern"],
@@ -479,7 +480,7 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
     # Supply a prepared diagnostic to exercise rejection after the mapping
     # has been committed and the remote staging session released.
     def prepare(endpoint, manifest, directory, **kwargs):
-        return {"directory": directory.target}, manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "existing file failure")))
+        return {}, manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "existing file failure")))
 
     def reject(*args, **kwargs):
         assert not hasattr(run, "_file_session")
@@ -568,7 +569,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
     staging_directory, session = mapped_file_session(client, spec)
-    request, _ = file_session_module.prepare_submission(session.target, session.files, staging_directory, spec=spec)
+    request, _ = stage_request(session.target, session.files, staging_directory, spec=spec)
     assert request["directory"] == "/home/user"
     assert commands == [("sh", "-c", 'printf "%s" "$HOME"'),
                         ("mkdir", "-p", "--", "/home/user")]

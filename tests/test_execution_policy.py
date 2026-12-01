@@ -1,3 +1,4 @@
+from tests._helpers import project_request
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
@@ -214,7 +215,7 @@ def test_target_request_preserves_mpi_and_launch_contract(tmp_path):
         SshTarget("cluster"), spec.files,
         directory, mapping,
     )
-    transformed = spec.to_request(directory, files, selected={
+    transformed = project_request(spec, directory, files, selected={
         "/remote/job/input.inp": FileEntry(tmp_path / "input.inp", "/remote/job/input.inp"),
     })
     assert transformed["argv"] == ["serial", "/remote/job/input.inp"]

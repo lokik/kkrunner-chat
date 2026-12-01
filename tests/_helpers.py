@@ -149,6 +149,22 @@ def prepare_native_submission(job, request):
     return request
 
 
+def project_request(spec, directory, files, *, selected, backend=None, detached=False, submission_key=None):
+    """Project a complete request for a direct native-boundary test."""
+    return spec.to_request(directory, files, selected=selected,
+                           backend_options=() if backend is None else backend.options,
+                           submission_key=submission_key, detached=detached)
+
+
+def stage_request(endpoint, manifest, directory, *, spec, backend=None, detached=False,
+                  submission_key=None, **options):
+    from kkrunner.client.file_session import prepare_submission
+
+    selected, captured = prepare_submission(endpoint, manifest, directory, spec=spec, **options)
+    return project_request(spec, directory, manifest, selected=selected, backend=backend,
+                           detached=detached, submission_key=submission_key), captured
+
+
 def local_execution_request(spec):
     """Prepare a local wire request from the same manifest as staging."""
     from kkrunner.runs.model import WorkingDirectory
@@ -158,7 +174,7 @@ def local_execution_request(spec):
     files = spec.files
     spec.require_named_files(files)
     plan, _ = materialize_inputs(files)
-    return spec.to_request(directory, files, selected=plan)
+    return project_request(spec, directory, files, selected=plan)
 
 
 def save_snapshot(record, **fields):

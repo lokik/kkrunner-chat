@@ -1,3 +1,4 @@
+from tests._helpers import stage_request
 """Shared staging uses a single filesystem and retains the remote execution paths."""
 
 from kkrunner.runs.records import RunRecord
@@ -80,7 +81,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert spec.files.input_sync == spec.files.output_sync == "never"
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
     declared_files = session.files
-    request, staged_files = file_session_module.prepare_submission(session.target, declared_files, staging_directory, spec=spec)
+    request, staged_files = stage_request(session.target, declared_files, staging_directory, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
     assert request["input_file"] == str(remote / "in")
