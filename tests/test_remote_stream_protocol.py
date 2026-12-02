@@ -440,23 +440,30 @@ async def test_ssh_receiver_failure_keeps_control_and_receipt_channel_open():
             await asyncio.gather(waiter, return_exceptions=True)
 
 
-def test_ssh_copies_producer_body_without_interpreting_it():
-    """A producer channel can carry bytes unknown to the transport."""
+@pytest.mark.parametrize("disconnect", [False, True])
+@async_test
+async def test_ssh_relays_uninterpreted_producer_bytes_and_control(disconnect):
     from kkrunner.support.decorators import portable
     from kkrunner.targets.contracts import Operation, framed_operation
     from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
 
     @portable
     @framed_operation
-    async def source(data, *, write, control, **options):
+    async def source(data, disconnect, *, write, control, **options):
         import asyncio
+        import sys
 
+        if disconnect:
+            await control.readline()
+            try:
+                await write(bytes.fromhex(data))
+            except OSError:
+                print("handled disconnect", file=sys.stderr, flush=True)
+            return
         pending = asyncio.create_task(write(bytes.fromhex(data)))
         try:
             command = await control.readline()
-            assert not pending.done(), "The blocked write must not block control reception"
-            # Signal that the control was processed even while stdout is full.
-            import sys
+            assert not pending.done()
             print("control received", file=sys.stderr, flush=True)
             await pending
             await write(command)
@@ -465,61 +472,36 @@ def test_ssh_copies_producer_body_without_interpreting_it():
             await asyncio.gather(pending, return_exceptions=True)
 
     raw = b"uninterpreted producer body" * 100000
-    async def check():
-        command = operation_command(Operation.standalone(source),
-                                    python=(sys.executable,))
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            process.stdin.write(live_payload((raw.hex(),), {}))
-            await asyncio.wait_for(process.stdin.drain(), 5)
-            first = await asyncio.wait_for(process.stdout.read(1), 5)
-            process.stdin.write(b"control\n")
-            await process.stdin.drain()
-            assert await asyncio.wait_for(process.stderr.readline(), 5) == b"control received\n"
-            output, diagnostics = await asyncio.wait_for(process.communicate(), 5)
-            assert process.returncode == 0, diagnostics
-            assert first + output == raw + b"control\n"
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await process.communicate()
-
-    asyncio.run(check())
-
-
-def test_ssh_producer_owns_output_disconnect():
-    import subprocess
-    from kkrunner.support.decorators import portable
-    from kkrunner.targets.contracts import Operation, framed_operation
-    from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
-
-    @portable
-    @framed_operation
-    async def source(*, write, control):
-        import sys
-
-        await control.readline()
-        try:
-            await write(b"x" * 2000000)
-        except OSError:
-            print("handled disconnect", file=sys.stderr, flush=True)
-
     command = operation_command(Operation.standalone(source), python=(sys.executable,))
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE) as process:
-        try:
-            process.stdout.close()
-            process.stdin.write(live_payload((), {}) + b"go\n")
-            process.stdin.flush()
-            assert process.wait(timeout=5) == 0
-            assert process.stderr.read() == b"handled disconnect\n"
-        finally:
-            if process.poll() is None:
-                process.kill()
+    if disconnect:
+        import subprocess
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                process.stdout.close()
+                process.stdin.write(live_payload((raw.hex(), True), {}) + b"go\n")
+                process.stdin.flush()
+                assert process.wait(timeout=5) == 0
+                assert process.stderr.read() == b"handled disconnect\n"
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        return
+    process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        process.stdin.write(live_payload((raw.hex(), False), {}))
+        await asyncio.wait_for(process.stdin.drain(), 5)
+        first = await asyncio.wait_for(process.stdout.read(1), 5)
+        process.stdin.write(b"control\n")
+        await process.stdin.drain()
+        assert await asyncio.wait_for(process.stderr.readline(), 5) == b"control received\n"
+        output, diagnostics = await asyncio.wait_for(process.communicate(), 5)
+        assert process.returncode == 0, diagnostics
+        assert first + output == raw + b"control\n"
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
 
 
 @pytest.mark.parametrize("remote, scenario", [

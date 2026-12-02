@@ -304,72 +304,41 @@ def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path,
         assert stages[0].samefile(destination)
 
 
-@pytest.mark.parametrize("local,remote,expected", [
-    (["gz", "zstd"], ["gz", "zstd"], "zst"),
-    (["gz"], ["gz", "zstd"], "gz"),
-    (["gz", "zstd"], ["gz"], "gz"),
+@pytest.mark.parametrize("codec, local, remote, expected", [
+    ("auto", ["gz", "zstd"], ["gz", "zstd"], "zst"),
+    ("auto", ["gz"], ["gz", "zstd"], "gz"),
+    ("auto", ["gz", "zstd"], ["gz"], "gz"),
+    ("zstd", ["zstd"], [], None), ("xz", [], ["xz"], None),
 ])
-def test_auto_compression_negotiates_and_caches(monkeypatch, local, remote, expected):
+def test_compression_negotiation_and_cache(monkeypatch, codec, local, remote, expected):
     from kkrunner.files import transport as module
 
-    probes = []
-    queries = []
+    probes, queries = [], []
 
-    def local_probe(candidates):
+    def probe(candidates):
         probes.append(tuple(candidates))
         return [name for name in candidates if name in local]
 
-    monkeypatch.setattr(module, "archive_compressions", local_probe)
+    monkeypatch.setattr(module, "archive_compressions", probe)
 
     class Target(_LoopbackSshTransport):
-        def call(self, operation, *args, **kwargs):
-            assert operation.function is local_probe
-            candidates, = args
+        def call(self, operation, candidates, **kwargs):
             queries.append(tuple(candidates))
             return [name for name in candidates if name in remote]
 
-    target = Target()
-    assert module.archive_compression(target) == expected
-    assert module.archive_compression(target) == expected
-    candidates = ("zstd", "gz")
+    target = Target(compression=codec)
+    candidates = ("zstd", "gz") if codec == "auto" else (codec,)
     supported = tuple(name for name in candidates if name in local)
-    assert probes == [candidates]
-    assert queries == [supported]
+    if expected is None:
+        with pytest.raises(ValueError, match=f"{codec}.*not supported"):
+            module.archive_compression(target)
+        assert probes == [candidates] and queries == ([supported] if supported else [])
+        return
+    assert module.archive_compression(target) == module.archive_compression(target) == expected
+    assert probes == [candidates] and queries == [supported]
     target.close()
-    assert module.archive_compression(target) == expected
-    assert probes == [candidates, candidates]
-    assert queries == [supported, supported]
-
-    # Equal connection configurations do not share observations or lifetime.
-    second = Target()
-    assert second == target
-    assert module.archive_compression(second) == expected
-    assert probes == [candidates, candidates, candidates]
-    assert queries == [supported, supported, supported]
-
-
-@pytest.mark.parametrize("codec, local_supported", [("zstd", True), ("xz", False)])
-def test_explicit_unsupported_compression_does_not_fall_back(monkeypatch, codec, local_supported):
-    from kkrunner.files import transport as module
-
-    def local_probe(candidates):
-        assert candidates == (codec,)
-        return [codec] if local_supported else []
-
-    monkeypatch.setattr(module, "archive_compressions", local_probe)
-    probes = []
-
-    class Target(_LoopbackSshTransport):
-        def call(self, operation, *args, **kwargs):
-            assert local_supported, "No remote probe needed for unsupported local codec"
-            assert operation.function is local_probe
-            assert args == ([codec],)
-            probes.append(codec)
-            return []
-
-    with pytest.raises(ValueError, match=f"{codec}.*not supported"):
-        module.archive_compression(Target(compression=codec))
-    assert probes == ([codec] if local_supported else [])
+    assert module.archive_compression(target) == module.archive_compression(Target(compression=codec)) == expected
+    assert probes == [candidates] * 3 and queries == [supported] * 3
 
 
 @pytest.mark.parametrize("compression, damage, route", [

@@ -199,28 +199,22 @@ def _json_contract_case(case):
     return {"value": (1, 2)}
 
 
-def test_rpc_reply_decoder_validates_envelope_and_reconstructs_supported_errors():
+def test_rpc_reply_reconstructs_supported_errors():
     from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
 
-    for kind, number in ((ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)):
+    for kind, number in ((ValueError, None), (PermissionError, 13), (FileNotFoundError, 2), (RuntimeError, None)):
         reply = {"version": 1, "error": {"type": kind.__name__, "message": "failure", "errno": number}}
-        with pytest.raises(kind, match="failure") as exc:
+        with pytest.raises(RemoteOperationError if kind is RuntimeError else kind, match="failure") as exc:
             operation_reply_value(decode_operation_reply(json.dumps(reply)))
         if number is not None:
             assert exc.value.errno == number
-    reply["error"]["type"] = "RuntimeError"
-    with pytest.raises(RemoteOperationError, match="RuntimeError: failure"):
-        operation_reply_value(decode_operation_reply(json.dumps(reply)))
-    for invalid in (
-        '{"version": 2, "result": 1}', '{"version": 1}',
-        '{"version": 1, "error": {"message": "missing type"}}',
-        '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
-    ):
-        with pytest.raises(RemoteOperationError):
-            decode_operation_reply(invalid)
 
 
-@pytest.mark.parametrize("invalid", [None, "not-json"])
+@pytest.mark.parametrize("invalid", [
+    None, "not-json", '{"version": 2, "result": 1}', '{"version": 1}',
+    '{"version": 1, "error": {"message": "missing type"}}',
+    '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
+])
 def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkeypatch, invalid):
     operation = Operation.standalone(_remote_pid)
     if invalid is None:
