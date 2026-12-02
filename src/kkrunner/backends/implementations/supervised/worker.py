@@ -62,15 +62,18 @@ async def _run(spec):
         if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]
+        def publish_progress(facts):
+            # The initial receipt establishes identity; a failed intermediate
+            # publication must not interrupt the producer or pipe drainage.
+            try:
+                publish_state(receipt_id, facts, remote_id)
+            except OSError:
+                logging.getLogger(__name__).warning("Unable to publish supervisor progress", exc_info=True)
+
         def native_exit(facts):
             nonlocal outcome
             outcome = facts
-            try:
-                publish_state(receipt_id, dict(facts, output_pending=True), remote_id)
-            except OSError:
-                # The final receipt can still confirm this exit. A failed
-                # intermediate publication must not interrupt pipe drainage.
-                pass
+            publish_progress(dict(facts, output_pending=True))
 
         with ExitStack() as launch_resources:
             stdin = subprocess.DEVNULL
@@ -89,12 +92,7 @@ async def _run(spec):
             def accept():
                 launch_resources.close()
                 running = status_reply(RunState.RUNNING)
-                try:
-                    publish_state(receipt_id, running, remote_id)
-                except OSError:
-                    # The prelaunch receipt still identifies the accepted job.
-                    # A temporary publication failure is not a producer failure.
-                    logging.getLogger(__name__).warning("Unable to publish running supervisor state", exc_info=True)
+                publish_progress(running)
                 if initial is not None:
                     initial.accept(running)
 
@@ -106,7 +104,6 @@ async def _run(spec):
                 process, exited, streams.stop_requested, streams.publish,
                 on_started=accept, on_exit=native_exit, chunk_size=_CHUNK,
             )
-        file_error = outcome.get("file_error", file_error)
     except Exception as exc:
         if remote_id is None:
             outcome = status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
@@ -136,7 +133,7 @@ async def _run(spec):
                 # Only a committed identity can have a durable native outcome.
                 if outcome is not None:
                     if file_error is not None:
-                        outcome["file_error"] = file_error
+                        outcome.setdefault("file_error", file_error)
                     publish_state(receipt_id, outcome, remote_id)
         except OSError as exc:
             # Never claim terminal publication if its receipt was not committed.
