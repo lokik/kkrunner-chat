@@ -5,11 +5,6 @@ import time
 
 import pytest
 
-from kkrunner import RunState
-from kkrunner.execution import ExecutionStatus
-from kkrunner.targets import LocalTarget
-from tests._helpers import drive_native, execution_configuration, native_run
-
 pytestmark = pytest.mark.skipif(
     __import__("os").name != "posix", reason="The shared supervisor requires POSIX process groups and Unix sockets"
 )
@@ -18,32 +13,6 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture(autouse=True)
 def private_backend_state(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-
-
-def test_monitor_preserves_protocol_diagnostic_when_status_fails(monkeypatch):
-    from kkrunner.remote.stream import StreamProtocolError
-
-    job = native_run(client=execution_configuration("psij", target=LocalTarget()),
-                     backend_id="opaque-target-id", initial_status=ExecutionStatus(RunState.RUNNING),
-                     detached=True)
-    calls = []
-
-    async def follow(self, operation, identity, on_output, **options):
-        assert identity == job.backend_id
-        raise StreamProtocolError("Unknown stream protocol")
-
-    def status(execution):
-        calls.append(execution.backend_id)
-        raise ValueError("status parsing failed")
-
-    monkeypatch.setattr(LocalTarget, "follow", follow)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
-    drive_native(job)
-    observed = job.record.observed_status()
-    assert observed.failure_phase is None
-    assert (observed.state, observed.return_code, observed.message) == (
-        RunState.UNKNOWN, None, "Unknown stream protocol")
-    assert calls == ["opaque-target-id"]
 
 
 @pytest.mark.parametrize("exit_mode", ["normal", "abrupt", "observer_crash", "kill_detached", "kill_attached"])

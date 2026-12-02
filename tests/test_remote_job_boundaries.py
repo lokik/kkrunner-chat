@@ -15,6 +15,7 @@ from dataclasses import replace
 from kkrunner.targets.calls import Call
 from tests._helpers import native_call_run
 from kkrunner.backends.contracts import decode_reply
+from kkrunner.remote.stream import StreamProtocolError
 from tests._helpers import execution_configuration
 
 from ._helpers import file_fixture
@@ -44,6 +45,7 @@ def _fake_run(monkeypatch, execution, *args, **kwargs):
 @pytest.mark.parametrize("error_type, terminal, deferred", [
     (OSError, False, True), (OSError, True, True), (asyncio.CancelledError, False, True), (SystemExit, True, True),
     (asyncio.CancelledError, False, False), (asyncio.CancelledError, True, False),
+    (StreamProtocolError, False, False),
 ])
 def test_observation_failure_preserves_deferred_caller_interrupt(error_type, terminal, deferred, monkeypatch):
     from kkrunner.runs import run as run_module
@@ -52,7 +54,10 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
                                if terminal else ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected"))
     initial = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True) if terminal else
                ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")) if not deferred else ExecutionStatus(RunState.RUNNING)
-    error = error_type("native observation failed")
+    protocol = error_type is StreamProtocolError
+    if protocol:
+        initial = ExecutionStatus(RunState.RUNNING)
+    error = error_type("Unknown stream protocol" if protocol else "native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
     original_wait = run_module.wait_on_client_loop
 
@@ -67,8 +72,15 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
         return value, error, interruption
 
     execution = SimpleNamespace(_observe=follow, status=Mock(return_value=native_status))
-    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True, initial_status=initial)
-    if deferred:
+    if protocol:
+        execution.status.side_effect = ValueError("status parsing failed")
+    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True, initial_status=initial,
+                    client=execution_configuration("psij") if protocol else None)
+    if protocol:
+        drive_native(job)
+        assert job.record.message == str(error) and job.record.failure_phase is None
+        execution.status.assert_called_once_with("existing")
+    elif deferred:
         monkeypatch.setattr(run_module, "wait_on_client_loop", wait_for_native)
         with pytest.raises(KeyboardInterrupt) as caught:
             drive_native(job)
@@ -79,7 +91,7 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
         if not terminal:
             assert job.record.file_failure_phase == FailurePhase.OUTPUT
             assert job.record.file_message == "publisher disconnected"
-    assert execution.status.call_count == int(error_type is OSError and not terminal)
+    assert execution.status.call_count == int(protocol or error_type is OSError and not terminal)
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
     assert job.record.return_code == (0 if terminal else None)
     if not terminal and deferred:
