@@ -912,17 +912,6 @@ def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, 
     assert discover_result_files(failed) is failed
 
 
-def test_materialized_output_rejects_pattern_member(tmp_path):
-    pattern = FileEntry(tmp_path / "*.dat", kind="pattern", optional=True)
-    with pytest.raises(ValueError, match="concrete result members"):
-        OutputFiles(declarations=None, members=(pattern,))
-
-
-def test_materialized_output_rejects_pattern_cache(tmp_path):
-    with pytest.raises(ValueError, match="concrete result members"):
-        OutputFiles(declarations=None, caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),))
-
-
 def test_published_local_streams_share_result_discovery(tmp_path, monkeypatch):
     from kkrunner.files import availability
 

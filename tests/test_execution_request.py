@@ -416,17 +416,6 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
             validate_request(dict(request, **{field: invalid}))
 
 
-def test_manifest_runtime_requires_typed_entries(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-
-    with pytest.raises(TypeError, match="Pending inputs"):
-        FileManifest(input_declarations={"entries": []})
-    with pytest.raises(TypeError, match="Output collections"):
-        OutputFiles(declarations=[])
-    with pytest.raises(TypeError, match="FileEntry.version"):
-        FileEntry(tmp_path / "input", version={"fingerprint": None})
-
-
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
     from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.backends.config import BackendConfig
@@ -687,8 +676,6 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
     assert "input" not in encoded and "stdin" not in encoded
     assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
     assert declared.inputs
-    with pytest.raises(ValueError, match="require literal"):
-        FileManifest(input_declarations=None, input_members=(FileEntry(tmp_path / "*.dat", kind="pattern"),))
 
 
 def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):

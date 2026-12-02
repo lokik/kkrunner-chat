@@ -56,7 +56,7 @@ def validate_run_id(run_id):
 
 @dataclass(frozen=True)
 class RunRecord:
-    """Identity, file manifest and lifecycle of one calculation, optionally stored."""
+    """Typed calculation snapshot; create with new() or decode with from_dict()."""
 
     id: str
     state: RunState
@@ -80,41 +80,7 @@ class RunRecord:
     store: Optional[RunStoreProtocol] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
-        day = validate_run_id(self.id)
-        for name in ("created_at", "updated_at", "finished_at"):
-            value = getattr(self, name)
-            if value is None and name == "finished_at":
-                continue
-            if not isinstance(value, str):
-                raise TypeError(f"{name} must be an ISO timestamp")
-            try:
-                timestamp = datetime.fromisoformat(value)
-            except ValueError as exc:
-                raise ValueError(f"Invalid {name} timestamp: {value!r}") from exc
-            if name == "created_at" and timestamp.date().isoformat() != day:
-                raise ValueError("Run id date must match created_at")
-        if self.return_code is not None and type(self.return_code) is not int:
-            raise TypeError("return_code must be an integer or None")
-        if self.message is not None and not isinstance(self.message, str):
-            raise TypeError("message must be a string or None")
         object.__setattr__(self, "metadata", freeze_metadata(self.metadata))
-        if type(self.detached) is not bool:
-            raise TypeError("detached must be a bool")
-        if type(self.processing_required) is not bool:
-            raise TypeError("processing_required must be a bool")
-        if self.project_id is not None:
-            object.__setattr__(self, "project_id", str(self.project_id))
-        if not isinstance(self.execution, ExecutionMetadata):
-            raise TypeError("execution must be ExecutionMetadata")
-        if not isinstance(self.files, FileManifest):
-            raise TypeError("files must describe a FileManifest")
-        if not isinstance(self.state, RunState) or not isinstance(self.file_state, RunFileState):
-            raise TypeError("RunRecord requires typed native and file states")
-        if self.file_message is not None and not isinstance(self.file_message, str):
-            raise TypeError("file_message must be a string or None")
-        for phase in (self.failure_phase, self.file_failure_phase):
-            if phase is not None and not isinstance(phase, FailurePhase):
-                raise TypeError("RunRecord requires typed failure phases")
 
     def validate_file_namespace(self):
         """Validate the stored namespace structurally, without filesystem I/O."""
@@ -153,6 +119,31 @@ class RunRecord:
             if data.get(name) is not None:
                 data[name] = FailurePhase(data[name])
         record = cls(**data, store=store)
+        day = validate_run_id(record.id)
+        for name in ("created_at", "updated_at", "finished_at"):
+            value = getattr(record, name)
+            if value is None and name == "finished_at":
+                continue
+            if not isinstance(value, str):
+                raise TypeError(f"{name} must be an ISO timestamp")
+            try:
+                timestamp = datetime.fromisoformat(value)
+            except ValueError as exc:
+                raise ValueError(f"Invalid {name} timestamp: {value!r}") from exc
+            if name == "created_at" and timestamp.date().isoformat() != day:
+                raise ValueError("Run id date must match created_at")
+        if record.return_code is not None and type(record.return_code) is not int:
+            raise TypeError("return_code must be an integer or None")
+        if record.message is not None and not isinstance(record.message, str):
+            raise TypeError("message must be a string or None")
+        if type(record.detached) is not bool:
+            raise TypeError("detached must be a bool")
+        if type(record.processing_required) is not bool:
+            raise TypeError("processing_required must be a bool")
+        if record.file_message is not None and not isinstance(record.file_message, str):
+            raise TypeError("file_message must be a string or None")
+        if record.project_id is not None and not isinstance(record.project_id, str):
+            raise TypeError("project_id must be a string or None")
         record.validate_file_namespace()
         return record
 
@@ -177,6 +168,12 @@ class RunRecord:
         from kkrunner.targets import LocalTarget
 
         now = _now()
+        if run_id is not None and validate_run_id(run_id) != now[:10]:
+            raise ValueError("Run id date must match created_at")
+        if type(detached) is not bool or type(processing_required) is not bool:
+            raise TypeError("detached and processing_required must be bool")
+        if submission_key is not None and (not isinstance(submission_key, str) or not submission_key):
+            raise ValueError("submission_key must be a nonempty string or None")
         if isinstance(directory, WorkingDirectory):
             if remote_directory is not None:
                 raise ValueError("Remote directory is already supplied by WorkingDirectory")
@@ -197,7 +194,7 @@ class RunRecord:
                 backend=backend or BackendConfig(),
             ),
             files=files if files is not None else FileManifest(),
-            project_id=project_id,
+            project_id=None if project_id is None else str(project_id),
             detached=detached,
             store=store,
         )
@@ -377,13 +374,7 @@ class RunRecord:
             "backend_id": execution.backend_id,
             "submission_key": execution.submission_key,
         }
-        data["files"] = asdict(
-            self.files,
-            dict_factory=lambda items: {
-                key: os.fspath(value) if isinstance(value, os.PathLike) else value
-                for key, value in items
-            },
-        )
+        data["files"] = asdict(self.files)
         return data
 
 
@@ -489,7 +480,7 @@ def validate_update(latest, updated):
     if (
         updated.id != latest.id
         or updated.created_at != latest.created_at
-        or updated.metadata != latest.metadata
+        or (updated.metadata is not latest.metadata and updated.metadata != latest.metadata)
         or updated.processing_required != latest.processing_required
         or updated.project_id != latest.project_id
         or updated.detached != latest.detached

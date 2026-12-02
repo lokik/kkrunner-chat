@@ -41,22 +41,6 @@ class ExecutionMetadata:
     submission_key: Optional[str] = None
     backend: BackendConfig = field(default_factory=BackendConfig)
 
-    def __post_init__(self):
-        if not isinstance(self.target, Target):
-            raise TypeError("ExecutionMetadata.target must be a Target")
-        if not isinstance(self.backend, BackendConfig):
-            raise TypeError("ExecutionMetadata.backend must be a BackendConfig")
-        if not isinstance(self.directory, WorkingDirectory):
-            raise TypeError("ExecutionMetadata.directory must be a WorkingDirectory")
-        if self.submission_key is not None:
-            if not isinstance(self.submission_key, str) or not self.submission_key:
-                raise ValueError("submission_key must be a nonempty string or None")
-        if self.backend_id is not None:
-            identifier = str(self.backend_id)
-            if not identifier:
-                raise ValueError("backend_id cannot be empty")
-            object.__setattr__(self, "backend_id", identifier)
-
     @classmethod
     def from_dict(cls, data):
         """Decode the execution metadata in the current history schema."""
@@ -69,6 +53,10 @@ class ExecutionMetadata:
         backend = data.pop("backend")
         if not isinstance(backend, dict) or backend.keys() != {"name", "options"}:
             raise ValueError("Recorded backend must contain name and options")
+        for name in ("submission_key", "backend_id"):
+            value = data.get(name)
+            if value is not None and (not isinstance(value, str) or not value):
+                raise ValueError(f"{name} must be a nonempty string or None")
         return cls(
             target=target_from_dict(transport),
             directory=WorkingDirectory(**data.pop("directory")),
@@ -78,11 +66,14 @@ class ExecutionMetadata:
 
     def submitted(self, backend_id: str):
         """Return metadata bound to its immutable backend identity."""
-        if self.backend_id is None:
-            return replace(self, backend_id=backend_id)
-        if backend_id is None or str(backend_id) != self.backend_id:
-            raise ValueError("Cannot replace an assigned backend identity")
-        return self
+        identifier = None if backend_id is None else str(backend_id)
+        if self.backend_id is not None:
+            if identifier != self.backend_id:
+                raise ValueError("Cannot replace an assigned backend identity")
+            return self
+        if not identifier:
+            raise ValueError("backend_id cannot be empty")
+        return replace(self, backend_id=identifier)
 
     @property
     def available(self):

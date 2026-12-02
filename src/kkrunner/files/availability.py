@@ -333,7 +333,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
     if manifest.input_declarations is None:
         raise ValueError("Input declarations have already been materialized")
     is_local = remote_target is None
-    policy = FileSyncPolicy(manifest.input_sync) if separate else FileSyncPolicy.NEVER
+    policy = manifest.input_sync if separate else FileSyncPolicy.NEVER
     local_root = None if is_local else Path(manifest.mapping.local_root)
 
     declarations = [
