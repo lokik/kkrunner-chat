@@ -347,7 +347,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
         create = synchronize
         if synchronize and not output:
             create = [path for path, entry in directories.items()
-                      if entry.remote_path not in baselines or not stat.S_ISDIR(baselines[entry.remote_path].mode)]
+                      if (baseline := baselines.get(entry.remote_path)) is None or not stat.S_ISDIR(baseline.mode)]
         existing = ensure_directories(directories, root=root, create=create)
         for path, present in existing.items():
             mark((directories[path],), "available" if present else "pending" if synchronize else "skipped")
@@ -359,8 +359,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
     )
 
     # A selected child can create a previously absent directory implicitly.
-    missing = [path for path, present in existing.items() if not present]
-    if synchronize and missing:
+    if synchronize and (missing := [path for path, present in existing.items() if not present]):
         for path, present in ensure_directories(missing, root=root, create=False).items():
             mark((directories[path],), "available" if present else "skipped")
 
@@ -391,7 +390,7 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
             names = {entry.local_path for entry in selected} | transfers.keys()
             if conflict := claimed & names:
                 raise ValueError(f"Conflicting result roles: {min(conflict)}")
-            claimed.update(names)
+            claimed = names
             directories = {entry.local_path: entry for entry in selected if entry.kind == "directory"}
             groups.append((role, directories, transfers))
 
