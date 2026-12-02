@@ -532,71 +532,47 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
     assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("decision, available, route", [
-    ("publication_error", False, "direct"),
-    ("launch_failure", False, "observe"),
-    ("captured", False, "collect"),
-    ("pending", False, "collect"),
-])
-def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision, available, route):
-    from kkrunner.files import FileEntry, FileManifest
+@pytest.mark.parametrize("decision", ["publication_error", "launch_failure", "captured", "pending"])
+def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.runs.processing import finish_files
-    from kkrunner.runs.records import RunRecord
-    from kkrunner.runs.manager import RunManager
-    from kkrunner.targets import LocalTarget, target_from_dict
-    from kkrunner import RunStore
+    from kkrunner.targets import target_from_dict
 
-    path = tmp_path / "out"
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(path, availability_state="pending"),), stdout_index=0))
-    target = LocalTarget() if available else target_from_dict({"kind": "retired-transport", "host": "cluster"})
-    manager = RunManager(RunStore(tmp_path / "runs")) if route != "direct" else None
-    record = RunRecord.new(directory=tmp_path, files=files, target=target)
+    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out"),), stdout_index=0))
+    target = target_from_dict({"kind": "retired-transport", "host": "cluster"})
+    manager = RunManager(RunStore(tmp_path / "runs"))
     if decision == "captured":
         files = snapshot_result_files(files.with_outputs(selected_outputs(files.outputs.publish_results(pending=("skipped", None)))))
-        record = replace(record, files=files)
-    if manager is not None:
+    record = RunRecord.new(directory=tmp_path, files=files, target=target)
+    if decision != "publication_error":
         record = manager.store.save(record)
-    producer_failed = decision in ("publication_error", "launch_publication_error")
-    status = (
-        ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH,
-                        file_error="publisher lost" if producer_failed else None)
-        if decision.startswith("launch_") else
-        ExecutionStatus(RunState.FINISHED, return_code=0,
-                        file_error="publisher lost" if decision == "publication_error" else None)
-    )
+    status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
+              if decision == "launch_failure" else
+              ExecutionStatus(RunState.FINISHED, return_code=0,
+                              file_error="publisher lost" if decision == "publication_error" else None))
     record = record.update_native(status)
 
     def unexpected(*args, **kwargs):
         pytest.fail("The committed producer decision needs no filesystem collection")
+
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    if route == "direct":
+    if decision == "publication_error":
         confirmed, error = finish_files(record)
-        if producer_failed:
-            assert str(error) == "publisher lost"
-        else:
-            assert error is None
-    elif route == "refresh":
-        confirmed, = manager.refresh((record,))
-    elif route == "observe":
-        monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
-        confirmed = run_observation.apply_file_observation(record)
-    elif decision == "pending":
-        with pytest.raises(ValueError, match="available target"):
-            manager.collect_files(record)
-        confirmed = manager.store.get(record.id)
-    else:
-        confirmed = manager.collect_files(record)
-    if decision == "pending":
-        assert confirmed == record
-        assert confirmed.file_state == RunFileState.DISCOVERING
-        return
-    if producer_failed:
-        assert confirmed.file_message == "publisher lost"
+        assert str(error) == confirmed.file_message == "publisher lost"
         assert confirmed.file_state == RunFileState.FAILED
         assert confirmed.file_failure_phase == FailurePhase.OUTPUT
         assert confirmed.files.outputs.stdout.availability_state == "failed"
+    elif decision == "pending":
+        with pytest.raises(ValueError, match="available target"):
+            manager.collect_files(record)
+        assert manager.store.get(record.id) == record
+        assert record.file_state == RunFileState.DISCOVERING
     else:
+        if decision == "launch_failure":
+            monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
+            confirmed = run_observation.apply_file_observation(record)
+        else:
+            confirmed = manager.collect_files(record)
         assert confirmed.file_state == RunFileState.DONE
         assert confirmed.files.outputs.stdout.availability_state == "skipped"
 
