@@ -64,7 +64,7 @@ def select_payload(request):
     mpi = request.get("mpi") or {}
     parallel = request.get("mpi_argv")
     if parallel is not None and (mpi.get("required") or mpi.get("autodetect") or mpi.get("launcher")):
-        return parallel, request.get("mpi_uses_stdin", True), mpi
+        return parallel, request["mpi_uses_stdin"], mpi
     return request["argv"], True, None
 
 

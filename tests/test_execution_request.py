@@ -193,7 +193,8 @@ def test_default_run_store_uses_existing_user_state_directory(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("backend", ["direct", "supervised", "psij", "slurm"])
-def test_backend_rejects_relative_output_before_cleanup(tmp_path, backend):
+@pytest.mark.parametrize("invalid", ["path", "detachment", "mpi_stdin"])
+def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, invalid):
     import io
     import sys
 
@@ -204,18 +205,27 @@ def test_backend_rejects_relative_output_before_cleanup(tmp_path, backend):
     stale.touch()
     request = {
         "argv": [sys.executable, "-c", "pass"], "directory": str(tmp_path),
-        "output_declarations": [[str(stale), "file"], ["relative", "tree"]],
+        "detached": backend != "direct", "output_declarations": [[str(stale), "file"]],
     }
+    if invalid == "path":
+        request["output_declarations"].append(["relative", "tree"])
+        diagnostic = "canonical absolute paths"
+    elif invalid == "detachment":
+        del request["detached"]
+        diagnostic = "detached must be bool"
+    else:
+        request["mpi_argv"] = request["argv"]
+        diagnostic = "mpi_uses_stdin must be bool"
     if backend == "direct":
         async def submit():
             return await DirectBackend.stream(request, stdout=io.BytesIO(),
                                               stderr=io.BytesIO(), control=asyncio.StreamReader())
         reply = asyncio.run(submit())
         assert reply["remote_id"] is None
-        assert "canonical absolute paths" in reply["error"]
+        assert diagnostic in reply["error"]
     else:
         implementation = {"supervised": SupervisedBackend, "psij": PsijBackend, "slurm": SlurmBackend}[backend]
-        with pytest.raises(SubmissionNotStarted, match="canonical absolute paths"):
+        with pytest.raises(SubmissionNotStarted, match=diagnostic):
             implementation.submit(request)
     assert stale.exists()
 
@@ -456,7 +466,7 @@ def test_spec_rejects_nonserializable_command_before_staging(tmp_path, argv, mpi
 def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(tmp_path, field):
     from kkrunner.backends.support.messages import validate_request
 
-    request = {"argv": ["true"], "directory": str(tmp_path),
+    request = {"argv": ["true"], "directory": str(tmp_path), "detached": False,
                "stdin": None, "output_file": None}
     path = str(tmp_path / "file")
     validate_request(dict(request, **{field: [path]}))
@@ -803,7 +813,7 @@ def test_target_rejects_invalid_typed_outputs(tmp_path, invalid):
     from kkrunner.backends.support.messages import validate_request
 
     with pytest.raises(ValueError):
-        validate_request({"argv": ["true"], "directory": str(tmp_path),
+        validate_request({"argv": ["true"], "directory": str(tmp_path), "detached": False,
                            "output_declarations": invalid})
 
 

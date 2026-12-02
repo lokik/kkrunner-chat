@@ -514,6 +514,7 @@ def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monke
         "backend": "psij",
         "directory": str(tmp_path),
         "argv": ["true"],
+        "detached": True,
         "output_declarations": [[str(output), "file"]],
         "protected_files": [str(kept)],
     }
@@ -527,6 +528,7 @@ def test_scheduler_request_protects_remote_cache_wildcards(tmp_path):
     request = {
         "directory": str(tmp_path),
         "argv": ["program"],
+        "detached": True,
         "protected_files": [str(tmp_path / name) for name in ("case.inp", "known-restart.pot", "external-cache.pot")],
         "protected_patterns": [str(tmp_path / "restart-*.pot")],
         "output_file": str(tmp_path / "case.out"),

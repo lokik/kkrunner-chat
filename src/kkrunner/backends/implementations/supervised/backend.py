@@ -238,7 +238,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     try:
         SupervisedBackend.validate_options(**dict(request.get("backend_options") or {}))
         validate_request(request)
-        if not request.get("detached", True) and initial_follower is None:
+        if not request["detached"] and initial_follower is None:
             raise ValueError("Attached supervisor requires an initial observer")
         argv, use_stdin, warning = prepare_mpi(request)
         if warning is not None:
@@ -265,7 +265,7 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         "directory": os.fspath(directory),
         "stdin": request.get("stdin") if use_stdin else None,
         "channels": channels,
-        "detached": request.get("detached", True),
+        "detached": request["detached"],
         "submission_key": submission_key,
     }
     if initial_follower is not None:

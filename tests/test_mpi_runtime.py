@@ -19,7 +19,8 @@ from tests._helpers import local_execution_request
 def prepared_argv(monkeypatch, mpi):
     """Exercise launcher selection with simulated host executables."""
     monkeypatch.setattr(mpi_runtime, "validate_executable", lambda *args, **kwargs: None)
-    argv, _, _ = mpi_runtime.prepare_mpi({"argv": ["serial"], "mpi_argv": ["parallel"], "mpi": asdict(mpi)})
+    argv, _, _ = mpi_runtime.prepare_mpi({"argv": ["serial"], "mpi_argv": ["parallel"],
+                                              "mpi_uses_stdin": True, "mpi": asdict(mpi)})
     return tuple(argv)
 
 
