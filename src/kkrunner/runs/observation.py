@@ -34,13 +34,10 @@ def status_record(record):
     Use recorded facts when the execution is terminal, not submitted, or
     cannot be independently observed with the recorded configuration.
     """
-    if record.state.is_terminal:
-        return record_facts(record)
-    execution = record.execution
-    if execution.backend_id is None or not execution.available:
-        return record_facts(record)
-    (_, status), = backend_execution.status_executions(execution)
-    return record_facts(record, status=status)
+    if not record.state.is_terminal and record.native_status_queryable:
+        (_, status), = backend_execution.status_executions(record.execution)
+        return record_facts(record, status=status)
+    return record_facts(record)
 
 
 def follow_record(record, on_output, *, from_start=False):
@@ -48,7 +45,7 @@ def follow_record(record, on_output, *, from_start=False):
 
     The synchronous on_output callback receives (bytes, "out" or "err").
     Historical replay is limited to captured versions still current on the
-    local filesystem; only live native observation enters the client loop.
+    local filesystem; confirmed uncaptured output uses named-file replay.
     """
     if record.state.is_terminal and (record.files.outputs.captured_at is not None or not record.is_active):
         if from_start:
@@ -60,16 +57,13 @@ def follow_record(record, on_output, *, from_start=False):
                     if entry is None or entry.version is None or entry.local_path in paths.values():
                         continue
                     path = paths[kind] = entry.local_path
-                    version = entry.version
-                    current = FileVersion.capture(path, previous=version, digest=version.digest is not None)
-                    if current != version or current.fingerprint is None:
-                        raise ValueError(f"Captured output has changed or is unavailable: {path}")
                     try:
+                        current = FileVersion.capture(path, expected=entry.version, digest=entry.version.digest is not None)
                         sources[kind], info = open_regular_file(path, observed_mode=current.fingerprint.mode)
+                        if FileFingerprint.from_stat(info) != current.fingerprint:
+                            raise ValueError("Opened file differs from verified identity")
                     except (OSError, ValueError) as exc:
                         raise ValueError(f"Captured output has changed or is unavailable: {path}") from exc
-                    if FileFingerprint.from_stat(info) != current.fingerprint:
-                        raise ValueError(f"Captured output has changed or is unavailable: {path}")
                     limits[kind] = info.st_size
                 offsets = dict.fromkeys(paths, 0)
                 while output_remaining(offsets, limits):
@@ -80,12 +74,20 @@ def follow_record(record, on_output, *, from_start=False):
         return record_facts(record)
 
     execution = record.execution
+    stdout, stderr = record.files.outputs.stream_paths(remote=not execution.target.is_local)
+    if not record.native_observation_pending:
+        delivery = {}
+        if from_start and record.file_state.is_finalizing:
+            backend_execution.complete_output(
+                execution.target, delivery, on_output, state=record.state, failure_phase=record.failure_phase,
+                output_pending=False, follow_options=dict(stdout_path=stdout, stderr_path=stderr,
+                    stdout_offset=0 if stdout is not None else None, stderr_offset=0 if stderr is not None else None),
+            )
+        return dict(record_facts(record), **delivery)
     if execution.backend_id is None:
         raise RuntimeError("Run has not been submitted")
     if not execution.available:
         raise ValueError("Unsupported backend or transport; only local history is available")
-
-    stdout, stderr = record.files.outputs.stream_paths(remote=not execution.target.is_local)
     return backend_execution.follow_saved_execution(
         execution, on_output, from_start=from_start, stdout_path=stdout, stderr_path=stderr,
     )

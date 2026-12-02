@@ -122,13 +122,12 @@ def complete_output(target, delivery, on_output, *, state, failure_phase, output
             delivery["output_error"] = "Offset is beyond the spool of a calculation that never started"
         return
     named = bool(options["stdout_path"] or options["stderr_path"])
-    error = None
     if lost:
         if any(options[f"std{kind}_path"] is None and options[f"std{kind}_offset"] is not None
                for kind in ("out", "err")):
-            error = "Live-only output cannot be recovered after observation was lost"
+            delivery["output_error"] = "Live-only output cannot be recovered after observation was lost"
         elif not named:
-            error = "Output was live-only and cannot be reattached"
+            delivery["output_error"] = "Output was live-only and cannot be reattached"
     if named and replay:
         from kkrunner.support.growing_file_tail import observe_named_files
 
@@ -141,8 +140,6 @@ def complete_output(target, delivery, on_output, *, state, failure_phase, output
                 delivery.update(observed[1])
         except Exception as exc:
             delivery["output_error"] = str(exc) or type(exc).__name__
-    if error is not None:
-        delivery.setdefault("output_error", error)
 
 
 def recover_observation(execution, failure):
