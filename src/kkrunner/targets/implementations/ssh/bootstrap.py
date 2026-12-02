@@ -65,55 +65,45 @@ def _async_call(function):
     import json
     import os
     import sys
+    from contextlib import suppress
 
     async def run():
-        descriptor = sys.stdout.fileno()
-        blocking = os.get_blocking(descriptor)
-        os.set_blocking(descriptor, False)
-        lock = asyncio.Lock()
         loop = asyncio.get_running_loop()
-
-        async def write(data):
-            async with lock:
-                remaining = memoryview(data)
-                while remaining:
-                    try:
-                        count = os.write(descriptor, remaining)
-                    except BlockingIOError:
-                        ready = loop.create_future()
-
-                        def writable():
-                            loop.remove_writer(descriptor)
-                            if not ready.done():
-                                ready.set_result(None)
-
-                        loop.add_writer(descriptor, writable)
-                        try:
-                            await ready
-                        finally:
-                            loop.remove_writer(descriptor)
-                    else:
-                        remaining = remaining[count:]
-
-        # Both execution and observation receive the transport control channel.
         control = asyncio.StreamReader()
-        pipe = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
-        try:
-            transport, _ = await loop.connect_read_pipe(
-                lambda: asyncio.StreamReaderProtocol(control), pipe,
+        lock = asyncio.Lock()
+        blocking = os.get_blocking(sys.stdout.fileno())
+        with os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0) as source, \
+             os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as sink:
+            reader, _ = await loop.connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(control), source,
             )
-        except BaseException:
-            pipe.close()
-            os.set_blocking(descriptor, blocking)
-            raise
+            try:
+                transport, protocol = await loop.connect_write_pipe(
+                    lambda: asyncio.StreamReaderProtocol(None), sink,
+                )
+                writer = asyncio.StreamWriter(transport, protocol, None, loop)
+                # Each completed write must have left the userspace buffer.
+                transport.set_write_buffer_limits(high=0)
 
-        try:
-            size = int.from_bytes(await control.readexactly(8), "big")
-            payload = json.loads(await control.readexactly(size))
-            await function(*payload["args"], write=write, control=control, **payload["kwargs"])
-        finally:
-            transport.close()
-            os.set_blocking(descriptor, blocking)
+                async def write(data):
+                    async with lock:
+                        writer.write(data)
+                        await writer.drain()
+
+                try:
+                    size = int.from_bytes(await control.readexactly(8), "big")
+                    payload = json.loads(await control.readexactly(size))
+                    await function(*payload["args"], write=write, control=control, **payload["kwargs"])
+                finally:
+                    # On cancellation discard a partial pending write rather
+                    # than waiting for a peer which has stopped reading.
+                    if not writer.is_closing():
+                        transport.abort()
+                    # A write error already belongs to the producer.
+                    with suppress(OSError):
+                        await writer.wait_closed()
+            finally:
+                reader.close()
+                os.set_blocking(sys.stdout.fileno(), blocking)
 
     asyncio.run(run())
-
