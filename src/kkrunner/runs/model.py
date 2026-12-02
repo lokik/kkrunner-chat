@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Optional
 
-from kkrunner.targets import Target, target_from_dict
+from kkrunner.targets import Target, target_from_dict, target_to_dict
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.paths import is_canonical_path
 
@@ -40,6 +40,13 @@ class ExecutionMetadata:
     backend_id: Optional[str] = None
     submission_key: Optional[str] = None
     backend: BackendConfig = field(default_factory=BackendConfig)
+
+    def to_dict(self):
+        return {
+            "transport": target_to_dict(self.target),
+            "directory": asdict(self.directory), "backend": asdict(self.backend),
+            "backend_id": self.backend_id, "submission_key": self.submission_key,
+        }
 
     @classmethod
     def from_dict(cls, data):
