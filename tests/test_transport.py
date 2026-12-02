@@ -42,6 +42,7 @@ def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, u
     from threading import get_ident
 
     marker = tmp_path / "pid"
+    release, expired = tmp_path / "release-helper", tmp_path / "helper-timeout"
     size = 3 * 1048576 + 17
     caller = get_ident()
     program = f"import os,sys,time,json; open({str(marker)!r},'w').write(str(os.getpid())); "
@@ -50,6 +51,16 @@ def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, u
     elif failure in ("local_io", "local_parser", "interrupt"):
         program += "os.write(1,b'x'); time.sleep(30)"
     else:
+        if failure is None and not upload and os.name == "posix":
+            # The SSH leader can exit while a local helper still holds stderr.
+            helper = (
+                f"import time; from pathlib import Path; release=Path({str(release)!r}); "
+                "deadline=time.monotonic()+10\n"
+                "while not release.exists() and time.monotonic()<deadline: time.sleep(.02)\n"
+                f"if not release.exists(): Path({str(expired)!r}).touch()\n"
+            )
+            program += (f"import subprocess; subprocess.Popen([sys.executable,'-c',{helper!r}], "
+                        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL); ")
         program += "sys.stderr.buffer.write(b'e' * 262144); sys.stderr.buffer.flush(); "
         program += (
             f"data=sys.stdin.buffer.read(); assert data == b'x'*{size}; json.dump(len(data),sys.stdout); "
@@ -90,7 +101,11 @@ def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, u
         with pytest.raises(OSError, match="destination full" if failure == "local_io" else "invalid archive header"):
             target._exchange_stream(command, local, upload=upload)
     else:
-        assert target._exchange_stream(command, local, upload=upload) == size
+        try:
+            assert target._exchange_stream(command, local, upload=upload) == size
+            assert not expired.exists(), "Transport waited for an unrelated diagnostic writer"
+        finally:
+            release.touch()
     if os.name == "posix":
         with pytest.raises(ProcessLookupError):
             os.kill(int(marker.read_text()), 0)

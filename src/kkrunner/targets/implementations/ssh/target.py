@@ -8,9 +8,9 @@ import io
 import os
 import shlex
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from tempfile import TemporaryFile
 from typing import Literal, Tuple
 
 from kkrunner.targets.contracts import Operation
@@ -158,71 +158,63 @@ class SshTarget(Target):
         upload = stream_from is not None
         payload = operation_payload(args, kwargs) + b"\n"
         command = self._stream_command(operation, input_stream=upload)
-        if upload:
-            def local(*, stream):
-                stream.write(payload)
-                return stream_from(stream=stream)
-        else:
-            local = stream_to
         with _transport_errors("stream operation"):
             return self._exchange_stream(
-                command, local, upload=upload, payload=None if upload else payload,
+                command, stream_from if upload else stream_to, upload=upload, payload=payload,
             )
 
     def _exchange_stream(self, command, local, *, upload, payload=None):
-        """Run the binary callback here while SSH control pipes are drained."""
-        read_fd, write_fd = os.pipe()
-        raw_reader = _StreamPipeReader(read_fd, "rb")
-        with io.BufferedReader(raw_reader) as reader, os.fdopen(write_fd, "wb") as writer:
-            stream, child = (writer, reader) if upload else (reader, writer)
+        """Use the SSH data pipe directly; non-stream results need no reader."""
+        with TemporaryFile() as diagnostics, (TemporaryFile() if upload else nullcontext()) as response:
             with subprocess.Popen(
                 command,
-                stdin=child if upload else (
-                    subprocess.DEVNULL if payload is None else subprocess.PIPE
-                ),
-                stdout=subprocess.PIPE if upload else child,
-                stderr=subprocess.PIPE,
-            ) as process, ThreadPoolExecutor(max_workers=1) as executor:
-                def communicate():
-                    try:
-                        stdout, stderr = process.communicate(payload)
-                    except BaseException:
-                        # Release the binary pipe if control I/O itself fails.
-                        with suppress(ProcessLookupError):
-                            process.kill()
-                        raise
-                    if process.returncode:
-                        raise subprocess.CalledProcessError(process.returncode, command, stderr=stderr)
-                    return stdout
+                stdin=subprocess.PIPE if upload or payload is not None else subprocess.DEVNULL,
+                stdout=response if upload else subprocess.PIPE,
+                stderr=diagnostics,
+            ) as process:
+                stream = process.stdin if upload else process.stdout
+
+                def wait():
+                    if code := process.wait():
+                        size = os.fstat(diagnostics.fileno()).st_size
+                        diagnostics.seek(0)
+                        raise subprocess.CalledProcessError(code, command, stderr=diagnostics.read(size))
 
                 try:
-                    child.close()
-                    remote = executor.submit(communicate)
+                    if not upload:
+                        # Track actual EOF without allocating another data pipe.
+                        raw_reader = _StreamPipeReader(os.dup(stream.fileno()), "rb")
+                        stream.close()
+                        stream = io.BufferedReader(raw_reader)
+                        if payload is not None:
+                            with suppress(BrokenPipeError, ConnectionResetError), process.stdin:
+                                process.stdin.write(payload)
                     try:
+                        if upload and payload is not None:
+                            stream.write(payload)
                         result = local(stream=stream)
                         stream.close()
                     except Exception as exc:
                         # EOF or a refused upload can precede the exit status.
-                        # Otherwise preserve the local error and stop SSH.
-                        if raw_reader.eof or (upload and isinstance(exc, (BrokenPipeError, ConnectionResetError))):
+                        if ((not upload and raw_reader.eof) or
+                                (upload and isinstance(exc, (BrokenPipeError, ConnectionResetError)))):
                             with suppress(OSError):
                                 stream.close()
-                            remote.result()
+                            wait()
                         if isinstance(exc, OSError):
                             raise
                         raise OSError(f"Local stream operation failed: {exc}") from exc
-                    stdout = remote.result()
+                    wait()
                     if not upload:
                         return result
                     try:
-                        return json.loads(stdout)
+                        response.seek(0)
+                        return json.load(response)
                     except (ValueError, TypeError) as exc:
                         raise OSError("Invalid stream operation reply") from exc
                 finally:
                     if process.poll() is None:
                         with suppress(ProcessLookupError):
                             process.kill()
-                    # Stop SSH before flushing or closing a failed upload.
-                    # The executor joins its sole worker before we return.
                     with suppress(OSError):
                         stream.close()
