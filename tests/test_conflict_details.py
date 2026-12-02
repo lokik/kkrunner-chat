@@ -265,17 +265,19 @@ def test_mutation_rejects_unprepared_names(tmp_path, remote):
 def test_destructive_scope_protects_only_selected_namespace_in_both_directions(tmp_path, location, fails):
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import nullcontext
+    from dataclasses import replace
+    from kkrunner import RunFileState, RunState
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
     from kkrunner.runs import DuplicateSubmissionError
 
     store = RunStore(tmp_path / "runs")
-    manager, peer = RunManager(store), RunManager(RunStore(store.directory))
     remote = location != "local"
-    owner = RunRecord.new(store=store, directory=tmp_path,
-        remote_directory=None,
-        target=SshTarget("alias") if remote else None,
-        files=FileManifest(mapping=FileMapping(tmp_path, "/work", filesystem_id="fs") if remote else None))
+    peer = RunManager(RunStore(store.directory))
+    manager = RunManager(RunStore(tmp_path / "independent") if remote else store)
+    owner = store.save(replace(RunRecord.new(store=store, directory=tmp_path, remote_directory="/work",
+        target=SshTarget("alias"), files=FileManifest(mapping=FileMapping(tmp_path, "/work", filesystem_id="fs"))),
+        state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)) if remote else None
     path = "/work/tree[1]" if remote else str(tmp_path / "tree[1]")
     entry = FileEntry(remote_path=path, kind="directory") if remote else FileEntry(path, kind="directory")
 
@@ -294,6 +296,9 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
     writer = record("tree[1]/result")
     unrelated = record("tree1/result")
     active = reserve_submitting(peer, reader)
+    if remote:
+        with manager.file_mutation((FileEntry(remote_path="/work/unrelated"),), remote_of=owner):
+            assert not manager.conflicts(active)
     with pytest.raises(DuplicateSubmissionError) as error:
         with scope():
             pytest.fail("Cannot mutate a parent of active input")
@@ -302,12 +307,12 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
     with ThreadPoolExecutor(max_workers=1) as pool:
         with pytest.raises(OSError, match="mutation failed") if fails else nullcontext():
             with scope():
-                assert peer.file_reference_records() == ()
+                assert peer.file_reference_records() == ((owner,) if remote else ())
                 for candidate in (reader, writer):
                     with pytest.raises(DuplicateSubmissionError):
                         pool.submit(peer.reserve, candidate).result(timeout=5)
                 assert pool.submit(peer.reserve, unrelated).result(timeout=5).id == unrelated.id
-                assert peer.file_reference_records() == peer.store.runs()
+                assert set(record.key for record in peer.file_reference_records()) == set(record.key for record in peer.store.runs())
                 if remote:
                     assert not peer.conflicts(record("tree[1]/result", same_namespace=False))
                     # An unrelated local pathname is not a target namespace.

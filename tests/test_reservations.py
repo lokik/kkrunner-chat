@@ -81,29 +81,6 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
     assert store.runs(active=True) == ()
 
 
-def test_remote_mutation_checks_owning_store_outside_manager_domain(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "primary"))
-    owner = RunManager(RunStore(tmp_path / "owner"))
-    mapping = FileMapping(tmp_path, "/work")
-    entry = FileEntry(tmp_path / "out", "/work/out")
-    files = FileManifest(outputs=OutputFiles(declarations=(entry,)), mapping=mapping)
-
-    def record():
-        return RunRecord.new(store=owner.store, directory=tmp_path, remote_directory="/work",
-                                target=SshTarget("cluster"), files=files)
-
-    active = reserve_submitting(owner, record())
-    historical = owner.store.save(replace(
-        record(), state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
-    ))
-    with pytest.raises(DuplicateSubmissionError) as error:
-        with manager.file_mutation((FileEntry(remote_path="/work/out"),), remote_of=historical):
-            pytest.fail("A remote mutation must consult the source record's store")
-    assert error.value.conflicts == (active,)
-
-    with manager.file_mutation((FileEntry(remote_path="/work/unrelated"),), remote_of=historical):
-        assert not manager.conflicts(active)
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_reservation_is_atomic_and_never_refreshes_history(tmp_path, monkeypatch, memory):
     from kkrunner import MemoryRunStore, RunState
