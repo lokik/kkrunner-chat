@@ -57,6 +57,7 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
 
     repository = ProjectRepository(tmp_path / "projects")
     parent = repository.create("Parent", directory=tmp_path / "parent")
+    (tmp_path / "child").symlink_to(tmp_path / "physical", target_is_directory=True)
     child = repository.create("Child", parent_id=str(UUID(parent.id)).upper(), directory=tmp_path / "child")
     with pytest.raises(KeyError):
         repository.create("Orphan", parent_id="123456781234123412341234567890ab")
@@ -69,7 +70,7 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
         parent.id: {"schema_version": 2, "id": parent.id, "generation": 2,
                     "name": "Renamed", "parent_id": None, "directory": None},
         child.id: {"schema_version": 2, "id": child.id, "generation": 1,
-                   "name": "Child", "parent_id": parent.id, "directory": str((tmp_path / "child").resolve())},
+                   "name": "Child", "parent_id": parent.id, "directory": str(tmp_path / "child")},
     }
 
 
@@ -101,16 +102,13 @@ def test_modify_omitted_fields_are_preserved_and_none_clears_optional_fields(tmp
     with pytest.raises(ValueError, match="own parent"):
         project.modify(parent_id=project.id)
     renamed = project.modify(name="Renamed")
-    assert renamed.parent_id == ROOT_A
-    assert renamed.directory == project.directory
-    assert renamed.generation == project.generation
+    assert (renamed.parent_id, renamed.directory, renamed.generation) == (ROOT_A, project.directory, project.generation)
     cleared = project.modify(parent_id=None, directory=None)
     assert cleared.name == "Child"
     assert cleared.parent_id is None
     assert cleared.directory is None
     assert cleared.generation == project.generation
-    assert project.parent_id == ROOT_A
-    assert project.directory == str((tmp_path / "work").resolve())
+    assert (project.parent_id, project.directory) == (ROOT_A, str(tmp_path / "work"))
     assert project.modify(directory="  ").directory is None
     with pytest.raises(TypeError, match="directory"):
         project.modify(directory=123)

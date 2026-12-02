@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from platformdirs import user_state_dir
 
+from kkrunner.files.paths import normalized_local_path
 from kkrunner.support.durability import durable_unlink, durable_write_json
 from kkrunner.support.file_locks import FileLock
 
@@ -117,13 +118,11 @@ def _project_name(value: str) -> str:
 
 
 def _project_directory(value: str | Path | None) -> str | None:
-    """Normalize optional project-local work directory, without creating it."""
-    if value is None:
-        return None
-    if not isinstance(value, (str, Path)):
+    """Normalize a user-selected work directory lexically, without filesystem I/O."""
+    if value is not None and not isinstance(value, (str, Path)):
         raise TypeError("Project directory must be a path or None")
-    value = str(value).strip()
-    return str(Path(value).expanduser().resolve()) if value else None
+    value = "" if value is None else str(value).strip()
+    return normalized_local_path(value) if value else None
 
 
 def _validate_parent_chain(project_id, parent_id, parent_of):
