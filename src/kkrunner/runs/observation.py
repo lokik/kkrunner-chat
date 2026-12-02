@@ -142,17 +142,16 @@ def _recover_submission_owned(record):
             RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client",
         )), False
     except (OSError, SubprocessError, ValueError, RuntimeError) as exc:
-        return record.observation_lost(str(exc)), False
+        return record.observation_lost(message=str(exc)), False
     if recovery is None:
         return record, False
 
     backend_id = recovery["remote_id"]
-    status = None
     try:
-        if (observation := recovery.get("status")) is not None:
-            status = decode_job_status(observation)
+        observation = recovery.get("status")
+        status = None if observation is None else decode_job_status(observation)
     except (TypeError, ValueError) as exc:
-        return record.observation_lost(str(exc), backend_id=backend_id), False
+        return record.observation_lost(message=str(exc), backend_id=backend_id), False
     except BaseException:
         record.update_native(None, backend_id=backend_id)
         raise

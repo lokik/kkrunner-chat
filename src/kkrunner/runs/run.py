@@ -687,11 +687,11 @@ class Run:
             ))
             raise
         except ObservationUnavailable as exc:
-            self._commit_record(RunRecord.observation_lost, str(exc), before=before, backend_id=exc.backend_id)
+            self._commit_record(RunRecord.observation_lost, message=str(exc), before=before, backend_id=exc.backend_id)
             raise
         except BaseException as exc:
             cause = exc.__cause__ if isinstance(exc, KeyboardInterrupt) else None
-            self._commit_record(RunRecord.observation_lost, str(cause or exc), before=before)
+            self._commit_record(RunRecord.observation_lost, message=str(cause or exc), before=before)
             raise
         publication_interrupt = self._record_received(self._record_native, status, before=before, backend_id=identity)
         # Requests queued before the accepted identity was known must be
@@ -731,19 +731,18 @@ class Run:
             failure = exc
         if failure is not None:
             reply = None
-            if isinstance(failure, Exception) and self._call is None:
-                queried = self.record
-                if queried.native_status_queryable:
-                    try:
-                        status, recovered = backend_execution.recover_observation(queried.execution, failure)
-                    except Exception:
-                        pass
-                    else:
-                        if recovered:
-                            reply = status, {}
-                        elif status.state.is_terminal or status.file_error is not None:
-                            publication_interrupt = self._record_received(self._record_native, status, before=queried)
-                            interrupted = interrupted or publication_interrupt
+            queried = self.record
+            if isinstance(failure, Exception) and self._call is None and queried.native_status_queryable:
+                try:
+                    status, recovered = backend_execution.recover_observation(queried.execution, failure)
+                except Exception:
+                    pass
+                else:
+                    if recovered:
+                        reply = status, {}
+                    elif status.state.is_terminal or status.file_error is not None:
+                        publication_interrupt = self._record_received(self._record_native, status, before=queried)
+                        interrupted = interrupted or publication_interrupt
         if reply is None:
             # The caller settles its owned invocation before declaring loss.
             stopped = failure is None or (
@@ -752,10 +751,9 @@ class Run:
             return before, failure, interrupted, stopped
         status, delivery = reply
         if not known:
-            if not status.state.is_terminal and not self.state.is_terminal:
-                status = replace(status, state=RunState.UNKNOWN, failure_phase=None,
-                                 message=status.message or "Observation ended without terminal backend status")
-            publication_interrupt = self._record_received(self._record_native, status, before=before)
+            publish = self._record_native if status.state.is_terminal else partial(
+                self._commit_record, RunRecord.observation_lost)
+            publication_interrupt = self._record_received(publish, status, before=before)
             interrupted = interrupted or publication_interrupt
         # The native receipt is already committed before optional delivery.
         try:
@@ -825,7 +823,7 @@ class Run:
                 before, failure, observation_interrupt, stopped = loss
                 if not self.state.is_terminal:
                     self._commit_record(RunRecord.observation_lost,
-                                        "Observation detached" if stopped else str(failure), before=before)
+                                        message="Observation detached" if stopped else str(failure), before=before)
                 elif isinstance(failure, Exception):
                     _logger.warning("Output observation interrupted: %s", failure)
                 if observation_interrupt is not None:
