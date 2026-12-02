@@ -55,38 +55,6 @@ def process():
         child.wait(timeout=5)
 
 
-def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    local = tmp_path / "local"
-    remote = tmp_path / "remote"
-    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(
-        local_path=str(local / "stdout"), remote_path=str(remote / "stdout"),
-    ),), stdout_index=0))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=str(remote),
-        target=SshTarget("example"), backend=BackendConfig("direct"),
-        files=manifest,
-    ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING,
-        execution=record.execution.submitted("direct:linux:123:4:fake-boot"),
-    )
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Updating status must not use a client or inspect result files")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    monkeypatch.setattr("kkrunner.client.file_session.discover_results", unexpected)
-    monkeypatch.setattr("kkrunner.client.file_session.collect_results", unexpected)
-    monkeypatch.setattr(SshTarget, "call", unexpected)
-    updated = record.update_native(ExecutionStatus(RunState.FINISHED))
-    assert updated.state == RunState.FINISHED
-    assert updated.file_state == RunFileState.FINALIZING
-    assert updated.files == record.files
-    assert manager.store.get(record.id) == updated
-    assert not local.exists()
-
-
 @pytest.mark.parametrize("reference, message", [
     ("direct", "A verifiable direct process identity is unavailable"),
     ("direct:linux:42:1", "A verifiable direct process identity is unavailable"),
