@@ -337,7 +337,7 @@ def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_pa
                 assert not streams.stop_requested.done()
                 for _ in range(2):
                     peer_reader, peer_writer = await asyncio.open_unix_connection(streams.socket_path)
-                    peer_writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\\n')
+                    peer_writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                     await peer_writer.drain()
                     assert await asyncio.wait_for(peer_reader.readexactly(8), 2) == STREAM_MAGIC
                     peer = next(c for c in _registered(streams) if not c.owner)
