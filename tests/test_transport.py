@@ -54,14 +54,11 @@ def test_transport_and_file_version_use_identical_digest(tmp_path):
     assert file_digest(source, missing_ok=True) == expected
     assert FileVersion.capture(source, require_digest=True).digest == expected
     assert query_target_files(LocalTarget(), [source], digest=True)[str(source)]["digest"] == expected
-
-
-def test_transport_missing_file_is_optional_but_provenance_digest_is_strict(tmp_path):
-    missing = tmp_path / "missing"
-    assert file_digest(missing, missing_ok=True) is None
-    assert query_target_files(LocalTarget(), [missing], digest=True)[str(missing)].get("digest") is None
+    source.unlink()
+    assert file_digest(source, missing_ok=True) is None
+    assert query_target_files(LocalTarget(), [source], digest=True)[str(source)].get("digest") is None
     with pytest.raises(FileNotFoundError):
-        file_digest(missing)
+        file_digest(source)
 
 
 def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
@@ -99,24 +96,6 @@ def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
     check()
 
 
-def test_strict_transfer_refuses_wildcard_symlink_outside_source_root(tmp_path):
-    import pytest
-
-    from kkrunner.files.queries import discover_members
-
-    root = tmp_path / "root"
-    root.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    target = outside / "sensitive.dat"
-    target.write_text("protected")
-    alias = root / "alias.dat"
-    alias.symlink_to(target)
-    with pytest.raises(ValueError, match="outside source root"):
-        discover_members([(str(root / "*.dat"), "pattern")], root=root)
-    assert target.read_text() == "protected"
-
-
 class _LoopbackSshTransport(SshTarget):
     """Exercise the real SSH transfer implementation without an SSH server."""
 
@@ -126,22 +105,6 @@ class _LoopbackSshTransport(SshTarget):
     def _command(self, argv, cwd=None):
         assert cwd is None
         return tuple((os.fspath(part) for part in argv))
-
-
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_snapshot_returns_bytes_or_publishes_to_destination(tmp_path, factory):
-    source = tmp_path / "source with spaces"
-    destination = tmp_path / "snapshot"
-    payload = b"first\x00line\n" * 100000
-    source.write_bytes(payload)
-    destination.write_bytes(b"old snapshot")
-    transport = factory()
-    assert transport.supports_file_transfer is (factory is not LocalTarget)
-    assert file_transport.snapshot_file(transport, source) == payload
-    assert file_transport.snapshot_file(transport, source, destination=destination) == destination
-    assert destination.read_bytes() == payload
-    assert source.read_bytes() == payload
-    assert not tuple(tmp_path.glob(".snapshot.*.tmp"))
 
 
 @pytest.mark.parametrize("upload, failure", [
@@ -332,23 +295,28 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     original = source / "literal[1].dat"
     original.write_bytes(b"content")
     (source / "literal1.dat").write_bytes(b"not selected")
-    (source / "second.dat").write_bytes(b"other content")
+    second = "-source\nwith ' quotes.dat"
+    (source / second).write_bytes(b"other content")
     (source / "alias").symlink_to(original)
     timestamp = 1729000000123456789
     os.utime(original, ns=(timestamp, timestamp))
     original.chmod(0o640)
     long_name = "nested/" + "ž" * 60 + ".dat"
-    upload = [("literal[1].dat", "literal[1].dat", True), ("alias", long_name, True), ("second.dat", "second.dat", True)]
+    upload = [("literal[1].dat", "literal[1].dat", True), ("alias", long_name, True), (second, second, True)]
     download = [("literal[1].dat", "first", True), (long_name, "nested/back.dat", True),
-                (long_name, "copy", True), ("second.dat", "second.dat", True)]
+                (long_name, "copy", True), (second, second, True)]
 
     if compression == "in_process":
         import tarfile
         monkeypatch.setattr(tarfile.TarFile, "gettarinfo", lambda *a, **k: pytest.fail("Reuse opened descriptor metadata"))
     sent = file_transport.put_files(target, upload, source, remote)
-    assert set(sent) == {str(remote / name) for name in ("literal[1].dat", long_name, "second.dat")}
+    assert set(sent) == {str(remote / name) for name in ("literal[1].dat", long_name, second)}
     assert not (remote / "literal1.dat").exists()
     assert not (remote / long_name).is_symlink()
+    assert (remote / "literal[1].dat").stat().st_mtime_ns == timestamp
+    assert not list(remote.rglob(".*.tmp"))
+    if compression is None:
+        assert query_target_files(target, [remote / "literal[1].dat"], digest=True)[str(remote / "literal[1].dat")]["digest"] == sent[str(remote / "literal[1].dat")]
     from threading import get_ident
     caller = get_ident()
     receive, publish = file_transport.receive_archive, file_transport.publish_archive
@@ -362,19 +330,19 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     monkeypatch.setattr(file_transport, "publish_archive", in_caller(publish))
     versions = file_transport.get_files(target, download, remote, returned)
     expected = {"first": b"content", "nested/back.dat": b"content", "copy": b"content",
-                "second.dat": b"other content"}
+                second: b"other content"}
     assert set(versions) == {str(returned / name) for name in expected}
     for name, data in expected.items():
         path = returned / name
         assert path.read_bytes() == data
         assert versions[str(path)].digest == hashlib.sha256(data).hexdigest()
         assert versions[str(path)].is_current(path)
-        if name != "second.dat":
+        if name != second:
             assert path.stat().st_mtime_ns == timestamp
             assert stat.S_IMODE(path.stat().st_mode) == 0o640
     assert sent == {str(remote / name): hashlib.sha256(data).hexdigest()
                     for name, data in (("literal[1].dat", b"content"), (long_name, b"content"),
-                                       ("second.dat", b"other content"))}
+                                       (second, b"other content"))}
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
@@ -1229,26 +1197,16 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
 
 
 @pytest.mark.parametrize("upload, policy, error", [(True, "expected", ValueError), (False, None, TypeError)])
-def test_invalid_transfer_policy_is_rejected_before_rpc(tmp_path, upload, policy, error):
+def test_invalid_or_empty_transfer_does_not_start_rpc(tmp_path, upload, policy, error):
     from .transfer_helpers import LoopbackFileTransfer
 
     class Target(LoopbackFileTransfer):
         def call_stream(self, *args, **kwargs):
-            pytest.fail("Invalid member policy must not start a transfer")
+            pytest.fail("Invalid or empty member selection must not start a transfer")
 
+    target = Target()
     transfer = file_transport.put_files if upload else file_transport.get_files
     with pytest.raises(error):
-        transfer(Target(), [("file", "file", policy)], tmp_path / "source", tmp_path / "destination")
+        transfer(target, [("file", "file", policy)], tmp_path / "source", tmp_path / "destination")
+    assert transfer(target, (), tmp_path, tmp_path) == {}
 
-
-def test_empty_archive_batch_does_not_start_stream(tmp_path, monkeypatch):
-    from kkrunner.files import transport as module
-    from .transfer_helpers import LoopbackFileTransfer
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Empty batch must not start a stream")
-
-    monkeypatch.setattr(LoopbackFileTransfer, "call_stream", unexpected)
-    target = LoopbackFileTransfer()
-    assert module.put_files(target, (), tmp_path, tmp_path) == {}
-    assert module.get_files(target, (), tmp_path, tmp_path) == {}

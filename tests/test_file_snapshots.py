@@ -128,7 +128,9 @@ def test_snapshot_requires_generic_stream_support(tmp_path):
 def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(tmp_path, factory, shared, monkeypatch):
     source = tmp_path / "source"
     target = tmp_path / "target"
-    source.write_bytes(b"first")
+    payload = b"first\x00line\n" * 100000
+    source.write_bytes(payload)
+    target.write_bytes(b"old snapshot")
 
     transport = factory("shared") if shared else factory()
     if transport.is_local or shared:
@@ -137,8 +139,10 @@ def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(
 
         monkeypatch.setattr(type(transport), "call", unexpected_call)
         monkeypatch.setattr(type(transport), "call_stream", unexpected_call)
-    assert file_transport.snapshot_file(transport, source, shared_filesystem=shared) == b"first"
+    assert transport.supports_file_transfer is (factory is not LocalTarget)
+    assert file_transport.snapshot_file(transport, source, shared_filesystem=shared) == payload
     assert file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared) == target
+    assert target.read_bytes() == source.read_bytes() == payload
     source.write_bytes(b"second")
     assert file_transport.snapshot_file(transport, source, destination=target, shared_filesystem=shared) == target
     source.unlink()

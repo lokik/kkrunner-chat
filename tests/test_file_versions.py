@@ -65,6 +65,14 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
     assert version != content_version
     assert content_version != version
     assert len({version, content_version, FileVersion.capture(path, digest=False)}) == 2
+    with pytest.raises(ValueError, match="require_digest"):
+        FileVersion.capture(path, digest=False, require_digest=True)
+    assert content_version.available
+    with pytest.raises(ValueError, match="strict capture"):
+        FileVersion.capture(path, before=version.fingerprint)
+    with pytest.raises(ValueError, match="strict capture of a path"):
+        FileVersion.capture(path, previous=content_version, before=content_version.fingerprint, require_digest=True)
+    assert FileVersion.capture(path, previous=content_version, digest=False).digest is None
 
 
 def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatch):
@@ -82,20 +90,6 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
         assert not version.available
         assert version.state(directory) is FileState.OVERWRITTEN
         assert not version.is_current(directory)
-
-
-def test_strict_capture_cannot_disable_digest(tmp_path):
-    path = tmp_path / "data"
-    path.write_bytes(b"contents")
-    with pytest.raises(ValueError, match="require_digest"):
-        FileVersion.capture(path, digest=False, require_digest=True)
-    assert FileVersion.capture(path, require_digest=True).available
-    with pytest.raises(ValueError, match="strict capture"):
-        FileVersion.capture(path, before=FileVersion.capture(path, digest=False).fingerprint)
-    version = FileVersion.capture(path, require_digest=True)
-    with pytest.raises(ValueError, match="strict capture of a path"):
-        FileVersion.capture(path, previous=version, before=version.fingerprint, require_digest=True)
-    assert FileVersion.capture(path, previous=version, digest=False).digest is None
 
 
 def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
@@ -502,43 +496,29 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
         FileVersion.from_dict(dict(fingerprint=version.fingerprint._asdict(),
                                    digest=version.digest))
 
+    from kkrunner.files.fingerprints import file_fingerprint
+    cache = tmp_path / "cache"
+    cache.write_text("cache")
+    signature, directory = file_fingerprint(cache), file_fingerprint(tmp_path)
+    caches = (FileEntry(cache, "/work/cache"), FileEntry(remote_path="/work/tree", kind="directory"))
+    outputs = OutputFiles(caches=caches, cache_baselines=(("/work/cache", signature), ("/work/tree", directory)))
     store = RunStore(tmp_path / "runs")
-    record = RunRecord.new(store=store, directory=tmp_path, files=FileManifest(input_declarations=None, input_members=(FileEntry(path, version=version),)))
+    record = RunRecord.new(store=store, directory=tmp_path, files=FileManifest(
+        input_declarations=None, input_members=(FileEntry(path, version=version),), outputs=outputs,
+    ))
     stored = store.save(record)
-    restored = store.get(stored.id).files.inputs[0].version
+    files = store.get(stored.id).files
+    restored = files.inputs[0].version
     assert restored == version
     assert isinstance(restored.fingerprint, FileFingerprint)
     assert restored.fingerprint == version.fingerprint
     encoded = json.loads(json.dumps(stored.to_dict()))
     assert encoded["files"]["inputs"][0]["version"]["fingerprint"] == raw
-
-
-def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
-    import json
-    from kkrunner import RunManager, RunStore
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.fingerprints import file_fingerprint
-
-    path = tmp_path / "cache"
-    path.write_text("contents")
-    signature = file_fingerprint(path)
-    directory = file_fingerprint(tmp_path)
-    caches = (
-        FileEntry(path, "/work/cache"),
-        FileEntry(remote_path="/work/tree", kind="directory"),
-    )
-    store = RunStore(tmp_path / "runs")
-    record = store.save(RunRecord.new(store=store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(caches=caches,
-            cache_baselines=(("/work/cache", signature), ("/work/tree", directory)))),
-    ))
-    encoded = json.loads(json.dumps(record.to_dict()))
     assert encoded["files"]["outputs"]["cache_baselines"] == [
         ["/work/cache", list(signature)], ["/work/tree", list(directory)],
     ]
-    restored = store.get(record.id).files.outputs
-    assert restored == record.files.outputs
-    assert all(isinstance(value, FileFingerprint) for _, value in restored.cache_baselines)
+    assert files.outputs == outputs
+    assert all(isinstance(value, FileFingerprint) for _, value in files.outputs.cache_baselines)
     with pytest.raises(TypeError, match="fingerprint"):
         OutputFiles(cache_baselines=(("/work/cache", list(signature)),))
     encoded["files"]["outputs"]["cache_baselines"][0][1] = "invalid"

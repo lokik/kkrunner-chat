@@ -50,25 +50,22 @@ def test_directory_members_covers_dotfiles_and_empty_directories(tmp_path):
         Operation.standalone(queries.directory_members), [str(root)],
     ))
     assert {path: list(map(tuple, members)) for path, members in observed.items()} == queries.directory_members([str(root)])
-    (root / "nested" / "alias").symlink_to(root / "plain")
-    with pytest.raises(ValueError, match="Invalid directory member"):
-        queries.directory_members([str(root)])
-
-
-def test_directory_members_rejects_non_directory_roots(tmp_path):
-    directory = tmp_path / "tree"
-    directory.mkdir()
+    missing = root / "missing"
     alias = tmp_path / "alias"
-    alias.symlink_to(directory, target_is_directory=True)
-    file = tmp_path / "file"
-    file.touch()
-    missing = tmp_path / "missing"
+    alias.symlink_to(root, target_is_directory=True)
     broken = tmp_path / "broken"
     broken.symlink_to(missing)
     assert queries.directory_members([str(missing)]) == {str(missing): []}
-    for root in (alias, file, broken):
+    for invalid in (alias, root / "plain", broken):
         with pytest.raises(ValueError, match="not a directory"):
-            queries.directory_members([str(root)])
+            queries.directory_members([str(invalid)])
+    with pytest.raises(ValueError, match="not a directory"):
+        queries.directory_members([str(root / "plain"), str(root)])
+    with pytest.raises(NotADirectoryError):
+        queries.directory_members([str(root / "plain" / "nested"), str(root)])
+    (root / "nested" / "alias").symlink_to(root / "plain")
+    with pytest.raises(ValueError, match="Invalid directory member"):
+        queries.directory_members([str(root)])
 
 
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO])
@@ -151,17 +148,6 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, monkeypatc
     assert result[str(empty)] == [(str(empty), "directory")]
     assert result[str(missing)] == []
     assert (str(outer / "other"), "file") in result[str(outer)]
-
-
-def test_overlapping_directory_members_reject_wrong_kind(tmp_path):
-    outer = tmp_path / "outer"
-    outer.mkdir()
-    member = outer / "file"
-    member.write_text("data")
-    with pytest.raises(ValueError, match="not a directory"):
-        queries.directory_members([str(member), str(outer)])
-    with pytest.raises(NotADirectoryError):
-        queries.directory_members([str(member / "nested"), str(outer)])
 
 
 @pytest.mark.parametrize("change", ("resize", "replace", "disappear"))
@@ -361,7 +347,7 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         assert all(item["status"] == "ok" and item["fingerprint"].size == 4 for item in results.values())
         for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
             assert query_target_files(transport, source) == {str(paths[0]): results[str(paths[0])]}
-        assert query_target_files(transport, iter(paths)) == results
+        assert query_target_files(transport, iter((*paths, paths[0]))) == results
         matches = _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
         assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
         assert _matching_paths(transport, ["missing", "empty*.dat"], tmp_path) == ()
@@ -377,32 +363,6 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     check()
 
 
-def test_ssh_combines_globs_and_metadata_in_one_request(tmp_path):
-    for name in ("one.dat", "two.dat", "third.txt"):
-        (tmp_path / name).write_text(name)
-    calls = []
-
-    class Observed(_LoopbackSshTransport):
-        def _command(self, argv, cwd=None):
-            calls.append(tuple(argv))
-            return super()._command(argv, cwd)
-
-    from kkrunner.targets.contracts import Operation
-
-    groups, evidence = Observed().call(Operation.standalone(queries.discover_members),
-                                      [("*.dat", "pattern"), ("*.txt", "pattern")],
-                                      root=str(tmp_path), digest={})
-    assert {path for group in groups for path, _ in group} == set(evidence)
-    assert len(evidence) == 3
-    assert all(tuple(signature) == queries.stat_identity(os.stat(path))
-               for path, (signature, digest) in evidence.items() if digest is None)
-    assert len(calls) == 1
-    assert calls[0][1] == "-c"
-    from kkrunner.targets.implementations.ssh.source import portable_bundle
-    symbol, _ = portable_bundle(queries.discover_members)
-    assert f"def {symbol}(" in calls[0][2]
-
-
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
 def test_discovery_confines_paths_and_symlinks(tmp_path, factory):
     root = tmp_path / "root"
@@ -410,32 +370,11 @@ def test_discovery_confines_paths_and_symlinks(tmp_path, factory):
     outside = tmp_path / "outside"
     outside.write_bytes(b"secret")
     (root / "alias").symlink_to(outside)
-    for pattern in ("../outside", str(outside), "a/../../outside", "alias", "ali*"):
-        with pytest.raises((ValueError, subprocess.CalledProcessError)):
-            _matching_paths(factory(), pattern, root)
-
-
-def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(tmp_path):
-    source = tmp_path / "-source\nwith ' quotes"
-    source.write_bytes(b"payload")
-    os.utime(source, ns=(1729000000123456789, 1729000000123456789))
-    remote = tmp_path / "remote" / "target"
-    destination = tmp_path / "downloaded"
-
-    def check():
-        transport = _LoopbackSshTransport()
-        from kkrunner.files.transport import get_files, put_files
-        put_files(transport, [(source.name, remote.name, True)], source.parent, remote.parent)
-        assert remote.read_bytes() == source.read_bytes()
-        assert remote.stat().st_mtime_ns == source.stat().st_mtime_ns
-        get_files(transport, [(remote.name, destination.name, True)], remote.parent, destination.parent)
-        assert destination.read_bytes() == source.read_bytes()
-        assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
-        received = query_target_files(transport, [remote], digest=True)[str(remote)]
-        assert received["digest"] == hashlib.sha256(b"payload").hexdigest()
-        assert not list(remote.parent.glob(".*.tmp"))
-
-    check()
+    target = factory()
+    for pattern in ("../outside", str(outside), "a/../../outside", "alias", "ali*", str(root / "ali*")):
+        with pytest.raises(ValueError, match="outside source root"):
+            _matching_paths(target, pattern, root)
+    assert outside.read_bytes() == b"secret"
 
 
 def test_special_file_metadata_does_not_open_fifo(tmp_path):
@@ -753,22 +692,6 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     ) == [[(str(actual / "one.dat"), "file")]]
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_query_accepts_single_pass_sources(tmp_path, factory):
-    first, second = tmp_path / "first.dat", tmp_path / "second.dat"
-    first.write_text("first")
-    second.write_text("second")
-
-    def sources():
-        yield first
-        yield second
-        yield first
-
-    items = query_target_files(factory(), sources())
-    assert list(items) == [str(first), str(second)]
-    assert all(item["status"] == "ok" for item in items.values())
-
-
 def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
     from kkrunner.targets.contracts import Operation
 
@@ -872,10 +795,23 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         ("TAU[1]/empty", "tree"), ("absent", "tree"),
         ("TAU[1]", "tree"),
     ]
-    target = factory()
+    calls = []
+
+    class Observed(_LoopbackSshTransport):
+        def _command(self, argv, cwd=None):
+            calls.append(tuple(argv))
+            return super()._command(argv, cwd)
+
+    target = Observed() if factory is _LoopbackSshTransport else factory()
     operation = Operation.standalone(queries.discover_members)
     reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): None})
-    assert asyncio.run(target.call_async(operation, requests, root=str(root))) == reply
+    if factory is _LoopbackSshTransport:
+        from kkrunner.targets.implementations.ssh.source import portable_bundle
+        symbol, _ = portable_bundle(queries.discover_members)
+        assert len(calls) == 1 and calls[0][1] == "-c"
+        assert f"def {symbol}(" in calls[0][2]
+    async_reply = asyncio.run(target.call_async(operation, requests, root=str(root)))
+    assert [list(map(tuple, group)) for group in async_reply] == [list(map(tuple, group)) for group in reply]
     groups = [list(map(tuple, members)) for members in reply]
     assert groups == [
         [(str(root / "literal[1].dat"), "file")],

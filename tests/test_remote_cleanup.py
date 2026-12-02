@@ -201,26 +201,6 @@ def test_explicit_directory_removes_complete_tree_but_not_adjacent_files(tmp_pat
     assert outside.exists() and linked_target.exists()
 
 
-def test_directory_cleanup_rejects_unreviewed_new_content(tmp_path):
-    root = tmp_path / "work"
-    taudir = root / "tau"
-    taudir.mkdir(parents=True)
-    (taudir / "first").write_text("data")
-    review = remote_file_cleanup(
-        (str(taudir),), kinds={str(taudir): "directory"},
-    )[0]
-    (taudir / "later").write_text("new data")
-    expected = {str(taudir): {key: review[key] for key in (
-        "kind", "mtime_ns", "size", "device", "inode", "contents",
-    )}}
-    outcome = remote_file_cleanup(
-        (str(taudir),), expected=expected,
-        kinds={str(taudir): "directory"},
-    )
-    assert outcome[0]["status"] == "changed"
-    assert (taudir / "later").exists()
-
-
 def test_cleanup_never_reinterprets_declared_file_or_directory(tmp_path):
     root = tmp_path / "scratch"
     root.mkdir()
@@ -272,7 +252,8 @@ def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
     kinds = {entry.local_path: entry.kind for entry in ordinary_outputs(manifest.outputs)}
     assert kinds[str(tmp_path / "tau")] == "tree"
     assert kinds[str(tmp_path / "filename.dir")] == "file"
-    assert FileManifest.from_dict({"outputs": {"entries": [{"remote_path": "/tmp/literal"}]}}).outputs.entries[0].kind == "file"
+    from dataclasses import asdict
+    assert FileManifest.from_dict(asdict(manifest)) == manifest
     with pytest.raises(ValueError, match="kind"):
         FileSpec("invalid", kind="other")
 
@@ -355,7 +336,7 @@ def test_empty_or_invalid_remote_cleanup_does_not_contact_target(tmp_path, monke
         inspect_remote_files(record, (None,))
 
 
-@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("changed", [None, "root", "nested"])
 def test_directory_cleanup_confirms_nested_contents_once(tmp_path, monkeypatch, changed):
     import os
     import shutil
@@ -366,9 +347,9 @@ def test_directory_cleanup_confirms_nested_contents_once(tmp_path, monkeypatch, 
     (nested / "original").write_text("data")
     kinds = {str(root): "directory"}
     preview, = remote_file_cleanup((str(root),), kinds=kinds)
+    changed_path = (root if changed == "root" else nested) / "new"
     if changed:
-        # The root's own metadata is unchanged by a new grandchild.
-        (nested / "new").write_text("unreviewed data")
+        changed_path.write_text("unreviewed data")
     scandir = os.scandir
     visits = []
     removed = []
@@ -386,7 +367,7 @@ def test_directory_cleanup_confirms_nested_contents_once(tmp_path, monkeypatch, 
     if changed:
         assert reply["status"] == "changed"
         assert not removed
-        assert (nested / "new").read_text() == "unreviewed data"
+        assert changed_path.read_text() == "unreviewed data"
     else:
         assert reply["status"] == "deleted"
         assert visits == [str(root), str(nested)]

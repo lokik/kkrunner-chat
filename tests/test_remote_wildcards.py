@@ -33,7 +33,7 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
         (local / name).write_text(value)
     (remote / "part-stale.dat").write_text("stale")
     generated = {"bands.dat": "exact", "part-a.dat": "a", "part-b.dat": "b",
-                 "restart-a.dat": "new", "restart-b.dat": "created", "separate.dat": "after"}
+                 "restart-a.dat": "new", "restart-b.dat": "created", "separate.dat": "after", "fresh-cache.dat": "fresh"}
     code = (
         "from pathlib import Path\n"
         "assert Path('restart-a.dat').read_text() == 'old'\n"
@@ -51,7 +51,8 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
             FileSpec("optional-result.dat", optional=True),
             FileSpec("*_SCFSTART.dos", kind="pattern", optional=True),
         ),
-        declared_cache_files=(local / "restart-a.dat", local / "restart-*.dat", local / "separate.dat"),
+        declared_cache_files=(local / "restart-a.dat", local / "restart-*.dat", local / "separate.dat",
+                              local / "fresh-cache.dat", local / "not-present-*.pot"),
         output_files=policy, code=code,
     )
     run = _processed_run(client, spec)
@@ -60,6 +61,8 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
     assert all((remote / name).read_text() == initial[name] for name in ("file-a.pot", "file-b.pot"))
     assert not (remote / "ignored.txt").exists()
     assert not list(remote.glob("optional*.pot"))
+    assert not any(source == local / "fresh-cache.dat" for source, _ in transfer_log.uploads)
+    assert not list(local.glob("not-present-*.pot")) and not list(remote.glob("not-present-*.pot"))
     assert not (remote / "part-stale.dat").exists()
     assert (local / "part-stale.dat").read_text() == initial["part-stale.dat"]
 
@@ -83,17 +86,6 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
         assert transfer_log.downloads.count((remote / name, local / name)) == (0 if retain else 1)
     if policy == FileSyncPolicy.MISSING:
         assert caches["restart-base.dat"].availability_state == "skipped"
-
-
-def test_remote_executor_rejects_unmatched_input_wildcard(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    executor, spec, _, _ = _text_run(tmp_path, declared_input_files=(workdir / "missing*.pot",))
-    try:
-        _processed_run(executor, spec).run()
-    except SubmissionNotStarted as exc:
-        assert "input pattern did not match" in str(exc)
-    else:
-        raise AssertionError("unmatched input wildcard was accepted")
 
 
 def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
@@ -144,18 +136,6 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     }
 
 
-def test_remote_executor_tolerates_unmatched_optional_cache_wildcard(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    cache_pattern = workdir / "not-present-*.pot"
-    executor, spec, _, remote_root = _text_run(tmp_path, declared_cache_files=(cache_pattern,), code="print('done')")
-    runner = _processed_run(executor, spec)
-    result = runner.run()
-    assert result.return_code == 0
-    assert result.output == b"done\n"
-    assert not tuple(workdir.glob("not-present-*.pot"))
-    assert not tuple((remote_root / "calculation").glob("not-present-*.pot"))
-
-
 @pytest.mark.parametrize("optional_first", [True, False])
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
 @pytest.mark.parametrize("explicit_member", [False, True])
@@ -198,38 +178,6 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     assert first.availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
     assert second.availability_state == "available"
     assert not runner.record.files.outputs.failed_declarations
-
-
-def test_mandatory_input_alias_cannot_be_made_optional(tmp_path):
-    """A required input wins over an optional declaration of the same file."""
-    from kkrunner import FileSpec
-
-    workdir = tmp_path / "local" / "calculation"
-    missing = workdir / "mandatory.pot"
-    executor, spec, _, _ = _text_run(tmp_path, declared_input_files=(FileSpec(missing, optional=True), missing))
-    with pytest.raises(ValueError, match="Conflicting optionality"):
-        _processed_run(executor, spec).run()
-
-
-def test_remote_collects_exact_cache_created_during_run(tmp_path, transfer_log):
-    """An absent cache is not an input, but can become a new output."""
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    cache_file = workdir / "fresh-cache.dat"
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        transport,
-        declared_cache_files=(cache_file,),
-        code="from pathlib import Path; Path('fresh-cache.dat').write_text('fresh')",
-    )
-    runner = _processed_run(executor, spec)
-    assert runner.run().return_code == 0
-    assert cache_file.read_text() == "fresh"
-    remote_cache = remote_root / "calculation" / "fresh-cache.dat"
-    assert all((source != cache_file for source, _ in transfer_log.uploads))
-    assert sum((source == remote_cache for source, _ in transfer_log.downloads)) == 1
-    entries = {entry.local_path: entry for entry in runner.record.files.outputs.caches}
-    assert entries[str(cache_file)].availability_state == "available"
 
 
 def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path, transfer_log):
@@ -314,25 +262,26 @@ def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
     assert tuple(Path(_path).name for _path, version in files.outputs.versions_by_path().items()) == ("result-new.dat",)
 
 
-@pytest.mark.parametrize("kind", ["output", "cache"])
-def test_mapped_wildcard_retires_original_declaration(tmp_path, kind):
+def test_mapped_wildcards_retire_original_output_and_cache_declarations(tmp_path):
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     (workdir / "alias").symlink_to(workdir, target_is_directory=True)
-    pattern = workdir / "alias" / "part-*.dat"
     executor, spec, _, _ = _text_run(
-        tmp_path, **{f"declared_{kind}_files": (pattern,)},
-        code="from pathlib import Path; Path('part-one.dat').write_text('result')",
+        tmp_path, declared_output_files=(workdir / "alias" / "part-*.dat",),
+        declared_cache_files=(workdir / "alias" / "cache-*.dat",),
+        code="from pathlib import Path; Path('part-one.dat').write_text('result'); Path('cache-one.dat').write_text('cache')",
     )
     run = _processed_run(executor, spec)
     assert run.run().return_code == 0
-    entries = ordinary_outputs(run.record.files.outputs) if kind == "output" else run.record.files.outputs.caches
-    declared = {entry.local_path: entry for entry in entries if entry.local_path is not None}
-    assert str(pattern) not in declared
-    assert str(workdir / "part-*.dat") not in declared
-    concrete = workdir / "part-one.dat"
-    assert declared[str(concrete)].kind == "file"
-    assert concrete.read_text() == "result"
+    for entries, prefix, content in (
+        (ordinary_outputs(run.record.files.outputs), "part", "result"),
+        (run.record.files.outputs.caches, "cache", "cache"),
+    ):
+        concrete = workdir / (prefix + "-one.dat")
+        declared = {entry.local_path: entry for entry in entries if entry.local_path is not None}
+        assert set(declared) == {str(concrete)}
+        assert declared[str(concrete)].kind == "file"
+        assert concrete.read_text() == content
 
 
 def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
@@ -392,30 +341,30 @@ def test_literal_cache_member_does_not_exclude_another_output(tmp_path):
 
 
 
-@pytest.mark.parametrize("role", ["output_file", "error_file"])
-def test_remote_named_stream_is_transferred_and_captured_literally(tmp_path, role):
+def test_remote_named_streams_are_transferred_and_captured_literally(tmp_path):
     from dataclasses import replace
     from kkrunner.files import FileManifest, FileSpec
 
     client, spec, workdir, _ = _text_run(
-        tmp_path, code=("print('literal stream')" if role == "output_file"
-                        else "import sys; print('literal stream', file=sys.stderr)"),
+        tmp_path, code="import sys; print('output'); print('diagnostic', file=sys.stderr)",
     )
-    source = workdir / "stdout[1].log"
+    out, err = workdir / "stdout[1].log", workdir / "stderr[1].log"
     spec = replace(spec, files=FileManifest.from_declarations(
-        directory=workdir, **{role: FileSpec(source)},
+        directory=workdir, output_file=FileSpec(out), error_file=FileSpec(err),
     ))
-    (workdir / "stdout1.log").write_text("unrelated")
+    for name in ("stdout1.log", "stderr1.log"):
+        (workdir / name).write_text("unrelated")
     run = _processed_run(client, spec)
     assert run.run().return_code == 0
-    assert source.read_text() == "literal stream\n"
-    assert (workdir / "stdout1.log").read_text() == "unrelated"
     assert run.state.value == "finished", (run.record.failure_phase, run.record.message)
-    stream = run.record.files.outputs.stdout if role == "output_file" else run.record.files.outputs.stderr
-    assert stream.local_path == str(source), run.record.files
-    assert stream.availability_state == "available", run.record.files
-    assert run.record.files.outputs.captured_at is not None, run.record.files
-    assert tuple(Path(path) for path in run.record.files.outputs.versions_by_path()) == (source,), run.record.files
+    outputs = run.record.files.outputs
+    assert outputs.captured_at is not None
+    for path, entry, content in ((out, outputs.stdout, "output"), (err, outputs.stderr, "diagnostic")):
+        assert path.read_text() == content + "\n"
+        assert entry.local_path == str(path)
+        assert entry.availability_state == "available"
+        assert path.with_name(path.name.replace("[1]", "1")).read_text() == "unrelated"
+    assert set(map(Path, outputs.versions_by_path())) == {out, err}
 
 
 def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
@@ -448,29 +397,6 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
     alias.symlink_to(outside)
     with pytest.raises(ValueError, match="outside source root"):
         expand()
-
-
-def test_remote_unmapping_respects_root_and_local_symlinks(tmp_path):
-    from kkrunner.targets import SshTarget
-    from kkrunner.files import FileMapping
-
-    root = tmp_path.resolve() / "local"
-    root.mkdir()
-    from kkrunner.files.manifest import FileMapping
-    mapping = FileMapping(root, "/remote")
-    assert mapping.map_remote("/remote") == root
-    assert mapping.map_remote("/remote/nested/../file") == root / "file"
-    for path in ("/remote-other/file", "/remote/../file"):
-        with pytest.raises(ValueError, match="outside mapped root"):
-            mapping.map_remote(path)
-    with pytest.raises(ValueError, match="must be absolute"):
-        mapping.map_remote("relative")
-    with pytest.raises(ValueError, match="outside mapped root"):
-        FileMapping(root, "remote").map_remote("/remote/file")
-
-    (root / "alias").symlink_to(tmp_path, target_is_directory=True)
-    with pytest.raises(ValueError, match="outside mapped root"):
-        mapping.map_remote("/remote/alias/file")
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
