@@ -29,7 +29,7 @@ class LocalTarget(Target):
         from ...calls import Call
         from kkrunner.remote.stream import FrameDecoder
 
-        function = operation.resolve()
+        function = operation.function
         control = asyncio.StreamReader()
 
         async def invoke(emit):
@@ -49,7 +49,7 @@ class LocalTarget(Target):
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
         if rpc_timeout is not None:
             raise NotImplementedError("A local Python call cannot be interrupted by a transport timeout")
-        return invoke_sync(operation.resolve(), *args, **kwargs)
+        return invoke_sync(operation.function, *args, **kwargs)
 
     async def call_async(self, operation: Operation, *args, **kwargs):
         return await asyncio.to_thread(self.call, operation, *args, **kwargs)

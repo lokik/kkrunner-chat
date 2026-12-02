@@ -416,8 +416,8 @@ def test_cache_observation_batches_members_without_hashing_contents(tmp_path, po
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() in (queries.query_files, queries.discover_members):
-                calls.append((operation.resolve(), tuple(map(tuple, args[0])) if operation.resolve() is queries.discover_members else tuple(args[0]),
+            if operation.function in (queries.query_files, queries.discover_members):
+                calls.append((operation.function, tuple(map(tuple, args[0])) if operation.function is queries.discover_members else tuple(args[0]),
                               kwargs.get("root"), kwargs.get("digest", False)))
             return super().call(operation, *args, **kwargs)
 
@@ -474,7 +474,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         supports_file_transfer = True
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not queries.query_files:
+            if operation.function is not queries.query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")

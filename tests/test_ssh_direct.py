@@ -340,11 +340,11 @@ def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid
 
     class Target(LoopbackSshTransport):
         def call(self, operation, *args, **kwargs):
-            assert operation.resolve() is not prepare_mpi
+            assert operation.function is not prepare_mpi
             return super().call(operation, *args, **kwargs)
 
         async def call_async(self, operation, *args, **kwargs):
-            assert operation.resolve() is not prepare_mpi
+            assert operation.function is not prepare_mpi
             return await super().call_async(operation, *args, **kwargs)
 
     local, remote = tmp_path / "local", tmp_path / "remote"

@@ -35,7 +35,7 @@ def _symbol(module, qualname):
 
 def operation_bundle(operation, *helpers):
     """Compile the selected operation, importing an installed backend only remotely."""
-    function = operation.resolve()
+    function = operation.function
     if operation.backend is None or getattr(function, "__kkrunner_portable__", False):
         return portable_bundle(function, *helpers)
     backend, method = operation.backend, operation.method

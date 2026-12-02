@@ -107,7 +107,7 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files:
+            if operation.function is not _query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             root = kwargs.get("root")

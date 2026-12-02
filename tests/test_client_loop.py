@@ -147,11 +147,11 @@ def test_remote_cleanup_uses_caller_thread(monkeypatch, tmp_path):
         assert get_ident() == caller
         with pytest.raises(RuntimeError, match="no running event loop"):
             asyncio.get_running_loop()
-        assert operation.resolve() is remote_file_cleanup
+        assert operation.function is remote_file_cleanup
         assert argument == (remote,)
         assert kwargs["kinds"] == {remote: "file"}
         timeouts.append(kwargs.pop("rpc_timeout"))
-        return operation.resolve()(argument, **kwargs)
+        return operation.function(argument, **kwargs)
 
     monkeypatch.setattr(type(client.target), "call", call)
     monkeypatch.setattr(type(client.target), "call_async",
