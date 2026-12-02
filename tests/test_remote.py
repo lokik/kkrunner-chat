@@ -277,19 +277,35 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
             assert input_version(files, local / name).digest == file_digest(remote / name)
 
 
-@pytest.mark.parametrize("direction", [None, "input", "output"])
-def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log, direction):
+@pytest.mark.parametrize("input_policy, output_policy, invalid_tree", [
+    ("changed", "changed", False), ("never", "changed", False),
+    ("changed", "never", False), ("never", "missing", False),
+    ("never", "always", False), ("never", "missing", True),
+])
+def test_remote_cache_transfers_only_changed_members_and_needed_directories(
+    tmp_path, transfer_log, input_policy, output_policy, invalid_tree,
+):
     import os
 
     local, remote = paired_directories(tmp_path)
     names = ("unchanged-cache.dat", "mtime-cache.dat", "replaced-cache.dat")
     for name in names:
         (local / name).write_text("old" if name == names[2] else "same")
-        if direction == "input":
+        if input_policy == "never":
             (remote / name).write_text((local / name).read_text())
-    spec = ExecutionSpec.from_declarations(("unused",), directory=local, cache_files=names,
-        **_launch(local, remote, input_files="never" if direction == "input" else "changed",
-                  output_files="never" if direction == "output" else "changed"))
+    trees = ("unchanged-tree", "changed-tree", "new-tree")
+    for name in trees[:2]:
+        (remote / name).mkdir()
+        (remote / name / "data").write_text("cache")
+    if invalid_tree:
+        (local / trees[0]).mkdir()
+        (local / trees[0] / "data").write_text("local")
+        (local / "extra.cache").write_text("local")
+        (remote / "extra.cache").write_text("remote")
+    spec = ExecutionSpec.from_declarations(("unused",), directory=local,
+        cache_files=(*names, *(FileSpec(name, kind="directory") for name in trees),
+                     *(("*.cache",) if invalid_tree else ())),
+        **_launch(local, remote, input_files=input_policy, output_files=output_policy))
     _, session = mapped_file_session(_executor(), spec)
     _, session.files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     touched, old = remote / names[1], remote / names[2]
@@ -300,13 +316,32 @@ def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log, dire
     new.write_text("new")
     os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns))
     new.replace(old)
-    discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
-    assert [(local / name).read_text() for name in names] == [
-        "same", "same", "old" if direction == "output" else "new"]
+    (remote / trees[1] / "data").write_text("changed cache")
+    (remote / trees[2]).mkdir()
+    (remote / trees[2] / "data").write_text("new cache")
+    status = ExecutionStatus(RunState.FINISHED, return_code=0)
+    if invalid_tree:
+        broken = remote / trees[0]
+        (broken / "data").unlink()
+        broken.rmdir()
+        broken.write_text("not a directory")
+        with pytest.raises(ValueError, match="not a directory"):
+            discover_and_collect(session, status, sync=False)
+        assert not transfer_log.downloads
+        assert (local / trees[0] / "data").read_text() == (local / "extra.cache").read_text() == "local"
+        assert (local / names[2]).read_text() == "old"
+        return
+    discover_and_collect(session, status, sync=False)
+    download_changed = output_policy in ("changed", "always")
+    assert [(local / name).read_text() for name in names] == ["same", "same", "new" if download_changed else "old"]
     for name in names:
-        assert transfer_log.uploads.count((local / name, remote / name)) == int(direction != "input")
-        assert transfer_log.downloads.count((remote / name, local / name)) == int(
-            direction != "output" and name != names[0])
+        assert transfer_log.uploads.count((local / name, remote / name)) == int(input_policy != "never")
+        assert transfer_log.downloads.count((remote / name, local / name)) == int(download_changed and name != names[0])
+    assert not (local / trees[0]).exists()
+    for name in trees[1:]:
+        assert (local / name).exists() == (output_policy != "never")
+        if output_policy != "never":
+            assert (local / name / "data").read_bytes() == (remote / name / "data").read_bytes()
 
 
 @pytest.mark.parametrize("role, initial", [("input", None), ("output", None), ("output", "different length")])
@@ -435,31 +470,6 @@ def test_mapped_result_download_respects_source_root(tmp_path, inside, tree):
             failed, = ordinary_outputs(session.files.outputs)
         assert failed.local_path == str(destination) and failed.availability_state == "failed"
     assert source.read_bytes() == b"payload"
-
-
-@pytest.mark.parametrize("policy, baseline_exists, changed", [
-    ("changed", False, False), ("changed", True, False), ("changed", True, True),
-    ("never", False, True), ("missing", True, True), ("always", True, False),
-])
-def test_cache_directory_creates_local_tree_only_for_selected_members(tmp_path, policy, baseline_exists, changed):
-    from kkrunner.files import FileEntry, FileManifest, FileMapping
-    from kkrunner.files.fingerprints import file_fingerprint
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    remote.mkdir()
-    member = remote / "data"
-    member.write_bytes(b"cache")
-    baselines = tuple((str(path), file_fingerprint(path)) for path in (remote, member)) if baseline_exists else ()
-    if changed:
-        member.write_bytes(b"changed cache")
-    files = FileManifest(outputs=OutputFiles(caches=(FileEntry(local, remote, kind="tree"),),
-        cache_baselines=baselines), mapping=FileMapping(tmp_path, tmp_path), output_sync=FileSyncPolicy(policy))
-    session = file_fixture(_OperationLoopbackTransport(), files)
-    discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
-    if policy == "never" or baseline_exists and not changed:
-        assert not local.exists()
-    else:
-        assert (local / "data").read_bytes() == member.read_bytes()
 
 
 @pytest.mark.parametrize("policy, processed", [

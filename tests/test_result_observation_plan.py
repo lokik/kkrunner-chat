@@ -181,7 +181,10 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path, monkeypatch, po
         ["shared", "shared"] if missing or policy == FileSyncPolicy.ALWAYS else ["first", "second"])
     assert list(plan) == [first, second, cache]
 
-@pytest.mark.parametrize("case", ["separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias"])
+@pytest.mark.parametrize("case", [
+    "separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias",
+    "rewrite-always", "rewrite-missing",
+])
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
     from pathlib import Path
     from kkrunner.files.versions import FileVersion
@@ -198,7 +201,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     source.write_text("result")
     first = local / "actual" / source.name
     second = second_dir / source.name
-    if case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
+    rewrite = case.startswith("rewrite-")
+    if rewrite or case in ("retained", "published", "conflict", "role-conflict", "role-alias"):
         first.write_text("result")
         inode = first.stat().st_ino
     previous = FileVersion.capture(first, strict=True) if case == "published" else None
@@ -213,7 +217,8 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     files = FileManifest(
         outputs=OutputFiles(declarations=None, members=entries[:1] if mixed_roles else entries,
                             caches=entries[1:] if mixed_roles else ()), mapping=FileMapping(local, remote),
-        output_sync=FileSyncPolicy.CHANGED if case in ("retained", "conflict") else FileSyncPolicy.ALWAYS,
+        output_sync=(FileSyncPolicy.MISSING if case == "rewrite-missing" else
+                     FileSyncPolicy.CHANGED if case in ("retained", "conflict") else FileSyncPolicy.ALWAYS),
     )
     original = transport.query_target_files
     calls = []
@@ -240,9 +245,22 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     monkeypatch.setattr(file_session_module, "observe_file_contents", compare)
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "get_files", download)
+    if rewrite:
+        from kkrunner.files import availability
+        capture = availability.snapshot_result_files
+
+        def changed(files, **kwargs):
+            first.write_text("another producer")
+            return capture(files, **kwargs)
+
+        monkeypatch.setattr(availability, "snapshot_result_files", changed)
     collected, error = file_session_module.collect_results(
         LoopbackFileTransfer(), files, sync=False,
     )
+    if rewrite:
+        assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
+        assert collected.outputs.captured_at is None
+        return
     if case == "conflict" or mixed_roles:
         assert isinstance(error, ValueError)
         assert ("Conflicting result roles" if mixed_roles else "Different result sources") in str(error)
@@ -261,25 +279,3 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         assert compared == ([str(first)] if case == "retained" else [])
     else:
         assert downloads == ([str(first), str(second)] if case == "separate" else [str(first)])
-
-
-@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
-def test_collection_rejects_rewrite_between_publication_and_capture(tmp_path, monkeypatch, policy):
-    from kkrunner.files import availability
-
-    local, remote = paired_directories(tmp_path)
-    path, source = local / "result", remote / "result"
-    path.write_text("result")
-    source.write_text("result")
-    files = FileManifest(mapping=FileMapping(local, remote), output_sync=policy,
-        outputs=OutputFiles(declarations=None, members=(FileEntry(path, source),)))
-    capture = availability.snapshot_result_files
-
-    def rewrite(files, **kwargs):
-        path.write_text("another producer")
-        return capture(files, **kwargs)
-
-    monkeypatch.setattr(availability, "snapshot_result_files", rewrite)
-    collected, error = file_session_module.collect_results(LoopbackFileTransfer(), files, sync=False)
-    assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
-    assert collected.outputs.captured_at is None
