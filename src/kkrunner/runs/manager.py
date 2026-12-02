@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import replace
-from itertools import chain
 from threading import Lock
 
 from kkrunner.files.paths import file_references, is_canonical_path
@@ -107,28 +106,33 @@ class RunManager:
             for store in stores:
                 locks.enter_context(store.submission_lock())
 
-            def temporary():
-                # The single check consumes this after scanning tracked records.
-                # Hold the reservation lock through publication.
-                locks.enter_context(_RESERVATION_LOCK)
-                yield from _TEMPORARY_RESERVATIONS.values()
-
             def check(record):
-                conflicts = tuple(self._conflicts(record, stores, temporary(), all_details=True))
+                conflicts = tuple(self._conflicts(record, stores, locks=locks, all_details=True))
                 if conflicts:
                     raise DuplicateSubmissionError(record, conflicts)
 
             yield check
 
-    def _conflicts(self, record, stores, temporary, *, all_details):
+    def _conflicts(self, record, stores, *, all_details, locks=None):
         key = record.key
         if key[0] is None and self.store is not None:
             key = (self.store.lock_key, key[1])
         unreadable = []
-        records = chain.from_iterable(store.active_records(on_error=unreadable.append) for store in stores)
+
+        def candidates():
+            for store in stores:
+                yield from store.active_records(on_error=unreadable.append)
+            # Never hold the process-wide lock during tracked history I/O.
+            if locks is None:
+                with _RESERVATION_LOCK:
+                    temporary = tuple(_TEMPORARY_RESERVATIONS.values())
+            else:
+                locks.enter_context(_RESERVATION_LOCK)  # Hold through publication.
+                temporary = _TEMPORARY_RESERVATIONS.values()
+            yield from temporary
+
         yield from conflicting_runs(
-            record, (other for other in chain(records, temporary) if other.key != key),
-            all_details=all_details,
+            record, (other for other in candidates() if other.key != key), all_details=all_details,
         )
         yield from ((error, ()) for error in unreadable)
 
@@ -137,9 +141,7 @@ class RunManager:
         if isinstance(record, RunRecord):
             record.validate_file_namespace()
         stores = self._reservation_stores(record.store if isinstance(record, RunRecord) else None)
-        with _RESERVATION_LOCK:
-            temporary = tuple(_TEMPORARY_RESERVATIONS.values())
-        conflicts = self._conflicts(record, stores, temporary, all_details=all_details)
+        conflicts = self._conflicts(record, stores, all_details=all_details)
         return tuple(conflicts) if all_details else tuple(other for other, _ in conflicts)
 
     def reserve(self, record):
@@ -183,12 +185,9 @@ class RunManager:
                for entry in entries):
             raise ValueError("File mutation requires canonical absolute paths on one filesystem")
         accesses = (frozenset(), file_references(entries, remote=remote))
-        if remote:
-            scope = FileReservation(target=accesses, namespace=filesystem_namespace(remote_of))
-            owner = store_for(remote_of, self.store)
-        else:
-            scope = FileReservation(local=accesses)
-            owner = None
+        owner = store_for(remote_of, self.store) if remote else None
+        scope = (FileReservation(target=accesses, namespace=filesystem_namespace(remote_of))
+                 if remote else FileReservation(local=accesses))
         with self._scoped_reservation(scope, owner=owner):
             yield
 
