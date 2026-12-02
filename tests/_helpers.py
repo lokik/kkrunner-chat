@@ -213,15 +213,19 @@ def drive_native(job, *, request=None, submit_only=False):
 
 
 def discover_fixture(fixture, status):
-    from kkrunner.client.file_session import discover_results
-
+    from kkrunner.files.availability import discover_result_files
+    from kkrunner.files.transport import requires_file_transfer
+    from kkrunner.files.manifest import FileSyncPolicy
     from kkrunner.execution import RunState
 
-    fixture.files, error, _ = discover_results(
-        fixture.target, fixture.files, require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
+    remote = requires_file_transfer(fixture.target, shared_filesystem=fixture.files.shared_filesystem)
+    fixture.files, _ = discover_result_files(
+        fixture.files, remote_target=fixture.target if remote else None,
+        require_outputs=status.state == RunState.FINISHED and status.return_code == 0
+                        and (not remote or fixture.files.output_sync != FileSyncPolicy.NEVER),
     )
-    if error is not None:
-        raise error
+    if failure := fixture.files.outputs.first_failed_file:
+        raise FileNotFoundError(failure.availability_message or "File discovery failed")
     return fixture.files
 
 
@@ -235,8 +239,9 @@ def collect_fixture(fixture, **kwargs):
 
 
 def discover_and_collect(fixture, status, **kwargs):
-    discover_fixture(fixture, status)
-    return collect_fixture(fixture, **kwargs)
+    from kkrunner.execution import RunState
+    return collect_fixture(fixture, require_outputs=status.state == RunState.FINISHED and status.return_code == 0,
+                           **kwargs)
 
 
 def input_versions(files):
@@ -284,11 +289,9 @@ def ordinary_outputs(outputs):
 
 
 def capture_output_fixture(files, *, require_outputs=True):
-    """Build a historical output checkpoint from the actual discovery/capture phases."""
-    from kkrunner.files.availability import discover_result_files, snapshot_result_files
-
-    files, observed = discover_result_files(files, require_outputs=require_outputs)
-    return snapshot_result_files(files, sync=False, observed=observed)
+    """Build a historical output checkpoint using local collection."""
+    from kkrunner.targets import LocalTarget
+    return collect_fixture(file_fixture(LocalTarget(), files), sync=False, require_outputs=require_outputs)
 
 
 async def follow_backend(backend, identity, stdout, stderr, **options):

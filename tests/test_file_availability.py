@@ -197,7 +197,8 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
 
 
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch):
-    from kkrunner.files.availability import snapshot_result_files
+    from ._helpers import collect_fixture, file_fixture
+    from kkrunner.targets import LocalTarget
 
     stream, output, literal, ignored, cache, skipped = (tmp_path / name for name in
         ("stdout[1].log", "out[1].dat", "result[1].dat", "ignored", "cache", "skipped.dat"))
@@ -216,15 +217,17 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
          FileEntry(literal), FileEntry(directory, kind="directory")),
         uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=named, stderr=named))
     from kkrunner.files import versions
-    discovered, observed = discover_result_files(files)
-    assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
-            if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
-    assert discovered.outputs.uncollected[0].availability_state == "pending"
-    assert discovered.outputs.caches[0].availability_state == "available"
-    (tmp_path / "out1.dat").write_text("appeared after discovery")
+    def checkpoint(discovered):
+        assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
+                if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
+        assert discovered.outputs.uncollected[0].availability_state == "pending"
+        assert discovered.outputs.caches[0].availability_state == "available"
+        (tmp_path / "out1.dat").write_text("appeared after discovery")
+        return discovered
+
     with monkeypatch.context() as patch:
         patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
-        captured = snapshot_result_files(discovered, sync=False, observed=observed)
+        captured = collect_fixture(file_fixture(LocalTarget(), files), sync=False, checkpoint=checkpoint)
     assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
     assert set(map(Path, captured.outputs.versions_by_path())) == {stream, output, literal}
     assert captured.outputs.uncollected == files.outputs.uncollected

@@ -282,13 +282,13 @@ def test_collection_rejects_rewrite_between_publication_and_capture(tmp_path, mo
     source.write_text("result")
     files = FileManifest(mapping=FileMapping(local, remote), output_sync=policy,
         outputs=OutputFiles(declarations=None, members=(FileEntry(path, source),)))
-    capture = availability.snapshot_result_files
+    capture = availability.capture_members
 
-    def rewrite(files, **kwargs):
+    def rewrite(entries, **kwargs):
         path.write_text("another producer")
-        return capture(files, **kwargs)
+        return capture(entries, **kwargs)
 
-    monkeypatch.setattr(availability, "snapshot_result_files", rewrite)
+    monkeypatch.setattr(availability, "capture_members", rewrite)
     collected, error = file_session_module.collect_results(LoopbackFileTransfer(), files, sync=False)
     assert isinstance(error, OSError) and "File identity changed before capture" in str(error)
     assert collected.outputs.captured_at is None

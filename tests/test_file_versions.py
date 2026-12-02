@@ -158,7 +158,8 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
 ])
 def test_final_capture_verifies_published_version_and_retires_cache_baselines(tmp_path, monkeypatch, digest, change):
     from kkrunner.files import FileEntry, FileManifest, queries
-    from kkrunner.files.availability import snapshot_result_files
+    from ._helpers import collect_fixture, file_fixture
+    from kkrunner.targets import LocalTarget
     from kkrunner.files.versions import FileVersionCaptureError
     from unittest.mock import Mock
 
@@ -186,14 +187,14 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
     sync = change == "metadata" and digest
     if change == "transfer":
         with pytest.raises(OSError, match="download failed"):
-            snapshot_result_files(files, sync=False)
+            collect_fixture(file_fixture(LocalTarget(), files), sync=False)
         assert not opened.called
     elif change == "content" or change == "metadata" and not digest:
         with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
-            snapshot_result_files(files, sync=False, digest_regular_files=digest)
+            collect_fixture(file_fixture(LocalTarget(), files), sync=False, digest_regular_files=digest)
         assert opened.call_count == int(digest)
     else:
-        captured = snapshot_result_files(files, sync=sync, digest_regular_files=digest)
+        captured = collect_fixture(file_fixture(LocalTarget(), files), sync=sync, digest_regular_files=digest)
         refreshed = captured.outputs.stdout.version
         assert refreshed is captured.outputs.stderr.version
         assert refreshed.fingerprint == current
@@ -203,7 +204,6 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
         assert opened.call_count == int(digest and change != "unchanged")
         assert captured.outputs.captured_at is not None
         assert captured.outputs.caches is files.outputs.caches and not captured.outputs.cache_baselines
-        assert snapshot_result_files(captured, sync=False) is captured
         assert [(entry.local_path, entry.remote_path) for entry in captured.namespace_entries()] == [
             (entry.local_path, entry.remote_path) for entry in files.namespace_entries()]
     assert files.outputs.stdout.version is version and files.outputs.captured_at is None
@@ -230,7 +230,8 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
 @pytest.mark.parametrize("sync", [False, True])
 def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
     from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.availability import snapshot_result_files
+    from ._helpers import collect_fixture, file_fixture
+    from kkrunner.targets import LocalTarget
     from kkrunner.files import queries
     from unittest.mock import Mock
 
@@ -256,7 +257,7 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
     monkeypatch.setattr(durability, "fsync_directory",
                         lambda path: synced.append(("directory", path)))
 
-    captured = snapshot_result_files(files, sync=sync)
+    captured = collect_fixture(file_fixture(LocalTarget(), files), sync=sync)
     assert [str(call.args[0]) for call in open_file.call_args_list] == list(map(str, (member, second)))
     assert captured.outputs.captured_at is not None
     if sync:
@@ -267,13 +268,13 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
             raise OSError("directory sync failed")
         monkeypatch.setattr(durability, "fsync_directory", fail)
         with pytest.raises(OSError, match="directory sync failed"):
-            snapshot_result_files(files, sync=True)
+            collect_fixture(file_fixture(LocalTarget(), files), sync=True)
     else:
         assert not synced
         empty.rmdir()
         with pytest.raises(OSError):
-            snapshot_result_files(files, sync=False)
+            collect_fixture(file_fixture(LocalTarget(), files), sync=False)
         empty.mkdir()
         member.unlink()
         with pytest.raises(OSError):
-            snapshot_result_files(files, sync=False)
+            collect_fixture(file_fixture(LocalTarget(), files), sync=False)
