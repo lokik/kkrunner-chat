@@ -370,9 +370,10 @@ def test_discovery_confines_paths_and_symlinks(tmp_path, factory):
     outside = tmp_path / "outside"
     outside.write_bytes(b"secret")
     (root / "alias").symlink_to(outside)
-    for pattern in ("../outside", str(outside), "a/../../outside", "alias", "ali*"):
-        with pytest.raises((ValueError, subprocess.CalledProcessError)):
-            _matching_paths(factory(), pattern, root)
+    target = factory()
+    for pattern in ("../outside", str(outside), "a/../../outside", "alias", "ali*", str(root / "ali*")):
+        with pytest.raises(ValueError, match="outside source root"):
+            _matching_paths(target, pattern, root)
     assert outside.read_bytes() == b"secret"
 
 
