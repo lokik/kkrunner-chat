@@ -98,6 +98,12 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Refresh needs no client loop"))
     requested = tuple(records) if single else (*records, records[0])
+    # A selected active receipt cannot be acknowledged, even by its ID.
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
+        for reference in (records[0], records[0].id):
+            assert not manager.reconcile_acknowledgements(reference)
+    assert not calls and all(manager.store.get(record.id) == record for record in records)
     if single:
         refreshed, = manager.refresh(requested)
         assert refreshed == manager.store.get(records[0].id)
@@ -283,4 +289,10 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     assert run.refresh() == RunState.FINISHED
     assert queries == ([["native"]] if pending else [])
     assert acknowledged == (["native"] if backend == "kkrunner" and phase != RunFileState.DONE else [])
-
+    if tracked and backend == "direct":
+        assert manager.refresh() == ()
+        with monkeypatch.context() as patch:
+            patch.setattr(manager.store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
+            for reference in (run.record, run.id):
+                assert not manager.reconcile_acknowledgements(reference)
+        assert not acknowledged
