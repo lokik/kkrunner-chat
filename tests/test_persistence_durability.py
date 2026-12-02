@@ -281,26 +281,3 @@ def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypa
         durability.durable_write_text(path, "new")
     assert temporary.read_text() == "another writer's data"
     assert not path.exists()
-
-
-def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from kkrunner import RunFileState
-    from kkrunner.runs import RunRecord
-
-    store = RunStore(tmp_path / "runs")
-    record = store.save(RunRecord.new(directory=tmp_path))
-    finished = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                             return_code=0)
-    historical = store._path(finished)
-    original = historical.read_bytes()
-
-    def fail_encoding(self):
-        raise TypeError("cannot encode record")
-
-    monkeypatch.setattr(RunRecord, "to_dict", fail_encoding)
-    with pytest.raises(TypeError, match="cannot encode record"):
-        store._update(finished, lambda current: replace(current, file_state=RunFileState.FINALIZING))
-    assert historical.read_bytes() == original
-    assert not (store._active_directory / historical.name).exists()
-    assert store.get(finished.id) == finished

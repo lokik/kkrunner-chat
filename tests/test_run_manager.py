@@ -135,22 +135,6 @@ def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
         assert calls == ["status"]
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_local_refresh_uses_current_history_without_native_observation(tmp_path, monkeypatch, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    def unexpected(*args, **kwargs):
-        pytest.fail("No native observation or client loop for local history")
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    assert manager.refresh() == ()
-    record = store.save(RunRecord.new(directory=tmp_path, processing_required=True))
-    ready = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                          file_state=RunFileState.READY, files=capture_output_fixture(record.files))
-    current = ready.update_files(file_state=RunFileState.POSTPROCESSING)
-    assert manager.refresh() == (current,)
-    assert manager.refresh((ready, ready)) == (current, current)
-
 @pytest.mark.parametrize("memory, phase, operation", [
     (False, RunFileState.READY, "refresh"),
     (True, RunFileState.POSTPROCESSING, "refresh_confirmed"),

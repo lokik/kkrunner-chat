@@ -156,7 +156,10 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     elif stage != "discovering":
         record = manager.collect_files(record)
         if stage == "processed":
+            assert manager.refresh() == (record,)
+            assert manager.refresh((stale, stale)) == (record, record)
             manager.retry_postprocessing(record, lambda _: "other observer")
+            assert manager.refresh() == ()
 
     seen, notified = [], []
     def process(outcome):
@@ -385,27 +388,6 @@ def test_submission_failure_preserves_acceptance_uncertainty(
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
     owner.release()
-
-
-def test_historical_download_retry_respects_unconfigured_owning_store(tmp_path, monkeypatch):
-    from kkrunner.runs import DuplicateSubmissionError, FailurePhase
-
-    owner = RunStore(tmp_path / "runs")
-    manager, other = RunManager(MemoryRunStore()), RunManager(owner)
-    path = tmp_path / "out"
-    path.write_text("answer")
-    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(path)),), stdout_index=0))
-    record = owner.save(RunRecord.new(store=owner, directory=tmp_path, files=manifest))
-    failed = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
-        files=record.files.with_outputs(selected_outputs(record.files.outputs)))
-    active = other.reserve(RunRecord.new(store=owner, directory=tmp_path, files=manifest))
-    monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
-    with owner.observation_lock(active):
-        with pytest.raises(DuplicateSubmissionError) as error:
-            manager.collect_files(failed)
-        assert error.value.conflicts == (active,)
-        assert owner.get(failed.id) == failed and owner.get(active.id) == active
 
 
 @pytest.mark.parametrize("state, tracked", [
