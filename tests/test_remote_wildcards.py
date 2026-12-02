@@ -18,23 +18,71 @@ from kkrunner.runs.base import SubmissionNotStarted
 from .test_remote import _OperationLoopbackTransport, _processed_run, _text_run, transfer_log
 
 
-def test_remote_executor_expands_input_wildcards(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    (workdir / "file-a.pot").write_text("a")
-    (workdir / "file-b.pot").write_text("b")
-    (workdir / "ignored.txt").write_text("ignored")
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        declared_input_files=(workdir / "file*.pot",),
-        code="import pathlib; print(':'.join(pathlib.Path(name).read_text() for name in ('file-a.pot', 'file-b.pot')))",
+@pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
+def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(tmp_path, policy, transfer_log):
+    from pathlib import Path
+    from kkrunner import FileSpec
+
+    local, remote = (tmp_path / side / "calculation" for side in ("local", "remote"))
+    local.mkdir(parents=True)
+    remote.mkdir(parents=True)
+    initial = {"file-a.pot": "a", "file-b.pot": "b", "ignored.txt": "ignored",
+               "part-stale.dat": "old local result", "restart-a.dat": "old",
+               "restart-base.dat": "unchanged", "separate.dat": "before"}
+    for name, value in initial.items():
+        (local / name).write_text(value)
+    (remote / "part-stale.dat").write_text("stale")
+    generated = {"bands.dat": "exact", "part-a.dat": "a", "part-b.dat": "b",
+                 "restart-a.dat": "new", "restart-b.dat": "created", "separate.dat": "after"}
+    code = (
+        "from pathlib import Path\n"
+        "assert Path('restart-a.dat').read_text() == 'old'\n"
+        "assert Path('restart-base.dat').read_text() == 'unchanged'\n"
+        "print(':'.join(Path(name).read_text() for name in ('file-a.pot', 'file-b.pot')))\n"
+        f"for name, value in {generated!r}.items(): Path(name).write_text(value)\n"
     )
-    result = _processed_run(executor, spec).run()
-    assert result.output == b"a:b\n"
-    remote_workdir = remote_root / "calculation"
-    assert (remote_workdir / "file-a.pot").read_text() == "a"
-    assert (remote_workdir / "file-b.pot").read_text() == "b"
-    assert not (remote_workdir / "ignored.txt").exists()
+    client, spec, _, _ = _text_run(
+        tmp_path, declared_input_files=(
+            local / "file*.pot", FileSpec("optional.pot", optional=True),
+            FileSpec("optional-*.pot", kind="pattern", optional=True),
+        ),
+        declared_output_files=(
+            local / "bands.dat", local / "part-a.dat", local / "part-*.dat",
+            FileSpec("optional-result.dat", optional=True),
+            FileSpec("*_SCFSTART.dos", kind="pattern", optional=True),
+        ),
+        declared_cache_files=(local / "restart-a.dat", local / "restart-*.dat", local / "separate.dat"),
+        output_files=policy, code=code,
+    )
+    run = _processed_run(client, spec)
+    result = run.run()
+    assert result.return_code == 0 and result.output == b"a:b\n"
+    assert all((remote / name).read_text() == initial[name] for name in ("file-a.pot", "file-b.pot"))
+    assert not (remote / "ignored.txt").exists()
+    assert not list(remote.glob("optional*.pot"))
+    assert not (remote / "part-stale.dat").exists()
+    assert (local / "part-stale.dat").read_text() == initial["part-stale.dat"]
+
+    outputs = {Path(entry.local_path).name: entry for entry in ordinary_outputs(run.record.files.outputs)}
+    caches = {Path(entry.local_path).name: entry for entry in run.record.files.outputs.caches}
+    expected_outputs = {"bands.dat", "part-a.dat", "part-b.dat"}
+    assert expected_outputs <= outputs.keys()
+    assert outputs["optional-result.dat"].availability_state == "skipped"
+    assert not any(entry.is_pattern() for entry in (*outputs.values(), *caches.values()))
+    assert not {"part-stale.dat", "part-*.dat"} & outputs.keys()
+    assert (local / "restart-base.dat").read_text() == (remote / "restart-base.dat").read_text() == "unchanged"
+    assert not any(source == remote / "restart-base.dat" for source, _ in transfer_log.downloads)
+
+    for name, value in generated.items():
+        retain = policy == FileSyncPolicy.MISSING and name in ("restart-a.dat", "separate.dat")
+        entry = outputs[name] if name in expected_outputs else caches[name]
+        assert entry.kind == "file"
+        assert entry.availability_state == ("skipped" if retain else "available")
+        assert (local / name).read_text() == (initial[name] if retain else value)
+        assert (remote / name).read_text() == value
+        assert transfer_log.downloads.count((remote / name, local / name)) == (0 if retain else 1)
+    if policy == FileSyncPolicy.MISSING:
+        assert caches["restart-base.dat"].availability_state == "skipped"
 
 
 def test_remote_executor_rejects_unmatched_input_wildcard(tmp_path):
@@ -46,76 +94,6 @@ def test_remote_executor_rejects_unmatched_input_wildcard(tmp_path):
         assert "input pattern did not match" in str(exc)
     else:
         raise AssertionError("unmatched input wildcard was accepted")
-
-
-def test_remote_executor_downloads_output_wildcards_without_deleting_local_matches(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    (workdir / "artifact-stale.dat").write_text("old local result")
-    remote_workdir = tmp_path / "remote" / "calculation"
-    remote_workdir.mkdir(parents=True)
-    (remote_workdir / "artifact-stale.dat").write_text("stale")
-    executor, spec, _, _ = _text_run(
-        tmp_path,
-        declared_output_files=(workdir / "artifact-*.dat",),
-        code="import pathlib; pathlib.Path('artifact-a.dat').write_text('a'); pathlib.Path('artifact-b.dat').write_text('b'); print('done')",
-    )
-    result = _processed_run(executor, spec).run()
-    assert result.return_code == 0
-    assert (workdir / "artifact-a.dat").read_text() == "a"
-    assert (workdir / "artifact-b.dat").read_text() == "b"
-    assert (workdir / "artifact-stale.dat").read_text() == "old local result"
-    assert not (remote_workdir / "artifact-stale.dat").exists()
-
-
-def test_remote_executor_syncs_cache_wildcards_in_both_directions(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    (workdir / "cache-a.dat").write_text("old")
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        declared_cache_files=(workdir / "cache-*.dat",),
-        code="import pathlib; a=pathlib.Path('cache-a.dat'); assert a.read_text() == 'old'; a.write_text('new'); pathlib.Path('cache-b.dat').write_text('created'); print('done')",
-    )
-    result = _processed_run(executor, spec).run()
-    assert result.return_code == 0
-    assert (workdir / "cache-a.dat").read_text() == "new"
-    assert (workdir / "cache-b.dat").read_text() == "created"
-    assert (remote_root / "calculation" / "cache-a.dat").read_text() == "new"
-    assert (remote_root / "calculation" / "cache-b.dat").read_text() == "created"
-
-
-def test_exact_and_wildcard_outputs_share_availability_tracking(tmp_path, transfer_log):
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    exact = workdir / "bands.dat"
-    overlap = workdir / "part-a.dat"
-    pattern = workdir / "part-*.dat"
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        transport,
-        declared_output_files=(exact, overlap, pattern),
-        code="from pathlib import Path; Path('bands.dat').write_text('exact'); Path('part-a.dat').write_text('a'); Path('part-b.dat').write_text('b'); Path('part-c.dat').write_text('c')",
-    )
-    runner = _processed_run(executor, spec)
-    runner.run()
-    entries = {entry.local_path: entry for entry in ordinary_outputs(runner.record.files.outputs)}
-    assert exact.read_text() == "exact"
-    assert overlap.read_text() == "a"
-    for name, expected in (("part-b.dat", "b"), ("part-c.dat", "c")):
-        path = workdir / name
-        assert path.read_text() == expected
-        assert entries[str(path)].availability_state == "available"
-        assert entries[str(path)].kind == "file"
-    assert entries[str(exact)].availability_state == "available"
-    assert entries[str(overlap)].availability_state == "available"
-    assert entries[str(overlap)].kind == "file"
-    assert str(pattern) not in entries
-    assert set(entries) == {str(exact), str(overlap),
-                            *(str(workdir / f"part-{name}.dat") for name in "bc")}
-    remote_workdir = remote_root / "calculation"
-    for name in ("bands.dat", "part-a.dat", "part-b.dat", "part-c.dat"):
-        assert sum((src == remote_workdir / name for src, _ in transfer_log.downloads)) == 1
 
 
 def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
@@ -166,34 +144,6 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     }
 
 
-def test_exact_and_wildcard_caches_keep_individual_sync_states(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    exact = workdir / "restart.dat"
-    unchanged = workdir / "generated-base.dat"
-    pattern = workdir / "generated-*.dat"
-    exact.write_text("before")
-    unchanged.write_text("unchanged")
-    executor, spec, _, _ = _text_run(
-        tmp_path,
-        declared_cache_files=(exact, pattern),
-        output_files=FileSyncPolicy.MISSING,
-        code="from pathlib import Path; Path('restart.dat').write_text('after'); Path('generated-new.dat').write_text('new')",
-    )
-    runner = _processed_run(executor, spec)
-    runner.run()
-    entries = {entry.local_path: entry for entry in runner.record.files.outputs.caches}
-    assert exact.read_text() == "before"
-    assert unchanged.read_text() == "unchanged"
-    assert (workdir / "generated-new.dat").read_text() == "new"
-    assert entries[str(exact)].availability_state == "skipped"
-    assert entries[str(unchanged)].availability_state == "skipped"
-    assert str(pattern) not in entries
-    new_entry = entries[str(workdir / "generated-new.dat")]
-    assert new_entry.availability_state == "available"
-    assert new_entry.kind == "file"
-
-
 def test_remote_executor_tolerates_unmatched_optional_cache_wildcard(tmp_path):
     workdir = tmp_path / "local" / "calculation"
     cache_pattern = workdir / "not-present-*.pot"
@@ -204,44 +154,6 @@ def test_remote_executor_tolerates_unmatched_optional_cache_wildcard(tmp_path):
     assert result.output == b"done\n"
     assert not tuple(workdir.glob("not-present-*.pot"))
     assert not tuple((remote_root / "calculation").glob("not-present-*.pot"))
-
-
-def test_overlapping_exact_and_wildcard_caches_are_transferred_once(tmp_path, transfer_log):
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    exact = workdir / "restart-a.dat"
-    exact.write_text("old")
-    pattern = workdir / "restart-*.dat"
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        transport,
-        declared_cache_files=(exact, pattern),
-        code="from pathlib import Path; Path('restart-a.dat').write_text('new'); Path('restart-b.dat').write_text('created')",
-    )
-    runner = _processed_run(executor, spec)
-    runner.run()
-    remote_a = remote_root / "calculation" / "restart-a.dat"
-    remote_b = remote_root / "calculation" / "restart-b.dat"
-    assert sum((src == remote_a for src, _ in transfer_log.downloads)) == 1
-    assert sum((src == remote_b for src, _ in transfer_log.downloads)) == 1
-    entries = {item.local_path: item for item in runner.record.files.outputs.caches}
-    assert entries[str(exact)].availability_state == "available"
-    assert str(pattern) not in entries
-    assert exact.read_text() == "new"
-
-
-def test_missing_optional_scf_startup_pattern_is_not_fatal(tmp_path):
-    """Successful remote SCF need not emit the optional startup DOS."""
-    from kkrunner import FileSpec
-
-    workdir = tmp_path / "local" / "calculation"
-    executor, spec, _, _ = _text_run(
-        tmp_path, declared_output_files=(FileSpec(workdir / "*_SCFSTART.dos", kind="pattern", optional=True),), code="print('done')"
-    )
-    runner = _processed_run(executor, spec)
-    result = runner.run()
-    assert result.return_code == 0
 
 
 @pytest.mark.parametrize("optional_first", [True, False])
@@ -286,38 +198,6 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     assert first.availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
     assert second.availability_state == "available"
     assert not runner.record.files.outputs.failed_declarations
-
-
-def test_missing_optional_exact_remote_output_is_not_fatal(tmp_path):
-    """Manifest optionality applies equally to explicit filenames and globs."""
-    from kkrunner import FileSpec
-
-    workdir = tmp_path / "local" / "calculation"
-    optional_file = workdir / "optional-result.dat"
-    executor, spec, _, _ = _text_run(
-        tmp_path, declared_output_files=(FileSpec(optional_file, optional=True),), code="print('done')"
-    )
-    runner = _processed_run(executor, spec)
-    result = runner.run()
-    assert result.return_code == 0
-    entries = {entry.local_path: entry for entry in ordinary_outputs(runner.record.files.outputs)}
-    assert entries[str(optional_file)].availability_state == "skipped"
-
-
-@pytest.mark.parametrize("pattern", [False, True])
-def test_remote_missing_optional_input_is_not_staged(tmp_path, pattern):
-    """A declared optional input is not sent when neither side has it."""
-    from kkrunner import FileSpec
-
-    workdir = tmp_path / "local" / "calculation"
-    pathname = "optional-*.pot" if pattern else "optional.pot"
-    missing = workdir / pathname
-    executor, spec, _, remote_root = _text_run(
-        tmp_path, declared_input_files=(FileSpec(missing, kind="pattern" if pattern else "file", optional=True),), code="print('ok')"
-    )
-    runner = _processed_run(executor, spec)
-    assert runner.run().return_code == 0
-    assert not tuple((remote_root / "calculation").glob("optional*.pot"))
 
 
 def test_mandatory_input_alias_cannot_be_made_optional(tmp_path):
