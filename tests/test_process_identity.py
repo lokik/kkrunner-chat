@@ -165,41 +165,35 @@ def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse_and_exit(
     assert original.is_running() is False
 
 
-@pytest.mark.parametrize("operation, error", [
-    ("read_boot_id", FileNotFoundError), ("read_boot_id", ValueError),
-    ("read_process_stat", OSError), ("read_process_stat", IndexError),
+@pytest.mark.parametrize("operation, error, exists", [
+    ("read_boot_id", FileNotFoundError, None), ("read_boot_id", ValueError, None),
+    ("read_process_stat", OSError, None), ("read_process_stat", IndexError, None),
+    ("read_proc_stat", FileNotFoundError, True), ("read_proc_stat", FileNotFoundError, False),
 ])
-def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeypatch, operation, error):
+def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeypatch, operation, error, exists):
     original = ProcessIdentity.read(42)
 
     def fail(*args):
         raise error("unavailable")
 
-    monkeypatch.setattr(identity_module, operation, fail)
-    with pytest.raises(error):
-        ProcessIdentity.read(42)
-    assert original.is_running() is None
+    if exists is None:
+        monkeypatch.setattr(identity_module, operation, fail)
+        with pytest.raises(error):
+            ProcessIdentity.read(42)
+        assert original.is_running() is None
+        return
 
-
-@pytest.mark.parametrize("exists", [True, False])
-def test_missing_proc_stat_only_confirms_exit_if_pid_is_absent(synthetic_linux_proc, monkeypatch, exists):
-    original = ProcessIdentity.read(42)
-
-    def missing(*args):
-        raise FileNotFoundError("stat")
+    monkeypatch.setattr(procfs, operation, fail)
 
     def probe(pid, sig):
         assert (pid, sig) == (42, 0)
         if not exists:
             raise ProcessLookupError(pid)
 
-    monkeypatch.setattr(procfs, "read_proc_stat", missing)
     monkeypatch.setattr(os, "kill", probe)
     assert original.is_running() is (None if exists else False)
-
     if exists:
-        def denied(pid, sig):
-            raise PermissionError(pid)
-
+        def denied(*args):
+            raise PermissionError("unavailable")
         monkeypatch.setattr(os, "kill", denied)
         assert original.is_running() is None

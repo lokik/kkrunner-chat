@@ -3,7 +3,6 @@
 from kkrunner.targets import LocalTarget
 from kkrunner.backends.implementations.supervised import streams as module
 from tests._helpers import read_frames as receive
-from kkrunner.backends.implementations.supervised import backend
 import socket
 from kkrunner.backends.contracts import decode_reply
 from pathlib import Path
@@ -22,7 +21,6 @@ from kkrunner.files.streams import select_stream_paths
 from kkrunner.remote.stream import STREAM_MAGIC, _HEADER, StreamProtocolError, encode_frame
 from kkrunner.backends.contracts import ObservationUnavailable
 from tests._helpers import async_test
-from tests._helpers import follow_backend
 
 
 async def collect_socket(path, offsets, stdout, stderr, *, paths, connection=None):
