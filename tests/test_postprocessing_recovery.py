@@ -1,4 +1,7 @@
 """Durable completion and retry ownership without application result readers."""
+from kkrunner.files import FileEntry, FileManifest
+from kkrunner.files import FileEntry, FileManifest, FileVersion
+from kkrunner import MemoryRunStore
 from tests._helpers import named_outputs
 
 from kkrunner.runs.records import RunRecord
@@ -41,8 +44,6 @@ def test_processing_retry_rejects_ineligible_history(tmp_path, required, state, 
 
 
 def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
-
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "run.out"
     output.write_text("saved data")
@@ -86,7 +87,6 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, monkeypat
 @pytest.mark.parametrize("when, route", [("before", "retry"), ("during", "live")])
 def test_processing_preserves_the_original_input_snapshot(tmp_path, when, route):
     """A stale original input is omitted; an input offered to the parser must remain valid."""
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
     from kkrunner.runs.run import Run
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -145,9 +145,6 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, when, route)
 
 
 def test_historical_retry_releases_global_locks_before_file_validation(tmp_path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from kkrunner import MemoryRunStore
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
     from kkrunner.runs import DuplicateSubmissionError
 
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
@@ -205,7 +202,6 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
 def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, monkeypatch, tracking, error_type, reading):
     from kkrunner.backends import DirectBackend
 
-    from kkrunner import MemoryRunStore
 
     manager = (False if tracking == "untracked" else
                RunManager(MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "runs")))
@@ -275,7 +271,6 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
 
 @pytest.mark.parametrize("committed, error_type", [(False, OSError), (True, KeyboardInterrupt)])
 def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, monkeypatch, committed, error_type):
-    from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs import records
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -329,7 +324,6 @@ def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, mo
 
 @pytest.mark.parametrize("change", ["none", "before", "input", "restored_input"])
 def test_inspect_captured_primary_without_publishing(tmp_path, change):
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
     from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_result
 
     manager = RunManager(RunStore(tmp_path / "runs"))

@@ -1,3 +1,4 @@
+from kkrunner import RunState
 from kkrunner.runs.stores import file_ownership, resolve_record
 from tests._helpers import named_outputs
 from kkrunner.runs.records import RunRecord
@@ -59,8 +60,6 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
 
 
 def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, monkeypatch):
-    from kkrunner import RunState
-
     store = RunStore(tmp_path / "runs")
     peer = RunStore(store.directory)
     manager = RunManager(store)
@@ -79,7 +78,6 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
 
 
 def test_reservations_lock_the_instance_that_writes_history(tmp_path, monkeypatch):
-    from kkrunner import RunState
     from contextlib import contextmanager
 
     primary = RunStore(tmp_path / "runs")
@@ -160,8 +158,6 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
 
 
 def test_remote_mutation_checks_owning_store_outside_manager_domain(tmp_path):
-    from kkrunner import RunState
-
     manager = RunManager(RunStore(tmp_path / "primary"))
     owner = RunManager(RunStore(tmp_path / "owner"))
     mapping = FileMapping(tmp_path, "/work")

@@ -299,41 +299,25 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     assert started.is_set() == stopped.is_set() == (when == "observing")
 
 
-@pytest.mark.parametrize("terminal", [False, True])
-def test_interrupted_observer_does_not_publish_loss_after_native_completion(terminal, monkeypatch):
-    execution = _BackendExecution()
-    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
-                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
-                                     if terminal else ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")))
-    async def follow(*args, **kwargs):
-        raise asyncio.CancelledError("Observer interrupted")
-
-    monkeypatch.setattr(execution, "_observe", follow)
-    with pytest.raises(asyncio.CancelledError, match="Observer interrupted"):
-        drive_native(job)
-    assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
-    if not terminal:
-        assert job.record.file_failure_phase == FailurePhase.OUTPUT
-        assert job.record.file_message == "publisher disconnected"
-
-
-@pytest.mark.parametrize("error_type, terminal", [
-    (OSError, False), (OSError, True), (asyncio.CancelledError, False), (SystemExit, True),
+@pytest.mark.parametrize("error_type, terminal, deferred", [
+    (OSError, False, True), (OSError, True, True), (asyncio.CancelledError, False, True), (SystemExit, True, True),
+    (asyncio.CancelledError, False, False), (asyncio.CancelledError, True, False),
 ])
-def test_observation_failure_preserves_deferred_caller_interrupt(error_type, terminal, monkeypatch):
+def test_observation_failure_preserves_deferred_caller_interrupt(error_type, terminal, deferred, monkeypatch):
     from kkrunner.runs import run as run_module
 
     execution = _BackendExecution()
     execution.native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
                                if terminal else ExecutionStatus(RunState.RUNNING))
-    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
-                     initial_status=ExecutionStatus(RunState.RUNNING))
+    initial = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True) if terminal else
+               ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")) if not deferred else ExecutionStatus(RunState.RUNNING)
+    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True, initial_status=initial)
     error = error_type("native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
     original_wait = run_module.wait_on_client_loop
 
     async def follow(*args, **kwargs):
-        if terminal:
+        if terminal and deferred:
             job._record_native(execution.native_status)
         raise error
 
@@ -343,15 +327,21 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
         return value, error, interruption
 
     monkeypatch.setattr(execution, "_observe", follow)
-    monkeypatch.setattr(run_module, "wait_on_client_loop", wait_for_native)
-    with pytest.raises(KeyboardInterrupt) as caught:
-        drive_native(job)
-    assert caught.value is interruption
-    assert caught.value.__cause__ is error
+    if deferred:
+        monkeypatch.setattr(run_module, "wait_on_client_loop", wait_for_native)
+        with pytest.raises(KeyboardInterrupt) as caught:
+            drive_native(job)
+        assert caught.value is interruption and caught.value.__cause__ is error
+    else:
+        with pytest.raises(asyncio.CancelledError, match="native observation failed"):
+            drive_native(job)
+        if not terminal:
+            assert job.record.file_failure_phase == FailurePhase.OUTPUT
+            assert job.record.file_message == "publisher disconnected"
     assert execution.status_calls == int(error_type is OSError and not terminal)
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
     assert job.record.return_code == (0 if terminal else None)
-    if not terminal:
+    if not terminal and deferred:
         assert job.record.message == str(error)
     assert job._native_scope is None
 

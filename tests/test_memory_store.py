@@ -1,4 +1,5 @@
 """Memory and disk stores share identity rules, not persistence."""
+from kkrunner.backends import DirectBackend
 from tests._helpers import reserve_submitting
 from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run
@@ -203,7 +204,6 @@ def test_history_edits_respect_ownership_and_current_record(store, tmp_path, mon
 def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
     import sys
     from kkrunner import ExecutionSpec, Run
-    from kkrunner.backends import DirectBackend
 
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     a, b = RunManager(disk), RunManager(memory)
@@ -243,7 +243,6 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
 
 def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_path, monkeypatch):
     manager = RunManager(store)
-    from kkrunner.backends import DirectBackend
     from kkrunner.runs import run as run_module
     client = execution_configuration(DirectBackend)
     record = store.save(RunRecord.new(store=store, directory=tmp_path,
@@ -515,7 +514,6 @@ def test_foreign_history_operations_use_record_owner_and_durability(tmp_path, mo
 
 
 def test_unverifiable_direct_identity_cannot_be_cancelled(tmp_path):
-
     manager = RunManager(RunStore(tmp_path / "runs"))
     from kkrunner.backends import BackendConfig
     from kkrunner.backends.contracts import UnsupportedCapability
