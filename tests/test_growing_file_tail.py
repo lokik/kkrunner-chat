@@ -299,40 +299,6 @@ def test_output_cursor_advances_only_after_delivery(tmp_path):
     asyncio.run(check())
 
 
-def test_control_eof_ends_observation_without_requesting_native_cancellation():
-
-    async def check():
-        control = asyncio.StreamReader()
-        entered = asyncio.Event()
-        released = asyncio.Event()
-        cancellations = []
-
-        async def completion():
-            entered.set()
-            try:
-                await asyncio.Future()
-            finally:
-                released.set()
-
-        task = asyncio.create_task(controlled_named_files(
-            completion(), emit_to(None, None), control=control, output=False, poll_interval=.02,
-            cancel=lambda: cancellations.append(True),
-        ))
-        try:
-            await asyncio.wait_for(entered.wait(), 2)
-            control.feed_eof()
-            with pytest.raises(ConnectionError, match="File observation disconnected"):
-                await asyncio.wait_for(task, 2)
-            assert released.is_set()
-            assert cancellations == []
-        finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(check())
-
-
 @pytest.mark.parametrize("scenario", ["append", "reuse-paused"])
 def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode, monkeypatch, scenario):
     """Subscription controls reading, not the identity or lifetime of its source."""
@@ -877,16 +843,26 @@ def test_shared_reader_does_not_move_producer_cursor(tmp_path):
 
 
 @pytest.mark.parametrize("interruption", ["disconnect", "cancel"])
-@pytest.mark.parametrize("client_owned", [False, True])
-def test_interrupted_reader_preserves_confirmed_completion(tmp_path, interruption, client_owned):
+@pytest.mark.parametrize("completion_kind", ["pending", "native", "known"])
+def test_observation_interruption_preserves_only_confirmed_completion(tmp_path, interruption, completion_kind):
 
     async def exercise():
         path = tmp_path / "stdout"
         path.write_bytes(b"output")
-        entered = asyncio.Event()
+        entered, released = asyncio.Event(), asyncio.Event()
         control = asyncio.StreamReader()
-        native = {} if client_owned else {"state": "failed", "return_code": 7}
-        completion = True if client_owned else asyncio.get_running_loop().create_future()
+        native = {} if completion_kind == "known" else {"state": "failed", "return_code": 7}
+
+        async def pending_completion():
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                released.set()
+
+        pending = completion_kind == "pending"
+        completion = (pending_completion() if pending else True if completion_kind == "known"
+                      else asyncio.get_running_loop().create_future())
 
         class Sink:
             async def write(self, data):
@@ -894,20 +870,26 @@ def test_interrupted_reader_preserves_confirmed_completion(tmp_path, interruptio
                 await asyncio.Future()
 
         task = asyncio.create_task(controlled_named_files(
-            completion, emit_to(Sink(), None), stdout_path=str(path), control=control,
+            completion, emit_to(Sink(), None), stdout_path=str(path), control=control, output=not pending,
+            cancel=lambda: pytest.fail("Observation loss must not request native cancellation"),
         ))
         try:
             await asyncio.wait_for(entered.wait(), 2)
-            if not client_owned:
+            if completion_kind == "native":
                 completion.set_result(native)
             if interruption == "disconnect":
                 control.feed_eof()
             else:
                 task.cancel()
-            facts = await asyncio.wait_for(task, 2)
-            assert facts.pop("output_drained") is False
-            assert facts.pop("output_error")
-            assert facts == native
+            if pending:
+                with pytest.raises(ConnectionError if interruption == "disconnect" else asyncio.CancelledError):
+                    await asyncio.wait_for(task, 2)
+                assert released.is_set()
+            else:
+                facts = await asyncio.wait_for(task, 2)
+                assert facts.pop("output_drained") is False
+                assert facts.pop("output_error")
+                assert facts == native
         finally:
             if not task.done():
                 task.cancel()
