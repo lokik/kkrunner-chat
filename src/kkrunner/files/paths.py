@@ -141,8 +141,7 @@ def quote_pattern_root(path, root):
 
 
 def path_matches(path, pattern, *, include_hidden=False, prefix=False):
-    """Match a pathname, or test whether a glob can reach inside its tree."""
-    path, pattern = os.path.normpath(path), os.path.normpath(pattern)
+    """Match prepared names, or test whether a glob can reach inside a tree."""
     if not has_file_magic(pattern):
         return path == pattern or (prefix and PurePath(path) in PurePath(pattern).parents)
     components, parts = PurePath(path).parts, PurePath(pattern).parts
@@ -195,47 +194,6 @@ def local_path_identities(path):
     return tuple(dict.fromkeys((path, entry, real)))
 
 
-def declaration_matches(path, declaration, *, pattern=False, directory=False, include_hidden=False):
-    """Test a concrete pathname against a file, directory tree or glob."""
-    if pattern and not directory:
-        return path_matches(path, declaration, include_hidden=include_hidden)
-    path, declaration = os.path.normpath(path), os.path.normpath(declaration)
-    # Directory declarations are literal, including hidden descendants.
-    return path == declaration or (directory and PurePath(declaration) in PurePath(path).parents)
-
-
-def paths_overlap(first, second, *, first_pattern=None, second_pattern=None,
-                  first_directory=False, second_directory=False):
-    """Conservative overlap of exact files, directory trees and glob declarations."""
-    first, second = os.path.normpath(first), os.path.normpath(second)
-    first_magic = not first_directory and first_pattern is not False and has_file_magic(first)
-    second_magic = not second_directory and second_pattern is not False and has_file_magic(second)
-    if first_directory and second_directory:
-        if first == second:
-            return True
-        a, b = PurePath(first), PurePath(second)
-        return a in b.parents or b in a.parents
-    if first_directory or second_directory:
-        root, other, wildcard = ((first, second, second_magic) if first_directory
-                                 else (second, first, first_magic))
-        return (path_matches(root, other, include_hidden=True, prefix=True) if wildcard
-                else declaration_matches(other, root, directory=True))
-    if not first_magic and not second_magic:
-        return first == second
-    if not first_magic:
-        return path_matches(first, second, include_hidden=True)
-    if not second_magic:
-        return path_matches(second, first, include_hidden=True)
-    if first == second:
-        return True
-
-    # A recursive wildcard may match zero path components. The literal
-    # prefix before the first wildcard is still a necessary prefix.
-    a, _ = _split_glob_prefix(first)
-    b, _ = _split_glob_prefix(second)
-    return a.startswith(b) or b.startswith(a)
-
-
 def _split_glob_prefix(pattern, *, complete_components=False):
     """Decode literal glob tokens, stopping at the first wildcard."""
     end = re.match(r"(?:[^*?\[]|\[[*?\[]\])*", pattern).end()
@@ -246,7 +204,7 @@ def _split_glob_prefix(pattern, *, complete_components=False):
 
 @dataclass(frozen=True)
 class FileReference:
-    """An ephemeral filesystem reference, with its declaration semantics."""
+    """A prepared pathname and its explicit declaration semantics."""
 
     path: str
     pattern: bool = False
@@ -255,16 +213,34 @@ class FileReference:
 
     def matches(self, path):
         """Whether a concrete discovery candidate belongs to this declaration."""
-        return declaration_matches(path, quote_pattern_root(self.path, self.pattern_root),
-                                   pattern=self.pattern, directory=self.directory)
+        if self.pattern and not self.directory:
+            return path_matches(path, quote_pattern_root(self.path, self.pattern_root))
+        return path == self.path or (self.directory and PurePath(path).is_relative_to(self.path))
 
     def overlaps(self, other):
-        return paths_overlap(
-            quote_pattern_root(self.path, self.pattern_root),
-            quote_pattern_root(other.path, other.pattern_root),
-            first_pattern=self.pattern, second_pattern=other.pattern,
-            first_directory=self.directory, second_directory=other.directory,
-        )
+        """Conservative overlap of prepared literal names, trees and globs."""
+        if other.directory and not self.directory:
+            return other.overlaps(self)
+        first = quote_pattern_root(self.path, self.pattern_root)
+        second = quote_pattern_root(other.path, other.pattern_root)
+        first_magic = self.pattern and not self.directory and has_file_magic(first)
+        second_magic = other.pattern and not other.directory and has_file_magic(second)
+        if self.directory:
+            if other.directory:
+                a, b = PurePath(first), PurePath(second)
+                return a.is_relative_to(b) or b.is_relative_to(a)
+            if second_magic:
+                return path_matches(first, second, include_hidden=True, prefix=True)
+            return self.matches(second)
+        if not first_magic:
+            return path_matches(first, second, include_hidden=True) if second_magic else first == second
+        if not second_magic:
+            return path_matches(second, first, include_hidden=True)
+        # A recursive wildcard may match zero components, but both literal
+        # prefixes still have to be compatible.
+        a, _ = _split_glob_prefix(first)
+        b, _ = _split_glob_prefix(second)
+        return a.startswith(b) or b.startswith(a)
 
 
 def reference_projector(manifest, *, remote, local_root=None):
