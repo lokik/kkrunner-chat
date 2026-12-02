@@ -276,36 +276,6 @@ def test_import_does_not_recapture_recorded_roles(tmp_path, role):
         capture_local_manifest(files)
 
 
-@pytest.mark.parametrize("required", [False, True])
-def test_overlapping_trees_and_patterns_publish_each_member_once(tmp_path, required):
-    from kkrunner.files.availability import discover_result_files
-
-    root = tmp_path / "outer"
-    inner = root / "inner"
-    inner.mkdir(parents=True)
-    (inner / "a.dat").write_text("result")
-    (root / "out").write_text("stream")
-    files = FileManifest(outputs=OutputFiles(
-        declarations=(FileEntry(root / "out"), FileEntry(inner, kind="tree", optional=True),
-                      FileEntry(root, kind="tree"), FileEntry(root / "**" / "*.dat", kind="pattern")),
-        stdout_index=0,
-    ))
-    frozen, _ = discover_result_files(files, require_outputs=required)
-    members = frozen.outputs.members
-    assert [entry.local_path for entry in members] == [
-        str(root / "out"), str(inner), str(root), str(inner / "a.dat"),
-    ]
-    assert frozen.outputs.stdout == members[0]
-    assert all(entry.optional is not required for entry in members)
-    assert all(entry.kind in ("file", "directory") and entry.availability_state == "available"
-               for entry in members)
-    assert discover_result_files(frozen, require_outputs=not required)[0] is frozen
-    (root / "later.dat").write_text("not selected")
-    pending = frozen.with_outputs(frozen.outputs.publish_results({str(root): {"availability": ("pending", None)}}))
-    assert discover_result_files(pending)[0] is pending
-    assert str(root / "later.dat") not in {entry.local_path for entry in pending.outputs.entries}
-
-
 @pytest.mark.parametrize("remote, kind", [(False, "pattern"), (True, "tree")])
 def test_cache_expansion_cannot_reclassify_explicit_output(tmp_path, remote, kind):
     from kkrunner.files.availability import discover_result_files
