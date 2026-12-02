@@ -235,9 +235,10 @@ class RunRecord:
                     elif status.output_pending is not False:
                         changes.update(file_state=RunFileState.WAITING,
                                        file_failure_phase=None, file_message=None)
-                elif (status.file_error is not None
-                      or latest.file_failure_phase == FailurePhase.OUTPUT):
-                    # An error before a confirmed exit is diagnostic only.
+                elif (status.file_error is not None or (
+                    native in (RunState.QUEUED, RunState.RUNNING) and latest.file_failure_phase == FailurePhase.OUTPUT
+                )):
+                    # Only actual producer observations supersede an output diagnostic.
                     changes.update(file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
                                    file_message=status.file_error)
             return _changed_record(latest, **changes)
@@ -252,8 +253,7 @@ class RunRecord:
             RunState.SUBMITTING if self.submission_recovery_pending and backend_id is None else RunState.UNKNOWN,
             return_code=None if status is None else status.return_code,
             message=message if status is None else status.message or "Observation ended without terminal backend status",
-            file_error=(self.file_message if self.file_failure_phase == FailurePhase.OUTPUT else None)
-            if status is None else status.file_error,
+            file_error=None if status is None else status.file_error,
         ), before=before, backend_id=backend_id)
 
     @property

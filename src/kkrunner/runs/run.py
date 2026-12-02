@@ -686,12 +686,10 @@ class Run:
                 RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, message=str(exc),
             ))
             raise
-        except ObservationUnavailable as exc:
-            self._commit_record(RunRecord.observation_lost, message=str(exc), before=before, backend_id=exc.backend_id)
-            raise
         except BaseException as exc:
             cause = exc.__cause__ if isinstance(exc, KeyboardInterrupt) else None
-            self._commit_record(RunRecord.observation_lost, message=str(cause or exc), before=before)
+            self._commit_record(RunRecord.observation_lost, message=str(cause or exc), before=before,
+                                backend_id=exc.backend_id if isinstance(exc, ObservationUnavailable) else None)
             raise
         publication_interrupt = self._record_received(self._record_native, status, before=before, backend_id=identity)
         # Requests queued before the accepted identity was known must be

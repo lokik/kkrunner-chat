@@ -35,13 +35,15 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, memory):
     submitting = save_snapshot(record, state=RunState.SUBMITTING)
     running = submitting.update_native(ExecutionStatus(RunState.RUNNING), backend_id="123")
     assert submitting.update_native(ExecutionStatus(RunState.QUEUED)) == running
-    lost = running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost"))
+    running.update_native(ExecutionStatus(RunState.RUNNING, file_error="producer diagnostic"))
+    lost = running.observation_lost(message="connection lost")
     current = lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="scheduler unavailable"))
     assert lost.update_native(ExecutionStatus(RunState.UNKNOWN, message="old error")) == current
     assert running.update_native(ExecutionStatus(RunState.RUNNING)) == current
     assert store.get(record.id) == current
     assert current.execution.backend_id == "123"
-    from kkrunner.execution import FailurePhase
+    assert current.file_message == "producer diagnostic"
+    assert current.update_native(ExecutionStatus(RunState.RUNNING)).file_message is None
     before = RunRecord.new(directory=tmp_path).update_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
     for changes in ({"state": RunState.QUEUED}, {"return_code": 7},
                     {"failure_phase": FailurePhase.EXECUTION}, {"message": "new diagnostic"}):
