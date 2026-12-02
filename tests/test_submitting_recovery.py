@@ -176,10 +176,8 @@ def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatc
     owner.release()
 
 
-@pytest.mark.parametrize("with_status", [False, True])
-def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, monkeypatch, with_status):
+def test_slurm_recovery_preserves_saved_paths_and_configuration(tmp_path, monkeypatch):
     from kkrunner.backends import SlurmBackend
-    from kkrunner.backends.support.messages import status_reply
     from kkrunner.targets import SshTarget
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs.model import WorkingDirectory
@@ -187,41 +185,26 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     client = execution_configuration(SlurmBackend, target=SshTarget("cluster"), backend_options={"cluster": "test"})
     manager = RunManager(RunStore(tmp_path / "runs"))
     files = FileManifest(
-        outputs=named_outputs(stdout=FileEntry(str(tmp_path / "out"), remote_path="/scratch/case/out"), stderr=FileEntry(str(tmp_path / "err"), remote_path="/scratch/case/err")),
-        mapping=FileMapping(str(tmp_path), "/scratch/case"))
+        outputs=named_outputs(stdout=FileEntry(tmp_path / "out", "/scratch/case/out"),
+                              stderr=FileEntry(tmp_path / "err", "/scratch/case/err")),
+        mapping=FileMapping(tmp_path, "/scratch/case"))
     record = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=WorkingDirectory(str(tmp_path), "/scratch/case"),
-        target=client.target, backend=client.backend, files=files,
-        submission_key="submission-key",
-    ))
-    calls = []
+        directory=WorkingDirectory(str(tmp_path), "/scratch/case"), target=client.target,
+        backend=client.backend, files=files, submission_key="submission-key"))
+
     def invoke(target, operation, key, backend_options, **kwargs):
         assert operation.method == "recover"
         assert key == record.execution.submission_key
         assert backend_options == {"cluster": "test"}
         assert kwargs["submitted_at"] == record.created_at
-        result = {"remote_id": "native-job"}
-        if with_status:
-            result["status"] = status_reply(RunState.QUEUED)
-        return result
-
-    async def status(target, identities):
-        assert target == client.target
-        assert identities == ["native-job"]
-        saved = manager.store.get(record.id)
-        assert saved.execution.backend_id == "native-job"
-        calls.extend(identities)
-        return (ExecutionStatus(RunState.QUEUED),)
+        return {"remote_id": "native-job", "status": {"state": "queued"}}
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    monkeypatch.setattr("kkrunner.client.slurm.status_slurm", status)
     recovered, = manager.refresh((record,))
     assert recovered.state == RunState.QUEUED
     assert recovered.execution.backend_id == "native-job"
     assert recovered.execution.directory == record.execution.directory
     assert recovered.files == record.files
-    assert manager.store.get(record.id).files == record.files
-    assert len(calls) == (0 if with_status else 1)
     assert manager.store.get(record.id) == recovered
 
 

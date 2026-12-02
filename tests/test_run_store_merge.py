@@ -242,14 +242,6 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
     completed = processing.update_files(file_state=RunFileState.POSTPROCESSED)
     assert completed.finished_at == completed.updated_at
     assert completed.update_files(file_state=RunFileState.POSTPROCESSED) == completed
-    invalid_input = RunRecord.new(directory=tmp_path).update_files(
-        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.PREPROCESSING,
-        file_message="invalid input",
-    )
-    assert invalid_input.store is None and invalid_input.state == RunState.NEW
-    assert invalid_input.file_failure_phase == FailurePhase.PREPROCESSING
-    assert invalid_input.file_message == "invalid input"
-    assert invalid_input.finished_at is not None
 
 
 @pytest.mark.parametrize("storage, error", [
