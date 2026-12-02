@@ -33,7 +33,7 @@ def matching_file(manifest, path):
     # Exact entries in either role win. Only then consult the protected
     # namespace, once for all output patterns; cache patterns are exempt.
     output = patterns.get("output")
-    if output is not None and not output_exclusion(manifest)(path):
+    if output is not None and not output_exclusion(manifest, manifest.inputs)(path):
         return output
     return patterns.get("cache")
 
