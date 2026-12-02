@@ -140,18 +140,19 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
     return write, boot_id
 
 
-@pytest.mark.parametrize("ticks, name", [
-    (123456, b"normal"), (2**53, b"a name with spaces"), (123456, b"name) with (parentheses)"),
-    (2**53, "výpočet".encode("utf-8")), (123456, b"invalid\xff) name"),
-])
-def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse_and_exit(synthetic_linux_proc, ticks, name, monkeypatch):
+def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse_and_exit(synthetic_linux_proc, monkeypatch):
     write, boot_id = synthetic_linux_proc
-    write(ticks=ticks, name=name)
-    assert procfs.read_proc_stat("/proc/42/stat") == (True, 42, 43, ticks)
-    original = ProcessIdentity.read(42)
-    assert original == ProcessIdentity(42, ticks, "linux-ticks", boot_id)
-    assert original.is_running()
-    assert ProcessIdentity.from_dict(json.loads(json.dumps(original.to_dict()))) == original
+    for ticks, name in (
+        (123456, b"normal"), (123456, b"name) with (parentheses)"),
+        (123456, b"invalid\xff) name"), (2**53, b"a name with spaces"),
+        (2**53, "výpočet".encode("utf-8")),
+    ):
+        write(ticks=ticks, name=name)
+        assert procfs.read_proc_stat("/proc/42/stat") == (True, 42, 43, ticks)
+        original = ProcessIdentity.read(42)
+        assert original == ProcessIdentity(42, ticks, "linux-ticks", boot_id)
+        assert original.is_running()
+        assert ProcessIdentity.from_dict(json.loads(json.dumps(original.to_dict()))) == original
     write(ticks=ticks + 1)
     assert original.is_running() is False
     for state in ("Z", "X", "x"):
