@@ -12,7 +12,7 @@ import pytest
 
 from tests._helpers import follow_backend
 from kkrunner import RunState
-from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.backends.implementations.supervised import streams as supervisor
@@ -23,67 +23,36 @@ from kkrunner.backends.contracts import SubmissionNotStarted
 import asyncio
 
 
-@pytest.mark.parametrize("payload", [
-    "!",
-    "%%%invalid",
-    base64.urlsafe_b64encode(b"not JSON").decode(),
-    base64.urlsafe_b64encode(b"\xff").decode(),
-    base64.urlsafe_b64encode(b"[]").decode(),
+@pytest.mark.parametrize("kind, invalid", [
+    *((kind, value) for kind in ("psij", "kkrunner") for value in ("other", "!", "%%%invalid", "untyped")),
+    ("kkrunner", {"identity": {"pid": True, "start_time": 10, "time_basis": "epoch"}}),
+    ("kkrunner", {"receipt_id": "../bad"}),
+    ("kkrunner", {"identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot"}}),
+    ("kkrunner", {"identity": None, "pid": 42, "start_time": "123456"}),
+    ("psij", {"executor_name": ""}), ("psij", {"native_id": None}),
+    *(("kkrunner", base64.urlsafe_b64encode(value).decode()) for value in (b"not JSON", b"\xff", b"[]")),
 ])
-def test_malformed_remote_id_is_rejected_at_decode_boundary(payload):
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        decode_handle("kkrunner:" + payload, "kkrunner")
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        decode_handle(payload, "kkrunner")
-
-
-@pytest.mark.parametrize("kind", ["psij", "kkrunner"])
-def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
-    supervisor_id = encode_handle("kkrunner", {
-        "identity": {"pid": 123, "start_time": 456, "time_basis": "epoch"},
-        "receipt_id": "a" * 32, "socket_path": str(tmp_path / "socket"),
-    })
-    psij_id = encode_handle("psij", {"executor_name": "slurm", "url": None, "native_id": "42"})
-    backend, wrong_id = (
-        (scheduler_operations.PsijBackend, supervisor_id) if kind == "psij"
-        else (process_operations.SupervisedBackend, psij_id)
-    )
-    with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
-        backend.status([wrong_id])
-    with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
-        backend.cancel(wrong_id)
-    with pytest.raises(ValueError, match=f"Invalid remote execution id for {kind} backend"):
-        asyncio.run(follow_backend(backend, wrong_id, None, None))
+def test_backend_rejects_invalid_handle_before_native_io(tmp_path, kind, invalid):
+    valid = {
+        "kkrunner": {"identity": {"pid": 123, "start_time": 456, "time_basis": "epoch"},
+                     "receipt_id": "a" * 32, "socket_path": str(tmp_path / "socket")},
+        "psij": {"executor_name": "slurm", "url": None, "native_id": "42"},
+    }
+    backend = process_operations.SupervisedBackend if kind == "kkrunner" else scheduler_operations.PsijBackend
+    if isinstance(invalid, dict):
+        wrong_id = encode_handle(kind, valid[kind] | invalid)
+    elif invalid == "other":
+        other = "psij" if kind == "kkrunner" else "kkrunner"
+        wrong_id = encode_handle(other, valid[other])
+    else:
+        wrong_id = invalid if invalid == "untyped" else kind + ":" + invalid
+    for operation in (lambda: backend.status([wrong_id]), lambda: backend.cancel(wrong_id),
+                      lambda: asyncio.run(follow_backend(backend, wrong_id, None, None))):
+        with pytest.raises(ValueError, match="Invalid remote execution id"):
+            operation()
     if kind == "kkrunner":
-        with pytest.raises(ValueError, match="Invalid remote execution id for kkrunner backend"):
+        with pytest.raises(ValueError, match="Invalid remote execution id"):
             backend.acknowledge(wrong_id)
-
-
-@pytest.mark.parametrize("decode,kind,data", [
-    (process_operations.decode_supervised_handle, "kkrunner", {
-        "identity": {"pid": True, "start_time": 10, "time_basis": "linux-ticks",
-                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
-        "receipt_id": "a" * 32, "socket_path": "/tmp/socket",
-    }),
-    (process_operations.decode_supervised_handle, "kkrunner", {
-        "identity": {"pid": 11, "start_time": 10, "time_basis": "linux-ticks",
-                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
-        "receipt_id": "../bad", "socket_path": "/tmp/socket",
-    }),
-    (process_operations.decode_supervised_handle, "kkrunner", {
-        "pid": 42, "start_time": "123456", "receipt_id": "a" * 32, "socket_path": "/missing/socket",
-    }),
-    (process_operations.decode_supervised_handle, "kkrunner", {
-        "identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot",
-                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
-        "receipt_id": "a" * 32, "socket_path": "/missing/socket",
-    }),
-    (scheduler_operations.decode_psij_handle, "psij", {"executor_name": "", "native_id": "10"}),
-    (scheduler_operations.decode_psij_handle, "psij", {"executor_name": "slurm", "native_id": None}),
-])
-def test_remote_id_rejects_wrong_field_types(decode, kind, data):
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        decode(encode_handle(kind, data))
 
 
 @pytest.mark.parametrize("failure", ["identity", "directory", "open", "stream_start", "chmod", "startup_cleanup"])
