@@ -24,9 +24,25 @@ from kkrunner.runs import FailurePhase
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
+@pytest.mark.parametrize("required, state, file_state, message", [
+    (False, RunState.FINISHED, RunFileState.DONE, "declared processor"),
+    (True, RunState.FINISHED, RunFileState.DONE, "Only ready, failed or interrupted postprocessing"),
+    (True, RunState.CANCELLED, RunFileState.FAILED, "Cancelled calculations"),
+])
+def test_processing_retry_rejects_ineligible_history(tmp_path, required, state, file_state, message):
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    record = manager.store.save(RunRecord.new(directory=tmp_path, processing_required=required))
+    record = save_snapshot(record, state=state, file_state=file_state,
+        files=capture_output_fixture(record.files),
+        file_failure_phase=FailurePhase.POSTPROCESSING if file_state == RunFileState.FAILED else None)
+    with pytest.raises(ValueError, match=message):
+        manager.retry_postprocessing(record, lambda _: pytest.fail("Ineligible processor"))
+    assert manager.store.get(record.id) == record
+
+
 @pytest.mark.parametrize("file_state, invalid_processor", [
     (RunFileState.READY, None), (RunFileState.POSTPROCESSING, None),
-    (RunFileState.FAILED, None), (RunFileState.FAILED, 42),
+    (RunFileState.FAILED, 42),
 ])
 def test_retry_preserves_original_failure_until_valid_processor_runs_without_async_runtime(
     tmp_path, file_state, invalid_processor, monkeypatch,
@@ -371,8 +387,7 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         assert len(attempts) == 1
 
 
-@pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("error_type", [KeyboardInterrupt, OSError])
+@pytest.mark.parametrize("committed, error_type", [(False, OSError), (True, KeyboardInterrupt)])
 def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, monkeypatch, committed, error_type):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs import records

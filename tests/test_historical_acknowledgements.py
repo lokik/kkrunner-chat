@@ -119,6 +119,8 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
 @pytest.mark.parametrize("ack_error, tracked", [(OSError, True), (ValueError, False)])
 def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked):
     import sys
+    from threading import get_ident
+    caller = get_ident()
     from kkrunner.runs.base import ExecutionSpec
 
     client = execution_configuration(SupervisedBackend)
@@ -130,6 +132,7 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
     def acknowledge(target, operation, *args, **kwargs):
         if operation.method != "acknowledge":
             return original(target, operation, *args, **kwargs)
+        assert get_ident() == caller
         identity, = args
         assert identity is not None
         assert target == client.target
@@ -146,6 +149,13 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
             raise ack_error("receipt acknowledgement failed")
         return result
 
+    original_async = type(client.target).call_async
+
+    async def invoke_async(target, operation, *args, **kwargs):
+        assert operation.method != "acknowledge"
+        return await original_async(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(type(client.target), "call_async", invoke_async)
     monkeypatch.setattr(type(client.target), "call", acknowledge)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     argv = (sys.executable, "-c", "pass")

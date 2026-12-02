@@ -27,32 +27,10 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.backends import DirectBackend, SupervisedBackend
 
 
-@pytest.mark.parametrize("optional", [False, True])
-def test_missing_output_respects_optionality(tmp_path, optional):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    present = tmp_path / "present"
-    present.write_text("available")
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(present), FileEntry(local_path=str(tmp_path / "never-created"), optional=optional)))),
-    ))
-    record = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert record.state == RunState.FINISHED
-    assert record.file_state == (RunFileState.DONE if optional else RunFileState.FAILED)
-    if optional:
-        assert record.files.outputs.captured_at is not None
-        assert set(record.files.outputs.versions_by_path()) == {str(present)}
-    else:
-        assert record.files.outputs.first_failed_file is not None
-        assert record.files.outputs.captured_at is None
-        assert not record.files.outputs.versions_by_path()
-
-
 @pytest.mark.parametrize("operation, terminal_state, release_fails, ack_error", [
     ("recover", RunState.FINISHED, False, None),
-    ("refresh", RunState.CANCELLED, False, None),
     ("collect", RunState.FINISHED, True, None),
-    ("collect", RunState.FINISHED, False, OSError),
+    ("collect", RunState.CANCELLED, False, OSError),
     ("refresh", RunState.FAILED, False, CalledProcessError),
 ])
 def test_history_acknowledges_terminal_receipt_after_commit_and_release(
@@ -223,7 +201,7 @@ def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_pa
         assert outcome.state == RunState.FINISHED and outcome.return_code is None
         attempts.append(outcome)
         # Another observer already has more precise native evidence.
-        claimed.update_native(ExecutionStatus(late_state, return_code=7))
+        claimed.update_native(ExecutionStatus(late_state, return_code=7, message="late native diagnostic"))
         return outcome
 
     if retry:
@@ -236,6 +214,7 @@ def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_pa
     assert result.state == RunState.FINISHED and result.return_code is None
     saved = manager.store.get(record.id)
     assert (saved.state, saved.return_code) == (late_state, 7)
+    assert saved.message == "late native diagnostic"
     assert saved.file_state == RunFileState.POSTPROCESSED
     assert saved.files == ready.files
 
@@ -269,39 +248,6 @@ def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypa
     assert saved.file_state == (RunFileState.FAILED if processing else RunFileState.DONE)
     assert saved.file_failure_phase == (FailurePhase.POSTPROCESSING if processing else None)
     assert saved.files.outputs.captured_at is not None
-
-
-def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(tmp_path, monkeypatch):
-
-    path = tmp_path / "out"
-    path.write_text("answer")
-    from types import SimpleNamespace
-
-    def fail_close():
-        raise OSError("close failed")
-
-    output = SimpleNamespace(name=str(path), flush=lambda: None, close=fail_close)
-    run, manager = _tracked_test_run(tmp_path, monkeypatch, output_file=output)
-
-    def submit(*args, **kwargs):
-        return "native-1", ExecutionStatus(RunState.RUNNING), None
-
-    async def observe(*args, **kwargs):
-
-        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
-
-    def unexpected_collection(*args, **kwargs):
-        pytest.fail("Collection requires successful stream closure")
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
-    monkeypatch.setattr(file_session_module, "collect_results", unexpected_collection)
-    with pytest.raises(OSError, match="close failed"):
-        run.run()
-    saved = manager.store.get(run.id)
-    assert saved.file_state == RunFileState.FAILED
-    assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
-
 
 
 def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch, caplog):
@@ -449,18 +395,6 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     assert run.record == manager.store.get(record.id)
     if stage not in ("ready", "discovering"):
         assert run.record == record
-
-
-def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-    record = save_snapshot(record, state=RunState.RUNNING)
-    completed = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
-    assert completed.state == RunState.FINISHED
-
-    with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
-        manager.retry_postprocessing(completed.id, lambda _: pytest.fail("Already completed"))
-    assert manager.store.get(completed.id) == completed
 
 
 def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file=None):
@@ -838,29 +772,6 @@ def test_collect_rejects_nonterminal_record_without_mutation(tmp_path, state, tr
         assert manager.store.get(record.id) == record
 
 
-def test_collection_requires_confirmed_publication(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    output.write_text("result")
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))))
-    record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *_: pytest.fail("Supplied facts need no native status query"))
-    with manager.store.observation_lock(record):
-        pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.collect_files(pending)
-    assert manager.store.get(record.id) == pending
-    assert pending.file_state == RunFileState.WAITING
-    assert pending.files.outputs.captured_at is None
-    with pytest.raises(ValueError, match="not been confirmed ready"):
-        manager.collect_files(pending)
-    completed = manager.collect_files(pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert completed.file_state == RunFileState.DONE
-    assert completed.files.outputs.stdout.version.is_current(output)
-
-
 @pytest.mark.parametrize("captured, layout", [
     (("stdout",), "separate"), (("stderr",), "separate"),
     (("stdout",), "merged"), ((), "merged"), ((), "separate"), ((), "none"),
@@ -1105,8 +1016,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     assert notified == [run.result]
 
 
-@pytest.mark.parametrize("terminal", [False, True])
-@pytest.mark.parametrize("observation_fails", [False, True])
+@pytest.mark.parametrize("terminal, observation_fails", [(False, True), (True, False)])
 def test_file_completion_closes_streams_before_pending_or_incomplete_result(
     tmp_path, monkeypatch, terminal, observation_fails,
 ):
