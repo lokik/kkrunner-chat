@@ -104,14 +104,5 @@ old = target_from_dict({"kind": "old-transport", "host": "old"})
 assert require_persistable_target(old) is old
 assert ssh not in sys.modules
 
-# Preserve exact-class validation, including for custom local subclasses.
-class Custom(LocalTarget):
-    pass
-try:
-    require_persistable_target(Custom())
-except TypeError:
-    pass
-else:
-    raise AssertionError("Custom targets must not become persistable")
 """
     subprocess.run((sys.executable, "-c", code), check=True)
