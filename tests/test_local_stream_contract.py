@@ -19,36 +19,6 @@ from kkrunner.backends import DirectBackend
 import kkrunner.runs.run as run_module
 
 
-def _run(spec):
-    return configured_run(execution_configuration(DirectBackend), spec, tracked=False)
-
-
-def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, monkeypatch, caplog):
-    release = tmp_path / "release"
-    output = tmp_path / "out"
-
-    def failing_receiver(on_output, options):
-        def receive(*args):
-            release.touch()
-            raise RuntimeError("output receiver failed")
-        return receive
-
-    monkeypatch.setattr(run_module, "output_receiver", failing_receiver)
-    run = _run(ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c",
-              "from pathlib import Path; import time\n"
-              "print('ready', flush=True)\n"
-              "deadline = time.monotonic() + 5\n"
-              "while not Path('release').exists() and time.monotonic() < deadline: time.sleep(.01)\n"
-              "assert Path('release').exists()\n"
-              "print('completed', flush=True)"),directory=str(tmp_path), input_file=None, output_file=str(output)))
-    run.add_output_listener(lambda *_: None)
-    assert run.run().return_code == 0
-    assert run.state is RunState.FINISHED
-    assert "output receiver failed" in caplog.text
-    assert output.read_bytes() == b"ready\ncompleted\n"
-
-
 @async_test
 async def test_attached_direct_short_producer_write_reports_file_error(tmp_path):
     import io

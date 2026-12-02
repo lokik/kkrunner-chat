@@ -62,8 +62,9 @@ def test_direct_merged_named_output(tmp_path, detached, borrowed_role, remote):
     (True, DirectBackend, True, "never"),
     (False, DirectBackend, True, "before"),
     (True, DirectBackend, True, "during"),
+    (False, DirectBackend, False, "receiver_failure"),
 ])
-def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch, remote, backend, detached, subscription):
+def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch, remote, backend, detached, subscription, caplog):
     from threading import Event
     import time
     from kkrunner.targets import LocalTarget
@@ -80,6 +81,9 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             assert operation.backend is not None, "A drained subscription needs no terminal file replay"
             def record(data, kind, offset=None):
                 observed.append((kind, data))
+                if subscription == "receiver_failure":
+                    ready.set()
+                    raise RuntimeError("output receiver failed")
                 on_output(data, kind, offset)
             return await super().open_call(operation, request, record, **options)
 
@@ -118,7 +122,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
 
     run = configured_run(client, 
         spec, tracked=False, detached=detached,
-        output_listener=listener if subscription in ("before", "replay", "live") else None,
+        output_listener=listener if subscription in ("before", "replay", "live", "receiver_failure") else None,
     )
     cursors = []
     if replay:
@@ -149,11 +153,11 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
             wait_until(lambda: (target_root / "started").exists() if live else
                        (target_root / "stdout.txt").exists() and
                        (target_root / "stdout.txt").read_bytes() == b"ready\n")
-            if subscription not in ("before", "accepted", "replay", "live"):
+            if subscription not in ("before", "accepted", "replay", "live", "receiver_failure"):
                 assert observed == []
             if subscription == "during":
                 run.add_output_listener(listener)
-            if subscription in ("before", "during", "accepted", "replay", "live"):
+            if subscription in ("before", "during", "accepted", "replay", "live", "receiver_failure"):
                 assert ready.wait(5)
         finally:
             (target_root / "release").touch()
@@ -172,6 +176,9 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     if subscription in ("before", "during", "accepted", "replay", "live"):
         assert "".join(text for text, kind in received if kind == "out") == "ready\ndone\n"
         assert b"".join(data for kind, data in observed if kind == "out") == b"ready\ndone\n"
+    elif subscription == "receiver_failure":
+        assert "output receiver failed" in caplog.text
+        assert observed and not received
     else:
         assert observed == []
     if replay:
