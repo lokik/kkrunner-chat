@@ -2,12 +2,12 @@
 
 import os
 import posixpath
-import stat
 from pathlib import Path
 from subprocess import SubprocessError
 
 from kkrunner.files.paths import directory_entry_path, relative_local_path
 from kkrunner.targets.contracts import Operation
+from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.files.snapshots import snapshot_request
@@ -64,10 +64,10 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             if remote is not None:
                 continue
             try:
-                if (directory_entry_path(path) != path or expected is None
-                        or not stat.S_ISREG(os.lstat(path).st_mode)):
+                if directory_entry_path(path) != path or expected is None:
                     raise FileVersionCaptureError(f"Cannot verify historical file: {path}")
-                received[path] = FileVersion.capture(path, expected=FileVersion(None, expected))
+                received[path] = FileVersion.capture(path, expected=FileVersion(None, expected),
+                                                     fingerprint=FileFingerprint.from_stat(os.lstat(path)))
             except (OSError, ValueError) as exc:
                 received[path] = str(exc)
         if len(received) < len(transfers):

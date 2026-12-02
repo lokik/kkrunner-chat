@@ -40,8 +40,7 @@ def _historical_files(files, *, include_outputs=True):
     """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
     restore_captured = captured and include_outputs
-    paths, versions = {}, files.outputs.versions_by_path()
-    result_paths, directories = {}, {}
+    paths, versions, result_paths, directories = {}, {}, {}, {}
 
     for entry in files.input_members:
         if entry.version is not None:
@@ -59,9 +58,9 @@ def _historical_files(files, *, include_outputs=True):
         path = entry.local_path
         unconfirmed = entry.availability_state in ("pending", "failed")
         if entry.kind == "file":
-            result_paths[path] = result_paths.get(path, False) or (
-                restore_captured and unconfirmed
-                and (version := versions.get(path)) is not None and version.digest is not None)
+            result_paths[path] = result_paths.get(path, False) or (restore_captured and unconfirmed)
+            if entry.version is not None:
+                versions[path] = entry.version
             if include_outputs and (not captured or entry.version is not None):
                 paths[path] = entry, not captured
         elif entry.kind == "directory" and restore_captured and (
@@ -77,7 +76,7 @@ def _historical_files(files, *, include_outputs=True):
             missing = declared or isinstance(exc, FileNotFoundError)
         else:
             missing = declared and not stat.S_ISREG(info.st_mode)
-        if missing or result_paths.get(path):
+        if missing or (result_paths.get(path) and (version := versions.get(path)) is not None and version.digest is not None):
             requests.append((entry, not missing))
     result_paths.update((entry.local_path, False) for entry in files.outputs.caches if entry.kind == "file")
     result_paths.update(directories)
