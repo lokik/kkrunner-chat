@@ -376,7 +376,8 @@ def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_pat
         ], remote_to_local=lambda path: local / Path(path).name)
 
 
-def test_local_import_freezes_members_before_capturing_content(tmp_path):
+@pytest.mark.parametrize("changed", [False, True])
+def test_local_import_freezes_members_before_capturing_content(tmp_path, changed):
     from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
 
     primary = tmp_path / "input.inp"
@@ -384,8 +385,19 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path):
     result = tmp_path / "part-a.dat"
     for path in (primary, stdout, result):
         path.write_text(path.name)
+    from kkrunner.files import FileSpec
+    from kkrunner.client.file_session import _stage_inputs
+    from kkrunner.files.availability import materialize_inputs
+    from kkrunner.targets import LocalTarget
+    from kkrunner.files.versions import FileVersion, FileVersionCaptureError
+
+    directory = tmp_path / "data"
+    directory.mkdir()
+    (directory / "member").write_text("input")
     files = FileManifest.from_declarations(directory=tmp_path, input_file=primary,
-                                           output_file=stdout, output_files=("part-*.dat",))
+        input_files=(FileSpec(directory, kind="directory"),),
+        output_file=stdout, output_files=("part-*.dat",))
+    observed = FileVersion.capture(stdout, digest=False)
     selected = materialize_local_manifest(files)
     assert selected.input_declarations is None
     assert selected.outputs.declarations is None
@@ -393,7 +405,18 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path):
     assert selected.outputs.stdout.version is None
 
     (tmp_path / "part-b.dat").write_text("not part of the selected result")
-    captured = capture_local_manifest(selected)
+    if changed:
+        stdout.write_text("changed after parsing")
+        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
+            capture_local_manifest(selected, versions={str(stdout): observed})
+        return
+    captured = capture_local_manifest(selected, versions={str(stdout): observed})
+    assert captured.outputs.stdout.version.digest is not None
+    assert captured.outputs.stdout.version.fingerprint == observed.fingerprint
+    plan, inputs = materialize_inputs(files)
+    staged = _stage_inputs(LocalTarget(), files, plan, inputs, sync=False)
+    assert staged.input_members == captured.input_members
+    assert staged.input_declarations is captured.input_declarations is None
     assert captured.outputs.captured_at is not None
     assert captured.input.version.is_current(primary)
     assert captured.outputs.stdout.version.is_current(stdout)
@@ -416,43 +439,6 @@ def test_import_does_not_recapture_recorded_roles(tmp_path, role):
                          outputs=OutputFiles(declarations=None, members=(entry,) if role == "output" else ()))
     with pytest.raises(FileVersionCaptureError, match="new manifest without recorded identities"):
         capture_local_manifest(files)
-
-
-@pytest.mark.parametrize("changed", [False, True])
-def test_import_observation_binds_capture(tmp_path, changed):
-    from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
-    from kkrunner.files.versions import FileVersion, FileVersionCaptureError
-
-    path = tmp_path / "run.out"
-    path.write_text("original")
-    selection = materialize_local_manifest(FileManifest.from_declarations(output_file=path))
-    observed = FileVersion.capture(path, digest=False)
-    if changed:
-        path.write_text("changed after parsing")
-        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
-            capture_local_manifest(selection, versions={str(path): observed})
-    else:
-        captured = capture_local_manifest(selection, versions={str(path): observed})
-        assert captured.outputs.stdout.version.digest is not None
-        assert captured.outputs.stdout.version.fingerprint == observed.fingerprint
-
-
-def test_local_staging_and_import_share_concrete_capture(tmp_path):
-    from kkrunner.files.availability import materialize_local_manifest, capture_local_manifest
-    from kkrunner.files import FileSpec
-    from kkrunner.client.file_session import _stage_inputs
-    from kkrunner.files.availability import materialize_inputs
-    from kkrunner.targets import LocalTarget
-
-    directory = tmp_path / "data"
-    directory.mkdir()
-    (directory / "member").write_text("input")
-    declaration = FileManifest.from_declarations(input_files=(FileSpec(directory, kind="directory"),))
-    plan, inputs = materialize_inputs(declaration)
-    imported = capture_local_manifest(materialize_local_manifest(declaration))
-    staged = _stage_inputs(LocalTarget(), declaration, plan, inputs, sync=False)
-    assert staged.input_members == imported.input_members
-    assert staged.input_declarations is imported.input_declarations is None
 
 
 @pytest.mark.parametrize("required", [False, True])
