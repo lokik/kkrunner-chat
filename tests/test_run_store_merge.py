@@ -230,12 +230,14 @@ def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_pat
     record = store.save(RunRecord.new(store=store, directory=tmp_path,
         target=SshTarget("cluster"), remote_directory="/home/user/work",
         files=FileManifest(mapping=FileMapping(tmp_path, "/home/user/work"))))
+    caller = SshTarget("cluster")
     current = save_snapshot(record, state=RunState.SUBMITTING)
     stale = replace(current, execution=replace(current.execution,
-        directory=WorkingDirectory(str(tmp_path), "~/work")))
+        target=caller, directory=WorkingDirectory(str(tmp_path), "~/work")))
     status = ExecutionStatus(RunState.RUNNING)
     accepted = stale.update_native(status, backend_id=42)
     assert accepted.execution == current.execution.submitted("42")
+    assert accepted.execution.target is caller
     assert accepted.state == RunState.RUNNING
     assert stale.update_native(status, backend_id=42) == accepted
     stale_accepted = replace(stale, execution=stale.execution.submitted("42"))
@@ -248,27 +250,16 @@ def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_pat
         with pytest.raises(ValueError, match="assigned backend identity"):
             reference.update_native(status, backend_id="different")
     assert store.get(record.id) == accepted
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_record_transactions_keep_the_callers_target(tmp_path, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    target = SshTarget("cluster")
-    initial = store.save(RunRecord.new(store=store, directory=tmp_path, target=target,
-        remote_directory="/work", files=FileManifest(mapping=FileMapping(tmp_path, "/work"))))
-    caller = SshTarget("cluster")
-    reference = replace(initial, execution=replace(initial.execution, target=caller))
-    initial._update(lambda latest: replace(latest, message="peer"))
+    accepted._update(lambda latest: replace(latest, message="peer"))
 
     def change(latest):
-        assert latest.execution.target is caller
-        assert latest.message == "peer"
+        assert latest.execution.target is caller and latest.message == "peer"
         return replace(latest, message="updated")
 
-    assert reference._update(change).execution.target is caller
-    assert store.get(initial.id).message == "updated"
-    wrong = replace(reference, execution=replace(reference.execution, target=SshTarget("other")))
-    assert wrong._update(lambda latest: latest).execution.target == target
+    assert stale._update(change).execution.target is caller
+    assert store.get(record.id).message == "updated"
+    wrong = replace(stale, execution=replace(stale.execution, target=SshTarget("other")))
+    assert wrong._update(lambda latest: latest).execution.target == current.execution.target
 
 
 @pytest.mark.parametrize("memory", [False, True])

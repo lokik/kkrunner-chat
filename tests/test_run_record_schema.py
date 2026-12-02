@@ -36,6 +36,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     directory = WorkingDirectory(str(tmp_path), None if target.is_local else "/work")
     store = RunStore(tmp_path / "runs")
     created_at = "2026-10-17T12:34:56+00:00"
+    metadata = {"test": {"task": "DOS"}, "items": [{"value": 42}, ("text", True, None, 1.5)]}
     record = RunRecord(
         id="20261017-record",
         state=RunState.RUNNING,
@@ -44,9 +45,11 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         updated_at=created_at,
         execution=ExecutionMetadata(target, directory, backend_id, backend=backend),
         files=FileManifest(),
-        metadata={"test": {"task": "DOS"}},
+        metadata=metadata,
         processing_required=True,
     )
+    metadata["items"][0]["value"] = 99
+    metadata["test"]["task"] = "changed"
     path = tmp_path / "input.dat"
     path.write_text("input")
     cache = FileEntry(remote_path="/remote/cache")
@@ -62,6 +65,12 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert data["files"]["input_declarations"] is None
     loaded = RunStore(store.directory).get(record.id)
     assert loaded == record
+    for value in (record.metadata, loaded.metadata):
+        assert json.loads(json.dumps(value)) == {"test": {"task": "DOS"},
+            "items": [{"value": 42}, ["text", True, None, 1.5]]}
+        assert value["items"][1] == ("text", True, None, 1.5)
+        with pytest.raises(TypeError, match="immutable"):
+            value["items"][0]["value"] = 1
     assert isinstance(loaded.files.inputs[0].version.fingerprint, FileFingerprint)
     assert isinstance(loaded.files.outputs.cache_baselines[0][1], FileFingerprint)
 
@@ -206,32 +215,6 @@ def test_record_decoder_rejects_malformed_external_data(tmp_path, keys, value, e
         data = value
     with pytest.raises((ValueError, TypeError, KeyError), match=error):
         RunRecord.from_dict(data)
-
-
-def test_record_persists_immutable_json_metadata(tmp_path):
-    from kkrunner.runs.manager import RunManager
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    source = {
-        "test": {"task": "SPLEED", "input_definition": "ARPES"},
-        "items": [{"value": 42}, ("text", True, None, 1.5)],
-    }
-    record = RunRecord.new(store=manager.store, directory=tmp_path, metadata=source, processing_required=True)
-    updated = replace(record, state=RunState.RUNNING)
-    source["items"][0]["value"] = 99
-    source["test"]["task"] = "changed"
-    expected = {
-        "test": {"task": "SPLEED", "input_definition": "ARPES"},
-        "items": [{"value": 42}, ["text", True, None, 1.5]],
-    }
-    manager.store.save(record)
-    loaded = manager.store.get(record.id)
-    assert loaded == record
-    for metadata in (updated.metadata, loaded.metadata):
-        assert metadata["items"][1] == ("text", True, None, 1.5)
-        assert json.loads(json.dumps(metadata)) == expected
-        with pytest.raises(TypeError, match="immutable"):
-            metadata["items"][0]["value"] = 1
 
 
 @pytest.mark.parametrize("value, exception, message", [

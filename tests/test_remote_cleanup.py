@@ -147,25 +147,6 @@ def test_cleanup_refuses_filesystem_root_before_walking(monkeypatch):
     assert "filesystem root" in reply["message"]
 
 
-def test_empty_or_invalid_remote_cleanup_does_not_contact_target(tmp_path, monkeypatch):
-    from kkrunner.targets import SshTarget
-
-    class Offline(SshTarget):
-        def call(self, *args, **kwargs):
-            pytest.fail("Cleanup must not contact the target")
-
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda *a, **k: pytest.fail("Cleanup needs no event loop"))
-    record = SimpleNamespace(
-        execution=SimpleNamespace(target=Offline("unreachable")),
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "local-only")),))),
-    )
-    assert inspect_remote_files(record) == ()
-    assert delete_remote_files(record, {}) == ()
-    with pytest.raises(ValueError, match="declared remote manifest"):
-        delete_remote_files(record, {None: {}})
-
-
 @pytest.mark.parametrize("changed", [None, "root", "nested"])
 def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, changed):
 
@@ -261,6 +242,12 @@ def test_remote_cleanup_timeout_does_not_retry_or_invent_result(tmp_path, monkey
                         lambda: pytest.fail("Cleanup must not start the client loop"))
     monkeypatch.setattr(LoopbackSshTransport, "call_async",
                         lambda *a, **k: pytest.fail("Cleanup RPC must stay on the caller thread"))
+    local_only = SimpleNamespace(execution=record.execution, files=FileManifest(
+        outputs=OutputFiles(declarations=(FileEntry(local_path=str(path)),))))
+    assert inspect_remote_files(local_only) == delete_remote_files(local_only, {}) == ()
+    with pytest.raises(ValueError, match="declared remote manifest"):
+        delete_remote_files(local_only, {None: {}})
+    assert not timeouts
     preview, = inspect_remote_files(record)
     assert preview["status"] == "ok"
     if lost_reply:
