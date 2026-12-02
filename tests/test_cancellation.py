@@ -178,7 +178,7 @@ def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, 
 @pytest.mark.parametrize("stage, mode", [
     ("commit", "run"), ("before_submit", "run"), ("submit", "run"),
     ("submit", "submit_only"), ("submit", "stop"), ("submit", "unknown"),
-    ("submit", "finished"),
+    ("submit", "finished"), ("submit", "rejected"),
 ])
 def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkeypatch, tmp_path):
     if stage == "before_submit":
@@ -188,9 +188,9 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
         job = native_run(execution, mapped_file_session(client, spec), client=client, spec=spec, detached=True)
         request = None
     else:
-        job, execution, request = _controlled_job(fail_submit="unknown" if mode == "unknown" else False)
+        job, execution, request = _controlled_job(fail_submit="unknown" if mode == "unknown" else mode == "rejected")
     entered, release = execution.entered, execution.release
-    submit_only = mode in ("submit_only", "unknown", "finished")
+    submit_only = mode in ("submit_only", "unknown", "finished", "rejected")
     if stage != "submit":
         entered, release = Event(), Event()
         execution.release.set()
@@ -237,7 +237,11 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
                 job.stop_observation()
         finally:
             release.set()
-        if mode == "unknown":
+        if mode == "rejected":
+            with pytest.raises(SubmissionNotStarted, match="submission rejected"):
+                outcome.result(timeout=5)
+            assert cancellation.result(timeout=5) is None
+        elif mode == "unknown":
             with pytest.raises(OSError, match="submit reply lost"):
                 outcome.result(timeout=5)
             with pytest.raises(RuntimeError, match="No execution reference"):
@@ -249,11 +253,12 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
             result = outcome.result(timeout=5)
             if stage == "before_submit":
                 assert result.state == RunState.CANCELLED
-    assert execution.cancel_calls == int(mode not in ("unknown", "finished"))
+    assert execution.cancel_calls == int(mode not in ("unknown", "finished", "rejected"))
     assert execution.observation_calls == int(mode == "run")
     assert job.state == {
         "run": RunState.CANCELLED, "submit_only": RunState.QUEUED,
         "stop": RunState.UNKNOWN, "unknown": RunState.SUBMITTING, "finished": RunState.FINISHED,
+        "rejected": RunState.FAILED,
     }[mode]
     assert job.record.return_code == (0 if mode == "finished" else None)
     if mode in ("run", "finished"):

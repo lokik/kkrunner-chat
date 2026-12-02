@@ -1106,3 +1106,22 @@ def test_result_settlement_distinguishes_skip_from_empty_error(tmp_path, message
         diagnostic, = settled.outputs.failed_declarations
         assert diagnostic.availability_state == "failed"
         assert diagnostic.availability_message == message
+
+
+@pytest.mark.parametrize("kind", ["root", "symlink"])
+def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, kind):
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    marker = actual / "keep"
+    marker.write_text("safe")
+    directory = tmp_path
+    if kind == "symlink":
+        directory = tmp_path / "alias"
+        directory.symlink_to(actual, target_is_directory=True)
+    with pytest.raises(ValueError, match="working directory" if kind == "root" else "symbolic link"):
+        prepare_target_outputs({
+            "directory": str(tmp_path), "protected_declarations": [],
+            "stdin": None, "output_file": None, "error_file": None,
+            "output_declarations": [[str(directory), "tree"]],
+        })
+    assert marker.read_text() == "safe"

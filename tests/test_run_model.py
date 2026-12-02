@@ -1,3 +1,4 @@
+from kkrunner.runs.base import RunState
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
@@ -348,3 +349,8 @@ def test_result_declarations_share_collision_namespace_without_conflating_globs(
         FileManifest.from_declarations(output_files=(FileSpec(cache, collect=False),), cache_files=(FileSpec(cache),))
     with pytest.raises(ValueError, match="input/output collision"):
         FileManifest.from_declarations(output_files=(FileSpec(cache, collect=False),), stdin=cache)
+
+
+@pytest.mark.parametrize("state", tuple(RunState))
+def test_terminal_state_has_single_definition(state):
+    assert state.is_terminal is (state in {RunState.FINISHED, RunState.FAILED, RunState.CANCELLED})

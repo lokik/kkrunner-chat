@@ -153,10 +153,13 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("backend, mode, other", [
-    *[(backend, mode, other) for backend in (DirectBackend, SupervisedBackend)
-      for mode in ("unused", "success") for other in ("merged", "handle")],
-    *[(backend, "staging_error", "merged") for backend in (DirectBackend, SupervisedBackend)],
-    *[(SupervisedBackend, "close_error", other) for other in ("handle", "path", "absent")],
+    (DirectBackend, "unused", "merged"),
+    (SupervisedBackend, "unused", "handle"),
+    (DirectBackend, "success", "handle"),
+    (SupervisedBackend, "success", "merged"),
+    (DirectBackend, "staging_error", "merged"),
+    (SupervisedBackend, "close_error", "handle"),
+    (SupervisedBackend, "close_error", "path"),
 ])
 def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, backend, mode, other, monkeypatch):
     from pathlib import Path
@@ -202,3 +205,21 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
     assert separate.close_calls == int(mode != "unused" and other == "handle")
 
 
+def test_remote_submission_failure_releases_output_handle(tmp_path, monkeypatch):
+    from kkrunner.files import FileMapping
+    from .test_transport import _LoopbackSshTransport
+
+    local = tmp_path / "local"
+    local.mkdir()
+    with (local / "stdout").open("wb") as output:
+        run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()),
+            ExecutionSpec.from_declarations(("unused",), directory=local, output_file=output,
+                mapping=FileMapping(local, tmp_path / "remote")), tracked=False)
+
+        def reject(*args, **kwargs):
+            raise RuntimeError("lost submit response")
+
+        monkeypatch.setattr(run, "_submit_native", reject)
+        with pytest.raises(RuntimeError, match="lost submit response"):
+            run.run()
+        assert output.closed

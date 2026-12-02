@@ -214,3 +214,24 @@ def test_shared_mapping_does_not_own_run_transfer_policies(tmp_path):
         assert files.mapping == mapping
         assert (files.input_sync, files.output_sync) == (input_sync, output_sync)
         assert FileManifest.from_dict(asdict(files)) == files
+
+
+def test_submission_directory_uses_canonical_mapping_and_rejects_escape(tmp_path):
+    from tests._helpers import execution_configuration, mapped_file_session
+
+    root, outside = tmp_path / "workspace", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "case").mkdir()
+    (root / "alias").symlink_to(root / "case", target_is_directory=True)
+    (root / "escape").symlink_to(outside, target_is_directory=True)
+    client = execution_configuration(target=SshTarget("cluster"))
+    mapping = FileMapping(root, "/scratch/project")
+
+    for name, expected in ((".", "/scratch/project"), ("alias", "/scratch/project/case")):
+        spec = ExecutionSpec.from_declarations(("true",), directory=root / name, mapping=mapping)
+        directory, session = mapped_file_session(client, spec)
+        assert directory.target == session.files.mapping.map_local(root / name) == expected
+    spec = ExecutionSpec.from_declarations(("true",), directory=root / "escape", mapping=mapping)
+    with pytest.raises(ValueError, match="outside mapped root"):
+        mapped_file_session(client, spec)

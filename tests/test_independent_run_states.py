@@ -965,3 +965,22 @@ def test_failed_wait_keeps_original_error_when_backend_status_is_unavailable(tmp
     assert run.record.failure_phase is None
     assert run.record.message == "original execution failure"
     assert str(run.exception) == "original execution failure"
+
+
+def test_unknown_native_outcome_never_calls_processor(tmp_path, monkeypatch):
+    processed = []
+    from kkrunner import Run
+    runner = Run.create(ExecutionSpec.from_declarations(
+        ("unused",), directory=tmp_path, output_file="out.txt",
+    ), backend=SupervisedBackend, detached=True, process_result=processed.append)
+    monkeypatch.setattr(runner, "_submit_native",
+                        lambda *args, **kwargs: ("native", ExecutionStatus(RunState.QUEUED), None))
+
+    async def observe(*args, **kwargs):
+        return ExecutionStatus(RunState.UNKNOWN), None, None
+
+    monkeypatch.setattr(runner, "_observe_native", observe)
+    outcome = runner.run()
+    assert outcome.return_code is None and outcome.files is None
+    assert runner.state == RunState.UNKNOWN and runner.result is outcome
+    assert runner.record.failure_phase is None and not processed
