@@ -139,13 +139,28 @@ def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, d
         os.fstat(wr)
 
 
-@pytest.mark.parametrize("failure", ["identity", "directory", "stream_start", "startup_cleanup"])
+@pytest.mark.parametrize("failure", ["identity", "directory", "open", "stream_start", "chmod", "startup_cleanup"])
 def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     rd, wr = submission_pair()
+    out, err = tmp_path / "out", tmp_path / "err"
+    opened, paths = [], []
+    original_open, original_start = supervisor.open_new_output, supervisor.SupervisorStreams.start
+
+    def track_open(*args, **kwargs):
+        spool = original_open(*args, **kwargs)
+        opened.append(spool)
+        return spool
+
+    async def track_start(self, path):
+        paths.append(Path(path))
+        await original_start(self, path)
+
+    monkeypatch.setattr(supervisor, "open_new_output", track_open)
+    monkeypatch.setattr(supervisor.SupervisorStreams, "start", track_start)
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({
         "initial_follower_fd": wr, "receipt_id": remote_mailbox.receipt_id_for_submission("never-started"),
-        "channels": {"out": None}, "initial_output": False, "detached": True,
+        "channels": {"out": str(out), "err": str(err)}, "initial_output": False, "detached": True,
     }))
     monkeypatch.setattr(remote_process_worker, "start_piped_process", lambda *_a, **_kw: pytest.fail("producer must not start"))
     if failure == "identity":
@@ -156,6 +171,17 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
             raise OSError("cannot allocate socket directory")
         monkeypatch.setattr(remote_process_worker.tempfile, "mkdtemp", fail_directory)
         message = "cannot allocate"
+    elif failure == "open":
+        err.mkdir()
+        message = str(err)
+    elif failure == "chmod":
+        original_chmod = os.chmod
+        def fail_chmod(path, mode):
+            if Path(path).name == "socket":
+                raise OSError("socket permissions unavailable")
+            return original_chmod(path, mode)
+        monkeypatch.setattr(os, "chmod", fail_chmod)
+        message = "socket permissions unavailable"
     else:
         async def fail_socket(*args, **kwargs):
             raise OSError("socket bind failed")
@@ -180,6 +206,9 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
         assert message in reply["error"]
     with pytest.raises(OSError):
         os.fstat(wr)
+    assert len(opened) == (0 if failure in ("identity", "directory") else 1 if failure == "open" else 2)
+    assert all(spool.closed for spool in opened)
+    assert all(not path.parent.exists() for path in paths)
     assert process_operations.SupervisedBackend.recover("never-started", {}) is None
 
 
