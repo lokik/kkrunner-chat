@@ -431,6 +431,7 @@ def test_mapping_root_is_literal_in_reservations_and_cleanup_references(tmp_path
 
 
 def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
+    from dataclasses import replace
     from kkrunner.files import FileMapping, FileSpec
 
     manager = RunManager()
@@ -439,18 +440,18 @@ def test_save_only_scope_uses_literal_configured_mapping_root(tmp_path):
                     input_file="read.inp", output_file="standalone.out",
                     output_files=(FileSpec("*.dat", kind="pattern", write=True), "future.out"),
                     cache_files=("future.cache",))
-    with manager.preprocessing_reservation(plan.files, local_root=plan.mapping.local_root):
+    files = replace(plan.files, input_declarations=(*plan.files.inputs, FileEntry(remote_path="/work/remote", write=True)))
+    with manager.preprocessing_reservation(files, local_root=plan.mapping.local_root):
         for root, expected in ((local, True), (tmp_path / "project1", False)):
             writer = RunRecord.new(store=manager.store, directory=root, files=FileManifest(
                 outputs=OutputFiles(declarations=(FileEntry(root / "result.dat"),))))
             assert bool(manager.conflicts(writer)) is expected
-        for name, expected in (("read.inp", True), ("standalone.out", True),
-                               ("future.out", False), ("future.cache", False)):
+        for name, expected in (("future.out", False), ("future.cache", False),
+                               ("read.inp", True), ("standalone.out", True)):
             writer = RunRecord.new(directory=local, files=FileManifest(
                 outputs=OutputFiles(declarations=(FileEntry(local / name),))))
             assert bool(manager.conflicts(writer)) is expected
-    assert not manager.conflicts(RunRecord.new(store=manager.store, directory=local, files=FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(local / "result.dat"),)))))
+    assert not manager.conflicts(writer)
 
 
 @pytest.mark.parametrize("mapping_root", ["alias", "parent", "none", "escaped"])

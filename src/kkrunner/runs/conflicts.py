@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import chain
@@ -10,7 +9,7 @@ from uuid import uuid4
 
 from kkrunner.targets import LocalTarget
 from kkrunner.execution import RunFileState
-from kkrunner.files.paths import FileReference, file_references, local_path_identities, local_references, reference_projector
+from kkrunner.files.paths import FileReference, file_references, local_path_identities, local_references, normalized_local_path, reference_projector
 from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.records import RunRecord
 
@@ -33,15 +32,12 @@ class FileReservation:
 
     @classmethod
     def from_declarations(cls, files, *, local_root=None):
-        root = local_root
-        if root is not None:
-            root = os.path.abspath(os.path.expanduser(root))
-        project = reference_projector(files, remote=False, local_root=root)
+        root = None if local_root is None else normalized_local_path(local_root)
         streams = (entry for entry in (files.outputs.stdout, files.outputs.stderr) if entry is not None)
         writable = (entry for entry in chain(files.inputs, files.outputs.entries, files.outputs.caches, files.outputs.uncollected)
                     if entry.write)
-        return cls(local=(frozenset(map(project, files.inputs)),
-                          frozenset(map(project, chain(streams, writable)))))
+        return cls(local=(file_references(files.inputs, manifest=files, local_root=root),
+                          file_references(chain(streams, writable), manifest=files, local_root=root)))
 
     @classmethod
     def from_record(cls, record, *, other_namespace=None):
