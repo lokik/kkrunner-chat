@@ -208,9 +208,6 @@ class Run:
                 raise
             return self._record
 
-    def _set_file_state(self, file_state=None, **fields):
-        return self._commit_record(RunRecord.update_files, file_state=file_state, **fields)
-
     def _record_native(self, status, *, before=None, backend_id=None):
         return self._commit_record(
             RunRecord.update_native, status, before=before, backend_id=backend_id,
@@ -241,14 +238,14 @@ class Run:
             if record.collection_phase():
                 collecting = record.file_state.is_finalizing
                 record, file_error = finish_files(
-                    record, publish=self._set_file_state, close_error=file_error,
+                    record, commit=self._commit_record, close_error=file_error,
                 )
                 # Only a successfully published collection permits receipt cleanup.
                 acknowledge = collecting
             if file_error is None and record.file_state == RunFileState.READY and self._process_result is not None:
                 record, result = complete_processing(
-                    self._set_file_state(RunFileState.POSTPROCESSING),
-                    self._process_result, publish=self._set_file_state,
+                    self._commit_record(RunRecord.update_files, file_state=RunFileState.POSTPROCESSING),
+                    self._process_result, publish=partial(self._commit_record, RunRecord.update_files),
                 )
             elif record.file_state == RunFileState.DONE or (
                 record.is_active and not record.state.is_terminal and error is None
@@ -317,7 +314,7 @@ class Run:
                     raise asyncio.CancelledError("Run was cancelled before submission")
                 if manager is None:
                     self._claim_observation()
-                    self._set_file_state(RunFileState.PREPROCESSING)
+                    self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING)
             from kkrunner.client.file_session import prepare_submission
 
             if manager is not None:
@@ -344,7 +341,7 @@ class Run:
                 record, spec=self._spec, sync=record.durable,
                 digest_inputs=record.requires_file_digests or validate_inputs is not None,
             )
-            self._set_file_state(RunFileState.PREPROCESSING, files=files)
+            self._commit_record(RunRecord.update_files, file_state=RunFileState.PREPROCESSING, files=files)
 
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
@@ -442,7 +439,7 @@ class Run:
             except BaseException as close_error:
                 _logger.warning("File cleanup after failed submission also failed: %s", close_error)
             if definitely_absent and record.is_active:
-                self._set_file_state(**record.collection_fields(skip=True, collection_error=exc))
+                self._commit_record(RunRecord.settle_collection, skip=True, collection_error=exc)
             # Otherwise retain the files needed by a possibly live producer.
         finally:
             self._release_observation()
@@ -816,7 +813,7 @@ class Run:
             if status is not None:
                 self._commit_record(RunRecord.update_native, status, before=before, recover_unobserved=idle)
             if idle and self._record.collection_phase():
-                run_observation.finish_observed_files(self._record, collect=collect, publish=self._set_file_state)
+                run_observation.finish_observed_files(self._record, collect=collect, commit=self._commit_record)
 
     def cancel(self):
         """Cancel synchronously, sharing the result of a concurrent request."""

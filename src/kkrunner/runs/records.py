@@ -216,7 +216,7 @@ class RunRecord:
                     and latest.execution.backend_id is None and backend_id is None):
                 # No producer or staging owner exists. Settle unused declarations
                 # directly rather than pretending output has been published.
-                changes.update(latest.collection_fields(skip=True))
+                changes.update(latest._collection_fields(skip=True))
             elif latest.file_state in (RunFileState.NEW, RunFileState.WAITING):
                 # The producer supplied its final decision, not a file plan.
                 # Discovery and collection retain the same file reservation.
@@ -285,23 +285,21 @@ class RunRecord:
             raise ValueError("File collection requires a confirmed exit")
         raise ValueError("Backend output has not been confirmed ready for collection")
 
-    def collection_fields(self, *, files=None, collection_error=None, skip=False):
+    def _collection_fields(self, *, files=None, collection_error=None, skip=False):
         """Classify collection evidence; skip confirms that no producer was started."""
         producer_error = self.file_message if not skip and self.file_failure_phase == FailurePhase.OUTPUT else None
         files = self.files if files is None else files
         skip = skip or (producer_error is None and collection_error is None and self.failure_phase in NO_EXECUTION_FAILURES)
         if skip:
             files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
-            if self.state != RunState.NEW:
-                collection_error = None
-        if skip and collection_error is not None:
-            phase, message = FailurePhase.PREPROCESSING, str(collection_error)
-        elif producer_error is not None:
+            collection_error = collection_error if self.state == RunState.NEW else None
+        if producer_error is not None:
             phase, message = FailurePhase.OUTPUT, producer_error
         elif collection_error is not None or (failed := files.outputs.first_failed_file):
             from kkrunner.files.transport import requires_file_transfer
 
-            phase = (FailurePhase.DISCOVERY if not skip and self.files.outputs.declarations is not None
+            phase = (FailurePhase.PREPROCESSING if skip and collection_error is not None
+                     else FailurePhase.DISCOVERY if not skip and self.files.outputs.declarations is not None
                      else FailurePhase.DOWNLOAD if requires_file_transfer(self.execution.target, shared_filesystem=files.shared_filesystem)
                      else FailurePhase.FILES)
             message = str(collection_error) if collection_error is not None else (failed.availability_message or "File collection failed")
@@ -309,10 +307,14 @@ class RunRecord:
             return dict(files=files, file_state=RunFileState.DONE if skip else RunFileState.READY,
                         file_failure_phase=None, file_message=None)
         else:
-            return None
+            raise RuntimeError("Successful file collection did not capture its files")
         if not skip:
             files = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
         return dict(files=files, file_state=RunFileState.FAILED, file_failure_phase=phase, file_message=message)
+
+    def settle_collection(self, **evidence):
+        return self._update(lambda latest: latest._with_files(**latest._collection_fields(
+            **evidence)) if latest.is_active else latest)
 
     def update_files(self, *, files=None, file_state=None, file_failure_phase=None,
                      file_message=None, check=None):
@@ -373,7 +375,7 @@ class RunRecord:
 
     def recover_preprocessing(self):
         """Settle an abandoned preprocessing reservation under file ownership."""
-        return self._update(lambda latest: latest._with_files(**latest.collection_fields(
+        return self._update(lambda latest: latest._with_files(**latest._collection_fields(
             skip=True, collection_error="Client preprocessing was interrupted before submission",
         )) if latest.file_state == RunFileState.PREPROCESSING else latest)
 

@@ -632,16 +632,16 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
         record = manager.collect_files(record)
         assert record.file_state == RunFileState.READY
     writes = []
-    update_files = RunRecord.update_files
+    update = manager.store._update
 
-    def publish(record, **fields):
-        if fields.get("file_state", record.file_state) == cancel_at:
-            record = record.update_native(ExecutionStatus(RunState.CANCELLED, return_code=1))
-        confirmed = update_files(record, **fields)
+    def publish(record, updater):
+        if len(writes) == int(cancel_at == RunFileState.READY):
+            RunStore(manager.store.directory).get(record.id).update_native(ExecutionStatus(RunState.CANCELLED, return_code=1))
+        confirmed = update(record, updater)
         writes.append(confirmed.file_state)
         return confirmed
 
-    monkeypatch.setattr(RunRecord, "update_files", publish)
+    monkeypatch.setattr(manager.store, "_update", publish)
     if retry:
         outcome = manager.retry_postprocessing(record, lambda _: pytest.fail("Confirmed cancellation forbids processing"))
         assert outcome.state == RunState.CANCELLED

@@ -118,9 +118,9 @@ def apply_file_observation(record, *, status=None, before=None, collect=False,
         return record
 
 
-def finish_observed_files(record, ownership=None, *, collect=True, retrieve_ended=False, publish=None):
+def finish_observed_files(record, ownership=None, *, collect=True, retrieve_ended=False, commit=None):
     """Finish and acknowledge newly settled collection after releasing any ownership."""
-    current, _ = finish_files(record, collect=collect, retrieve_ended=retrieve_ended, publish=publish)
+    current, _ = finish_files(record, collect=collect, retrieve_ended=retrieve_ended, commit=commit)
     if ownership is not None:
         ownership.close()
     if collect and record.file_state.is_finalizing:
