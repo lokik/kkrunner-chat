@@ -316,68 +316,42 @@ async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, monke
         await asyncio.gather(writer.wait_closed(), pending_writer.wait_closed(), return_exceptions=True)
 
 
-class _FakeFollowerTransport:
-    def __init__(self, buffered=0):
-        self.buffered = buffered
-        self.aborted = False
-
-    def get_write_buffer_size(self):
-        return self.buffered
-
-    def abort(self):
-        self.aborted = True
-
-
-class _FakeFollowerWriter:
-    def __init__(self, buffered=0):
-        self.transport = _FakeFollowerTransport(buffered)
-        self.frames = []
-
-    def is_closing(self):
-        return self.transport.aborted
-
-    def write(self, data):
-        self.frames.append(data)
-        self.transport.buffered += len(data)
-
-
 @pytest.mark.parametrize("failure, owner", [
     ("before_write", False), ("after_write", False),
     ("broken", False), ("broken", True), ("owner_wait", True),
 ])
 @async_test
 async def test_live_output_isolates_failed_followers_and_waits_only_for_owner(failure, owner):
+    from unittest.mock import Mock, AsyncMock
+
     streams = _streams()
-    healthy = _FakeFollowerWriter()
     wire = encode_frame("out", b"payload", offset=0)
-    waits = []
+    def follower(buffered=0, broken=False):
+        writer = Mock()
+        writer.is_closing.return_value = False
+        writer.transport.get_write_buffer_size.side_effect = lambda: buffered + len(wire) * writer.write.call_count
+        if broken:
+            writer.write.side_effect = BrokenPipeError("observer disconnected")
+        writer.drain = AsyncMock()
+        return writer
 
-    class Other(_FakeFollowerWriter):
-        def write(self, data):
-            if failure == "broken":
-                raise BrokenPipeError("observer disconnected")
-            super().write(data)
-
-        async def drain(self):
-            waits.append(True)
-            assert failure == "owner_wait"
-            assert healthy.frames == [wire]
-
-    buffered = (
-        _HIGH if failure in ("before_write", "owner_wait")
-        else _HIGH - len(wire) + 1 if failure == "after_write" else 0
-    )
-    other = Other(buffered)
+    healthy = follower()
+    other = follower(_HIGH if failure in ("before_write", "owner_wait") else
+                     _HIGH - len(wire) + 1 if failure == "after_write" else 0,
+                     broken=failure == "broken")
+    async def drain():
+        healthy.write.assert_called_once_with(wire)
+    other.drain.side_effect = drain
     streams._connections = dict.fromkeys((
         _Connection(other, {}, owner=failure == "owner_wait"),
         _Connection(healthy, {}, owner=owner and failure != "owner_wait"),
     ))
     await streams.publish("out", b"payload")
-    assert healthy.frames == [wire]
-    assert not healthy.transport.aborted
-    assert other.frames == ([] if failure in ("broken", "before_write") else [wire])
-    assert other.transport.aborted is (failure != "owner_wait")
-    assert waits == ([True] if failure == "owner_wait" else [])
+    healthy.write.assert_called_once_with(wire)
+    healthy.transport.abort.assert_not_called()
+    assert other.write.call_count == int(failure != "before_write")
+    assert other.transport.abort.call_count == int(failure != "owner_wait")
+    assert other.drain.await_count == int(failure == "owner_wait")
     assert not streams.stop_requested.done()
 
 

@@ -1,15 +1,12 @@
 from tests._helpers import named_outputs, ordinary_outputs
 from kkrunner.files import OutputFiles
 """Guarded remote deletion operates on exact persisted files, without a remote install."""
-import asyncio
-import sys
 from types import SimpleNamespace
 
 import pytest
 
 from kkrunner.backends.config import BackendConfig
 from kkrunner.client.file_access import deletion_candidates, inspect_remote_files, delete_remote_files
-from kkrunner.targets.contracts import Operation
 from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.runs import WorkingDirectory
@@ -19,10 +16,27 @@ from .transfer_helpers import LoopbackSshTransport
 
 # Cleanup tests attach an in-memory loopback transport; a persisted record
 # intentionally allows only exact reconstructible transport implementations.
-def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
+@pytest.mark.parametrize("lost_reply", [False, True])
+def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, monkeypatch, lost_reply):
+    from threading import get_ident
+
+    caller, timeouts = get_ident(), []
+    original = LoopbackSshTransport.call
+
+    def call(self, operation, *args, rpc_timeout=None, **kwargs):
+        assert get_ident() == caller and operation.function is remote_file_cleanup
+        timeouts.append(rpc_timeout)
+        result = original(self, operation, *args, rpc_timeout=rpc_timeout, **kwargs)
+        if lost_reply and rpc_timeout == 45:
+            raise TimeoutError("Reply lost after remote deletion")
+        return result
+
+    monkeypatch.setattr(LoopbackSshTransport, "call", call)
+    monkeypatch.setattr(LoopbackSshTransport, "call_async", lambda *a, **k: pytest.fail("Cleanup is synchronous"))
+    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", lambda: pytest.fail("Cleanup is synchronous"))
     work = tmp_path / "calculation"
     shared = tmp_path / "shared-storage"
-    nested, external, member = work / "output/partial.dat", shared / "tau-files/Fe.tau", work / "result[1].dat"
+    nested, external, member = work / "output/partial.dat", shared / "tau-files/Fe.tau", work / "result[1] 'space'.dat"
     tree = shared / "whole-tree"
     rogue, unlisted, pattern = work / "not-declared.out", external.parent / "other-run.tau", work / "result*.dat"
     neighbor = shared / "other-project.tau"
@@ -70,6 +84,12 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
         **dict.fromkeys(map(str, (nested, external, member, wrong_file, alias, linked / neighbor.name)), "file"),
         **dict.fromkeys(map(str, (tree, wrong_directory)), "directory"),
     }
+    local_only = SimpleNamespace(execution=record.execution, files=FileManifest(
+        input_declarations=(FileEntry(local_input),)))
+    assert inspect_remote_files(local_only) == delete_remote_files(local_only, {}) == ()
+    with pytest.raises(ValueError, match="declared remote manifest"):
+        delete_remote_files(local_only, {None: {}})
+    assert not timeouts
     observed = inspect_remote_files(record)
     assert {item["path"] for item in observed if item["status"] == "skipped"} == {
         str(wrong_file), str(wrong_directory), str(alias), str(linked / neighbor.name)}
@@ -84,9 +104,15 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
     wrong_kinds = {str(member): "directory", str(tree): "file"}
     assert all(item["status"] == "skipped" for item in remote_file_cleanup(
         wrong_kinds, expected={item["path"]: item for item in preview if item["path"] in wrong_kinds}))
-    deleted = delete_remote_files(record, {item["path"]: item for item in preview})
-    assert {item["path"] for item in deleted} == set(selected)
-    assert all(item["status"] == "deleted" for item in deleted)
+    approved = {item["path"]: item for item in preview}
+    if lost_reply:
+        with pytest.raises(TimeoutError, match="Reply lost"):
+            delete_remote_files(record, approved)
+    else:
+        deleted = delete_remote_files(record, approved)
+        assert {item["path"] for item in deleted} == set(selected)
+        assert all(item["status"] == "deleted" for item in deleted)
+    assert timeouts == [15, 45]
     assert not any(path.exists() for path in (nested, external, member, tree))
     assert all(path.read_text() == "data" for path in kept)
     assert wrong_file.is_dir() and external.parent.is_dir()
@@ -169,55 +195,6 @@ def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, monkeypatch, ch
     else:
         assert [item["status"] for item in replies] == ["deleted"] * 5
         assert not other.exists() and not root.exists()
-
-
-@pytest.mark.parametrize("lost_reply", [False, True])
-def test_remote_cleanup_timeout_does_not_retry_or_invent_result(tmp_path, monkeypatch, lost_reply):
-    from threading import get_ident
-    caller = get_ident()
-    transport = LoopbackSshTransport()
-    path = tmp_path / "a file 'with spaces'.out"
-    path.write_text("result")
-    record = SimpleNamespace(
-        execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(remote_path=str(path)),))),
-    )
-    original = transport.call
-    timeouts = []
-
-    def call(self, operation, *args, rpc_timeout=None, **kwargs):
-        assert get_ident() == caller
-        with pytest.raises(RuntimeError, match="no running event loop"):
-            asyncio.get_running_loop()
-        assert operation.function is remote_file_cleanup
-        timeouts.append(rpc_timeout)
-        result = original(operation, *args, rpc_timeout=rpc_timeout, **kwargs)
-        if lost_reply and rpc_timeout == 45:
-            raise TimeoutError("Reply lost after remote deletion")
-        return result
-
-    monkeypatch.setattr(LoopbackSshTransport, "call", call)
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
-                        lambda: pytest.fail("Cleanup must not start the client loop"))
-    monkeypatch.setattr(LoopbackSshTransport, "call_async",
-                        lambda *a, **k: pytest.fail("Cleanup RPC must stay on the caller thread"))
-    local_only = SimpleNamespace(execution=record.execution, files=FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(local_path=str(path)),))))
-    assert inspect_remote_files(local_only) == delete_remote_files(local_only, {}) == ()
-    with pytest.raises(ValueError, match="declared remote manifest"):
-        delete_remote_files(local_only, {None: {}})
-    assert not timeouts
-    preview, = inspect_remote_files(record)
-    assert preview["status"] == "ok"
-    if lost_reply:
-        with pytest.raises(TimeoutError, match="Reply lost"):
-            delete_remote_files(record, {str(path): preview})
-    else:
-        deleted, = delete_remote_files(record, {str(path): preview})
-        assert deleted["status"] == "deleted"
-    assert timeouts == [15, 45]
-    assert not path.exists()
-
 
 
 @pytest.mark.parametrize("require_all", [True, False])
