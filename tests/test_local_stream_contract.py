@@ -146,44 +146,14 @@ async def test_direct_late_cancel_during_output_drain_preserves_native_exit(tmp_
     assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
 
 
-@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("stop", ["cancel", "eof", "acceptance_failure"])
 @async_test
-async def test_direct_stop_reason_distinguishes_cancel_from_control_eof(tmp_path, explicit):
-    from io import BytesIO
-
-    ready = asyncio.Event()
-    control = asyncio.StreamReader()
-
-    class Sink(BytesIO):
-        def write(self, data):
-            ready.set()
-            return super().write(data)
-
-    task = asyncio.create_task(capture_stream(DirectBackend.stream,
-        {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c",
-         "import time; print('ready'); time.sleep(30)"], "detached": False},
-        stdout=Sink(), stderr=BytesIO(), control=control,
-    ))
-    try:
-        await asyncio.wait_for(ready.wait(), 5)
-        if explicit:
-            control.feed_data(b"cancel\n")
-        else:
-            control.feed_eof()
-        facts = await asyncio.wait_for(task, 5)
-        assert facts["state"] == ("cancelled" if explicit else "failed")
-        assert facts["return_code"] == -signal.SIGTERM
-    finally:
-        if not task.done():
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-
-@async_test
-async def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path, monkeypatch):
+async def test_attached_direct_retires_owned_process_on_stop(tmp_path, monkeypatch, stop):
     from io import BytesIO
     from kkrunner.backends.implementations.direct import backend
 
+    ready = asyncio.Event()
+    control = asyncio.StreamReader()
     children = []
     original = backend.start_piped_process
 
@@ -194,22 +164,41 @@ async def test_attached_direct_acceptance_failure_retires_owned_process(tmp_path
 
     monkeypatch.setattr(backend, "start_piped_process", record_spawn)
 
-    def reject(facts):
-        raise OSError("acceptance failed")
+    class Sink(BytesIO):
+        def write(self, data):
+            ready.set()
+            return super().write(data)
 
-    facts = await asyncio.wait_for(capture_stream(DirectBackend.stream,
-        {"directory": str(tmp_path), "argv": [sys.executable, "-c", "import time; time.sleep(30)"],
-         "detached": False},
-        stdout=BytesIO(), stderr=BytesIO(), control=asyncio.StreamReader(), started=reject,
-    ), 5)
-    child, exited = children[0]
-    assert facts["state"] == "failed"
-    assert facts["error"] == "acceptance failed"
-    assert facts["remote_id"]
-    assert exited.done()
-    assert child.returncode is not None
-    with pytest.raises(ProcessLookupError):
-        os.kill(child.pid, 0)
+    def accepted(facts):
+        if stop == "acceptance_failure":
+            raise OSError("acceptance failed")
+
+    task = asyncio.create_task(capture_stream(DirectBackend.stream,
+        {"directory": str(tmp_path), "argv": [sys.executable, "-u", "-c",
+         "import time; print('ready'); time.sleep(30)"], "detached": False},
+        stdout=Sink(), stderr=BytesIO(), control=control, started=accepted,
+    ))
+    try:
+        if stop != "acceptance_failure":
+            await asyncio.wait_for(ready.wait(), 5)
+            if stop == "cancel":
+                control.feed_data(b"cancel\n")
+            else:
+                control.feed_eof()
+        facts = await asyncio.wait_for(task, 5)
+        assert facts["state"] == ("cancelled" if stop == "cancel" else "failed")
+        child, exited = children[0]
+        assert exited.done() and child.returncode is not None
+        if stop == "acceptance_failure":
+            assert facts["error"] == "acceptance failed" and facts["remote_id"]
+        else:
+            assert facts["return_code"] == -signal.SIGTERM
+        with pytest.raises(ProcessLookupError):
+            os.kill(child.pid, 0)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("detached, borrowed", [(False, False), (True, False), (True, True)])

@@ -92,15 +92,19 @@ async def test_framed_transport_preserves_output_and_receipt_despite_helper_fail
 
 
 @pytest.mark.parametrize("payload", [
-    b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid",
+    None, b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid",
 ])
 @async_test
-async def test_invocation_rejects_invalid_terminal_facts(payload):
+async def test_invocation_requires_valid_terminal_facts(payload):
     from kkrunner.remote.stream import _HEADER
 
-    process = _FinishedCommand(STREAM_MAGIC + _HEADER.pack(b"T", 0, len(payload)) + payload)
-    with pytest.raises(StreamProtocolError, match="terminal frame|status frame JSON"):
-        await observe_command(process, lambda *_: None)
+    prefix = STREAM_MAGIC + _PROTOCOL.encode("out", b"partial")
+    process = _FinishedCommand(prefix if payload is None else prefix + _HEADER.pack(b"T", 0, len(payload)) + payload)
+    chunks = []
+    with pytest.raises(ObservationUnavailable if payload is None else StreamProtocolError,
+                       match="without terminal frame" if payload is None else "terminal frame|status frame JSON"):
+        await observe_command(process, lambda data, kind, offset: chunks.append((kind, data)))
+    assert chunks == [("out", b"partial")]
 
 
 def test_frame_header_distinguishes_clean_eof_from_truncation():
@@ -124,15 +128,6 @@ def test_frame_header_distinguishes_clean_eof_from_truncation():
         await receive_frames(_reader_with(data), emit)
 
     asyncio.run(check())
-
-
-@async_test
-async def test_follow_rejects_clean_exit_without_terminal_receipt():
-    process = _FinishedCommand(STREAM_MAGIC + _PROTOCOL.encode("out", b"partial"))
-    chunks = []
-    with pytest.raises(ObservationUnavailable, match="without terminal frame"):
-        await observe_command(process, lambda data, kind, offset: chunks.append((kind, data)))
-    assert chunks == [("out", b"partial")]
 
 
 def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
