@@ -569,23 +569,6 @@ class Run:
         self._spec = None
         self._release_observation()
 
-    def _observation_lost(self, message, *, before=None, backend_id=None):
-        with self._lock:
-            record = self.record
-            if not record.state.is_terminal:
-                # A lost submission reply without an identity remains recoverable.
-                state = (RunState.SUBMITTING
-                         if record.submission_recovery_pending and backend_id is None
-                         else RunState.UNKNOWN)
-                self._record_native(
-                    ExecutionStatus(
-                        state, message=message,
-                        # Losing observation is not new producer publication evidence.
-                        file_error=record.file_message if record.file_failure_phase == FailurePhase.OUTPUT else None,
-                    ),
-                    before=before, backend_id=backend_id,
-                )
-
     def add_output_listener(self, callback):
         self._output_observers.add(callback)
 
@@ -704,11 +687,11 @@ class Run:
             ))
             raise
         except ObservationUnavailable as exc:
-            self._observation_lost(str(exc), before=before, backend_id=exc.backend_id)
+            self._commit_record(RunRecord.observation_lost, str(exc), before=before, backend_id=exc.backend_id)
             raise
         except BaseException as exc:
             cause = exc.__cause__ if isinstance(exc, KeyboardInterrupt) else None
-            self._observation_lost(str(cause or exc), before=before)
+            self._commit_record(RunRecord.observation_lost, str(cause or exc), before=before)
             raise
         publication_interrupt = self._record_received(self._record_native, status, before=before, backend_id=identity)
         # Requests queued before the accepted identity was known must be
@@ -841,7 +824,8 @@ class Run:
             if loss is not None:
                 before, failure, observation_interrupt, stopped = loss
                 if not self.state.is_terminal:
-                    self._observation_lost("Observation detached" if stopped else str(failure), before=before)
+                    self._commit_record(RunRecord.observation_lost,
+                                        "Observation detached" if stopped else str(failure), before=before)
                 elif isinstance(failure, Exception):
                     _logger.warning("Output observation interrupted: %s", failure)
                 if observation_interrupt is not None:

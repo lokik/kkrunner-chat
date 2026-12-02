@@ -44,7 +44,7 @@ def test_recovery_rejects_malformed_or_unsupported_receipts(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("stale_preprocessing, recovery", [
-    (True, "known"), (False, "missing"), (True, "unsupported"),
+    (True, "known"), (False, "missing"), (True, "unsupported"), (False, "unavailable"), (False, "corrupt"),
 ])
 def test_submission_recovery_respects_ownership_and_duplicate_protection(
     tmp_path, monkeypatch, stale_preprocessing, recovery,
@@ -71,9 +71,13 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(
             calls.append(operation.method)
             if operation.method == "recover":
                 assert identity == submitting.execution.submission_key
-                assert kwargs["submitted_at"] == submitting.updated_at
+                assert kwargs["submitted_at"] == submitting.created_at
                 if reply == "unsupported":
                     raise NotImplementedError("unsupported")
+                if reply == "unavailable":
+                    raise ConnectionError("recovery unavailable")
+                if reply == "corrupt":
+                    raise ValueError("corrupt receipt")
                 return None if reply == "missing" else {"remote_id": "existing-job"}
             saved = manager.store.get(submitting.id)
             assert saved.execution.backend_id == "existing-job"
@@ -88,15 +92,16 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(
         assert not calls
 
     refreshed, = peer.refresh((reference,))
-    expected = {"known": RunState.QUEUED, "missing": RunState.SUBMITTING,
-                "unsupported": RunState.UNKNOWN}[recovery]
+    expected = {"known": RunState.QUEUED, "unsupported": RunState.UNKNOWN}.get(recovery, RunState.SUBMITTING)
     assert refreshed.state == expected
     assert refreshed.execution.backend_id == ("existing-job" if recovery == "known" else None)
     assert calls == (["recover", "status"] if recovery == "known" else ["recover"])
     assert manager.store.get(submitting.id) == refreshed
     with pytest.raises(DuplicateSubmissionError):
         reserve_submitting(peer, replacement)
-    if recovery == "missing":
+    if expected == RunState.SUBMITTING:
+        if recovery != "missing":
+            assert refreshed.message
         reply = "known"
         recovered, = peer.refresh((refreshed,))
         assert (recovered.state, recovered.execution.backend_id) == (RunState.QUEUED, "existing-job")
@@ -131,12 +136,8 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
     assert manager.store.get(record.id) == recovered
 
 
-@pytest.mark.parametrize("reply, error", [
-    ({"state": "invalid"}, ValueError),
-    ({"state": "queued", "error": 123}, TypeError),
-    (None, None),
-])
-def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatch, reply, error):
+@pytest.mark.parametrize("reply", [{"state": "invalid"}, {"state": "queued", "error": 123}, None])
+def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatch, reply):
     client = execution_configuration(SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = reserve_submitting(manager, _record(manager, client, tmp_path))
@@ -157,18 +158,11 @@ def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatc
         raise ConnectionError("status unavailable")
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    if error is not None:
-        with pytest.raises(error):
-            manager.refresh((record,))
-        assert calls == ["recover"]
-        assert manager.store.get(record.id).state == RunState.SUBMITTING
-    else:
-        recovered, = manager.refresh((record,))
-        assert recovered.state == RunState.UNKNOWN
-        assert "status unavailable" in recovered.message
-        assert calls == ["recover", "status"]
-        assert manager.store.get(record.id) == recovered
+    recovered, = manager.refresh((record,))
+    assert recovered.state == RunState.UNKNOWN and recovered.message
+    assert calls == (["recover"] if reply is not None else ["recover", "status"])
     saved = manager.store.get(record.id)
+    assert saved == recovered
     assert saved.execution.backend_id == "late-job"
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
@@ -198,7 +192,7 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
         assert operation.method == "recover"
         assert key == record.execution.submission_key
         assert backend_options == {"cluster": "test"}
-        assert kwargs["submitted_at"] == record.updated_at
+        assert kwargs["submitted_at"] == record.created_at
         result = {"remote_id": "native-job"}
         if with_status:
             result["status"] = status_reply(RunState.QUEUED)
@@ -321,11 +315,14 @@ def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_p
     known = reserve("a" * 32).update_native(ExecutionStatus(RunState.RUNNING), backend_id="known")
     missing = reserve("b" * 32)
     supplied = reserve("c" * 32)
+    unavailable = reserve("d" * 32)
     calls = []
 
     def invoke(target, operation, identity, *args, **kwargs):
         calls.append(operation.method)
         if operation.method == "recover":
+            if identity == unavailable.execution.submission_key:
+                raise ConnectionError("recovery unavailable")
             if identity == missing.execution.submission_key:
                 return {"remote_id": "missing"}
             assert identity == supplied.execution.submission_key
@@ -341,12 +338,12 @@ def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_p
         return [{"state": "running"}, {"state": "queued"}]
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    current = manager.refresh((known, missing, supplied, missing))
+    current = manager.refresh((unavailable, known, missing, supplied, missing))
     assert tuple(record.execution.backend_id for record in current) == (
-        "known", "missing", "supplied", "missing",
+        None, "known", "missing", "supplied", "missing",
     )
     assert tuple(record.state for record in current) == (
-        RunState.RUNNING, RunState.QUEUED, RunState.RUNNING, RunState.QUEUED,
+        RunState.SUBMITTING, RunState.RUNNING, RunState.QUEUED, RunState.RUNNING, RunState.QUEUED,
     )
-    assert current[1] is current[3]
-    assert calls == ["recover", "recover", "status"]
+    assert current[2] is current[4]
+    assert calls == ["recover", "recover", "recover", "status"]

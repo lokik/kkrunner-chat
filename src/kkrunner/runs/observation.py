@@ -1,6 +1,7 @@
 """Native observation of saved executions, with explicit read-only or owned operations."""
 
 from contextlib import ExitStack
+from subprocess import SubprocessError
 
 from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
 from kkrunner.client import backend_execution
@@ -134,12 +135,14 @@ def _recover_submission_owned(record):
     """Recover an identity under file ownership; query later only if status is missing."""
     try:
         recovery = backend_execution.recover_submission(
-            record.execution, submitted_at=record.updated_at,
+            record.execution, submitted_at=record.created_at,
         )
     except UnsupportedCapability as exc:
         return record.update_native(ExecutionStatus(
             RunState.UNKNOWN, message=str(exc) or "Submission recovery is not supported by this client",
         )), False
+    except (OSError, SubprocessError, ValueError, RuntimeError) as exc:
+        return record.observation_lost(str(exc)), False
     if recovery is None:
         return record, False
 
@@ -148,9 +151,12 @@ def _recover_submission_owned(record):
     try:
         if (observation := recovery.get("status")) is not None:
             status = decode_job_status(observation)
-    finally:
-        # Persist a valid identity before any further backend query.
-        recovered = record.update_native(status, backend_id=backend_id, recover_unobserved=True)
+    except (TypeError, ValueError) as exc:
+        return record.observation_lost(str(exc), backend_id=backend_id), False
+    except BaseException:
+        record.update_native(None, backend_id=backend_id)
+        raise
+    recovered = record.update_native(status, backend_id=backend_id, recover_unobserved=True)
     return recovered, status is None
 
 
