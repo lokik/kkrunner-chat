@@ -82,14 +82,6 @@ class FileSyncPolicy(str, Enum):
         return self == FileSyncPolicy.CHANGED and not same_content
 
 
-def _validate_mapping(mapping):
-    """Validate filesystem identity independently of transfer policy."""
-    if type(mapping.shared_filesystem) is not bool:
-        raise TypeError("shared_filesystem must be a bool")
-    if mapping.filesystem_id is not None and (not isinstance(mapping.filesystem_id, str) or not mapping.filesystem_id):
-        raise ValueError("filesystem_id must be a nonempty string or None")
-
-
 def _sync_policy(name, value):
     try:
         return FileSyncPolicy(value)
@@ -115,7 +107,10 @@ class FileMapping:
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, os.fspath(value))
-        _validate_mapping(self)
+        if type(self.shared_filesystem) is not bool:
+            raise TypeError("shared_filesystem must be a bool")
+        if self.filesystem_id is not None and (not isinstance(self.filesystem_id, str) or not self.filesystem_id):
+            raise ValueError("filesystem_id must be a nonempty string or None")
 
     def resolve(self, target, local_root):
         """Construct the committed mapping from configuration and a frozen root."""
@@ -132,17 +127,17 @@ class FileMapping:
         if self.local_root is None or str(Path(self.local_root).resolve()) != self.local_root:
             raise ValueError(f"Recorded local root is no longer canonical: {self.local_root}")
 
-    def map_local(self, path, *, recorded=None):
-        """Validate local containment; preserve an explicitly recorded target name."""
-        relative = relative_local_path(path, Path(self.local_root))
-        return recorded if recorded is not None else posixpath.join(self.remote_root, *relative.parts)
+    def map_local(self, path):
+        """Map a newly selected local name using its resolved local location."""
+        return posixpath.join(self.remote_root, *relative_local_path(path, self.local_root).parts)
 
     def map_remote(self, path):
         """Map an absolute target name back, preserving its local spelling."""
-        path = posixpath.normpath(os.fspath(path))
         root = self.remote_root
         try:
             relative = PurePosixPath(path).relative_to(root)
+            if ".." in relative.parts:
+                raise ValueError("Parent traversal")
         except ValueError as exc:
             raise ValueError(f"Remote path {path} is outside mapped root {root}") from exc
         local_root = Path(self.local_root)

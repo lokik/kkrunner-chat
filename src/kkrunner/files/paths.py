@@ -8,7 +8,7 @@ from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path, PurePath, PurePosixPath
 
-from kkrunner.support.decorators import portable
+from kkrunner.support.decorators import depends_on, portable
 
 
 
@@ -84,7 +84,7 @@ def mapped_member_path(path, local_root, remote_root):
 
 
 def discovered_paths(declaration, path, *, remote=False, map_other=None):
-    """Map a discovered name using its declared tree roots or workspace mapping."""
+    """Project a canonical observed name via its tree roots or workspace mapping."""
     path = os.fspath(path)
     if declaration.kind == "tree":
         root = declaration.remote_path if remote else declaration.local_path
@@ -99,7 +99,7 @@ def discovered_paths(declaration, path, *, remote=False, map_other=None):
     else:
         other = map_other(path) if map_other is not None else None
     local, target = (other, path) if remote else (path, other)
-    return (None if local is None else normalized_local_path(local),
+    return (None if local is None else os.fspath(local),
             None if target is None else os.fspath(target))
 
 
@@ -173,10 +173,16 @@ def directory_entry_path(path):
     return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 
+@portable
+@depends_on(directory_entry_path)
 def local_path_identities(path):
-    """Preserve both the directory-entry name and the resolved local pathname."""
+    """Return distinct lexical, parent-resolved entry and referent names."""
+    import os
+
     path = os.path.abspath(path)
-    return tuple(dict.fromkeys((path, os.path.realpath(path))))
+    entry = directory_entry_path(path)
+    real = os.path.realpath(entry) if os.path.islink(entry) else entry
+    return tuple(dict.fromkeys((path, entry, real)))
 
 
 def declaration_matches(path, declaration, *, pattern=False, directory=False, include_hidden=False):
@@ -273,10 +279,9 @@ def file_references(entries, *, remote=False, manifest=None):
 
 
 def local_references(references, identities):
-    """Expand lexical local references with resolved names, never glob members."""
-    selected = set()
+    """Yield lexical references and resolved names, never glob members."""
     for ref in references:
-        selected.add(ref)
+        yield ref
         root, suffix = ref.path, ""
         if ref.pattern:
             # Resolve only the literal path, never a pathname containing glob
@@ -287,6 +292,5 @@ def local_references(references, identities):
             root = os.path.normpath(root)
         for path in identities(root):
             if path != root:
-                selected.add(replace(ref, path=os.path.join(path, suffix) if suffix else path,
-                                     pattern_root=path if ref.pattern else None))
-    return selected
+                yield replace(ref, path=os.path.join(path, suffix) if suffix else path,
+                              pattern_root=path if ref.pattern else None)

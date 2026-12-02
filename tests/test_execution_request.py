@@ -584,7 +584,7 @@ def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
     declaration = FileEntry(tmp_path / "*.dat", "/remote/*.dat", kind="pattern")
     assert discovered_paths(declaration, path, map_other=lambda _: target) == (path, target)
     assert discovered_paths(declaration, target, remote=True,
-                            map_other=lambda _: tmp_path / "nested" / ".." / "data[1].dat") == (path, target)
+                            map_other=lambda _: tmp_path / "data[1].dat") == (path, target)
     assert discovered_paths(declaration, path) == (path, None)
 
 

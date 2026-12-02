@@ -70,6 +70,7 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     def unexpected_resolution(*args, **kwargs):
         pytest.fail("A snapshot must use the recorded mapping without staging resolution")
     monkeypatch.setattr(FileMapping, "resolve", unexpected_resolution)
+    monkeypatch.setattr(FileMapping, "map_local", unexpected_resolution)
 
     source = source_root / "result.dat"
     source.write_bytes(b"partial\x00")
@@ -350,7 +351,7 @@ def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
 
 
 def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
-    from kkrunner.files.paths import directory_entry_path
+    from kkrunner.files.paths import local_path_identities
     from kkrunner.targets.contracts import Operation
 
     root = tmp_path.resolve()
@@ -363,10 +364,10 @@ def test_directory_entry_identity_resolves_only_parent_aliases(tmp_path):
     for name, referent in (("existing", target), ("broken", real / "missing")):
         (real / name).symlink_to(referent)
         path = str(parent / name)
-        assert directory_entry_path(path) == str(real / name)
-        assert asyncio.run(_LoopbackSshTransport().call_async(
-            Operation.standalone(directory_entry_path), path,
-        )) == str(real / name)
+        expected = (path, str(real / name), str(referent))
+        assert tuple(asyncio.run(_LoopbackSshTransport().call_async(
+            Operation.standalone(local_path_identities), path,
+        ))) == expected
 
 
 def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):

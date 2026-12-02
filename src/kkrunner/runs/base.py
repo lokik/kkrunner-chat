@@ -79,7 +79,6 @@ class ExecutionSpec:
                           input_sync=FileSyncPolicy.CHANGED, output_sync=FileSyncPolicy.CHANGED,
                           mpi_argv=None, mpi=None, mpi_uses_stdin=True):
         """Create one canonical declaration manifest; retain live resources separately."""
-        directory = normalized_local_path(directory)
         input_files, output_files, cache_files = (tuple(sequence(values))
                                                    for values in (input_files, output_files, cache_files))
 
