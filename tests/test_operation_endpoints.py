@@ -1,8 +1,7 @@
 """A backend operation has the same contract in both execution locations."""
 
 
-from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_reply
-from kkrunner.client.output import decode_delivery
+from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_delivery, decode_reply
 import asyncio
 
 import pytest

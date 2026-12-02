@@ -1,6 +1,6 @@
 """Shared subscribed observation owns invocation cleanup."""
 
-from kkrunner.backends.contracts import decode_reply
+from kkrunner.backends.contracts import decode_delivery, decode_reply
 import asyncio
 from unittest.mock import AsyncMock
 
@@ -611,3 +611,13 @@ def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypat
     assert binding._close_call() == (None, None)
     assert binding._close_call() == (None, None)
     assert calls == ["close"]
+
+
+@pytest.mark.parametrize("delivery", [{"output_drained": 1}, {"output_drained": True, "output_error": 7}])
+def test_invalid_delivery_preserves_native_result(delivery):
+    from kkrunner.execution import ExecutionStatus, RunState
+    assert decode_reply({"state": "failed", "return_code": 7, **delivery}) == (
+        ExecutionStatus(RunState.FAILED, 7), {"output_error": "Invalid output delivery reply"},
+    )
+    with pytest.raises(ValueError, match="Invalid output delivery reply"):
+        decode_delivery(delivery)

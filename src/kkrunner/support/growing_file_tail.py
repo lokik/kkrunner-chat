@@ -240,31 +240,23 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
 async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_path=None,
                                  stdout_offset=0, stderr_offset=0, poll_interval=0.2,
                                  output=True, control=None, cancel=None, required=False):
-    """Wait for native completion independently of an optional file reader.
+    """Coordinate optional file reading with one completion source.
 
-    The reader is created only for an active subscription. It is stopped
-    cooperatively, never in the middle of an output frame. A failed reader
-    stays stopped until another explicit follow request. Already-open file
-    descriptors are retained across pauses; no reading or watching takes
-    place while unsubscribed. The completion
-    awaitable owns the backend's native wait; a dict supplies already known
-    completion (empty for delivery-only replay). None selects client-supplied
-    completion through the control channel, also returning only delivery facts.
-    Only pending completion needs an owned future.
-    Required named spools must exist when the terminal range is frozen;
-    growing scheduler files may instead be absent. A Direct execution can provide its native cancellation callback.
-    Control EOF ends an incomplete observation, not the detached execution.
+    An awaitable supplies native facts; True means known completion and False
+    waits for the client's complete command. Subscription pauses retain open
+    sources and stop between frames. EOF ends observation, not execution.
     """
     import asyncio
 
-    if completion is None:
+    if completion is True:
+        waiting = None
+    elif completion is False:
         if control is None:
             raise ValueError("Client-managed completion requires a control channel")
         waiting = asyncio.get_running_loop().create_future()
-    elif isinstance(completion, dict):
-        waiting = None
     else:
         waiting = asyncio.ensure_future(completion)
+    facts = {}
     paths = {"out": stdout_path, "err": stderr_path}
     offsets = {"out": stdout_offset, "err": stderr_offset}
     controls = tail = stop = None
@@ -283,19 +275,6 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
             output_error = output_error or str(exc) or type(exc).__name__
             return False
 
-    def start():
-        nonlocal tail, stop, drained
-        if not paths:
-            drained = True
-            return
-        stop = asyncio.get_running_loop().create_future() if control is not None else None
-        tail = asyncio.create_task(read(stop))
-
-    def retire_tail():
-        nonlocal tail, stop, drained
-        drained = tail.result()
-        tail = stop = None
-
     def native_pending():
         return waiting is not None and not waiting.done()
 
@@ -307,13 +286,21 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
             paths = select_stream_paths(paths)
             if control is None and (not native_pending() or not output or not paths):
                 if waiting is not None:
-                    completion = await waiting
+                    facts = await waiting
                     waiting = None
                 drained = output and (not paths or await read())
             else:
-                if output:
-                    start()
-                while native_pending() or tail is not None:
+                while True:
+                    if output:
+                        # Consume a start request; a failed reader waits for follow.
+                        output = False
+                        if paths:
+                            stop = asyncio.get_running_loop().create_future() if control is not None else None
+                            tail = asyncio.create_task(read(stop))
+                        else:
+                            drained = True
+                    if not native_pending() and tail is None:
+                        break
                     if control is not None and controls is None:
                         controls = asyncio.create_task(control.readline())
                     tasks = [task for task in (waiting if native_pending() else None, controls, tail)
@@ -322,7 +309,8 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
                     if waiting in done:
                         waiting.result()  # A failed native wait is not a reader error.
                     if tail in done:
-                        retire_tail()
+                        drained = tail.result()
+                        tail = None
                     if controls in done:
                         line = controls.result()
                         controls = None
@@ -334,24 +322,26 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
                         if command == b"cancel" and cancel is not None:
                             if native_pending():
                                 cancel()
-                        elif command == b"complete" and completion is None:
+                        elif command == b"complete" and completion is False:
                             if waiting.done():
                                 raise ValueError("Duplicate observation completion")
                             waiting.set_result({})
                         elif command == b"follow":
-                            if tail is None and not drained:
-                                start()
+                            output = tail is None and not drained
                         elif command == b"unfollow":
                             if tail is not None:
                                 stop.set_result(None)
                                 # Complete the current write and retire the reader
                                 # before servicing the next command.
                                 await asyncio.wait((tail,))
-                                retire_tail()
+                                tail.result()
+                                tail = None
                             drained = False
                         else:
                             raise ValueError("Unknown observation control command")
-            facts = completion if waiting is None else await waiting
+            if waiting is not None:
+                facts = waiting.result()
+                waiting = None
         finally:
             tasks = [task for task in (waiting, controls, tail) if task is not None]
             for task in tasks:
@@ -365,10 +355,10 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
     except (OSError, asyncio.CancelledError) as exc:
         # A disconnected reader or interrupted cleanup is not a new native
         # outcome. Keep known terminal facts, including publication status.
-        facts = completion if waiting is None else (
-            waiting.result() if waiting.done() and not waiting.cancelled()
-            and waiting.exception() is None else None
-        )
+        if waiting is not None:
+            if not waiting.done() or waiting.cancelled() or waiting.exception() is not None:
+                raise
+            facts = waiting.result()
         if not isinstance(facts, dict) or (
             facts and facts.get("state") not in ("finished", "failed", "cancelled")
         ):
@@ -388,4 +378,4 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
 @depends_on(controlled_named_files)
 async def observe_named_files(complete, *, emit, **options):
     """Observe files until completion, without borrowing native status facts."""
-    await emit("terminal", await controlled_named_files({} if complete else None, emit, **options))
+    await emit("terminal", await controlled_named_files(complete, emit, **options))

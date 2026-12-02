@@ -113,15 +113,6 @@ class OutputObservers:
                     logging.getLogger(__name__).warning("%s", message)
 
 
-def decode_delivery(facts):
-    """Decode the result of an independent file observation."""
-    if (not isinstance(facts, dict) or type(facts.get("output_drained")) is not bool
-            or not facts.keys() <= {"output_drained", "output_error"}
-            or ("output_error" in facts and not isinstance(facts["output_error"], str))):
-        raise ValueError("Invalid output delivery reply")
-    return None, facts
-
-
 def output_receiver(on_output, follow_options):
     """Advance the shared byte cursor only after accepting the chunk."""
     def receive(data, kind, offset=None):
