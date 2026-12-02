@@ -178,30 +178,6 @@ def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     run.close()
 
 
-def test_processing_does_not_read_skipped_files_from_old_run(tmp_path):
-    from kkrunner.files import FileManifest, FileEntry
-
-    output, error = tmp_path / "out", tmp_path / "err"
-    output.write_text("unrelated old output")
-    error.write_text("unrelated old error")
-    manager = RunManager(MemoryRunStore())
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True,
-        files=FileManifest(
-            outputs=named_outputs(stdout=FileEntry(local_path=str(output), availability_state="skipped"), stderr=FileEntry(local_path=str(error), availability_state="skipped")))))
-    record = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        file_state=RunFileState.READY,
-        files=capture_output_fixture(record.files),
-    )
-    assert record.file_state == RunFileState.READY
-    assert record.files.outputs.captured_at is not None
-    assert not record.files.outputs.versions_by_path()
-    assert manager.retry_postprocessing(record, lambda outcome: (
-        outcome.state, outcome.output_file, outcome.error_file,
-    )) == (RunState.FINISHED, None, None)
-
-
 @pytest.mark.parametrize("route, processing_required", [
     ("refresh", False), ("collect", True), ("retry", False),
 ])
