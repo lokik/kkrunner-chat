@@ -307,7 +307,7 @@ def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path,
 
     monkeypatch.setattr(RunRecord, "to_dict", fail_encoding)
     with pytest.raises(TypeError, match="cannot encode record"):
-        store._update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+        store._update(finished, lambda current: replace(current, file_state=RunFileState.FINALIZING))
     assert historical.read_bytes() == original
     assert not (store._active_directory / historical.name).exists()
     assert store.get(finished.id) == finished

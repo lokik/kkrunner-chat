@@ -97,7 +97,7 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
     assert (merged.state, merged.return_code) == expected
     assert merged.execution == ended.execution
     assert merged.files == ended.files
-    assert merged.file_state == ended.file_state == RunFileState.DISCOVERING
+    assert merged.file_state == ended.file_state == RunFileState.FINALIZING
     if initial.message is not None:
         assert merged.message == initial.message
     if expected[0] == RunState.CANCELLED:
@@ -130,7 +130,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(
         outputs=OutputFiles(declarations=(FileEntry(output),)))
     record = store.save(RunRecord.new(store=manager.store, directory=tmp_path, files=manifest,
                                       processing_required=processing_required))
-    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING)
+    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.FINALIZING)
 
     with store.observation_lock(record):
         owned = store.get(record.id)
@@ -148,14 +148,14 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(
     assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
 
 
-@pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.DISCOVERING),
+@pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.FINALIZING),
                                                 (RunState.RUNNING, RunFileState.FAILED)])
 def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp_path, state, file_state):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
         files=FileManifest(outputs=named_outputs(stdout=FileEntry(tmp_path / "out")))))
     record = save_snapshot(record, state=state, return_code=0 if state.is_terminal else None, file_state=file_state)
-    assert record.is_active == (file_state == RunFileState.DISCOVERING)
+    assert record.is_active == (file_state == RunFileState.FINALIZING)
     with pytest.raises(RuntimeError, match="not finished"):
         manager.retrieve_result_files(record)
     assert manager.store.get(record.id) == record
@@ -275,7 +275,7 @@ def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery
             decided = pending.update_native(loss)
         else:
             decided = pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert decided.file_state == RunFileState.DISCOVERING
+        assert decided.file_state == RunFileState.FINALIZING
         assert decided.is_active and decided.finished_at is None
         assert decided.files == running.files
         assert decided.file_message == error

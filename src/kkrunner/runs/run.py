@@ -208,7 +208,7 @@ class Run:
                 raise
             return self._record
 
-    def _set_file_state(self, file_state, *, files=None, file_failure_phase=None, file_message=None):
+    def _set_file_state(self, file_state=None, *, files=None, file_failure_phase=None, file_message=None):
         return self._commit_record(
             RunRecord.update_files, files=files, file_state=file_state,
             file_failure_phase=file_failure_phase, file_message=file_message,
@@ -263,8 +263,7 @@ class Run:
                     RunFileState.NEW: "Backend output is still being published",
                     RunFileState.WAITING: "Backend output is still being published",
                     RunFileState.PREPROCESSING: "Interrupted preprocessing requires refresh()",
-                    RunFileState.DISCOVERING: "File collection requires an available target",
-                    RunFileState.COLLECTING: "File collection requires an available target",
+                    RunFileState.FINALIZING: "File collection requires an available target",
                     RunFileState.POSTPROCESSING: "Interrupted processing requires explicit retry",
                     RunFileState.READY: "Postprocessing requires a client callback",
                 }.get(record.file_state)

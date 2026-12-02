@@ -135,7 +135,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
             not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
             return record, None
-        discovering = record.file_state == RunFileState.DISCOVERING
+        discovering = files.outputs.declarations is not None
         try:
             validate_collection(target, files)
             if discovering:
@@ -151,7 +151,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
         except Exception as exc:
             files, error = None, exc
         if discovering and error is None:
-            record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+            record = (publish or record.update_files)(files=files)
             files = record.files
 
         # A newly confirmed no-producer outcome must not start transfer.
@@ -165,7 +165,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
                 files, error = None, exc
             if error is not None and not isinstance(error, Exception):
                 if files is not record.files:
-                    (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+                    (publish or record.update_files)(files=files)
                 raise error
         fields = record.collection_fields(files=files, collection_error=error)
         if fields is None:

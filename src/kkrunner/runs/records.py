@@ -26,7 +26,7 @@ from kkrunner.support.durability import (
 )
 from kkrunner.support.file_locks import FileLock
 
-_RUN_RECORD_SCHEMA_VERSION = 26
+_RUN_RECORD_SCHEMA_VERSION = 27
 
 
 class ActiveRunDeletionError(RuntimeError):
@@ -223,7 +223,7 @@ class RunRecord:
                 if native.is_terminal:
                     if status.publication_observed or (recover_unobserved and status.output_pending is None):
                         changes.update(
-                            file_state=RunFileState.DISCOVERING,
+                            file_state=RunFileState.FINALIZING,
                             file_failure_phase=FailurePhase.OUTPUT if status.file_error is not None else None,
                             file_message=status.file_error,
                         )
@@ -302,7 +302,7 @@ class RunRecord:
         elif collection_error is not None or (failed := files.outputs.first_failed_file):
             from kkrunner.files.transport import requires_file_transfer
 
-            phase = (FailurePhase.DISCOVERY if not skip and self.file_state == RunFileState.DISCOVERING
+            phase = (FailurePhase.DISCOVERY if not skip and self.files.outputs.declarations is not None
                      else FailurePhase.DOWNLOAD if requires_file_transfer(self.execution.target, shared_filesystem=files.shared_filesystem)
                      else FailurePhase.FILES)
             message = str(collection_error) if collection_error is not None else (failed.availability_message or "File collection failed")
@@ -333,7 +333,7 @@ class RunRecord:
                     file_message=None):
         """Compute the file transition without publishing it."""
         changes = {}
-        if file_state == RunFileState.COLLECTING and self.file_state == RunFileState.FAILED:
+        if file_state == RunFileState.FINALIZING and self.file_state == RunFileState.FAILED:
             if not self.state.is_terminal or not self.execution.target.available:
                 raise ValueError("File collection requires a confirmed exit and an available target")
             if self.file_failure_phase == FailurePhase.DISCOVERY:

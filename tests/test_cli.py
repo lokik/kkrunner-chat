@@ -54,12 +54,12 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
         "error": None, "failure_phase": None, "file_failure_phase": None,
         "file_error": None,
     }
-    record.state, record.return_code, record.file_state = RunState.FINISHED, 0, RunFileState.COLLECTING
+    record.state, record.return_code, record.file_state = RunState.FINISHED, 0, RunFileState.FINALIZING
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(
         lambda *_: pytest.fail("A saved result needs no observation")))
     client.main(["--store", "/runs", "status", "run-abc"])
     assert json.loads(capsys.readouterr().out) == {
-        "state": "finished", "file_state": "collecting", "return_code": 0, "error": None,
+        "state": "finished", "file_state": "finalizing", "return_code": 0, "error": None,
         "failure_phase": None, "file_failure_phase": None, "file_error": None,
     }
 

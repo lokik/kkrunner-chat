@@ -62,7 +62,8 @@ def test_processor_receives_native_outcome(tmp_path, monkeypatch, tracked, code)
                 patch.setattr(manager.store, "_update", lambda *a: pytest.fail("State reads must not write"))
                 assert manager.store.get(run.id) == run.record
             assert run.state == expected
-            assert run.file_state == RunFileState.COLLECTING
+            assert run.file_state == RunFileState.FINALIZING
+            assert run.record.files.outputs.declarations is None
             assert run.record.finished_at is None and not outcomes
         return collect(target, files, **kwargs)
 
@@ -99,7 +100,7 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
             assert entered.wait(5)
             cancelled = second.cancel(run.id)
             assert cancelled.state is RunState.CANCELLED
-            assert cancelled.file_state in (RunFileState.WAITING, RunFileState.DISCOVERING)
+            assert cancelled.file_state in (RunFileState.WAITING, RunFileState.FINALIZING)
             assert cancelled.is_active
             assert second.store.get(run.id).state is RunState.CANCELLED
             assert second.store.runs(active=True) == (cancelled,)
@@ -163,7 +164,7 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
     stale = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
         processing_required=processing_required, backend=BackendConfig("not-installed"), files=manifest))
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
-                           file_state=RunFileState.DISCOVERING, message="older diagnostic")
+                           file_state=RunFileState.FINALIZING, message="older diagnostic")
     latest = save_snapshot(record, message="latest native diagnostic")
     if route == "retry":
         files = latest.files.with_outputs(selected_outputs(latest.files.outputs.publish_results({
@@ -267,8 +268,8 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         assert cancelled.state == RunState.CANCELLED
         assert cancelled.return_code == (None if publication == "cancelled_no_code" else -15)
         if publication != "cancelled_no_code":
-            expected = {"pending": RunFileState.WAITING, "ready": RunFileState.DISCOVERING,
-                        "failed": RunFileState.DISCOVERING if owned else RunFileState.FAILED}[publication]
+            expected = {"pending": RunFileState.WAITING, "ready": RunFileState.FINALIZING,
+                        "failed": RunFileState.FINALIZING if owned else RunFileState.FAILED}[publication]
             assert cancelled.file_state == expected
         assert cancelled.files.outputs.captured_at is None
         if publication == "failed":
@@ -382,7 +383,7 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
         with pytest.raises(ValueError, match="available target"):
             manager.collect_files(record)
         assert manager.store.get(record.id) == record
-        assert record.file_state == RunFileState.DISCOVERING
+        assert record.file_state == RunFileState.FINALIZING
         from kkrunner.runs.processing import ProcessingPending
 
         run = manager.attach(record)
@@ -532,7 +533,7 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
         confirmed, error = finish_files(record, retrieve_ended=False)
     assert error is None
     if mode == "remote":
-        assert confirmed == record and confirmed.file_state == RunFileState.DISCOVERING
+        assert confirmed == record and confirmed.file_state == RunFileState.FINALIZING
     else:
         assert confirmed.file_state == RunFileState.DONE
         assert confirmed.files.outputs.captured_at is not None
@@ -565,7 +566,7 @@ def test_collection_classifies_file_evidence(tmp_path, target_kind, decision, fa
         record = record.update_native(ExecutionStatus(
             RunState.FAILED if decision == "launch" else RunState.FINISHED,
             failure_phase=FailurePhase.LAUNCH if decision == "launch" else None,
-        )).update_files(file_state=RunFileState.COLLECTING)
+        ))
     fields = record.collection_fields(skip=decision == "skip")
     assert fields["file_state"] == (RunFileState.FAILED if failed else RunFileState.DONE)
     assert fields["file_failure_phase"] == (
@@ -599,7 +600,7 @@ def test_refresh_respects_publication_evidence_and_file_ownership(tmp_path, monk
             for method in ("get", "observation_lock"):
                 patch.setattr(RunStore, method, lambda *_: pytest.fail("Owned refresh needs only a native update"))
             run.refresh()
-        assert (run.state, run.file_state) == (RunState.FINISHED, RunFileState.DISCOVERING if publication is False else RunFileState.WAITING)
+        assert (run.state, run.file_state) == (RunState.FINISHED, RunFileState.FINALIZING if publication is False else RunFileState.WAITING)
     finally:
         run.close()
     run.refresh()
@@ -645,7 +646,7 @@ def test_refresh_observes_native_exit_while_listener_is_stalled(tmp_path, monkey
                 assert time.monotonic() < deadline, "Native process exit was not observable"
                 time.sleep(.01)
             assert run.state.is_terminal
-            assert run.file_state in (RunFileState.WAITING, RunFileState.DISCOVERING)
+            assert run.file_state in (RunFileState.WAITING, RunFileState.FINALIZING)
             assert run.record.is_active
             if tracked:
                 assert run.record.state.is_terminal
@@ -803,6 +804,6 @@ def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path
         assert run.refresh() == status.state
         assert run.record.files == files
         assert path.read_text() == "previous output"
-    assert run.file_state == RunFileState.DISCOVERING
+    assert run.file_state == RunFileState.FINALIZING
     assert run.record.return_code == 0
 

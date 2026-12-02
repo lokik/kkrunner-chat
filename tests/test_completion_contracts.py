@@ -251,7 +251,7 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         files = record.files.with_outputs(OutputFiles(declarations=None, members=(
             FileEntry(path, availability_state="available"), FileEntry(part, availability_state="available"),
         ), stdout_index=0))
-        record = save_snapshot(record, file_state=RunFileState.COLLECTING, files=files)
+        record = save_snapshot(record, file_state=RunFileState.FINALIZING, files=files)
         (tmp_path / "part-later.dat").write_text("not selected")
         monkeypatch.setattr(file_session_module, "discover_results", unexpected)
     elif stage != "discovering":
@@ -765,7 +765,7 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     record = manager.reserve(run.record)
     run._process_result = None
     run._record = save_snapshot(
-        record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING,
+        record, state=RunState.FINISHED, file_state=RunFileState.FINALIZING,
         execution=record.execution.submitted("native"),
         files=record.files.with_outputs(selected_outputs(record.files.outputs)),
     )
@@ -846,7 +846,7 @@ def test_file_completion_closes_streams_before_pending_or_incomplete_result(
     run._finish(handles=(SimpleNamespace(close=close),), error=original if observation_fails else None)
     assert run.exception is (original if observation_fails else close_error)
     assert run.state == status.state
-    assert run.file_state == (RunFileState.DISCOVERING if interrupted else
+    assert run.file_state == (RunFileState.FINALIZING if interrupted else
                               RunFileState.WAITING if terminal else RunFileState.NEW)
     assert run.record.is_active and run.record.file_failure_phase is None and run.record.file_message is None
     if terminal:
@@ -907,7 +907,8 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
     assert caught.value is failure
     saved = manager.store.get(record.id if historical else run.id)
     assert saved.state == RunState.FINISHED
-    assert saved.file_state == RunFileState.COLLECTING
+    assert saved.file_state == RunFileState.FINALIZING
+    assert saved.files.outputs.declarations is None
     assert saved.files.outputs.captured_at is None
     assert saved.file_failure_phase is None
     if progress == "changed":
@@ -921,13 +922,13 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
         assert run.record == saved
 
 
-@pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.COLLECTING),
+@pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.FINALIZING),
     (False, RunFileState.READY), (True, RunFileState.POSTPROCESSING)])
 def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, historical, cancel_at):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
     record = record.update_native(ExecutionStatus(RunState.FINISHED))
-    assert record.file_state == RunFileState.DISCOVERING
+    assert record.file_state == RunFileState.FINALIZING
     retry = cancel_at == RunFileState.POSTPROCESSING
     if retry:
         record = manager.collect_files(record)
@@ -936,7 +937,7 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
     update_files = RunRecord.update_files
 
     def publish(record, **fields):
-        if fields.get("file_state") == cancel_at:
+        if fields.get("file_state", record.file_state) == cancel_at:
             record = record.update_native(ExecutionStatus(RunState.CANCELLED, return_code=1))
         confirmed = update_files(record, **fields)
         writes.append(confirmed.file_state)
@@ -958,7 +959,7 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
         assert run.result.state == RunState.CANCELLED
         completed = run.record
 
-    assert writes == ([RunFileState.DONE] if retry else [RunFileState.COLLECTING, RunFileState.DONE])
+    assert writes == ([RunFileState.DONE] if retry else [RunFileState.FINALIZING, RunFileState.DONE])
     assert completed == manager.store.get(record.id)
     assert completed.state == RunState.CANCELLED
     assert completed.return_code == 1
@@ -987,15 +988,13 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     processing = stage in ("checkpoint", "capture", "claim", "result")
-    phase, previous = {
-        "checkpoint": (RunFileState.COLLECTING, RunFileState.DISCOVERING),
-        "partial": (RunFileState.COLLECTING, RunFileState.COLLECTING),
-        "capture": (RunFileState.READY, RunFileState.COLLECTING),
-        "claim": (RunFileState.POSTPROCESSING, RunFileState.READY),
-        "result": (RunFileState.POSTPROCESSED, RunFileState.POSTPROCESSING),
-        "validate_collection": (RunFileState.FAILED, RunFileState.DISCOVERING),
-        "collect_results": (RunFileState.FAILED, RunFileState.COLLECTING),
-    }[stage]
+    phase = {
+        "capture": RunFileState.READY, "claim": RunFileState.POSTPROCESSING,
+        "result": RunFileState.POSTPROCESSED,
+        "validate_collection": RunFileState.FAILED, "collect_results": RunFileState.FAILED,
+    }.get(stage, RunFileState.FINALIZING)
+    previous = {"claim": RunFileState.READY, "result": RunFileState.POSTPROCESSING}.get(
+        stage, RunFileState.FINALIZING)
     attempts, processed, acknowledged = [], [], []
     failure = error_type("publication uncertain")
     collection_error = OSError("collection failed")
@@ -1039,13 +1038,12 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
 
         monkeypatch.setattr(file_session_module, stage, fail)
 
-    collecting_writes = 0
     write = records.durable_write_json
 
     def interrupt(path, data, **kwargs):
-        nonlocal collecting_writes
-        collecting_writes += data["file_state"] == RunFileState.COLLECTING
-        if data["file_state"] == phase and (stage != "partial" or collecting_writes == 2):
+        members = data["files"]["outputs"]["members"]
+        if data["file_state"] == phase and (stage != "partial" or (
+                members and members[0]["availability_message"] == "partial transfer diagnostic")):
             attempts.append(data)
             if committed:
                 write(path, data, **kwargs)
@@ -1075,10 +1073,10 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
 
     assert len(attempts) == 1
     assert attempts[0]["id"] == run_id
-    assert attempts[0]["file_state"] == phase
     saved = RunStore(manager.store.directory).get(run_id)
     assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
     assert saved.file_state == (phase if committed else previous)
+    assert (saved.files.outputs.declarations is not None) == (stage in ("checkpoint", "validate_collection") and not committed)
     if stage == "partial":
         assert (saved.files.outputs.stdout.availability_message == "partial transfer diagnostic") is committed
     assert output.read_text() == "result\n"
