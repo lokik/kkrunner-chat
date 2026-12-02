@@ -91,7 +91,8 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     source.write_bytes(payload)
     destination = tmp_path / "observed.bin"
     destination.write_bytes(b"old snapshot")
-    assert snapshot_file(run, "result.dat") == payload
+    entry = ordinary_outputs(run.files.outputs)[0] if tracked else run.files.outputs.stdout
+    assert snapshot_file(run, entry) == payload
     assert snapshot_file(run, "result.dat", destination=destination) == destination
     assert destination.read_bytes() == source.read_bytes() == payload
     source.write_bytes(b"partial\x00more")
@@ -118,7 +119,9 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
         monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             snapshot_file(unmapped, "result.dat")
-    assert manager.store.get(run.id) == saved
+    assert manager.store.get(saved.id) == saved
+    if not tracked:
+        assert run.store is None and manager.store.runs() == (saved,)
 
 
 @pytest.mark.parametrize("shared", [False, True])
