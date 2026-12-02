@@ -270,8 +270,8 @@ def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypa
 
 @pytest.mark.parametrize("when", ["before", "during", "fifo"])
 def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when):
-    from kkrunner.files import FileVersion
-    from kkrunner.files.availability import snapshot_paths
+    from kkrunner.files import FileEntry, FileVersion
+    from kkrunner.files.availability import capture_members
 
     path = tmp_path / "output"
     path.write_bytes(b"published")
@@ -301,10 +301,10 @@ def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when
 
     monkeypatch.setattr(run_files_module, "sync_file_data", synchronize)
     monkeypatch.setattr(os, "fsync", fsync)
-    versions = {str(path): previous}
+    entry = FileEntry(path, version=previous, availability_state="available")
     with pytest.raises((OSError, ValueError), match="changed|regular file"):
-        snapshot_paths(versions, sync=True)
-    assert versions[str(path)] is previous
+        capture_members((entry,), sync=True)
+    assert entry.version is previous
     assert len(synced) == (1 if when == "during" else 0)
 
 

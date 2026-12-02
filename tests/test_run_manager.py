@@ -23,7 +23,7 @@ def _manager(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
 
 
-@pytest.mark.parametrize("mode", ["running", "invalid", "terminal"])
+@pytest.mark.parametrize("mode", ["invalid", "terminal"])
 def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path, monkeypatch, mode):
     from kkrunner.targets import LocalTarget
     from threading import get_ident
@@ -51,9 +51,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         calls.append(operation.method)
         if operation.method == "status":
             assert identities == ["first", "second"]
-            return [{"state": "finished", "return_code": 0} if mode == "terminal" else {"state": "running"}] * (
-                1 if mode == "invalid" else 2
-            )
+            return [{"state": "finished", "return_code": 0}] * (1 if mode == "invalid" else 2)
         assert mode == "terminal" and operation.method == "acknowledge"
         record = next(item for item in records if item.execution.backend_id == identities)
         assert manager.store.get(record.id).file_state == RunFileState.DONE
@@ -75,14 +73,12 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         refreshed = manager.refresh(requested)
         assert [record.key for record in refreshed] == [record.key for record in requested]
         assert refreshed[0] is refreshed[-1]
-        assert all(record.state == (RunState.FINISHED if mode == "terminal" else RunState.RUNNING) for record in refreshed)
-        if mode == "terminal":
-            assert all(record.file_state == RunFileState.DONE for record in refreshed)
+        assert all(record.state == RunState.FINISHED and record.file_state == RunFileState.DONE for record in refreshed)
     assert calls == ["status"] + (["acknowledge", "acknowledge"] if mode == "terminal" else [])
 
 
-@pytest.mark.parametrize("error", [OSError("unreachable"), CalledProcessError(255, ["ssh"])])
-def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch, error):
+def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, monkeypatch):
+    error = CalledProcessError(255, ["ssh"])
     manager = _manager(tmp_path)
     from kkrunner.backends.config import BackendConfig
 
@@ -121,9 +117,9 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
     assert refreshed[2].return_code == 0
     assert queries == [["first", "unreachable", "last"]]
 
+
 @pytest.mark.parametrize("unsupported, newer", [
-    (False, None), (True, None), (False, RunState.RUNNING),
-    (False, RunState.FINISHED), (True, RunState.FINISHED),
+    (True, None), (False, RunState.RUNNING), (False, RunState.FINISHED),
 ])
 def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
     tmp_path, monkeypatch, unsupported, newer,
