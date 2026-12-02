@@ -162,88 +162,67 @@ async def test_file_observation_failure_preserves_borrowed_native_completion(tmp
             completion.cancel()
 
 
-@pytest.mark.parametrize("complete_from", ["delivery", "scheduler", "late_file"])
+@pytest.mark.parametrize("scenario", ["delivery", "scheduler", "late_file", "remove", "truncate"])
 @async_test
-async def test_terminal_output_drain_is_bounded_when_producer_keeps_writing(tmp_path, complete_from):
-    path = tmp_path / "stream"
-    initial = b"A" * (65536 * (10 if complete_from == "scheduler" else 2))
-    if complete_from != "late_file":
+async def test_terminal_output_drain_uses_one_frozen_range(tmp_path, monkeypatch, scenario):
+    path = tmp_path / "out"
+    initial = b"A" * (65536 * (10 if scenario == "scheduler" else 3 if scenario in ("remove", "truncate") else 2))
+    if scenario != "late_file":
         path.write_bytes(initial)
-    received = []
+    snapshots, received = [], []
     finished = asyncio.get_running_loop().create_future()
+
+    if scenario in ("remove", "truncate"):
+        def snapshot(paths, sources, **options):
+            sizes = output_sizes(paths, sources, **options)
+            snapshots.append(sizes)
+            if len(snapshots) == 1:
+                if scenario == "remove":
+                    path.unlink()
+                else:
+                    path.write_bytes(b"")
+            return sizes
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", snapshot)
 
     async def mark_terminal():
         await asyncio.sleep(0)
-        if complete_from == "late_file":
+        if scenario == "late_file":
             path.write_bytes(b"last bytes")
         finished.set_result("finished")
 
     def on_chunk(kind, data, *, offset):
         received.append(data)
-        with path.open("ab") as sink:
-            sink.write(data if complete_from == "scheduler" else b"more data")
-        if complete_from == "delivery" and not finished.done():
+        if scenario not in ("remove", "truncate"):
+            with path.open("ab") as sink:
+                sink.write(data if scenario == "scheduler" else b"more data")
+        if scenario in ("delivery", "remove", "truncate") and not finished.done():
             finished.set_result("finished")
 
-    completion = asyncio.create_task(mark_terminal()) if complete_from != "delivery" else None
+    completion = asyncio.create_task(mark_terminal()) if scenario in ("scheduler", "late_file") else None
     try:
-        assert await asyncio.wait_for(_read_files(
-            {"out": path}, on_chunk, finished, poll_interval=.01,
-        ), 3) is True
-        assert finished.result() == "finished"
-        if complete_from == "delivery":
-            assert b"".join(received) == initial + b"more data"
-        elif complete_from == "late_file":
-            assert received == [b"last bytes"]
+        following = _read_files({"out": path}, on_chunk, finished, poll_interval=.01)
+        if scenario == "truncate":
+            with pytest.raises(ValueError, match="Frozen output range was truncated"):
+                await asyncio.wait_for(following, 3)
+            assert received == [initial[:65536]]
         else:
-            assert 0 < len(received) < 100
-        assert path.stat().st_size > len(b"".join(received))
+            assert await asyncio.wait_for(following, 3) is True
+            if scenario == "delivery":
+                assert b"".join(received) == initial + b"more data"
+            elif scenario == "late_file":
+                assert received == [b"last bytes"]
+            elif scenario == "remove":
+                assert b"".join(received) == initial
+            else:
+                assert 0 < len(received) < 100
+        assert finished.result() == "finished"
+        if snapshots:
+            assert snapshots[0] == {"out": len(initial)}
+        else:
+            assert path.stat().st_size > len(b"".join(received))
     finally:
         if completion is not None:
             await completion
-
-
-@pytest.mark.parametrize("change", ("remove", "truncate"))
-@async_test
-async def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, monkeypatch, change):
-    """Removing a pathname retains its inode; truncating that inode is an error."""
-
-    path = tmp_path / "out"
-    path.write_bytes(b"X" * (65536 * 3))
-
-    snapshots = []
-
-    def snapshot(paths, sources, **options):
-        sizes = output_sizes(paths, sources, **options)
-        snapshots.append(sizes)
-        if len(snapshots) == 1:
-            if change == "remove":
-                path.unlink()
-            else:
-                path.write_bytes(b"")
-        return sizes
-
-    monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", snapshot)
-
-    finished = asyncio.get_running_loop().create_future()
-    seen = []
-
-    def emit(kind, data, *, offset):
-        seen.append(data)
-        if not finished.done():
-            finished.set_result("finished")
-
-    following = _read_files(
-        {"out": path}, emit, finished, poll_interval=0.01,
-    )
-    if change == "remove":
-        assert await asyncio.wait_for(following, 1) is True
-        assert b"".join(seen) == b"X" * (65536 * 3)
-    else:
-        with pytest.raises(ValueError, match="Frozen output range was truncated"):
-            await asyncio.wait_for(following, 1)
-        assert seen == [b"X" * 65536]
-    assert snapshots[0] == {"out": 65536 * 3}
 
 
 @pytest.mark.parametrize("scenario", ["append", "reuse-paused"])
