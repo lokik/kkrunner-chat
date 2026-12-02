@@ -99,50 +99,46 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
             RunRecord.new(directory=tmp_path, run_id=invalid)
 
 
-@pytest.mark.parametrize("field, name", [
-    ("local_path", "relative"), ("local_path", "/local/../input"),
-    ("remote_path", "~/input"), ("remote_path", "/remote/../input"),
-    ("input_path", "relative"), ("stdin_path", "/local/../input"), ("optional", True),
+@pytest.mark.parametrize("field, value, materialized, error", [
+    ("local_path", "relative", False, "canonical absolute pathname"),
+    ("local_path", "/local/../input", False, "canonical absolute pathname"),
+    ("remote_path", "~/input", False, "canonical absolute pathname"),
+    ("remote_path", "/remote/../input", False, "canonical absolute pathname"),
+    ("input_path", "relative", False, "literal input declaration"),
+    ("stdin_path", "/local/../input", False, "literal input declaration"),
+    ("input_path", "relative", True, "canonical absolute pathname"),
+    ("stdin_path", "/local/../input", True, "canonical absolute pathname"),
+    ("optional", True, False, "required literal input declaration"),
+    ("captured_at", "captured", False, "Final capture requires materialized outputs"),
+    ("members", "pattern", True, "concrete"), ("caches", "pattern", True, "concrete"),
+    ("input_members", "pattern", True, "require literal"),
+    ("members", "duplicate", True, "Duplicate recorded result member"),
+    ("caches", "duplicate", True, "Duplicate recorded result member"),
 ])
-def test_file_decoder_rejects_invalid_names_and_roles(field, name):
+def test_file_decoder_rejects_inconsistent_membership(field, value, materialized, error):
     from dataclasses import asdict
 
-    data = asdict(FileManifest(input_declarations=(FileEntry("/local/input", "/remote/input"),),
-                               input_path="/local/input", stdin_path="/local/input"))
-    if field in ("local_path", "remote_path", "optional"):
-        data["input_declarations"][0][field] = name
-    else:
-        data[field] = name
-        with pytest.raises(ValueError, match="literal input declaration"):
-            FileManifest.from_dict(data)
-        data["input_declarations"] = None
-    error = "required literal input declaration" if field == "optional" else "canonical absolute pathname"
-    with pytest.raises(ValueError, match=error):
-        FileManifest.from_dict(data)
-
-
-@pytest.mark.parametrize("role, error", [
-    ("captured_at", "Final capture requires materialized outputs"),
-    ("members", "concrete"), ("caches", "concrete"), ("input_members", "require literal"),
-    ("duplicate-output", "Duplicate recorded result member"), ("duplicate-cache", "Duplicate recorded result member"),
-])
-def test_decoder_rejects_inconsistent_membership(tmp_path, role, error):
-    from dataclasses import asdict
-
+    entry = asdict(FileEntry("/local/input", "/remote/input"))
     data = asdict(FileManifest())
-    entry = asdict(FileEntry(tmp_path / "*.cache", kind="pattern"))
-    if role == "captured_at":
-        data["outputs"][role] = "captured"
-    elif role == "input_members":
-        data["input_declarations"] = None
-        data[role] = [entry]
+    if field in ("local_path", "remote_path", "optional", "input_path", "stdin_path"):
+        data.update(input_path="/local/input", stdin_path="/local/input",
+                    input_declarations=None if materialized else [entry])
+        if field in ("input_path", "stdin_path"):
+            data[field] = value
+        else:
+            entry[field] = value
+    elif field == "captured_at":
+        data["outputs"][field] = value
+    elif field == "input_members":
+        data.update(input_declarations=None, input_members=[asdict(FileEntry("/local/*.cache", kind="pattern"))])
     else:
-        data["outputs"]["declarations"] = None
-        if role.startswith("duplicate-"):
-            entry = asdict(FileEntry(tmp_path / "out", "/remote/out"))
-            data["outputs"]["members"] = [entry]
-            role = "members" if role == "duplicate-output" else "caches"
-        data["outputs"][role] = [*data["outputs"][role], entry]
+        outputs = data["outputs"]
+        outputs["declarations"] = None
+        if value == "duplicate":
+            outputs["members"] = [entry]
+            outputs[field] = [*outputs[field], entry]
+        else:
+            outputs[field] = [asdict(FileEntry("/local/*.cache", kind="pattern"))]
     with pytest.raises(ValueError, match=error):
         FileManifest.from_dict(data)
 

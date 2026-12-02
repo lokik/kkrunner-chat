@@ -52,30 +52,6 @@ def test_epoch_identity_rejects_recycled_and_dead_processes(monkeypatch):
         assert ProcessIdentity.read(42) is None
 
 
-@pytest.mark.parametrize("error, operation", [
-    (psutil.NoSuchProcess(42), "Process"),
-    (psutil.AccessDenied(42), "create_time"),
-    (psutil.ZombieProcess(42), "status"),
-    (psutil.NoSuchProcess(42), "is_running"),
-    (psutil.AccessDenied(42), "is_running"),
-])
-def test_failed_read_never_confirms_identity(monkeypatch, error, operation):
-    fake_process(monkeypatch)
-
-    def fail(*args):
-        raise error
-
-    if operation == "Process":
-        monkeypatch.setattr(psutil, operation, fail)
-    else:
-        monkeypatch.setattr(psutil.Process, operation, fail)
-    identity = ProcessIdentity(42, 1_700_001_234.56, "epoch")
-    if isinstance(error, psutil.NoSuchProcess):
-        assert identity.is_running() is False
-    else:
-        assert identity.is_running() is None
-
-
 @pytest.mark.parametrize("pid", [True, 0, -1, "42", None])
 def test_invalid_pid_is_not_probed(monkeypatch, pid):
     monkeypatch.setattr(psutil, "Process", lambda pid: pytest.fail("Invalid PID must not reach psutil"))
@@ -169,9 +145,22 @@ def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse_and_exit(
     ("read_boot_id", FileNotFoundError, None), ("read_boot_id", ValueError, None),
     ("read_process_stat", OSError, None), ("read_process_stat", IndexError, None),
     ("read_proc_stat", FileNotFoundError, True), ("read_proc_stat", FileNotFoundError, False),
+    ("Process", psutil.NoSuchProcess, False), ("create_time", psutil.AccessDenied, None),
+    ("status", psutil.ZombieProcess, False), ("is_running", psutil.NoSuchProcess, False),
+    ("is_running", psutil.AccessDenied, None),
 ])
-def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeypatch, operation, error, exists):
-    original = ProcessIdentity.read(42)
+def test_failed_read_never_confirms_identity(request, monkeypatch, operation, error, exists):
+    if issubclass(error, psutil.Error):
+        fake_process(monkeypatch)
+        identity = ProcessIdentity.read(42)
+        target = psutil if operation == "Process" else psutil.Process
+        def fail(*args):
+            raise error(42)
+        monkeypatch.setattr(target, operation, fail)
+        assert identity.is_running() is exists
+        return
+    request.getfixturevalue("synthetic_linux_proc")
+    identity = ProcessIdentity.read(42)
 
     def fail(*args):
         raise error("unavailable")
@@ -180,20 +169,15 @@ def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeyp
         monkeypatch.setattr(identity_module, operation, fail)
         with pytest.raises(error):
             ProcessIdentity.read(42)
-        assert original.is_running() is None
+        assert identity.is_running() is None
         return
-
     monkeypatch.setattr(procfs, operation, fail)
-
     def probe(pid, sig):
         assert (pid, sig) == (42, 0)
         if not exists:
             raise ProcessLookupError(pid)
-
     monkeypatch.setattr(os, "kill", probe)
-    assert original.is_running() is (None if exists else False)
+    assert identity.is_running() is (None if exists else False)
     if exists:
-        def denied(*args):
-            raise PermissionError("unavailable")
-        monkeypatch.setattr(os, "kill", denied)
-        assert original.is_running() is None
+        monkeypatch.setattr(os, "kill", lambda *_: (_ for _ in ()).throw(PermissionError("unavailable")))
+        assert identity.is_running() is None
