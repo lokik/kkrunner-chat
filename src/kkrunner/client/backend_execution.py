@@ -108,18 +108,18 @@ async def follow_native(execution, on_output, *, subscription, follow_options, c
                                receive, subscription=subscription, **follow_options)
 
 
-def complete_output(target, status, delivery, on_output, *, subscription=None,
-                    follow_options, lost=False, replay=True, wait=run_on_client_loop_sync):
-    """Settle optional named output after native observation, independently of publication."""
+def complete_output(target, delivery, on_output, *, state, failure_phase, output_pending,
+                    subscription=None, follow_options, lost=False, replay=True, wait=run_on_client_loop_sync):
+    """Complete delivery in place using already known native facts."""
     if (delivery.get("output_error") is not None or delivery.get("output_drained") is True
-            or not status.state.is_terminal or status.output_pending
+            or not state.is_terminal or output_pending
             or subscription is not None and not subscription.enabled):
-        return delivery
+        return
     options = follow_options
-    if status.failure_phase in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION):
+    if failure_phase in (FailurePhase.LAUNCH, FailurePhase.SUBMISSION):
         if lost and any(options[key] not in (0, None) for key in ("stdout_offset", "stderr_offset")):
             delivery["output_error"] = "Offset is beyond the spool of a calculation that never started"
-        return delivery
+        return
     named = bool(options["stdout_path"] or options["stderr_path"])
     error = None
     if lost:
@@ -142,7 +142,6 @@ def complete_output(target, status, delivery, on_output, *, subscription=None,
             delivery["output_error"] = str(exc) or type(exc).__name__
     if error is not None:
         delivery.setdefault("output_error", error)
-    return delivery
 
 
 def recover_observation(execution, failure):
@@ -170,8 +169,9 @@ def follow_saved_execution(execution, on_output, *, from_start=False, stdout_pat
         if not lost:
             raise
         delivery = {}
-    delivery = complete_output(execution.target, status, delivery, on_output,
-                               follow_options=follow_options, lost=lost)
+    complete_output(execution.target, delivery, on_output, state=status.state,
+                    failure_phase=status.failure_phase, output_pending=status.output_pending,
+                    follow_options=follow_options, lost=lost)
     return dict(status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
                              error=status.message, output_pending=status.output_pending, file_error=status.file_error),
                 **delivery)

@@ -190,6 +190,9 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
 
             assert run.execution.backend_id is not None
             attached = _processed(status, _executor(), record=run, output_listener=receive)
+            if attach_after_exit:
+                monkeypatch.setattr("kkrunner.client.backend_execution.follow_native",
+                                    lambda *a, **k: pytest.fail("Confirmed exit must not re-enter native observation"))
             attached_result = pool.submit(attached.wait)
             if not attach_after_exit:
                 assert attached_ready.wait(5)

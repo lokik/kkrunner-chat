@@ -269,7 +269,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
     files = WorkingDirectory(str(tmp_path)), file_fixture(target, FileManifest())
     job = native_run(client=execution_configuration(SupervisedBackend, target=target),
                      files=files, backend_id="opaque", detached=detached,
-                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
+                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
                                      if terminal else ExecutionStatus(RunState.RUNNING)))
     if terminal:
         monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
@@ -296,7 +296,7 @@ def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, det
 def test_interrupted_observer_does_not_publish_loss_after_native_completion(terminal, monkeypatch):
     execution = _BackendExecution()
     job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
-                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
+                     initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
                                      if terminal else ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")))
     async def follow(*args, **kwargs):
         raise asyncio.CancelledError("Observer interrupted")
@@ -320,12 +320,14 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     execution.native_status = (ExecutionStatus(RunState.FINISHED, return_code=0)
                                if terminal else ExecutionStatus(RunState.RUNNING))
     job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
-                     initial_status=execution.native_status)
+                     initial_status=ExecutionStatus(RunState.RUNNING))
     error = error_type("native observation failed")
     interruption = KeyboardInterrupt("caller interrupted")
     original_wait = run_module.wait_on_client_loop
 
     async def follow(*args, **kwargs):
+        if terminal:
+            job._record_native(execution.native_status)
         raise error
 
     def wait_for_native(*args, **kwargs):
@@ -467,32 +469,6 @@ def test_named_output_replay_after_native_completion(tmp_path, submitting, deliv
     replay = subscription != "none" and drained is not True
     assert calls == ["submit" if submitting else "follow"] + (["replay"] if replay else [])
     assert "".join(seen) == (data.decode() if subscription != "none" else "")
-
-
-@pytest.mark.parametrize("reply", [None, {"state": "unknown"}, {"state": "finished", "return_code": None}])
-def test_reattached_terminal_result_survives_output_observation_failure(tmp_path, reply, monkeypatch, caplog):
-    from kkrunner.backends import DirectBackend
-
-    from kkrunner.targets import LocalTarget
-
-    class Transport(LocalTarget):
-        async def follow(self, *args, **kwargs):
-            if reply is None:
-                raise OSError("output connection lost")
-            return decode_reply(reply)
-
-        async def call_async(self, *args, **kwargs):
-            pytest.fail("A known terminal outcome requires no new status query")
-
-    job = native_run(client=execution_configuration("direct", target=Transport()), backend_id="existing", initial_status=ExecutionStatus(RunState.FINISHED, return_code=0), detached=True)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *args: pytest.fail("A known terminal outcome requires no new status query"))
-    monkeypatch.setattr(job, "_observation_lost", lambda *args, **kwargs:
-                        pytest.fail("Confirmed terminal state needs no loss publication"))
-    result = drive_native(job)
-    assert result.state == RunState.FINISHED
-    assert result.return_code == 0
-    if reply is None:
-        assert "Output observation interrupted: output connection lost" in caplog.messages
 
 
 @pytest.mark.parametrize("initial", [
@@ -838,7 +814,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["io", "stop", "interrupt", "pending", "late_listener"])
+@pytest.mark.parametrize("failure", ["io", "known_io", "stop", "interrupt", "pending", "late_listener"])
 def test_native_receipt_is_committed_before_optional_replay(failure, caplog, monkeypatch):
     """Output delivery can neither erase a confirmed result nor require a status query."""
     from tests._helpers import native_call_run
@@ -871,6 +847,9 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
             pytest.fail("Confirmed native receipt requires no further status query")
 
     run = native_call_run(BackendConfig("psij"), Target(), backend_id="accepted", detached=True)
+    if failure == "known_io":
+        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        monkeypatch.setattr(run, "_record_native", lambda *a, **k: pytest.fail("Do not republish known facts"))
     seen = []
     listener = lambda text, kind: seen.append((text, kind))
     if failure == "late_listener":
@@ -893,8 +872,9 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
     assert run.record.state is RunState.FINISHED
     assert run.record.return_code == 0
     assert run._observer is None
-    assert calls == (["native"] if failure == "pending" else ["native", "replay"])
-    if failure == "io":
+    expected = {"pending": ["native"], "known_io": ["replay"]}
+    assert calls == expected.get(failure, ["native", "replay"])
+    if failure in ("io", "known_io"):
         assert "Output delivery failed: replay failed" in caplog.text
     if failure == "pending":
         assert run.record.file_state is RunFileState.WAITING

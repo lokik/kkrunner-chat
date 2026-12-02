@@ -395,6 +395,7 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change)
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
     from kkrunner import ProcessingPending, Run
     from kkrunner.targets import LocalTarget
+    from kkrunner.backends.config import BackendConfig
     from kkrunner.execution import FailurePhase
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -403,6 +404,7 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     processing = stage in ("discovering", "ready", "processed")
     stale = manager.store.save(RunRecord.new(
         store=manager.store, directory=tmp_path, processing_required=processing,
+        backend=BackendConfig("retired") if stage == "discovering" else None,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0)),
     ))
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING)
@@ -411,8 +413,14 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     def unexpected(*args, **kwargs):
         pytest.fail("Confirmed local files need no native observation")
 
-    for method in ("call", "open_call", "follow"):
-        monkeypatch.setattr(LocalTarget, method, unexpected)
+    open_call = LocalTarget.open_call
+
+    async def replay(target, operation, *args, **kwargs):
+        assert stage == "discovering" and operation.backend is None
+        return await open_call(target, operation, *args, **kwargs)
+
+    monkeypatch.setattr(LocalTarget, "open_call", replay)
+    monkeypatch.setattr(LocalTarget, "call", unexpected)
     if stage == "download_failed":
         record = save_snapshot(record, file_state=RunFileState.FAILED,
                                file_failure_phase=FailurePhase.DOWNLOAD, file_message="test transfer failure")
@@ -430,8 +438,13 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         processed.append(outcome)
         return "parsed"
 
+    seen = []
     options = dict(process_result=process if processing else None, callback=notified.append)
+    if stage == "discovering":
+        assert record.execution.backend_id is None and not record.execution.available
+        options["output_listener"] = lambda text, kind: seen.append((text, kind))
     run = manager.attach(stale, **options) if stage == "discovering" else Run(record=stale, **options)
+    assert not seen
     if stage == "download_failed":
         with pytest.raises(RuntimeError, match="test transfer failure"):
             run.wait()
@@ -450,6 +463,7 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         assert notified == [result]
         assert run.file_state == RunFileState.DONE
     assert len(processed) == int(stage in ("ready", "discovering"))
+    assert seen == ([("confirmed result", "out")] if stage == "discovering" else [])
     assert run.record == manager.store.get(record.id)
     if stage not in ("ready", "discovering"):
         assert run.record == record
