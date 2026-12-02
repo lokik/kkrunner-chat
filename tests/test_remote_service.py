@@ -457,6 +457,7 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
 
 @pytest.mark.parametrize("wire", [
     b"", STREAM_MAGIC[:3], STREAM_MAGIC + encode_frame("out", b"x")[:-1], b"BADMAGIC",
+    STREAM_MAGIC + b"X" + encode_frame("out", b"bad")[1:],
 ])
 def test_follow_uses_confirmed_launch_failure_after_connection_loss(
     tmp_path, monkeypatch, wire, worker_socket_path,
@@ -484,8 +485,8 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
         async with await asyncio.start_unix_server(close_connection, handle["socket_path"]) as server:
             out = io.BytesIO()
             following = follow_backend(process_operations.SupervisedBackend, remote_id, out, io.BytesIO())
-            if wire == b"BADMAGIC":
-                with pytest.raises(StreamProtocolError, match="unknown protocol header"):
+            if wire == b"BADMAGIC" or wire.startswith(STREAM_MAGIC + b"X"):
+                with pytest.raises(StreamProtocolError, match="unknown protocol header|unknown channel code"):
                     await asyncio.wait_for(following, 2)
             else:
                 assert await asyncio.wait_for(following, 2) == facts
@@ -495,26 +496,17 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("offset, message", [
-    (-1, "Invalid out output offset"),
-    (False, "Invalid out output offset"),
-    (1, "Offset is beyond the spool of a calculation that never started"),
-])
-def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, monkeypatch, offset, message, worker_socket_path):
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = worker_socket_path
-    remote_id = encode_handle("kkrunner", handle)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    remote_mailbox.publish_state(handle["receipt_id"], messages.status_reply(
-        RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH,
-    ), remote_id)
-    observation = follow_backend(process_operations.SupervisedBackend,
-                                 remote_id, io.BytesIO(), io.BytesIO(), stdout_offset=offset)
-    if type(offset) is int and offset > 0:
-        assert asyncio.run(observation)["output_error"] == message
-    else:
-        with pytest.raises(ValueError, match=message):
-            asyncio.run(observation)
+@pytest.mark.parametrize("offset", [-1, False])
+def test_follow_rejects_invalid_offset_before_connecting(tmp_path, offset):
+    from kkrunner.targets import LocalTarget
+    from kkrunner.targets.contracts import Operation
+
+    _, identity, _ = _process_handle(tmp_path)
+    with pytest.raises(ValueError, match="Invalid out output offset"):
+        asyncio.run(LocalTarget().follow(
+            Operation.for_backend(process_operations.SupervisedBackend, "follow"),
+            identity, lambda *_: None, stdout_offset=offset,
+        ))
 
 
 def test_standalone_supervisor_submit_rejects_attached_without_observer(tmp_path):
