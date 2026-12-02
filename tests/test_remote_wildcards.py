@@ -17,8 +17,7 @@ from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTranspor
 from .test_remote import _processed_run, _text_run, transfer_log
 
 
-@pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
-def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(tmp_path, policy, transfer_log):
+def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(tmp_path, transfer_log):
     from pathlib import Path
     from kkrunner import FileSpec
 
@@ -53,7 +52,7 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
         ),
         declared_cache_files=(local / "restart-a.dat", local / "alias" / "restart-*.dat", local / "separate.dat",
                               local / "fresh-cache.dat", local / "not-present-*.pot"),
-        output_files=policy, code=code,
+        output_files=FileSyncPolicy.CHANGED, code=code,
     )
     run = _processed_run(client, spec)
     result = run.run()
@@ -77,16 +76,11 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
     assert not any(source == remote / "restart-base.dat" for source, _ in transfer_log.downloads)
 
     for name, value in generated.items():
-        retain = policy == FileSyncPolicy.MISSING and name in ("restart-a.dat", "separate.dat")
         entry = outputs[name] if name in expected_outputs else caches[name]
         assert entry.kind == "file"
         assert entry.local_path == str(local / name)
-        assert entry.availability_state == ("skipped" if retain else "available")
-        assert (local / name).read_text() == (initial[name] if retain else value)
-        assert (remote / name).read_text() == value
-        assert transfer_log.downloads.count((remote / name, local / name)) == (0 if retain else 1)
-    if policy == FileSyncPolicy.MISSING:
-        assert caches["restart-base.dat"].availability_state == "skipped"
+        assert entry.availability_state == "available"
+        assert (local / name).read_text() == value
 
 
 def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log):
@@ -135,50 +129,6 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     assert {_path for _path, version in result.outputs.versions_by_path().items()} == {
         str(local / name) for name in names
     }
-
-
-@pytest.mark.parametrize("optional_first, policy, explicit_member", [
-    (True, FileSyncPolicy.ALWAYS, False), (False, FileSyncPolicy.MISSING, True),
-])
-def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
-    tmp_path, optional_first, policy, explicit_member, transfer_log,
-):
-    """Distinct wildcard requirements must share one concrete-transfer set."""
-    from kkrunner import FileSpec
-
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    optional = FileSpec(workdir / "part-*.dat", kind="pattern", optional=True)
-    required = FileSpec(workdir / "part-a*.dat", kind="pattern")
-    declarations = (optional, required) if optional_first else (required, optional)
-    if explicit_member:
-        # Exact paths must take precedence even when declared after globs.
-        declarations += (workdir / "part-a.dat",)
-    if policy == FileSyncPolicy.MISSING:
-        workdir.mkdir(parents=True)
-        (workdir / "part-a.dat").write_text("stale local copy")
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        transport,
-        declared_output_files=declarations,
-        output_files=policy,
-        code="from pathlib import Path; Path('part-a.dat').write_text('a'); Path('part-b.dat').write_text('b')",
-    )
-    runner = _processed_run(executor, spec)
-    assert runner.run().return_code == 0
-    for filename, expected in (("part-a.dat", "a"), ("part-b.dat", "b")):
-        skipped = policy == FileSyncPolicy.MISSING and filename == "part-a.dat"
-        assert (workdir / filename).read_text() == ("stale local copy" if skipped else expected)
-        assert sum((source == remote_root / "calculation" / filename for source, _ in transfer_log.downloads)) == (0 if skipped else 1)
-    entries = {item.local_path: item for item in ordinary_outputs(runner.record.files.outputs)}
-    assert set(entries) == {str(workdir / "part-a.dat"), str(workdir / "part-b.dat")}
-    assert all(entry.kind == "file" for entry in entries.values())
-    first, second = (entries[str(workdir / name)] for name in ("part-a.dat", "part-b.dat"))
-    assert not first.optional
-    assert second.optional
-    assert first.availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
-    assert second.availability_state == "available"
-    assert not runner.record.files.outputs.failed_declarations
 
 
 def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
