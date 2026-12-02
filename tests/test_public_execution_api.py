@@ -1,6 +1,7 @@
 """User-facing construction paths share the same execution contracts."""
 
 from kkrunner.runs.records import RunRecord
+from kkrunner.files import FileManifest
 from tests._helpers import reserve_submitting
 from tests._helpers import execution_configuration, configured_run, configured_command
 
