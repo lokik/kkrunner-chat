@@ -94,18 +94,13 @@ def follow_record(record, on_output, *, from_start=False):
 
 
 def apply_file_observation(record, *, status=None, before=None, collect=False,
-                            retrieve_ended=False, publish=None):
-    """Merge independent facts and settle files; recover unobserved publication under ownership."""
-    before = record if before is None else before
-    if status is not None and (status.output_pending is not None or record.store is None):
-        record = record.update_native(status, before=before, recover_unobserved=record.store is None)
+                            retrieve_ended=False):
+    """Merge facts and settle a stored record under its file reservation."""
+    if status is not None and status.output_pending is not None:
+        record = record.update_native(status, before=before)
         status = None
     if status is None and not record.file_completion_pending:
         return record
-    if record.store is None:
-        return finish_observed_files(
-            record, collect=collect, retrieve_ended=retrieve_ended, publish=publish,
-        )
     with ExitStack() as ownership:
         store, owned = ownership.enter_context(file_ownership(record, required=False))
         if status is not None:
