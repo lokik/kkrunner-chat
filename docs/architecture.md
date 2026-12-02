@@ -41,10 +41,10 @@ have no locking meaning. Clients must declare every read/write/cache footprint.
 
 RunRecord owns run identity, backend identity, manifest, namespaced
 JSON metadata, native and file state, and `processing_required`.
-Metadata is recursively immutable and cannot change through RunStore.update.
-RunStore.save creates a new record with a unique ID; all subsequent changes
-use its atomic update API. Updates require an existing record and never
-recreate forgotten history. Date sharding does not permit multiple records
+Metadata is recursively immutable. RunStore.save creates a new record with a
+unique ID; typed RunRecord lifecycle operations use one internal atomic
+transaction and never recreate forgotten history. The caller's reservation
+check runs after admission validation and before publication. Date sharding does not permit multiple records
 with the same ID.
 Only the current RunRecord schema and storage layout are supported. Active
 records belong in `active/`; terminal history is sharded by creation date.

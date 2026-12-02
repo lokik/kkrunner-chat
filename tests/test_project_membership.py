@@ -32,7 +32,7 @@ def _run(store, directory, *, project_id, state=RunState.FINISHED):
         metadata={"ase2sprkkr": {"task": "SCF"}},
     )
     record = store.save(record)
-    return store.update(record, lambda current: replace(current, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING))
+    return store._update(record, lambda current: replace(current, state=state, file_state=RunFileState.DONE if state.is_terminal else RunFileState.WAITING))
 
 
 def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path):

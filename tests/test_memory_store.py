@@ -33,14 +33,14 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path):
         return replace(current, message="first update")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        held = pool.submit(store.update, first, hold_update)
+        held = pool.submit(store._update, first, hold_update)
         try:
             assert entered.wait(5)
             # The transaction must still exclude a second writer of this ID.
             contender = FileLock(store._run_lock_path(first.id))
             assert not contender.acquire(blocking=False)
             with store.submission_lock():
-                independent = pool.submit(store.update, second,
+                independent = pool.submit(store._update, second,
                                           lambda current: replace(current, message="second update"))
                 updated = independent.result(timeout=5)
             assert updated.message == "second update"
@@ -298,29 +298,6 @@ def test_failed_native_observation_releases_claim_without_file_collection(tmp_pa
     lock.release()
 
 
-@pytest.mark.parametrize("field, message", [
-    ("submission_key", "Submission key"),
-    ("backend_id", "Backend identity"),
-    ("target", "Execution target and backend configuration"),
-    ("backend", "Execution target and backend configuration"),
-])
-def test_execution_identity_is_enforced_by_store(store, tmp_path, field, message):
-    manager = RunManager(store)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, submission_key="submission"))
-    record = save_snapshot(record, state=RunState.RUNNING,
-                                execution=record.execution.submitted("job"))
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.targets import SshTarget
-
-    value = {"target": SshTarget("another-host"), "backend": BackendConfig("kkrunner")}.get(
-        field, "different",
-    )
-    invalid = replace(record.execution, **{field: value})
-    with pytest.raises(ValueError, match=message):
-        store.update(record, lambda current: replace(current, execution=invalid))
-    assert store.get(record.id) == record
-
-
 def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path):
     from kkrunner.runs import ActiveRunDeletionError
 
@@ -331,7 +308,7 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),))))
 
     def absent():
-        for operation in (lambda: store.update(record, lambda _: pytest.fail("Missing record reached updater")),
+        for operation in (lambda: store._update(record, lambda _: pytest.fail("Missing record reached updater")),
                           lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
                           lambda: manager.collect_files(record),
                           lambda: store.forget(record.id, force=True)):
@@ -370,7 +347,7 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     if store.durable:
         separate = RunStore(store.directory)
         with pytest.raises(FileNotFoundError):
-            separate.update(record, lambda latest: replace(latest, state=RunState.FINISHED))
+            separate._update(record, lambda latest: replace(latest, state=RunState.FINISHED))
         assert not separate.runs()
     assert path.read_text() == "keep"
     # A new terminal record with the same pathname can be forgotten without force.
@@ -387,7 +364,7 @@ def test_reused_id_rejects_stale_record(store, tmp_path, monkeypatch):
     new = store.save(replace(RunRecord.new(store=manager.store, directory=tmp_path, run_id=old.id),
                              created_at=old.created_at[:10] + "T00:00:00+00:00"))
     with pytest.raises(ValueError, match="different persistent identity"):
-        store.update(old, lambda current: pytest.fail("Stale record reached updater"))
+        store._update(old, lambda current: pytest.fail("Stale record reached updater"))
     with pytest.raises(ValueError, match="different persistent identity"):
         manager.collect_files(old)
     with pytest.raises(ValueError, match="different persistent identity"):

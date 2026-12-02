@@ -40,7 +40,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
             record, state=RunState.QUEUED, execution=record.execution.submitted(identity),
         ))
     calls, caller = [], get_ident()
-    update = manager.store.update
+    update = manager.store._update
 
     def publish(*args, **kwargs):
         assert get_ident() == caller
@@ -63,7 +63,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         return True
 
     monkeypatch.setattr(LocalTarget, "call", invoke)
-    monkeypatch.setattr(manager.store, "update", publish)
+    monkeypatch.setattr(manager.store, "_update", publish)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Refresh needs no client loop"))
     requested = (*records, records[0])

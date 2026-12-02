@@ -164,8 +164,8 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     from kkrunner.runs.records import retain_target
 
     class ReloadingStore(RunStore):
-        def save(self, record):
-            return retain_target(self.get(super().save(record).id), record)
+        def save(self, record, **kwargs):
+            return retain_target(self.get(super().save(record, **kwargs).id), record)
 
     manager = RunManager(ReloadingStore(tmp_path / "runs"))
     run = configured_run(client, spec, tracked=manager, metadata={"example": {"task": "DOS"}})

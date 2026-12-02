@@ -155,7 +155,7 @@ def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
     if not explicit_remote:
         entry = replace(entry, remote_path=None)
     files = replace(run.files, outputs=OutputFiles(declarations=(entry,)))
-    run = manager.store.update(run, lambda latest: replace(latest, files=files))
+    run = manager.store._update(run, lambda latest: replace(latest, files=files))
     with pytest.raises(ValueError, match="outside mapped root"):
         snapshot_file(run, "result.dat")
     source.unlink()
@@ -177,7 +177,7 @@ def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
             replace(ordinary_outputs(run.files.outputs)[0], local_path=str(alias_source)),
         )),
     )
-    run = manager.store.update(run, lambda latest: replace(latest, files=files))
+    run = manager.store._update(run, lambda latest: replace(latest, files=files))
 
     assert snapshot_file(run, alias_source) == b"shared result"
     destination = tmp_path / "snapshot"
@@ -228,7 +228,7 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
                 "stdout1.log": b"unrelated", "nested/deep/one.dat": b"nested member"}
     for name, data in contents.items():
         (source_root / name).write_bytes(data)
-    run = manager.store.update(run, lambda latest: replace(latest, files=replace(
+    run = manager.store._update(run, lambda latest: replace(latest, files=replace(
         latest.files, outputs=named_outputs(
             (*latest.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member),
             caches=latest.files.outputs.caches, stdout=stream),
@@ -345,7 +345,7 @@ def test_remote_snapshot_rejects_source_outside_target_root(tmp_path, alias):
     else:
         source = outside
     entry = replace(ordinary_outputs(run.files.outputs)[0], remote_path=str(source))
-    run = manager.store.update(run, lambda latest: replace(
+    run = manager.store._update(run, lambda latest: replace(
         latest, files=replace(latest.files, outputs=OutputFiles(declarations=(entry,))),
     ))
     destination = tmp_path / "snapshot"

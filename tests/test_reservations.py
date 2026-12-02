@@ -87,10 +87,10 @@ def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, m
     record = RunRecord.new(store=manager.store, directory=tmp_path)
     save = store.save
 
-    def create_before_save(candidate):
+    def create_before_save(candidate, **kwargs):
         # A separate history writer may publish the identity before save().
         peer.save(replace(record, state=RunState.FAILED, file_state=RunFileState.DONE))
-        return save(candidate)
+        return save(candidate, **kwargs)
 
     monkeypatch.setattr(store, "save", create_before_save)
     with pytest.raises(ValueError, match="already exists"):
