@@ -7,7 +7,6 @@ from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 from tests._helpers import native_run, drive_native
 
-import asyncio
 
 import pytest
 

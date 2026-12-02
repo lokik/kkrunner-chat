@@ -9,11 +9,9 @@ import sys
 import pytest
 
 from kkrunner.backends import SupervisedBackend
-from kkrunner.backends.config import BackendConfig
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.backends.support.process import prepare_mpi, validate_executable
 from kkrunner.targets.contracts import Operation
-from tests._helpers import native_call_run
 from kkrunner.targets import LocalTarget
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_result

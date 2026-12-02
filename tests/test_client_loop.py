@@ -1,6 +1,6 @@
 """Shared internal asyncio loop across callers and cancellation boundaries."""
 
-from tests._helpers import execution_configuration, configured_run, cancel_execution
+from tests._helpers import execution_configuration, cancel_execution
 from kkrunner.client.backend_execution import status_executions
 
 import asyncio
