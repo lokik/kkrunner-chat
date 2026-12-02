@@ -27,7 +27,8 @@ def _records(store):
     return set(store.directory.rglob("*.json"))
 
 
-def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, monkeypatch):
+@pytest.mark.parametrize("transition", ["ordered", "history", "unordered", "interrupted"])
+def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, monkeypatch, transition):
     store = RunStore(tmp_path / "runs")
     peer = RunStore(store.directory)
     running = store.save(_record(store, tmp_path, "running", RunState.RUNNING, "2025-01-01T10:00:00+00:00"))
@@ -35,9 +36,49 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     active_path = store._active_directory / f"{running.id}.json"
     history_path = store.directory / "2025-01-01" / f"{running.id}.json"
     assert active_path.is_file() and peer.runs() == (running, newer)
-    finished = store._update(running, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
+    def complete():
+        return store._update(running, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
+
+    if transition == "interrupted":
+        with monkeypatch.context() as patch:
+            def interrupt(*args):
+                raise OSError("interrupted archive")
+            patch.setattr(store, "_move_record", interrupt)
+            with pytest.raises(OSError, match="interrupted archive"):
+                complete()
+        finished = peer.get(running.id)
+        assert finished.state == RunState.FINISHED
+        assert not peer.runs(active=True) and peer.runs(active=False) == (finished, newer)
+        assert _records(peer) == {active_path, store._path(newer)}
+        original, before = active_path.read_bytes(), active_path.stat()
+        for _ in range(2):
+            assert peer._update(finished, lambda current: current) == finished
+            assert history_path.read_bytes() == original
+            assert (history_path.stat().st_ino, history_path.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    else:
+        enumerate_records = peer._records_in_directory
+        completed = []
+
+        def observe(directory, **kwargs):
+            records = tuple(enumerate_records(directory, **kwargs))
+            if directory == peer._active_directory:
+                assert records == (running,)
+                completed.append(complete())
+            return records
+
+        with monkeypatch.context() as patch:
+            patch.setattr(peer, "_records_in_directory", observe)
+            observed = tuple(peer.iter_records()) if transition == "unordered" else peer.runs(active=False if transition == "history" else None)
+        finished, = completed
+        assert len(observed) == 2 and {record.id: record for record in observed} == {finished.id: finished, newer.id: newer}
+        if transition != "unordered":
+            assert observed == (finished, newer)
     assert _records(store) == {history_path, store._path(newer)}
     assert peer.runs(active=False) == (finished, newer) and not peer.runs(active=True)
+    if transition == "interrupted":
+        peer.forget(finished)
+        assert store.runs() == (newer,)
+        return
 
     original = history_path.read_bytes()
     with monkeypatch.context() as patch:
@@ -78,40 +119,6 @@ def test_active_record_in_dated_history_is_rejected(tmp_path):
         store.runs(active=True)
     assert path.read_bytes() == original and not store._layout_marker.exists()
     assert _records(store) == {path}
-
-
-def test_interrupted_archiving_is_readable_and_repaired_without_rewriting(tmp_path, monkeypatch):
-    store = RunStore(tmp_path / "runs")
-    running = store.save(_record(store, tmp_path, "running", RunState.RUNNING,
-                                 "2025-01-01T10:00:00+00:00"))
-    with monkeypatch.context() as patch:
-        def interrupt(*args):
-            raise OSError("interrupted archive")
-        patch.setattr(store, "_move_record", interrupt)
-        with pytest.raises(OSError, match="interrupted archive"):
-            store._update(running, lambda current: replace(
-                current, state=RunState.FINISHED, file_state=RunFileState.DONE,
-            ))
-    peer = RunStore(store.directory)
-    finished = peer.get(running.id)
-    assert finished.state == RunState.FINISHED
-    assert peer.runs(active=True) == ()
-    assert peer.runs(active=False) == (finished,)
-    destination = peer._path(finished)
-    active = peer.directory / "active" / destination.name
-    assert _records(peer) == {active}
-    original = active.read_bytes()
-    before = active.stat()
-
-    for _ in range(2):
-        assert peer._update(finished, lambda current: current) == finished
-        assert _records(peer) == {destination}
-        assert destination.read_bytes() == original
-        assert peer.get(finished.id) == finished
-        assert destination.stat().st_ino == before.st_ino
-        assert destination.stat().st_mtime_ns == before.st_mtime_ns
-    peer.forget(finished)
-    assert store.runs() == ()
 
 
 @pytest.mark.parametrize("newest", [False, True])

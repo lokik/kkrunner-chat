@@ -217,34 +217,6 @@ def test_reused_id_rejects_stale_record(store, tmp_path, monkeypatch):
     assert store.get(new.id) == new
 
 
-@pytest.mark.parametrize("active", [None, False, "unordered"])
-def test_history_listing_uses_latest_state_when_run_moves_during_scan(tmp_path, monkeypatch, active):
-    directory = tmp_path / "runs"
-    reader = RunStore(directory)
-    writer = RunStore(directory)
-    manager = RunManager(writer)
-    running = save_snapshot(
-        manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path)), state=RunState.RUNNING,
-    )
-    enumerate_records = reader._records_in_directory
-    completed = []
-
-    def observe(directory, **kwargs):
-        records = tuple(enumerate_records(directory, **kwargs))
-        if directory == reader._active_directory:
-            assert records == (running,)
-            completed.append(save_snapshot(
-                running, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
-            ))
-        return records
-
-    monkeypatch.setattr(reader, "_records_in_directory", observe)
-    observed = tuple(reader.iter_records()) if active == "unordered" else reader.runs(active=active)
-    assert observed == tuple(completed) and len(completed) == 1
-    assert not observed[0].is_active
-
-
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_history_order_filters_and_limits_with_timestamp_ties(tmp_path, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
