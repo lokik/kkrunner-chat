@@ -136,14 +136,12 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     assert path.read_text() == "data"
 
 
-@pytest.mark.parametrize("stage", ["preprocess", "validate"])
-def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, stage):
-    from concurrent.futures import ThreadPoolExecutor
-
+@pytest.mark.parametrize("stage", ["preprocess", "validate", "native"])
+def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, monkeypatch, stage):
     entered, release = Event(), Event()
     path = tmp_path / "input"
 
-    if stage == "validate":
+    if stage != "preprocess":
         path.write_text("data")
 
     def checkpoint(*_):
@@ -158,10 +156,25 @@ def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, 
             ("true",),directory=tmp_path, input_file=FileSpec(path, write=True)),
         preprocess=checkpoint if stage == "preprocess" else None,
     )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A cancelled unsubmitted run must not contact the backend")
+
+    monkeypatch.setattr(run, "_submit_native", unexpected)
+    monkeypatch.setattr(run, "_cancel_native", unexpected)
+    if stage == "native":
+        execute = run._execute_native
+
+        def paused(**kwargs):
+            checkpoint()
+            return execute(**kwargs)
+
+        monkeypatch.setattr(run, "_execute_native", paused)
     with ThreadPoolExecutor(max_workers=1) as pool:
         outcome = pool.submit(run.run, validate_inputs=checkpoint if stage == "validate" else None)
         try:
             assert entered.wait(5)
+            assert run.state is RunState.NEW
             assert run.cancel() is None
             assert run.state is RunState.CANCELLED
             assert run.file_state is RunFileState.PREPROCESSING
@@ -171,6 +184,7 @@ def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, 
         with pytest.raises(asyncio.CancelledError):
             outcome.result(timeout=5)
     assert path.read_text() == "data"
+    assert run.state is RunState.CANCELLED
     assert run.backend_id is None
     assert run.file_state is RunFileState.DONE
 
@@ -428,38 +442,6 @@ def test_cancel_without_execution_reference_never_dispatches():
     with pytest.raises(RuntimeError, match="No execution reference"):
         job.cancel()
     assert execution.cancel_calls == 0
-
-
-def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    execution = _ControlledExecution()
-    client = execution_configuration()
-    spec = ExecutionSpec.from_declarations(("program",),directory=tmp_path)
-    run = native_run(execution, mapped_file_session(client, spec), client=client, spec=spec)
-    entered, release = Event(), Event()
-    original = run._execute_native
-
-    def run_sync(**kwargs):
-        entered.set()
-        assert release.wait(5)
-        return original(**kwargs)
-
-    monkeypatch.setattr(run, "_execute_native", run_sync)
-    execution.release.set()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        outcome = pool.submit(run.run)
-        try:
-            assert entered.wait(5)
-            assert run.record.state == RunState.NEW
-            assert run.cancel() is None
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            outcome.result(timeout=5)
-    assert run.record.state == RunState.CANCELLED
-    assert execution.cancel_calls == 0
-    assert not execution.entered.is_set()
 
 
 def test_subscription_reused_across_submission_and_observation(monkeypatch):
