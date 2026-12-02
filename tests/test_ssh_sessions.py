@@ -274,19 +274,19 @@ def test_worker_retires_failed_installation_before_invocation(name, source, erro
 @pytest.mark.parametrize("kind, number", [(ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)])
 def test_rpc_reconstructs_only_supported_error_types(kind, number):
     import json
-    from kkrunner.targets.rpc import RemoteOperationError, operation_result
+    from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
 
     reply = {"version": 1, "error": {"type": kind.__name__, "message": "failure", "errno": number}}
     with pytest.raises(kind, match="failure") as exc:
-        operation_result(json.dumps(reply))
+        operation_reply_value(decode_operation_reply(json.dumps(reply)))
     if number is not None:
         assert exc.value.errno == number
     reply["error"]["type"] = "RuntimeError"
     with pytest.raises(RemoteOperationError, match="RuntimeError: failure"):
-        operation_result(json.dumps(reply))
+        operation_reply_value(decode_operation_reply(json.dumps(reply)))
     del reply["error"]["type"]
     with pytest.raises(RemoteOperationError, match="Invalid backend operation error"):
-        operation_result(json.dumps(reply))
+        operation_reply_value(decode_operation_reply(json.dumps(reply)))
 
 
 @pytest.mark.parametrize("invalid", [
@@ -298,7 +298,7 @@ def test_rpc_reconstructs_only_supported_error_types(kind, number):
     '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
 ])
 def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkeypatch, invalid):
-    from kkrunner.targets.rpc import RemoteOperationError, operation_result
+    from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
 
     operation = Operation.standalone(_remote_pid)
     if invalid is None:
@@ -315,7 +315,7 @@ def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkey
         return
 
     with pytest.raises(RemoteOperationError):
-        operation_result(invalid)
+        decode_operation_reply(invalid)
     monkeypatch.setattr(sessions, "WORKER_SOURCE", f"""
 import json
 import os
@@ -494,11 +494,10 @@ def test_failed_expiry_thread_start_does_not_publish_registration(loopback, monk
         target.close()
 
 
-@pytest.mark.parametrize("pool_size", [0, 2])
-def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size):
+def test_ssh_calls_share_session_and_reply_contract(loopback):
     from dataclasses import replace
 
-    target = replace(loopback, pool_size=pool_size, python_command=(sys.executable, "-I", "-S"))
+    target = replace(loopback, python_command=(sys.executable, "-I", "-S"))
     pid = Operation.standalone(_remote_pid)
     operation = Operation.standalone(_json_contract_case)
     value = {"text": "Příliš žluťoučký kůň", "nested": [None, True, 2.5]}
@@ -517,8 +516,7 @@ def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size):
         ):
             with pytest.raises(error, match=match):
                 await target.call_async(op, *args)
-            if pool_size:
-                assert await target.call_async(pid) == first
+            assert await target.call_async(pid) == first
         assert await target.call_async(operation, "success") == {"value": [1, 2]}
         return await target.call_async(pid)
 
@@ -529,8 +527,7 @@ def test_ssh_calls_share_session_and_reply_contract(loopback, pool_size):
         with pytest.raises(FileNotFoundError, match="missing"):
             target.call(operation, "missing")
         second = asyncio.run(asynchronous(first))
-        if pool_size:
-            assert first == second == target.call(pid)
+        assert first == second == target.call(pid)
     finally:
         target.close()
 
@@ -544,7 +541,7 @@ def _blocked_rpc(marker):
     time.sleep(30)
 
 
-@pytest.mark.parametrize("pool_size, asynchronous", [(0, False), (0, True), (1, False), (2, True)])
+@pytest.mark.parametrize("pool_size, asynchronous", [(1, False), (2, True)])
 def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path, pool_size, asynchronous):
     from dataclasses import replace
     from concurrent.futures import ThreadPoolExecutor
@@ -588,8 +585,7 @@ def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path,
                 with pytest.raises(TimeoutError):
                     task.result(timeout=5)
         asyncio.run(_until(reaped))
-        if pool_size:
-            asyncio.run(_until(lambda: _registered(target) is None))
+        asyncio.run(_until(lambda: _registered(target) is None))
         child, = map(int, marker.read_text().splitlines())
         assert target.call(pid, rpc_timeout=5) != child
     finally:

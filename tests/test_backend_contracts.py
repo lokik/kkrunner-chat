@@ -57,20 +57,14 @@ def test_managed_batch_preserves_independent_observation_failures(monkeypatch, k
         backend.status(["invalid"])
 
 
-def test_direct_batch_runs_in_isolated_python(tmp_path):
-    import subprocess
-    import sys
+def test_direct_batch_runs_in_isolated_python():
     from kkrunner.backends import DirectBackend
     from kkrunner.targets.contracts import Operation
-    from kkrunner.targets.implementations.ssh.rpc import operation_command
-    from kkrunner.targets.rpc import operation_payload, operation_result
+    from tests.transfer_helpers import LoopbackSshTransport
 
     identities = ["opaque-first", "opaque-last"]
-    command = operation_command(Operation.for_backend(DirectBackend, "status"),
-                                python=(sys.executable, "-I", "-S"))
-    result = subprocess.run(command, input=operation_payload((identities,), {}),
-                            text=True, capture_output=True, check=True, cwd=tmp_path)
-    assert operation_result(result.stdout) == DirectBackend.status(identities)
+    target = LoopbackSshTransport(isolated=True)
+    assert target.call(Operation.for_backend(DirectBackend, "status"), identities) == DirectBackend.status(identities)
 
 
 def test_portable_batch_isolates_failed_observation():

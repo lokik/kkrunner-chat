@@ -15,8 +15,8 @@ from typing import Literal, Tuple
 
 from kkrunner.targets.contracts import Operation
 from ...base import Target
-from ...rpc import operation_payload, operation_result
-from .rpc import operation_command
+from ...rpc import operation_payload
+from .rpc import live_payload, operation_command
 
 
 @contextmanager
@@ -59,49 +59,25 @@ class SshTarget(Target):
                         submitting=True, output=True, decode=None, **options):
         from .follow import open_framed_call
         options["output"] = output
-        command = operation_command(operation, python=self.python_command, live=True)
-        process = await self._start_command((*command, operation_payload((argument,), options)))
-        return open_framed_call(process, on_output, output=output, submitting=submitting, decode=decode)
+        command = operation_command(operation, python=self.python_command)
+        payload = live_payload((argument,), options)
+        process = await self._start_command(command)
+        try:
+            process.stdin.write(payload)
+            return open_framed_call(process, on_output, output=output, submitting=submitting, decode=decode)
+        except BaseException:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+            raise
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
-        if self.pool_size and type(self) is SshTarget:
-            from .sessions import call_pooled
-            return call_pooled(self, operation, *args, rpc_timeout=rpc_timeout, **kwargs)
-        payload = operation_payload(args, kwargs).encode("utf-8")
-        command = operation_command(operation, python=self.python_command)
-        with _transport_errors("operation"):
-            try:
-                options = {} if rpc_timeout is None else {"timeout": rpc_timeout}
-                result = self.run(command, input=payload, **options)
-            except subprocess.TimeoutExpired as exc:
-                raise TimeoutError("SSH operation timed out") from exc
-        return operation_result(result.stdout)
+        from .sessions import call_pooled
+        return call_pooled(self, operation, *args, rpc_timeout=rpc_timeout, **kwargs)
 
     async def call_async(self, operation: Operation, *args, **kwargs):
-        if self.pool_size and type(self) is SshTarget:
-            from .sessions import call_pooled_async
-            return await call_pooled_async(self, operation, *args, **kwargs)
-        # Custom transport subclasses and pool_size=0 retain one-shot SSH.
-        payload = operation_payload(args, kwargs).encode("utf-8")
-        command = operation_command(operation, python=self.python_command)
-        with _transport_errors("operation"):
-            process = await self._start_command(command)
-            try:
-                stdout, stderr = await process.communicate(payload)
-            except BaseException:
-                # A cancelled RPC must not abandon its SSH subprocess.
-                if process.returncode is None:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                await process.wait()
-                raise
-            if process.returncode:
-                raise subprocess.CalledProcessError(
-                    process.returncode, self._command(command), stdout, stderr,
-                )
-        return operation_result(stdout)
+        from .sessions import call_pooled_async
+        return await call_pooled_async(self, operation, *args, **kwargs)
 
     host: str
     ssh: str = "ssh"
@@ -128,8 +104,8 @@ class SshTarget(Target):
             raise ValueError("SSH python_command must not be empty")
         if self.compression not in (None, "auto", "gz", "bz2", "xz", "zstd"):
             raise ValueError("Invalid SSH compression")
-        if type(self.pool_size) is not int or self.pool_size < 0 or self.pool_size > 64:
-            raise ValueError("SSH pool_size must be between 0 and 64")
+        if type(self.pool_size) is not int or not 1 <= self.pool_size <= 64:
+            raise ValueError("SSH pool_size must be between 1 and 64")
         if (type(self.pool_idle_seconds) not in (float, int)
                 or not 1 <= self.pool_idle_seconds <= 86400):
             raise ValueError("SSH pool_idle_seconds must be between 1 and 86400")
@@ -180,7 +156,7 @@ class SshTarget(Target):
         if "stream" in kwargs:
             raise TypeError("The stream argument is supplied by the transport")
         upload = stream_from is not None
-        payload = operation_payload(args, kwargs).encode("utf-8") + b"\n"
+        payload = operation_payload(args, kwargs) + b"\n"
         command = self._stream_command(operation, input_stream=upload)
         if upload:
             def local(*, stream):

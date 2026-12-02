@@ -41,7 +41,8 @@ The SSH transport reuses a
 bounded pool of persistent SSH/Python sessions for short RPC calls, shared
 by all targets with equal SSH configurations. Each idle session expires at
 its own deadline, managed by one process-wide sleeping timeout thread.
-Empty pools and their executors are removed automatically.
+Empty pools are removed automatically. All short SSH RPCs use this pool;
+``pool_size`` is a positive concurrency limit, not a transport selector.
 Explicit ``SshTarget.close()`` closes that configuration's shared sessions;
 it is not a client shutdown operation. Streaming operations and file
 transfers keep their own processes and stream handles.

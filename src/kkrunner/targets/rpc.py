@@ -21,12 +21,7 @@ class RemoteOperationError(RuntimeError):
 
 def operation_payload(args, kwargs, **header):
     """Encode remote arguments and any transport-specific request fields."""
-    return json.dumps({**header, "args": args, "kwargs": kwargs}, allow_nan=False, separators=(",", ":"))
-
-
-def operation_result(payload):
-    """Decode a target reply independently of SSH process/connection failures."""
-    return operation_reply_value(decode_operation_reply(payload))
+    return json.dumps({**header, "args": args, "kwargs": kwargs}, allow_nan=False, separators=(",", ":")).encode("utf8")
 
 
 def decode_operation_reply(payload):

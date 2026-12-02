@@ -266,8 +266,7 @@ def test_ssh_supervised_preflight_failure_reports_no_submission(tmp_path, monkey
 def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path, monkeypatch):
     """EOF alone, without terminating SSH, must release a silent observation."""
     from kkrunner.targets.contracts import Operation
-    from kkrunner.targets.implementations.ssh.rpc import operation_command
-    from kkrunner.targets.rpc import operation_payload
+    from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     gate = tmp_path / "release"
@@ -285,13 +284,14 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
         }
         command = operation_command(
             Operation.for_backend(SupervisedBackend, "stream"),
-            python=(sys.executable,), live=True,
+            python=(sys.executable,),
         )
         process = await asyncio.create_subprocess_exec(
-            *command, operation_payload((request,), {}),
+            *command,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        process.stdin.write(live_payload((request,), {}))
         remote_id = None
         frames = read_frames(process.stdout)
         try:
@@ -647,26 +647,28 @@ def test_ssh_copies_producer_body_without_interpreting_it():
     """A producer channel can carry bytes unknown to the transport."""
     from kkrunner.support.decorators import portable
     from kkrunner.targets.contracts import Operation, framed_operation
-    from kkrunner.targets.implementations.ssh.rpc import operation_command
-    from kkrunner.targets.rpc import operation_payload
+    from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
 
     @portable
     @framed_operation
-    async def source(data, *, write, **options):
+    async def source(data, *, write, control, **options):
         await write(bytes.fromhex(data))
+        await write(await control.readline())
 
-    raw = b"uninterpreted producer body"
+    raw = b"uninterpreted producer body" * 10000
     async def check():
         command = operation_command(Operation.standalone(source),
-                                    python=(sys.executable,), live=True)
+                                    python=(sys.executable,))
         process = await asyncio.create_subprocess_exec(
-            *command, operation_payload((raw.hex(),), {}),
+            *command,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        output, diagnostics = await asyncio.wait_for(process.communicate(), 5)
+        output, diagnostics = await asyncio.wait_for(
+            process.communicate(live_payload((raw.hex(),), {}) + b"control\n"), 5,
+        )
         assert process.returncode == 0, diagnostics
-        assert output == raw
+        assert output == raw + b"control\n"
 
     asyncio.run(check())
 

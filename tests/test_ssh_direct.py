@@ -9,7 +9,6 @@ from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 
 import asyncio
-import json
 import sys
 from threading import Event
 
@@ -19,15 +18,12 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.targets import LocalTarget, SshTarget
 from .transfer_helpers import LoopbackSshTransport
 from kkrunner.files import FileMapping
-from kkrunner.files.queries import query_files
 from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets.implementations.ssh.rpc import operation_command
-from kkrunner.targets.rpc import operation_result
+from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
 
-_QUERY_SOURCE = operation_command(Operation.standalone(query_files), python=(sys.executable,))[-1]
 WORKER_SOURCE = operation_command(
-    Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,), live=True,
+    Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,),
 )[-1]
 
 
@@ -191,18 +187,6 @@ def test_direct_ssh_cancellation_stops_remote_process(tmp_path):
     assert run.state == RunState.CANCELLED
 
 
-def test_direct_ssh_query_source_reports_metadata(tmp_path):
-    target = tmp_path / "a.txt"
-    target.write_bytes(b"123")
-    result = LocalTarget().run((sys.executable, "-c", _QUERY_SOURCE), input=json.dumps({
-        "args": [[str(target)]], "kwargs": {"digest": True},
-    }).encode())
-    value = operation_result(result.stdout.decode())[str(target)]
-    assert value["status"] == "ok"
-    assert value["fingerprint"][3] == 3
-    assert len(value["digest"]) == 64
-
-
 def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     root = tmp_path / "local"
     root.mkdir()
@@ -236,11 +220,12 @@ def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
         # Keep the control pipe open while the target runs: EOF means SSH
         # disconnection and must cancel a direct process.
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "-c", WORKER_SOURCE, json.dumps({"args": [request], "kwargs": {}}),
+            sys.executable, "-u", "-c", WORKER_SOURCE,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         try:
+            process.stdin.write(live_payload((request,), {}))
             out, err = await asyncio.wait_for(
                 asyncio.gather(process.stdout.read(), process.stderr.read()),
                 timeout=10,
