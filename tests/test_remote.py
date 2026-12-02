@@ -54,11 +54,11 @@ def transfer_log(monkeypatch):
 
 
 def observed_pairs(files, source_directory, destination_directory):
-    from kkrunner.files.transfer import archive_file_maps
+    from kkrunner.files.transfer import archive_members
 
     source, destination = Path(source_directory), Path(destination_directory)
-    members, _ = archive_file_maps(files, source, destination)
-    return [(source / first, destination / second) for second, first in members.items()]
+    members = archive_members(files, source, destination)
+    return [(source / first, destination / second) for second, (first, _) in members.items()]
 
 
 def _processed_run(executor, spec):

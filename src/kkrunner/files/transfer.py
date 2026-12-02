@@ -18,24 +18,24 @@ def relative_transfer_name(value, directory):
     return path.as_posix()
 
 
-def archive_file_maps(files, source_directory, destination_directory):
-    """Project exact members using the already typed transfer roots."""
-    members, digest_policy = {}, {}
+def archive_members(files, source_directory, destination_directory):
+    """Normalize exact members to destination: (source, digest policy)."""
+    members = {}
     for source, destination, digest in files:
         source = relative_transfer_name(source, source_directory)
         destination = relative_transfer_name(destination, destination_directory)
-        if members.setdefault(destination, source) != source:
+        previous_source, previous = members.get(destination, (source, False))
+        if previous_source != source:
             raise ValueError(f"Different sources map to {destination}")
-        previous = digest_policy.setdefault(destination, False)
         if isinstance(digest, str):
             if isinstance(previous, str) and previous != digest:
                 raise ValueError(f"Conflicting expected digests for {destination}")
-            digest_policy[destination] = digest
         elif type(digest) is not bool:
             raise TypeError("Transfer digest policy must be bool or an expected digest")
-        elif digest and previous is False:
-            digest_policy[destination] = True
-    return members, digest_policy
+        elif isinstance(previous, str) or not digest:
+            digest = previous
+        members[destination] = source, digest
+    return members
 
 
 @portable
@@ -102,7 +102,7 @@ def transfer_path(root, name, *, source):
 def send_archive(directory, compression="", *, stream, files, allow_member_errors=False):
     """Stream exact file pairs with tarfile's native codec.
 
-    Files are normalized destination-to-source paths. An incomplete stream
+    Files map normalized destinations to (source, digest policy). An incomplete stream
     is always fatal. When requested, source failures
     outside an in-progress TAR member are reported at the completion marker.
     """
@@ -115,7 +115,7 @@ def send_archive(directory, compression="", *, stream, files, allow_member_error
     failures = {}
     with tarfile.open(fileobj=stream, mode="w|" + compression,
                       format=tarfile.PAX_FORMAT) as archive:
-        for destination, source in files.items():
+        for destination, (source, _) in files.items():
             writing = False
             try:
                 path = transfer_path(root, source, source=True)
@@ -159,7 +159,7 @@ def discard_archive(receipts):
 
 @portable
 @depends_on(transfer_path, _temporary_path, _discard_temporary, discard_archive, archive_reader, stat_identity)
-def receive_archive(directory, compression="", *, stream, digest_policy, best_effort=False):
+def receive_archive(directory, compression="", *, stream, files, best_effort=False):
     """Receive and verify an archive, returning private staged files.
 
     No destination is replaced here. On success the caller owns the returned
@@ -173,7 +173,7 @@ def receive_archive(directory, compression="", *, stream, digest_policy, best_ef
     import tarfile
     from pathlib import Path
 
-    expected = digest_policy.keys()
+    expected = files.keys()
     receipts = {}
     root = Path(directory).resolve()
 
@@ -227,7 +227,7 @@ def receive_archive(directory, compression="", *, stream, digest_policy, best_ef
                         destination = transfer_path(root, name, source=False)
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         path = _temporary_path(destination)
-                        hasher = hashlib.sha256() if digest_policy[name] is not False else None
+                        hasher = hashlib.sha256() if files[name][1] is not False else None
                         with path.open("xb") as output:
                             temporary = path
                             reading = True
@@ -264,7 +264,7 @@ def receive_archive(directory, compression="", *, stream, digest_policy, best_ef
 
 @portable
 @depends_on(_publish_staged_file, _discard_temporary, discard_archive)
-def publish_archive(receipts, digest_policy, *, overwrite=True, best_effort=False):
+def publish_archive(receipts, files, *, overwrite=True, best_effort=False):
     """Replace each stage with its final identity or a member error in place.
 
     A file receipt is (temporary, destination, fingerprint, digest);
@@ -280,7 +280,7 @@ def publish_archive(receipts, digest_policy, *, overwrite=True, best_effort=Fals
             if isinstance(receipt, str):
                 continue
             temporary, destination, fingerprint, digest = receipt
-            expected_digest = digest_policy[name]
+            expected_digest = files[name][1]
             try:
                 if isinstance(expected_digest, str) and digest != expected_digest:
                     raise OSError(f"Transferred file differs from expected digest: {destination}")
@@ -301,8 +301,8 @@ def publish_archive(receipts, digest_policy, *, overwrite=True, best_effort=Fals
 
 @portable
 @depends_on(receive_archive, publish_archive)
-def receive_and_publish_archive(directory, compression="", *, stream, digest_policy, overwrite=True):
+def receive_and_publish_archive(directory, compression="", *, stream, files, overwrite=True):
     """Remote upload orchestration: receive and publish within one RPC."""
-    receipts = receive_archive(directory, compression, stream=stream, digest_policy=digest_policy)
-    publish_archive(receipts, digest_policy, overwrite=overwrite)
+    receipts = receive_archive(directory, compression, stream=stream, files=files)
+    publish_archive(receipts, files, overwrite=overwrite)
     return {name: receipt[3] for name, receipt in receipts.items()}

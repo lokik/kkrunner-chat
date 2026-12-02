@@ -41,7 +41,7 @@ def _historical_files(files, *, include_outputs=True):
     captured = files.outputs.captured_at is not None
     restore_captured = captured and include_outputs
     paths, versions = {}, files.outputs.versions_by_path()
-    result_paths, existing, directories = set(), set(), {}
+    result_paths, directories = {}, {}
 
     for entry in files.input_members:
         if entry.version is not None:
@@ -59,32 +59,29 @@ def _historical_files(files, *, include_outputs=True):
         path = entry.local_path
         unconfirmed = entry.availability_state in ("pending", "failed")
         if entry.kind == "file":
-            result_paths.add(path)
+            result_paths[path] = result_paths.get(path, False) or (
+                restore_captured and unconfirmed
+                and (version := versions.get(path)) is not None and version.digest is not None)
             if include_outputs and (not captured or entry.version is not None):
                 paths[path] = entry.remote_path, not captured
-            if (restore_captured and unconfirmed
-                    and (version := versions.get(path)) is not None and version.digest is not None):
-                existing.add(path)
         elif entry.kind == "directory" and restore_captured and (
                 unconfirmed or entry.availability_state == "available"
                 and directory_state(path) is FileState.MISSING):
             directories[path] = None
 
-    missing = {}
+    requests = []
     for path, (remote, declared) in paths.items():
         try:
             info = os.stat(path)
         except OSError as exc:
-            if declared or isinstance(exc, FileNotFoundError):
-                missing[path] = remote
+            missing = declared or isinstance(exc, FileNotFoundError)
         else:
-            if declared and not stat.S_ISREG(info.st_mode):
-                missing[path] = remote
-
-    existing.difference_update(missing)
-    result_paths.update(entry.local_path for entry in files.outputs.caches if entry.kind == "file")
+            missing = declared and not stat.S_ISREG(info.st_mode)
+        if missing or result_paths.get(path):
+            requests.append((path, remote, not missing))
+    result_paths.update((entry.local_path, False) for entry in files.outputs.caches if entry.kind == "file")
     result_paths.update(directories)
-    return missing, versions, result_paths, existing, directories
+    return requests, versions, result_paths, directories
 
 
 def _update_file_availabilities(record, updates):
@@ -113,10 +110,10 @@ def retrieve_result_files(record, *, reserve):
         return record
     include_outputs = (record.failure_phase not in NO_EXECUTION_FAILURES
                        and record.file_failure_phase != FailurePhase.DISCOVERY)
-    missing, versions, result_paths, existing, directories = _historical_files(
+    requests, versions, result_paths, directories = _historical_files(
         record.files, include_outputs=include_outputs,
     )
-    if not missing and not directories and not existing:
+    if not requests and not directories:
         return record
 
     # Each destination has one transfer, one agreed digest and all its
@@ -127,11 +124,11 @@ def retrieve_result_files(record, *, reserve):
         if mapping is None:
             raise ValueError("Remote file access requires a committed file mapping")
         mapping.check_local_root()
-        transfers, errors = plan_result_downloads(mapping, missing, versions.get, existing=existing)
+        transfers, errors = plan_result_downloads(mapping, requests, versions.get)
     except (OSError, SubprocessError) as exc:
         if directories:
             raise
-        transfers, errors = {}, dict.fromkeys((*missing, *existing), exc)
+        transfers, errors = {}, dict.fromkeys((path for path, _, _ in requests), exc)
     for path in directories:
         Path(path).relative_to(mapping.local_root)
     updates = {path: {"availability": ("failed", str(error))}

@@ -36,30 +36,25 @@ def _local_stat(path, *, regular_only=False):
     return info if not regular_only or stat.S_ISREG(info.st_mode) else None
 
 
-def _observe_file_pairs(target, pairs, *, local_observe=None, digest_paths=()):
-    """Observe concrete remote paths and optionally compare their local copies.
+def _observe_file_pairs(target, pairs, local_info, *, digest_paths=()):
+    """Observe remote members once, using already observed local metadata.
 
-    A digest is needed only for a possible content match or independent
-    identity consumption. The observed paths and metadata select one batch;
-    later changes do not reopen comparison.
+    Request digests only for possible equality or independent identity consumption.
     """
-    sources, local_info, digest = {}, {}, {}
+    sources, digest = {}, {}
     for local, remote in pairs:
         sources[remote] = None
-        if local_observe is not None:
-            if local not in local_info:
-                local_info[local] = local_observe(local)
-            if (info := local_info[local]) is not None and stat.S_ISREG(info.st_mode):
-                size = info.st_size
-                digest[remote] = size if digest.get(remote, size) == size else None
+        if (info := local_info.get(local)) is not None and stat.S_ISREG(info.st_mode):
+            size = info.st_size
+            digest[remote] = size if digest.get(remote, size) == size else None
     if not sources:
-        return {}, {}
+        return {}
     for remote in digest_paths:
         if remote in sources:
             digest.setdefault(remote, None)
-    selection = (True if local_observe is None and len(digest) == len(sources)
+    selection = (True if not local_info and len(digest) == len(sources)
                  else digest or False)
-    return file_transport.query_target_files(target, list(sources), digest=selection), local_info
+    return file_transport.query_target_files(target, list(sources), digest=selection)
 
 
 def _compare_file_pair(local, remote, info):
@@ -108,7 +103,7 @@ def map_submission(target, files, directory, mapping, local_root):
 def _stage_regular_inputs(endpoint, manifest, plan, digests):
     """Stage resolved regular files and remove absent optional members from the plan."""
     policy = manifest.input_sync
-    uploads, candidates = [], []
+    uploads, candidates, local_info = [], [], {}
     for target, entry in plan.items():
         if entry.kind != "file":
             continue
@@ -118,13 +113,11 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
                 continue
             if not entry.optional:
                 raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
+        if policy == FileSyncPolicy.CHANGED and entry.local_path not in local_info:
+            local_info[entry.local_path] = _local_stat(entry.local_path, regular_only=True)
         candidates.append((entry.local_path, target))
 
-    observed, local_info = _observe_file_pairs(
-        endpoint, candidates,
-        local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
-        digest_paths=digests,
-    )
+    observed = _observe_file_pairs(endpoint, candidates, local_info, digest_paths=digests)
     for source, target in candidates:
         remote = observed[target]
         local_exists, remote_exists, match = _compare_file_pair(source, remote, local_info.get(source))
@@ -296,13 +289,23 @@ def _collect_result_group(target, mapping, entries, transfers, *, policy, output
                    and (entry.availability_state != "available" or not os.path.isdir(path))}
     for path in directories:
         mark(path, "pending")
+    compare = output or policy == FileSyncPolicy.NEVER
+    compare_local = compare and policy != FileSyncPolicy.ALWAYS
+    cache_missing = not output and policy == FileSyncPolicy.MISSING
+    local_info = {}
     for destination, (_, _, aliases) in tuple(transfers.items()):
-        # A previous publication covers all aliases; capture still verifies their identities.
-        if any(entries[path].availability_state == "available" for path in aliases) and os.path.isfile(destination):
+        published = any(entries[path].availability_state == "available" for path in aliases)
+        info = None
+        if compare_local or cache_missing or published:
+            try:
+                info = _local_stat(destination, regular_only=cache_missing)
+            except OSError:
+                if policy != FileSyncPolicy.NEVER and (compare_local or cache_missing):
+                    raise
+        regular = info is not None and stat.S_ISREG(info.st_mode)
+        if published and regular:
             state = "available"
-        elif (policy == FileSyncPolicy.NEVER and not os.path.exists(destination)
-                or not output and policy == FileSyncPolicy.MISSING
-                and _local_stat(destination, regular_only=True) is not None):
+        elif policy == FileSyncPolicy.NEVER and info is None or cache_missing and regular:
             state = "skipped"
         else:
             state = "pending"
@@ -310,13 +313,13 @@ def _collect_result_group(target, mapping, entries, transfers, *, policy, output
             mark(path, state)
         if state != "pending":
             del transfers[destination]
+        elif compare_local:
+            local_info[destination] = info
 
     if not transfers and not directories:
         return
-    compare = output or policy == FileSyncPolicy.NEVER
-    observed, local_info = _observe_file_pairs(
-        target, ((path, remote) for path, (remote, _, _) in transfers.items()),
-        local_observe=_local_stat if compare and policy != FileSyncPolicy.ALWAYS else None,
+    observed = _observe_file_pairs(
+        target, ((path, remote) for path, (remote, _, _) in transfers.items()), local_info,
     )
     failure = None
     for destination, (remote, expected, aliases) in tuple(transfers.items()):
@@ -400,7 +403,7 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
                     raise ValueError(f"Conflicting result member: {path}")
             transfers, errors = plan_result_downloads(
                 manifest.mapping,
-                {path: entry.remote_path for path, entry in selected.items() if entry.kind == "file"},
+                ((path, entry.remote_path, False) for path, entry in selected.items() if entry.kind == "file"),
                 version_at if role == "output" else None, overwrite=True,
             )
             if errors:
