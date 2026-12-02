@@ -7,6 +7,8 @@ and file transfers are covered by their own suites; none of those mechanisms
 requires a legacy PSI/J executor wrapper.
 """
 
+from tests._helpers import capture_stream
+
 import asyncio
 import io
 from types import SimpleNamespace
@@ -195,28 +197,51 @@ def test_cancel_observes_existing_native_job(monkeypatch, immediate):
     assert facts["return_code"] == (1 if immediate else None)
 
 
-@pytest.mark.parametrize("output", [False, True])
-def test_target_follow_reads_scheduler_files_only_on_request(monkeypatch, tmp_path, output):
-    stdout = tmp_path / "stdout.txt"
-    stdout.write_bytes(b"hello\n")
+@pytest.mark.parametrize("scenario, controlled", [
+    ("disabled", True), ("enabled", True), ("failure", True), ("failure", False),
+])
+def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario, controlled):
+    path = tmp_path / "stdout.txt"
+    path.write_bytes(b"hello\n")
     native = NativeJob()
-    native.update("COMPLETED", 0)
-    monkeypatch.setattr("kkrunner.backends.implementations.psij.backend._attach_job", lambda identity: native)
-    out, err = io.BytesIO(), io.BytesIO()
-    if not output:
-        def unexpected(*args, **kwargs):
-            pytest.fail("A status-only wait must not open a file tail")
-        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", unexpected)
+    failed = scenario == "failure"
+    native.update("COMPLETED", 7 if failed else 0, "native failure" if failed else None)
+    attachments = []
+
+    def attach(identity):
+        attachments.append(identity)
+        return native
+
+    monkeypatch.setattr(operations, "_attach_job", attach)
+    if scenario == "disabled":
+        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files",
+                            lambda *a, **k: pytest.fail("A status-only wait must not open a file tail"))
+
+    class Sink(io.BytesIO):
+        def write(self, data):
+            if failed:
+                raise OSError("receiver unavailable")
+            return super().write(data)
+
+    out, err = Sink(), io.BytesIO()
+    identity = handle(executor_name="pbs")
+
     async def observe():
-        return await capture_stream(PsijBackend.follow,
-            handle(executor_name="pbs"), out, err, stdout_path=str(stdout),
-            stderr_path=None, output=output, control=asyncio.StreamReader(),
-        )
-    facts = asyncio.run(observe())
-    assert facts["output_drained"] is output
-    assert out.getvalue() == (b"hello\n" if output else b"")
-    assert err.getvalue() == b""
-    assert facts["state"] == "finished"
+        return await asyncio.wait_for(capture_stream(
+            PsijBackend.follow, identity, out, err, stdout_path=str(path), stderr_path=None,
+            output=scenario != "disabled", control=asyncio.StreamReader() if controlled else None,
+        ), 3)
+
+    expected = status_reply(RunState.FAILED if failed else RunState.FINISHED, 7 if failed else 0,
+                            failure_phase=FailurePhase.EXECUTION if failed else None,
+                            error="native failure" if failed else None)
+    if failed:
+        expected["output_error"] = "receiver unavailable"
+    if controlled:
+        expected["output_drained"] = scenario == "enabled"
+    assert asyncio.run(observe()) == expected
+    assert out.getvalue() == (b"hello\n" if scenario == "enabled" else b"")
+    assert err.getvalue() == b"" and attachments == [identity]
 
 
 @pytest.mark.parametrize("first_read_fails", [False, True])
@@ -313,66 +338,58 @@ def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(m
 
 
 
-@pytest.mark.parametrize("controlled", [False, True])
-def test_psij_output_delivery_error_preserves_native_completion(monkeypatch, tmp_path, controlled):
-
-    native = NativeJob()
-    native.update("COMPLETED", 7, "native failure")
-    monkeypatch.setattr(operations, "_attach_job", lambda identity: native)
-    path = tmp_path / "stdout"
-    path.write_bytes(b"output")
-
-    class Sink(io.BytesIO):
-        def write(self, data):
-            raise OSError("receiver unavailable")
-
-    async def observe():
-        return await asyncio.wait_for(capture_stream(PsijBackend.follow,
-            handle(executor_name="pbs"), Sink(), io.BytesIO(), stdout_path=str(path),
-            control=asyncio.StreamReader() if controlled else None,
-        ), 3)
-
-    expected = {"state": "failed", "return_code": 7,
-                "failure_phase": "execution", "error": "native failure",
-                "output_error": "receiver unavailable"}
-    if controlled:
-        expected["output_drained"] = False
-    assert asyncio.run(observe()) == expected
-
-
-@pytest.mark.parametrize("mpi, parallel, use_stdin, expected_parallel", [
-    (True, None, False, False),
-    ("auto", None, False, False),
-    (("custom-mpi",), None, False, False),
-    (False, ("parallel",), False, False),
-    ("auto", ("parallel",), True, True),
-    (4, ("parallel",), False, True),
-    (("custom-mpi",), ("parallel",), False, True),
+@pytest.mark.parametrize("mpi, parallel, count, launcher, use_stdin, expected_parallel", [
+    (True, False, None, None, False, False),
+    ("auto", False, None, None, False, False),
+    (True, False, None, "mpirun", False, False),
+    (False, True, None, None, False, False),
+    ("auto", True, None, None, True, True),
+    (True, True, 4, None, False, True),
+    (True, True, None, None, False, True),
+    (True, True, 16, None, True, True),
+    (True, True, 16, None, False, True),
+    (True, True, None, "mpirun", False, True),
+    (True, True, 4, "mpirun", False, True),
+    (True, True, 4, "srun", False, True),
+    (True, True, None, "custom-mpi", False, True),
 ])
-def test_schedulers_agree_on_payload_and_stdin(tmp_path, mpi, parallel, use_stdin, expected_parallel, monkeypatch):
+def test_schedulers_agree_on_payload_resources_and_stdin(
+    tmp_path, mpi, parallel, count, launcher, use_stdin, expected_parallel, monkeypatch,
+):
     import shlex
     from kkrunner.backends.implementations.slurm.backend import _submission
 
+    binary = "/compute-only/programMPI"
+    command = (f"/compute-only/{launcher}",) if launcher else ()
+    mpi_spec = (MpiSpec(required=True, launcher=command, process_count=count) if launcher
+                else MpiSpec.from_value(mpi, process_count=count))
     spec = ExecutionSpec.from_declarations(
-        ("serial",),
-        mpi_argv=parallel,
-        mpi=MpiSpec.from_value(mpi),
-        mpi_uses_stdin=use_stdin,stdin="input", directory=str(tmp_path))
+        ("serial",), mpi_argv=(binary, "input.inp") if parallel else None,
+        mpi=mpi_spec, mpi_uses_stdin=use_stdin, stdin="input", directory=tmp_path)
     request = request_at(tmp_path, spec=spec)
     native = submit_native(monkeypatch, request).spec
     args, script = _submission(request, {"cluster": None}, "kkrunner:test")
-    expected = "parallel" if expected_parallel else "serial"
-    assert [native.executable, *native.arguments][-1] == expected
-    assert shlex.split(script.splitlines()[1])[-1] == expected
+    actual = [native.executable, *native.arguments]
+    shell = shlex.split(script.splitlines()[1])
     stdin = str(tmp_path / "input") if not expected_parallel or use_stdin else None
     assert native.stdin_path == stdin
     assert "--input=" + (stdin or "/dev/null") in args
     if not expected_parallel:
-        assert native.executable == "serial"
-        assert native.launcher is None
-        assert native.resources is None
-        assert shlex.split(script.splitlines()[1]) == ["exec", "serial"]
+        assert actual == ["serial"] and shell == ["exec", "serial"]
+        assert native.launcher is None and native.resources is None
         assert "--ntasks=1" in args
+    else:
+        flags = [] if count is None else ["-np" if launcher == "mpirun" else "-n", str(count)]
+        assert shell == ["exec", *(command or ("srun",)), *flags, binary, "input.inp"]
+        if launcher:
+            assert actual == [*command, *flags, binary, "input.inp"]
+        else:
+            assert actual == [binary, "input.inp"] and native.launcher == "mpirun"
+            assert (native.resources is None) is (count is None)
+            if count is not None:
+                assert native.resources.process_count == count
+        if count is not None:
+            assert f"--ntasks={count}" in args
 
 
 def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
@@ -537,50 +554,3 @@ def test_psij_submission_certainty_changes_at_native_boundary(monkeypatch, tmp_p
     assert isinstance(caught.value, SubmissionNotStarted) is (stage == "prepare")
     assert len(executor.submitted) == int(stage == "submit")
 
-
-@pytest.mark.parametrize("process_count", (None, 16))
-@pytest.mark.parametrize("use_stdin", [False, True])
-def test_psij_mpi_job_uses_scheduler_launcher_and_resources(tmp_path, process_count, monkeypatch, use_stdin):
-    spec = ExecutionSpec.from_declarations(
-        ("serial",),
-        mpi_argv=("parallel", "input.inp"),
-        mpi=MpiSpec(required=True, autodetect=True, process_count=process_count),
-        mpi_uses_stdin=use_stdin,
-        directory=str(tmp_path), stdin="input.inp",
-    )
-    job = submit_native(monkeypatch, request_at(tmp_path, spec=spec))
-    native = job.spec
-    assert native.executable == "parallel"
-    assert native.arguments == ["input.inp"]
-    assert native.launcher == "mpirun"
-    assert native.stdin_path == (str(tmp_path / "input.inp") if use_stdin else None)
-    assert (native.resources is None) is (process_count is None)
-    if process_count is not None:
-        assert native.resources.process_count == process_count
-
-
-@pytest.mark.parametrize("launcher, count, flags", [
-    (None, 4, ["-n", "4"]), ("mpirun", None, []),
-    ("mpirun", 4, ["-np", "4"]), ("srun", 4, ["-n", "4"]),
-])
-def test_scheduler_launchers_reserve_resources_without_probing_compute_binary(tmp_path, launcher, count, flags, monkeypatch):
-    import shlex
-    from kkrunner.backends.implementations.slurm.backend import _submission
-
-    binary = "/compute-only/programMPI"
-    command = (f"/compute-only/{launcher}",) if launcher else ()
-    spec = ExecutionSpec.from_declarations(("serial",), mpi_argv=(binary, "input.inp"),
-        mpi=MpiSpec(required=True, autodetect=launcher is None, launcher=command, process_count=count),
-        mpi_uses_stdin=False, directory=tmp_path, stdin="input")
-    request = request_at(tmp_path, spec=spec)
-    native = submit_native(monkeypatch, request).spec
-    args, script = _submission(request, {"cluster": None}, "kkrunner:test")
-    if launcher:
-        assert [native.executable, *native.arguments] == [*command, *flags, binary, "input.inp"]
-    else:
-        assert native.executable == binary and native.arguments == ["input.inp"]
-        assert native.launcher == "mpirun" and native.resources.process_count == count
-    assert shlex.split(script.splitlines()[1]) == ["exec", *(command or ("srun",)), *flags, binary, "input.inp"]
-    assert native.stdin_path is None and "--input=/dev/null" in args
-    if count is not None:
-        assert f"--ntasks={count}" in args

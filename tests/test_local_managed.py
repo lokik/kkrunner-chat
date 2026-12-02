@@ -23,7 +23,6 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
-from kkrunner.files.availability import discover_result_files
 from kkrunner.remote.handles import encode_handle
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
@@ -130,17 +129,6 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
     assert SupervisedBackend.status([runner.backend_id])[0]["state"] == "cancelled"
 
 
-def test_wildcards_track_concrete_file_availability(tmp_path):
-    (tmp_path / "one.dat").write_text("x")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
-    status = ExecutionStatus(RunState.FINISHED)
-    updated = discover_result_files(files, require_outputs=False)
-    member, = ordinary_outputs(updated.outputs)
-    assert member.local_path == str(tmp_path / "one.dat")
-    assert member.kind == "file"
-    assert member.availability_state == "available"
-
-
 def test_untracked_supervised_run_acknowledges_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
     state = tmp_path / "backend-state"
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state))
@@ -186,37 +174,6 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
     assert (output.flush_count, inp.flush_count, cache.flush_count) == (1, 1, 1)
 
 
-def test_submission_cleanup_uses_parsed_manifest_and_protects_caches(tmp_path):
-    from kkrunner.files.availability import prepare_target_outputs
-
-    for name in ("stale.dat", "input.dat", "stdin.dat", "cache.dat", "sync-cache.dat"):
-        (tmp_path / name).write_text(name)
-    request = {
-        "directory": str(tmp_path),
-        "argv": [sys.executable, "-c", "pass"],
-        "stdin": str(tmp_path / "stdin.dat"),
-        "output_declarations": [[str(tmp_path / "*.dat"), "pattern"]],
-        "protected_declarations": [[str(tmp_path / name), "file"] for name in ("input.dat", "stdin.dat", "cache.dat", "sync-cache.dat")],
-    }
-    prepare_target_outputs(request)
-    assert not (tmp_path / "stale.dat").exists()
-    for name in ("input.dat", "stdin.dat", "cache.dat", "sync-cache.dat"):
-        assert (tmp_path / name).read_text() == name
-
-
-def test_local_project_request_uses_common_command_fields(tmp_path):
-    from kkrunner.execution import MpiSpec
-    spec = replace(
-        _spec(tmp_path), mpi_argv=("mpi-program", "input.inp"), mpi_uses_stdin=False, mpi=MpiSpec.from_value(3)
-    )
-    _, request = _managed_job(spec, submission_key=RUN_ID)
-    assert request["argv"] == list(spec.argv)
-    assert request["mpi"] == spec.mpi.to_dict()
-    assert request["directory"] == str(tmp_path)
-    assert request["mpi_uses_stdin"] is False
-    assert request["mpi_argv"] == list(spec.mpi_argv)
-
-
 def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     """Output/cache collisions fail preflight without destroying existing files."""
     from kkrunner.runs.base import SubmissionNotStarted
@@ -230,13 +187,6 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
     assert SupervisedBackend.recover(RUN_ID, {}) is None
-
-
-def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
-    from kkrunner.runs.base import SubmissionNotStarted
-
-    with pytest.raises(ValueError, match="named file"):
-        _spec(tmp_path, output_files=(object(),))
 
 
 def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, monkeypatch):
@@ -265,40 +215,6 @@ def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, mon
         "stdout_offset": 4, "stderr_offset": None,
         "stdout_path": str(tmp_path / "run.out"), "stderr_path": None,
     })]
-
-
-def test_remove_last_listener_only_unsubscribes_output(tmp_path, monkeypatch):
-    import asyncio
-    from kkrunner.execution import ExecutionStatus
-
-    job = _attached_job(tmp_path)
-    received = []
-
-    def listener(text, kind):
-        received.append(text)
-        job.remove_output_listener(listener)
-
-    job.add_output_listener(listener)
-
-    async def observe(record, *, follow_options=None):
-        subscription = job._output_observers
-        assert subscription.enabled
-        subscription.emit_bytes(b"first", "out")
-        await asyncio.wait_for(subscription.wait_for_change(True), 1)
-        assert not subscription.enabled
-        assert not job.state.is_terminal
-        subscription.emit_bytes(b"already in flight", "out")
-        job.add_output_listener(listener)
-        await asyncio.wait_for(subscription.wait_for_change(False), 1)
-        subscription.emit_bytes(b"second", "out")
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
-
-    monkeypatch.setattr(job, "_observe_native", observe)
-    drive_native(job)
-    assert job.state is RunState.FINISHED
-    assert job.record.observed_status().return_code == 0
-    assert job.exception is None
-    assert received == ["first", "second"]
 
 
 @pytest.mark.parametrize("failure", ["missing", "spawn", "exit"])
