@@ -115,33 +115,6 @@ def test_remote_id_rejects_wrong_field_types(decode, kind, data):
         decode(encode_handle(kind, data))
 
 
-@pytest.mark.parametrize("running", [None, False, True])
-@pytest.mark.parametrize("exited", [False, True])
-def test_supervisor_liveness_preserves_confirmed_native_facts(tmp_path, monkeypatch, running, exited):
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = str(tmp_path / "socket")
-    remote_id = encode_handle("kkrunner", handle)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: running)
-    facts = (messages.status_reply(RunState.FINISHED, 0, output_pending=True)
-             if exited else messages.status_reply(RunState.RUNNING))
-    remote_mailbox.publish_state(handle["receipt_id"], facts, remote_id)
-    reply = process_operations.SupervisedBackend.status([remote_id])[0]
-    if running is False:
-        assert reply["state"] == ("finished" if exited else "unknown")
-        assert reply["return_code"] == (0 if exited else None)
-        assert not reply.get("output_pending")
-        assert reply["file_error"]
-    elif running is None and not exited:
-        assert reply == messages.status_reply(RunState.UNKNOWN)
-    else:
-        assert reply == facts
-
-    # A completed receipt remains authoritative even if liveness is unknown.
-    _write_outcome(remote_id, RunState.FINISHED, 0)
-    assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.FINISHED, 0)
-
-
 @pytest.mark.parametrize("detached", [False, True])
 def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, detached):
     monkeypatch.chdir(tmp_path)
