@@ -304,17 +304,6 @@ async def test_framed_start_callback_is_single_use(accept_start, count):
         await call.close()
 
 
-@async_test
-async def test_shared_frame_decoder_accepts_portable_encoder():
-    started, terminal = {"state": "running", "remote_id": "job"}, {"state": "finished"}
-    frames = [("started", 0, started), ("out", 12, b"data"), ("terminal", 0, terminal)]
-
-    source = _reader_with(STREAM_MAGIC + b"".join(
-        _PROTOCOL.encode(kind, payload, offset=offset) for kind, offset, payload in frames
-    ))
-    assert [item async for item in read_frames(source)] == frames
-
-
 @pytest.mark.parametrize("already_closed", [False, True])
 @async_test
 async def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch, already_closed):

@@ -428,8 +428,12 @@ async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, m
 
     if not output:
         assert (tmp_path / "stdout").read_bytes() == payload
+    else:
+        assert not (tmp_path / "stdout").exists()
     if named_stderr:
         assert (tmp_path / "stderr").read_bytes() == b"warning\n"
+    else:
+        assert not (tmp_path / "stderr").exists()
 
 
 @pytest.mark.parametrize("owner", [False, True])
