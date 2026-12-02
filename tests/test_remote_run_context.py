@@ -77,14 +77,17 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
     assert FileMapping(root).canonicalized(SshTarget("cluster")).local_root == str(outside.resolve())
 
 
-def test_recorded_mapping_validation_does_not_change_namespace(tmp_path):
-    mapping = FileMapping(tmp_path.resolve(), "/scratch/../remote")
-    resolved = mapping.resolve(SshTarget("cluster"))
-    assert resolved.remote_root == "/remote"
-    assert mapping.remote_root == "/scratch/../remote"
-    assert resolved.validate() is None
+@pytest.mark.parametrize("root, expected", [
+    ("/scratch/../remote", "/remote"), ("/remote//job", "/remote/job"), ("/remote/job/", "/remote/job"),
+])
+def test_recorded_mapping_validation_does_not_change_namespace(tmp_path, root, expected):
+    target = SshTarget("cluster")
+    mapping = FileMapping(tmp_path.resolve(), root)
+    resolved = mapping.canonicalized(target).resolve(target)
+    assert resolved.remote_root == expected and mapping.remote_root == root
+    resolved.validate()
     with pytest.raises(ValueError, match="Recorded remote root must be canonical"):
-        mapping.validate()
+        validate_collection(target, FileManifest(mapping=mapping))
     with pytest.raises(ValueError, match="Recorded remote root must be absolute"):
         FileMapping(tmp_path.resolve(), "~/remote").validate()
 
@@ -96,9 +99,10 @@ def test_submission_maps_all_roles_once_without_execution_spec(tmp_path, monkeyp
     mapping = FileMapping(tmp_path.resolve(), "/remote")
     declared = FileManifest.from_declarations(
         directory=work, input_file="main.inp", stdin="stdin",
-        input_files=(FileSpec(work, kind="directory"), "extra.inp"),
+        input_files=("main.inp", FileSpec(work, kind="directory"), "extra.inp", "extra.inp"),
         output_file="stdout", error_file="stderr",
-        output_files=(FileSpec("result*.dat", kind="pattern"),),
+        output_files=("stdout", "stderr", FileSpec("result*.dat", kind="pattern"),
+                      FileSpec("scratch", collect=False)),
         cache_files="cache", input_sync="missing", output_sync="always",
     )
     original = FileMapping.map_local
@@ -117,8 +121,14 @@ def test_submission_maps_all_roles_once_without_execution_spec(tmp_path, monkeyp
     assert (files.input_sync, files.output_sync) == ("missing", "always")
     assert {entry.remote_path for entry in files.namespace_entries()} == {
         directory.target, *("/remote/work/" + name for name in
-                            ("main.inp", "stdin", "extra.inp", "stdout", "stderr", "result*.dat", "cache")),
+                            ("main.inp", "stdin", "extra.inp", "stdout", "stderr", "result*.dat", "scratch", "cache")),
     }
+    assert [entry.kind for entry in files.inputs] == ["file", "file", "tree", "file"]
+    assert [(entry.local_path, entry.kind) for entry in files.outputs.uncollected] == [(str(work / "scratch"), "file")]
+    assert files.input.remote_path == "/remote/work/main.inp"
+    assert files.stdin.remote_path == "/remote/work/stdin"
+    assert files.outputs.stdout.remote_path == "/remote/work/stdout"
+    assert files.outputs.stderr.remote_path == "/remote/work/stderr"
     assert declared.mapping is None
     assert all(entry.remote_path is None for entry in declared.namespace_entries())
     assert len(calls) == len(set(calls))
@@ -213,7 +223,15 @@ def test_collection_requires_committed_mapping(tmp_path):
     ))
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         validate_collection(target, files)
-    validate_collection(target, replace(files, mapping=FileMapping(tmp_path, "/remote")))
+    mapping = FileMapping(tmp_path, "/remote", filesystem_id="project-fs")
+    committed = replace(files, mapping=mapping, output_sync="always")
+    validate_collection(target, committed)
+    assert committed.mapping == mapping and committed.output_sync == "always"
+    assert mapping.map_local(tmp_path / "out") == "/remote/out"
+    from kkrunner.runs.base import SubmissionNotStarted
+    with pytest.raises(SubmissionNotStarted, match="committed file mapping"):
+        prepare_submission(RunRecord.new(directory=tmp_path, target=target, files=files),
+                           spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path))
 
 
 def test_shared_mapping_does_not_own_run_transfer_policies(tmp_path):

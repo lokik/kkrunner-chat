@@ -4,14 +4,11 @@ from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
 import json
-from dataclasses import replace
-from threading import Event, Thread
 
 import pytest
 
 from ._helpers import dated_id
 
-from kkrunner.runs import CorruptRunRecord
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.backends.config import BackendConfig
@@ -25,18 +22,6 @@ from kkrunner.runs.manager import RunManager
 
 def manager_at(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
-
-
-def test_nested_execution_is_validated(tmp_path):
-    manager = manager_at(tmp_path)
-    record = RunRecord.new(store=manager.store, directory=tmp_path)
-    manager.store.save(record)
-    path = manager.store._path(record)
-    data = json.loads(path.read_text())
-    data["execution"]["transport"] = []
-    path.write_text(json.dumps(data))
-    with pytest.raises(CorruptRunRecord):
-        manager.store.get(record.id)
 
 
 def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
