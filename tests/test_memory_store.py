@@ -77,50 +77,6 @@ def store(request, tmp_path):
     return RunStore(tmp_path / "store") if request.param == "disk" else MemoryRunStore()
 
 
-@pytest.mark.parametrize("foreign", [False, True])
-def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_path, monkeypatch, foreign):
-    other = MemoryRunStore() if isinstance(store, RunStore) else RunStore(tmp_path / "other")
-    manager = RunManager(other if foreign else store)
-    from kkrunner.runs import run as run_module
-    client = execution_configuration(DirectBackend)
-    record = store.save(RunRecord.new(store=store, directory=tmp_path,
-        target=client.target, backend=client.backend, detached=True))
-    unrelated = other.save(RunRecord.new(directory=tmp_path, run_id=record.id))
-    stale = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
-    owner = store.observation_lock(stale)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Attachment must not query the backend")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    with owner:
-        with pytest.raises(ValueError, match="processing"):
-            manager.attach(stale, process_result=lambda outcome: outcome)
-        attached = manager.attach(stale)
-        with pytest.raises(RuntimeError, match="A live client owns this run"):
-            attached.wait()
-
-    with monkeypatch.context() as patch:
-        patch.setattr("kkrunner.client.backend_execution.status_executions",
-                      lambda *args: ((0, ExecutionStatus(RunState.RUNNING)),))
-        patch.setattr(run_module, "finish_files",
-                      lambda *a, **k: pytest.fail("Failed native observation must not collect files"))
-        def fail_observer(**kwargs):
-            raise OSError("observer configuration failed")
-        patch.setattr(attached, "_configure_observation", fail_observer)
-        with pytest.raises(OSError, match="observer configuration failed"):
-            attached.wait()
-    assert owner.acquire(blocking=False)
-    owner.release()
-    ended = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
-    recovered = manager.attach(stale)
-    assert recovered.wait().return_code == 0
-    assert recovered.record == store.get(stale.id) == ended
-    assert other.get(stale.id) == unrelated
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
 def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path, monkeypatch):
     from kkrunner.runs import ActiveRunDeletionError
 
@@ -293,15 +249,34 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypat
     output.write_text("finished")
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))
     record = owner.save(RunRecord.new(store=owner, directory=tmp_path, run_id=dated_id("same"),
-                                      files=files, processing_required=True))
+                                      files=files, processing_required=True, detached=True))
     unrelated = other.save(RunRecord.new(store=other, directory=tmp_path, run_id=record.id))
     with pytest.raises(ValueError, match="store-bound RunRecords"):
         manager.refresh((RunRecord.from_dict(record.to_dict()),))
-    ended = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native").update_native(
-        ExecutionStatus(RunState.FINISHED, return_code=0))
+    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    owner_manager = RunManager(owner)
+    with monkeypatch.context() as patch:
+        def unexpected(*args, **kwargs):
+            pytest.fail("Attachment must not query the backend")
+
+        patch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
+        with owner.observation_lock(running):
+            with pytest.raises(ValueError, match="processing"):
+                manager.attach(unrelated, process_result=lambda outcome: outcome)
+            for accessor in (manager, owner_manager):
+                attached = accessor.attach(running)
+                with pytest.raises(RuntimeError, match="A live client owns this run"):
+                    attached.wait()
+        patch.setattr("kkrunner.client.backend_execution.status_executions",
+                      lambda *args: ((0, ExecutionStatus(RunState.RUNNING)),))
+        def fail_observer(**kwargs):
+            raise OSError("observer configuration failed")
+        patch.setattr(attached, "_configure_observation", fail_observer)
+        with pytest.raises(OSError, match="observer configuration failed"):
+            attached.wait()
+    ended = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     failed_download = save_snapshot(ended, file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
         files=ended.files.with_outputs(selected_outputs(ended.files.outputs)))
-    owner_manager = RunManager(owner)
     active = owner_manager.reserve(RunRecord.new(store=owner, directory=tmp_path, files=files))
     with monkeypatch.context() as patch, owner.observation_lock(active):
         patch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))

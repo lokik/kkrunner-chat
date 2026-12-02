@@ -2,41 +2,44 @@ from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs
 from tests._helpers import execution_configuration
-from kkrunner.client.backend_execution import recover_submission
 
 import pytest
 from kkrunner.files import OutputFiles
 
 from kkrunner import RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.backends.contracts import UnsupportedCapability
 
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import DuplicateSubmissionError
 from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 
-def _record(manager, client, tmp_path):
+def _record(manager, client, tmp_path, *, key="submission-key"):
     return RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "shared.out")),), stdout_index=0)),
-        submission_key="submission-key",
+        submission_key=key,
     )
 
 
 @pytest.mark.parametrize("stale_preprocessing, recovery", [
     (True, "known"), (False, "missing"), (True, "unsupported"), (False, "unavailable"), (False, "corrupt"),
+    (False, "no_key"), (False, "no_backend_recovery"),
     *((False, reply) for reply in ({}, {"remote_id": ""}, {"remote_id": True}, {"remote_id": 42}, [], "invalid")),
 ])
 def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_path, monkeypatch, stale_preprocessing, recovery):
-    client = execution_configuration(SupervisedBackend)
+    unavailable = {
+        "no_key": "No saved submission key", "no_backend_recovery": "The selected backend has no submission recovery",
+    }.get(recovery) if isinstance(recovery, str) else None
+    client = execution_configuration(DirectBackend if recovery == "no_backend_recovery" else SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     peer = RunManager(RunStore(manager.store.directory))
-    stale = manager.reserve(_record(manager, client, tmp_path))
+    stale = manager.reserve(_record(manager, client, tmp_path, key=None if recovery == "no_key" else "submission-key"))
     replacement = _record(manager, client, tmp_path)
     calls = []
 
     def invoke(target, operation, identity, *args, **kwargs):
+        assert unavailable is None, "Unsupported recovery must not perform a native call"
         calls.append(operation.method)
         if operation.method == "status":
             assert manager.store.get(stale.id).execution.backend_id == "existing-job"
@@ -61,16 +64,17 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_pat
         assert not calls
 
     malformed = not isinstance(recovery, str) or recovery == "invalid"
-    if malformed or recovery == "unsupported":
-        with pytest.raises(RuntimeError if malformed else UnsupportedCapability,
-                           match="no valid remote_id" if malformed else "unsupported"):
-            recover_submission(submitting.execution)
-        calls.clear()
     refreshed, = peer.refresh((reference,))
-    expected = RunState.QUEUED if recovery == "known" else RunState.UNKNOWN if recovery == "unsupported" else RunState.SUBMITTING
+    expected = RunState.QUEUED if recovery == "known" else RunState.UNKNOWN if unavailable or recovery == "unsupported" else RunState.SUBMITTING
     assert refreshed.state == expected
     assert refreshed.execution.backend_id == ("existing-job" if recovery == "known" else None)
-    assert calls == (["recover", "status"] if recovery == "known" else ["recover"])
+    assert calls == ([] if unavailable else ["recover", "status"] if recovery == "known" else ["recover"])
+    if unavailable:
+        assert refreshed.message == unavailable and refreshed.is_active
+    elif malformed:
+        assert "no valid remote_id" in refreshed.message
+    elif recovery == "unsupported":
+        assert "unsupported" in refreshed.message
     assert manager.store.get(submitting.id) == refreshed
     with pytest.raises(DuplicateSubmissionError):
         reserve_submitting(peer, replacement)
@@ -81,32 +85,6 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(tmp_pat
         recovered, = peer.refresh((refreshed,))
         assert (recovered.state, recovered.execution.backend_id) == (RunState.QUEUED, "existing-job")
         assert calls == ["recover", "recover", "status"]
-
-
-@pytest.mark.parametrize("backend,key,message", [
-    (DirectBackend, "submission-key", "The selected backend has no submission recovery"),
-    (SupervisedBackend, None, "No saved submission key"),
-])
-def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, backend, key, message):
-    client = execution_configuration(backend, backend_options={"executor_name": "pbs"} if backend == "psij" else None)
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key=key,
-    ))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Recovery is unavailable; no backend operation should run")
-
-    monkeypatch.setattr(type(client.target), "call", unexpected)
-    with pytest.raises(UnsupportedCapability, match=message):
-        recover_submission(record.execution)
-    recovered, = manager.refresh((record,))
-    assert recovered.state == RunState.UNKNOWN
-    assert recovered.message == message
-    assert recovered.execution.backend_id is None
-    assert recovered.is_active
-    assert manager.store.get(record.id) == recovered
 
 
 @pytest.mark.parametrize("reply, slurm", [
