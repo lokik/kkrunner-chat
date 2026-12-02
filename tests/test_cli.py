@@ -186,3 +186,25 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     assert store.get(run.id) == finished
 
 
+def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
+    from kkrunner.client import slurm
+    from kkrunner.remote.handles import encode_handle
+    from kkrunner_cli.client import main
+
+    identity = encode_handle("slurm", {"native_id": "123",
+                              "cluster": None, "name": "kkrunner:" + "a" * 32})
+    seen = []
+
+    from kkrunner.execution import ExecutionStatus, RunState
+
+    async def status(target, identities):
+        seen.extend(identities)
+        return [ExecutionStatus(RunState.RUNNING)]
+
+    monkeypatch.setattr(slurm, "status_slurm", status)
+    expected = {"state": "running", "return_code": None, "failure_phase": None, "error": None}
+    assert main(["status", "--remote-id", identity]) == expected
+    assert seen == [identity]
+    assert json.loads(capsys.readouterr().out) == expected
+
+

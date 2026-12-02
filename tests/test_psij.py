@@ -381,7 +381,13 @@ async def test_psij_first_terminal_callback_wins_across_threads(monkeypatch, sce
 ])
 def test_psij_operations_share_validated_native_attachment(monkeypatch, operation, executor_name, initial, code, expected):
     executor = NativeExecutor()
-    monkeypatch.setattr(operations, "_create_executor", lambda options: (PSIJ, executor))
+    calls = []
+
+    def create(options):
+        calls.append(options)
+        return PSIJ, executor
+
+    monkeypatch.setattr(operations, "_create_executor", create)
     original_attach = executor.attach
 
     def attach(job, native_id):
@@ -399,8 +405,9 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
 
     with pytest.raises(ValueError):
         invoke("not-a-valid-handle")
-    assert not executor.attached
+    assert calls == []
     facts = invoke(handle("native-123", executor_name, "remote"))
+    assert calls == [{"kind": "psij", "native_id": "native-123", "executor_name": executor_name, "url": "remote"}]
     assert len(executor.attached) == 1
     assert executor.attached[0][1] == "native-123"
     assert facts["state"] == expected
