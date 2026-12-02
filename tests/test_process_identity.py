@@ -33,10 +33,12 @@ def fake_process(monkeypatch, *, created=1_700_001_234.56, status=psutil.STATUS_
     monkeypatch.setattr(psutil, "Process", Process)
 
 
-def test_epoch_recycled_pid_is_rejected(monkeypatch):
+def test_epoch_identity_rejects_recycled_and_dead_processes(monkeypatch):
     created = SimpleNamespace(value=1_700_001_234.56)
     monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Only Linux uses boot time"))
-    fake_process(monkeypatch, created=lambda: created.value)
+    lifecycle = SimpleNamespace(status=psutil.STATUS_RUNNING, running=True)
+    fake_process(monkeypatch, created=lambda: created.value,
+                 status=lambda: lifecycle.status, running=lambda: lifecycle.running)
     identity = ProcessIdentity.read(42)
     assert identity == ProcessIdentity(42, created.value, "epoch")
     assert ProcessIdentity(42, created.value + .0000005, "epoch").is_running()
@@ -44,12 +46,10 @@ def test_epoch_recycled_pid_is_rejected(monkeypatch):
     assert ProcessIdentity(42, 123456, "linux-ticks", "12345678-1234-4234-8234-123456789abc").is_running() is None
     created.value += 0.001
     assert identity.is_running() is False
-
-
-@pytest.mark.parametrize("status,running", [(psutil.STATUS_RUNNING, False), (psutil.STATUS_ZOMBIE, True), (psutil.STATUS_DEAD, True)])
-def test_epoch_read_never_identifies_dead_or_recycled_process(monkeypatch, status, running):
-    fake_process(monkeypatch, status=status, running=running)
-    assert ProcessIdentity.read(42) is None
+    assert ProcessIdentity.read(42) != identity
+    for lifecycle.status, lifecycle.running in ((psutil.STATUS_RUNNING, False),
+            (psutil.STATUS_ZOMBIE, True), (psutil.STATUS_DEAD, True)):
+        assert ProcessIdentity.read(42) is None
 
 
 @pytest.mark.parametrize("error, operation", [
@@ -144,7 +144,7 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
     (123456, b"normal"), (2**53, b"a name with spaces"), (123456, b"name) with (parentheses)"),
     (2**53, "výpočet".encode("utf-8")), (123456, b"invalid\xff) name"),
 ])
-def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic_linux_proc, ticks, name, monkeypatch):
+def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse_and_exit(synthetic_linux_proc, ticks, name, monkeypatch):
     write, boot_id = synthetic_linux_proc
     write(ticks=ticks, name=name)
     assert procfs.read_proc_stat("/proc/42/stat") == (True, 42, 43, ticks)
@@ -154,16 +154,12 @@ def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic
     assert ProcessIdentity.from_dict(json.loads(json.dumps(original.to_dict()))) == original
     write(ticks=ticks + 1)
     assert original.is_running() is False
+    for state in ("Z", "X", "x"):
+        write(ticks=ticks, state=state)
+        assert ProcessIdentity.read(42) is None
     write(ticks=ticks)
     monkeypatch.setattr(identity_module, "read_boot_id", lambda: "87654321-1234-4234-8234-123456789abc")
     assert original.is_running() is False
-
-
-@pytest.mark.parametrize("state", ["Z", "X", "x"])
-def test_linux_dead_process_is_not_running(synthetic_linux_proc, state):
-    write, _ = synthetic_linux_proc
-    write(state=state)
-    assert ProcessIdentity.read(42) is None
 
 
 @pytest.mark.parametrize("operation, error", [
