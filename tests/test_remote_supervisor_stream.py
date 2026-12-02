@@ -381,30 +381,34 @@ def test_terminal_flush_can_be_interrupted_by_observer_eof(owner, _socket_path):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("previous", [False, True])
-def test_unnamed_output_is_live_only_without_spool_files(tmp_path, _socket_path, previous):
+@pytest.mark.parametrize("named, previous", [(None, False), (None, True), ("out", True), ("err", True)])
+def test_unnamed_output_is_live_only_without_spool_files(tmp_path, _socket_path, named, previous):
     async def run():
-        streams = _streams(None, None)
+        paths = {kind: tmp_path / kind if kind == named else None for kind in ("out", "err")}
+        streams = _streams(paths["out"], paths["err"])
         await streams.start(_socket_path())
         try:
             if previous:
-                await streams.publish("out", b"old")
-            offsets = dict.fromkeys(("out", "err"), None if previous else 0)
-            out, err = io.BytesIO(), io.BytesIO()
+                await streams.publish(named or "out", b"old")
+            offsets = {kind: None if previous and named is None else 0 for kind in paths}
+            sinks = {kind: io.BytesIO() for kind in paths}
             follower = asyncio.create_task(collect_socket(
-                streams.socket_path, offsets, out, err,
-                paths=select_stream_paths({"out": None, "err": None}, include_unnamed=True),
+                streams.socket_path, offsets, sinks["out"], sinks["err"], paths=paths,
             ))
             await asyncio.wait_for(_wait_registered(streams), 2)
-            await streams.publish("out", b"observed")
-            await streams.publish("err", b"warning")
+            payloads = {"out": b"observed", "err": b"warning"}
+            for kind, payload in payloads.items():
+                await streams.publish(kind, payload)
             streams.sync()
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             assert (await asyncio.wait_for(follower, 2))[0].return_code == 0
-            assert out.getvalue() == b"observed"
-            assert err.getvalue() == b"warning"
-            assert list(tmp_path.iterdir()) == []
-            assert offsets == {"out": 11 if previous else 8, "err": 7}
+            for kind, payload in payloads.items():
+                expected = (b"old" if kind == named else b"") + payload
+                assert sinks[kind].getvalue() == expected
+                assert offsets[kind] == len(payload) + (3 if previous and kind == (named or "out") else 0)
+                if kind == named:
+                    assert paths[kind].read_bytes() == expected
+            assert list(tmp_path.iterdir()) == ([paths[named]] if named else [])
         finally:
             await streams.finish()
 
@@ -485,34 +489,6 @@ class _FakeFollowerWriter:
     def write(self, data):
         self.frames.append(data)
         self.transport.buffered += len(data)
-
-
-@pytest.mark.parametrize("named", ["out", "err"])
-def test_live_only_channel_is_delivered_during_named_channel_replay(tmp_path, _socket_path, named):
-    async def run():
-        live = "err" if named == "out" else "out"
-        paths = {kind: tmp_path / kind if kind == named else None
-                 for kind in ("out", "err")}
-        streams = _streams(paths["out"], paths["err"])
-        await streams.start(_socket_path())
-        try:
-            await streams.publish(named, b"previous named output")
-            sinks = {kind: io.BytesIO() for kind in paths}
-            task = asyncio.create_task(collect_socket(
-                streams.socket_path, dict.fromkeys(paths, 0), sinks["out"], sinks["err"],
-                paths=paths,
-            ))
-            await asyncio.wait_for(_wait_registered(streams), 2)
-            await streams.publish(live, b"live output")
-            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-            assert (await asyncio.wait_for(task, 2))[0].state == "finished"
-            assert sinks[named].getvalue() == b"previous named output"
-            assert sinks[live].getvalue() == b"live output"
-        finally:
-            await streams.finish()
-
-    asyncio.run(run())
-
 
 
 @pytest.mark.parametrize("failure, owner", [

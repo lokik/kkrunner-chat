@@ -29,14 +29,27 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
         assert str(error.value) == "cannot launch"
 
 
-@pytest.mark.parametrize("backend, stage", [("direct", "open"), ("kkrunner", "acceptance")])
-def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage):
+@pytest.mark.parametrize("backend, stage", [
+    ("direct", "open"), ("kkrunner", "acceptance"), ("direct", "interrupted"),
+])
+def test_live_submission_preserves_confirmation_across_transport_errors(backend, stage, monkeypatch):
+    from kkrunner.runs import run as run_module
+
     failure = OSError("connection lost")
+    interrupt = KeyboardInterrupt("submission waiter interrupted")
+    original_wait = run_module.wait_on_client_loop
+
+    def wait(*args, **kwargs):
+        facts, error, deferred = original_wait(*args, **kwargs)
+        assert error is deferred is None
+        return facts, error, interrupt
 
     class Call:
         async def wait(self, *, acceptance=False):
             assert acceptance
-            raise failure
+            if stage == "acceptance":
+                raise failure
+            return {"remote_id": "accepted", "state": "running"}, None
 
     call = Call()
 
@@ -46,47 +59,17 @@ def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage)
                 raise failure
             return call
 
-    def exercise():
-        binding = native_call_run(configured_backend(backend), Target(), detached=True)
-        options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
+    binding = native_call_run(configured_backend(backend), Target(), detached=True)
+    options = dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None)
+    if stage == "interrupted":
+        monkeypatch.setattr(run_module, "wait_on_client_loop", wait)
+        identity, status, deferred = binding._submit_native(binding.record, {}, follow_options=options)
+        assert (identity, status, deferred) == ("accepted", decode_job_status({"state": "running"}), interrupt)
+    else:
         with pytest.raises(OSError) as error:
             binding._submit_native(binding.record, {}, follow_options=options)
         assert error.value is failure
-        assert binding._call is (call if stage == "acceptance" else None)
-
-    exercise()
-
-
-def test_interrupted_live_wait_preserves_accepted_native_reply(monkeypatch):
-    from kkrunner.runs import run as run_module
-
-    interrupt = KeyboardInterrupt("submission waiter interrupted")
-    original_wait = run_module.wait_on_client_loop
-
-    def wait(*args, **kwargs):
-        facts, error, deferred = original_wait(*args, **kwargs)
-        assert error is None
-        assert deferred is None
-        return facts, error, interrupt
-
-    class Call:
-        async def wait(self, *, acceptance=False):
-            assert acceptance
-            return {"remote_id": "accepted", "state": "running"}, None
-
-    class Target(TransportTarget):
-        async def open_call(self, *args, **kwargs):
-            return Call()
-
-    monkeypatch.setattr(run_module, "wait_on_client_loop", wait)
-    binding = native_call_run(configured_backend("direct"), Target(), detached=True)
-    identity, status, deferred = binding._submit_native(
-        binding.record, {},
-        follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
-    )
-    assert identity == "accepted"
-    assert status == decode_job_status({"state": "running"})
-    assert deferred is interrupt
+    assert binding._call is (None if stage == "open" else call)
 
 
 @pytest.mark.parametrize("facts, certainty", [
