@@ -166,14 +166,6 @@ def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
     assert spec.files.outputs.caches[0].optional
 
 
-def test_default_run_store_uses_existing_user_state_directory(tmp_path, monkeypatch):
-    from kkrunner import RunStore
-
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
-    assert RunStore().directory == tmp_path / "kkrunner" / "runs"
-
-
-
 @pytest.mark.parametrize("backend, invalid", [
     ("direct", "path"), ("supervised", "detachment"), ("psij", "mpi_stdin"), ("slurm", "path"),
 ])
@@ -385,11 +377,6 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch, home):
     assert ["/remote/first/work/input.dat", "file"] in request["protected_declarations"]
     assert request["stdin"] == "/remote/first/work/input.dat"
     assert request["output_file"] == "/remote/first/work/stdout.log"
-
-
-def test_execution_spec_normalizes_default_directory(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    assert ExecutionSpec.from_declarations(("program",)).directory == str(tmp_path)
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])

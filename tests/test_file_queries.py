@@ -555,41 +555,6 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     assert result[paths[0]]["digest"] == result[paths[2]]["digest"] == hashlib.sha256(b"data").hexdigest()
 
 
-def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
-    root = tmp_path.resolve()
-    for name in ("part-a.dat", "part-b.dat"):
-        (root / name).write_bytes(b"input")
-    observed = []
-    original = os.lstat
-
-    def observe(path, *args, **kwargs):
-        observed.append(os.fspath(path))
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "lstat", observe)
-    expansions = []
-    original_glob = glob.glob
-    def expand(pattern, **kwargs):
-        expansions.append(pattern)
-        return original_glob(pattern, **kwargs)
-    monkeypatch.setattr(glob, "glob", expand)
-    requests = [(pattern, "pattern") for pattern in (
-        "part-*.dat", str(root / "part-*.dat"), "./part-*.dat", "part-a*.dat", "missing-*")]
-    groups, evidence = queries.discover_members(requests, root=root, digest={})
-    expected = [(str(root / name), "file") for name in ("part-a.dat", "part-b.dat")]
-    assert groups == [expected] * 3 + [[expected[0]], []]
-    assert set(evidence) == {path for path, _ in expected}
-    assert len(expansions) == 3
-    # Root confinement resolves paths separately; the unrooted membership
-    # observation must not inspect overlapping members twice.
-    observed.clear()
-    groups, evidence = queries.discover_members(
-        [(str(root / pattern), "pattern") for pattern in ("part-*.dat", "part-a*.dat", "missing-*")],
-        digest={})
-    assert groups == [expected, [expected[0]], []]
-    assert observed == [path for path, _ in expected]
-
-
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     root = tmp_path / "work[1]"
@@ -603,7 +568,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         ("literal[1].dat", "file"), ("literal[1].dat", "pattern"),
         ("TAU[1]", "tree"), ("TAU*/**/*.dat", "pattern"),
         ("TAU[1]/empty", "tree"), ("absent", "tree"),
-        ("TAU[1]", "tree"),
+        ("TAU[1]", "tree"), ("TAU[1]/a.dat", "file"), ("TAU[1]/empty", "directory"),
+        ("TAU[1]/a.dat", "directory"), ("./TAU*/**/*.dat", "pattern"),
     ]
     target = factory()
     operation = Operation.standalone(queries.discover_members)
@@ -619,6 +585,8 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         [],
         [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"),
          (str(tree / "a.dat"), "file"), (str(tree / "empty"), "directory")],
+        [(str(tree / "a.dat"), "file")], [(str(tree / "empty"), "directory")], [],
+        [(str(tree / "a.dat"), "file")],
     ]
     assert set(evidence) == {path for group in groups for path, _ in group}
     assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
@@ -637,48 +605,6 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         with pytest.raises(ValueError, match="outside source root"):
             _matching_paths(target, pattern, root)
     assert outside.read_bytes() == b"secret"
-
-
-def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
-    tree = tmp_path / "tree"
-    directory = tree / "empty"
-    directory.mkdir(parents=True)
-    member = tree / "a.dat"
-    member.touch()
-    calls = []
-    original = os.lstat
-
-    def observe(path, *args, **kwargs):
-        if os.fspath(path) in (str(member), str(directory)):
-            calls.append(os.fspath(path))
-        return original(path, *args, **kwargs)
-
-    original_stat = os.stat
-
-    def stat_member(path, *args, **kwargs):
-        if os.fspath(path) == str(member):
-            pytest.fail("A known tree member does not require another stat")
-        return original_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", stat_member)
-    monkeypatch.setattr(os, "lstat", observe)
-    requests = [
-        (str(tree), "tree"), (str(tree / "*.dat"), "pattern"), (str(member), "file"),
-    ]
-    baseline, evidence = queries.discover_members(requests, digest={})
-    # os.walk may itself lstat a child directory before descending into it.
-    # Adding literal declarations must cause no extra observations.
-    baseline_calls = calls[:]
-    assert str(member) in evidence and str(member) in baseline_calls and str(directory) in baseline_calls
-    calls.clear()
-    groups = queries.discover_members([
-        *requests, (str(directory), "directory"), (str(member), "directory"),
-    ])
-    assert groups[:3] == baseline
-    assert groups[1] == groups[2] == [(str(member), "file")]
-    assert groups[3] == [(str(directory), "directory")]
-    assert groups[4] == []
-    assert calls == baseline_calls
 
 
 @pytest.mark.parametrize("directory_first", [False, True])

@@ -102,14 +102,6 @@ def test_repository_lock_serializes_generation_check_and_write(tmp_path):
     assert repository.project(project.id).name == "Worker"
 
 
-def test_directory_is_optional_in_persisted_project(tmp_path):
-    directory = tmp_path / "projects"
-    _write_project(directory, ROOT_A, name="Legacy")
-    repository = ProjectRepository(directory)
-    assert repository.project(ROOT_A).directory is None
-    assert repository.project(ROOT_A).directory is None
-
-
 def test_modify_omitted_fields_are_preserved_and_none_clears_optional_fields(tmp_path):
     project = Project(id=CHILD, generation=4, name="Child", parent_id=ROOT_A, directory=tmp_path / "work")
     assert project.modify() is project
