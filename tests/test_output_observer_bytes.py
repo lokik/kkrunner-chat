@@ -37,19 +37,6 @@ def test_observer_failure_does_not_prevent_other_byte_listeners(warning_as_error
     assert received == [("first", "out"), ("second", "out")]
 
 
-def test_listener_restart_discards_incomplete_utf8():
-    received = []
-    observers = OutputObservers()
-    listener = lambda text, kind: received.append((text, kind))
-    observers.emit_bytes(b"ignored", "out")
-    observers.add(listener)
-    observers.emit_bytes(b"\xc5", "out")
-    observers.remove(listener)
-    observers.add(listener)
-    observers.emit_bytes(b"new", "out")
-    assert received == [("new", "out")]
-
-
 def test_listener_changes_apply_to_next_delivery():
     received = []
     observers = OutputObservers()
@@ -82,7 +69,8 @@ def test_listener_changes_apply_to_next_delivery():
 
 def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
     seen = []
-    observers = OutputObservers(lambda text, kind: seen.append((text, kind)))
+    listener = lambda text, kind: seen.append((text, kind))
+    observers = OutputObservers(listener)
     observers.emit_bytes(b"", "out")
     observers.emit_bytes(b"bad:\xff", "err")
     observers.emit_bytes(b"out:\xe2", "out")
@@ -91,6 +79,13 @@ def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
     observers.finish_bytes()
     observers.finish_bytes()
     assert seen == [("bad:�", "err"), ("out:", "out"), ("err:", "err"), ("€", "out"), ("�", "err")]
+    seen.clear()
+    observers.emit_bytes(b"\xc5", "out")
+    observers.remove(listener)
+    observers.emit_bytes(b"ignored", "out")
+    observers.add(listener)
+    observers.emit_bytes(b"new", "out")
+    assert seen == [("new", "out")]
 
 
 @pytest.mark.parametrize("path, initial, source_offset, rejected, sink_fails", [
