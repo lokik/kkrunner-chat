@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 import base64
 import io
 import json
@@ -27,7 +29,6 @@ import asyncio
 
 @pytest.fixture
 def worker_socket_path():
-    import os
     from tempfile import TemporaryDirectory
 
     with TemporaryDirectory(prefix="kkrunner-test-", dir="/tmp") as directory:
@@ -193,9 +194,6 @@ def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeyp
 
 @pytest.mark.parametrize("tracked", [False, True])
 def test_supervisor_publishes_identity_only_after_control_endpoint_is_ready(tmp_path, monkeypatch, tracked):
-    import os
-    from pathlib import Path
-
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     rd, wr = submission_pair()
     key = "launch-key"
@@ -228,9 +226,6 @@ def test_supervisor_publishes_identity_only_after_control_endpoint_is_ready(tmp_
 
 @pytest.mark.parametrize("detached", [False, True])
 def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, detached):
-    import os
-    from pathlib import Path
-
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     rd, wr = submission_pair()
@@ -259,8 +254,6 @@ def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, d
 
 @pytest.mark.parametrize("failure", ["identity", "directory", "stream_start", "startup_cleanup"])
 def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failure):
-    import os
-
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     rd, wr = submission_pair()
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({
@@ -305,7 +298,6 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
 
 def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monkeypatch):
     """The PSI/J target must protect caches and clear stale outputs before submit."""
-    from types import SimpleNamespace
 
     output = tmp_path / "previous.dat"
     kept = tmp_path / "cache.pot"
@@ -387,11 +379,7 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(
     tmp_path, monkeypatch, launch_failure, close_error,
 ):
     """A failing close() cannot suppress a previous launch error or receipt."""
-    import asyncio
-    import os
-    import sys
 
-    from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 
     original_input = tmp_path / "input"
     original_input.write_bytes(b"input")
@@ -483,8 +471,6 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(
 
 @pytest.mark.parametrize("failure_point", ("socketpair", "popen", "json"))
 def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, failure_point):
-    import os
-
     created = []
     real_pair = socket.socketpair
 
@@ -516,8 +502,6 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
 
 
 def test_supervisor_stream_directory_failure_precedes_submission(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
     (tmp_path / "blocked").write_text("not a directory")
     monkeypatch.setattr(
         process_operations.subprocess, "Popen",
@@ -533,8 +517,6 @@ def test_supervisor_stream_directory_failure_precedes_submission(tmp_path, monke
 @pytest.mark.parametrize("attached", [False, True])
 @pytest.mark.parametrize("reply_kind", ["rejected", "empty", "partial", "accepted"])
 def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached, reply_kind):
-    import os
-
     rejected = dict(messages.status_reply(
         RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, error="Unable to verify",
     ), remote_id=None)
@@ -600,7 +582,6 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
 def test_follow_uses_confirmed_launch_failure_after_connection_loss(
     tmp_path, monkeypatch, wire, state, phase, expected_error, worker_socket_path
 ):
-    from pathlib import Path
 
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = worker_socket_path
@@ -670,9 +651,6 @@ def test_launch_failure_receipt_does_not_mask_rejected_follow_offset(tmp_path, m
 
 
 def test_standalone_supervisor_submit_rejects_attached_without_observer(tmp_path):
-    import sys
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
     with pytest.raises(SubmissionNotStarted, match="requires an initial observer"):
         process_operations.SupervisedBackend.submit({
             "argv": [sys.executable, "-c", "raise AssertionError('must not launch')"],
