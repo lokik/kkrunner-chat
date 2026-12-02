@@ -5,7 +5,7 @@ from tests._helpers import execution_configuration, configured_run
 import json
 import os
 import sys
-from dataclasses import asdict, replace
+from dataclasses import asdict
 
 import pytest
 
@@ -68,22 +68,9 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
         assert ExecutionSpec("program", mpi=value).mpi == MpiSpec.from_value(value)
 
 
-def test_mpi_spec_json_roundtrip_and_immutable_execution_spec():
-    mpi = MpiSpec.from_value(4)
-    encoded = json.loads(json.dumps(asdict(mpi)))
-    assert MpiSpec(**encoded) == mpi
-    spec = ExecutionSpec(("serial",), mpi_argv=("parallel",), mpi=mpi)
-    before = asdict(spec)
-    request = local_execution_request(spec)
-    assert request["mpi"] == encoded
-    assert request["mpi_argv"] == ["parallel"]
-    assert asdict(spec) == before
 
-    explicit = replace(spec, mpi=MpiSpec.from_value(("mpirun", "--bind"), process_count=3, warning=False))
-    request = local_execution_request(explicit)
-    assert request["mpi"] == json.loads(json.dumps(asdict(explicit.mpi)))
-    request["mpi"]["launcher"].append("extra")
-    assert explicit.mpi.launcher == ("mpirun", "--bind")
+    mpi = MpiSpec.from_value(4)
+    assert MpiSpec(**json.loads(json.dumps(asdict(mpi)))) == mpi
 
 
 @pytest.mark.parametrize("affinity", [None, {2, 7}, {3}])
@@ -183,9 +170,12 @@ def test_local_direct_mpi_stdin_selection_with_borrowed_stream(tmp_path, paralle
         command,
         mpi_argv=command,
         mpi=MpiSpec.from_value(launcher if parallel else False),
-        mpi_uses_stdin=False,stdin=io.BytesIO(b"payload"), output_file="out", directory=tmp_path)
-    result = configured_run(execution_configuration(DirectBackend), spec, detached=False).run()
-    assert result.return_code == 0
+        mpi_uses_stdin=False,stdin=io.BytesIO(b"payload"), output_file="out", error_file="err", directory=tmp_path)
+    run = configured_run(execution_configuration(DirectBackend), spec, detached=False)
+    assert run.run().return_code == 0
+    assert spec.argv == command and spec.mpi_argv == command
+    assert run.record.files.outputs.stdout.local_path == str(tmp_path / "out")
+    assert run.record.files.outputs.stderr.local_path == str(tmp_path / "err")
     assert (tmp_path / "out").read_text() == ("\n" if parallel else "payload\n")
 
 

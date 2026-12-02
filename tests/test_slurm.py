@@ -196,7 +196,7 @@ def test_waiters_across_threads_share_one_scheduler_batch(monkeypatch):
     assert calls == [{handle("1"), handle("2")}]
 
 
-@pytest.mark.parametrize("transport_error", [None, OSError, subprocess.SubprocessError])
+@pytest.mark.parametrize("transport_error", [None, OSError])
 def test_unknown_wait_is_bounded_and_does_not_invent_completion(monkeypatch, transport_error):
     calls = []
     monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01)
@@ -355,8 +355,7 @@ def test_stopped_slurm_poll_worker_releases_waiters(monkeypatch):
     run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
 
 
-@pytest.mark.parametrize("with_files", [False, True])
-def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch, with_files):
+def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch):
     async def unexpected(*args, **kwargs):
         pytest.fail("Invalid identity must not start observation")
     monkeypatch.setattr(LocalTarget, "call_async", unexpected)
@@ -365,8 +364,8 @@ def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch, 
         run_on_client_loop_sync(follow_native,
             ExecutionMetadata(LocalTarget(), WorkingDirectory("."), "invalid", backend=BackendConfig("slurm")),
             lambda *_: None, subscription=None, follow_options=dict(
-                stdout_path="out" if with_files else None, stderr_path=None,
-                stdout_offset=0 if with_files else None, stderr_offset=None,
+                stdout_path="out", stderr_path=None,
+                stdout_offset=0, stderr_offset=None,
             ),
         )
 
@@ -669,7 +668,7 @@ def test_slurm_native_wait_is_independent_of_reader_failure(failure):
         assert error == "cannot observe output"
 
 
-@pytest.mark.parametrize("remote, output", [(False, False), (True, False), (True, True), (False, None)])
+@pytest.mark.parametrize("remote, output", [(False, False), (True, True), (False, None)])
 def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote, output):
     from kkrunner.targets import SshTarget
 

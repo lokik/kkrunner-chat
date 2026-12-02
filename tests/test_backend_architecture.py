@@ -1,9 +1,5 @@
 """Behavioral checks for backend/location independence and portable direct I/O."""
 
-from tests._helpers import capture_stream
-
-
-import asyncio
 import os
 import signal
 import subprocess
@@ -90,23 +86,6 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descr
             reader.join(timeout=2)
         process.stdout.close()
         process.stderr.close()
-
-
-def test_local_direct_preserves_client_streams_and_working_directory(tmp_path):
-    from io import BytesIO
-
-    before = (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2))
-    output, error = BytesIO(), BytesIO()
-
-    async def execute():
-        return await capture_stream(DirectBackend.stream,
-            {"argv": [sys.executable, "-c", "print('local')"], "directory": str(tmp_path), "detached": False},
-            stdout=output, stderr=error, control=asyncio.StreamReader(),
-        )
-
-    assert asyncio.run(execute())["state"] == "finished"
-    assert output.getvalue() == b"local\n"
-    assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
 
 
 def test_local_history_metadata_does_not_load_ssh_implementation():

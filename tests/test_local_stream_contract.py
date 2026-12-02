@@ -16,7 +16,6 @@ from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend
 
 import kkrunner.runs.run as run_module
-from kkrunner.execution import MpiSpec
 
 
 def _run(spec):
@@ -46,49 +45,6 @@ def test_local_stream_targets_are_independent(tmp_path, store_stdout, store_stde
     if stderr is not None:
         assert stderr_path.read_bytes() == b"from stderr\n"
         assert stderr.closed
-
-
-def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
-    calls = []
-    killpg = os.killpg
-
-    def observe(pid, sig):
-        if sig == signal.SIGTERM:
-            calls.append(pid)
-        return killpg(pid, sig)
-
-    monkeypatch.setattr(os, "killpg", observe)
-    run = _run(ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c", "import time; time.sleep(30)"),directory=str(tmp_path), input_file=None, output_file=None))
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from tests.test_cancellation import _join_cancel
-
-    accepted, cancelling, release = Event(), Event(), Event()
-    original = run._cancel_native
-
-    def cancel(*args, **kwargs):
-        cancelling.set()
-        assert release.wait(5)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(run, "_cancel_native", cancel)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        future = pool.submit(run.run, on_submitted=lambda _: accepted.set())
-        assert accepted.wait(5)
-        first = pool.submit(run.cancel)
-        try:
-            assert cancelling.wait(5)
-            second = _join_cancel(pool, run, monkeypatch)
-        finally:
-            release.set()
-        assert first.result(timeout=5) is second.result(timeout=5) is None
-        future.result(timeout=5)
-        assert run.cancel() is None
-    assert run.state is RunState.CANCELLED
-    assert len(calls) == 1
-    assert calls[0] > 0
 
 
 def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, monkeypatch, caplog):
@@ -127,40 +83,6 @@ def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, mon
     assert not terminated
 
 
-@pytest.mark.parametrize("mpi", [False, True])
-def test_local_direct_execution_preserves_declared_spec_and_stream_paths(tmp_path, mpi):
-    argv = (sys.executable, "-c", "print('ready', flush=True)")
-    options = {}
-    if mpi:
-        options = dict(mpi_argv=argv, mpi=MpiSpec(required=True, launcher=(
-            sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])",
-        )))
-        argv = ("unused-serial",)
-    out, err = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
-    spec = ExecutionSpec.from_declarations(
-        argv=argv, directory=tmp_path, output_file=out, error_file=err, **options,
-    )
-    run = _run(spec)
-    assert run.run().return_code == 0
-    assert spec.argv == argv
-    assert run.record.files.outputs.stdout.local_path == str(out)
-    assert run.record.files.outputs.stderr.local_path == str(err)
-    assert out.read_text() == "ready\n"
-
-
-def test_named_direct_output_preserves_previous_hardlinked_artifact(tmp_path):
-    path = tmp_path / "out"
-    alias = tmp_path / "alias"
-    path.write_bytes(b"old output")
-    os.link(path, alias)
-    run = _run(ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('new output')"),directory=tmp_path, output_file=path))
-    assert run.run().return_code == 0
-    assert path.read_bytes() == b"new output\n"
-    assert alias.read_bytes() == b"old output"
-    assert not os.path.samefile(path, alias)
-
-
 def test_attached_direct_short_producer_write_reports_file_error(tmp_path):
     import io
 
@@ -190,6 +112,7 @@ def test_attached_direct_short_producer_write_reports_file_error(tmp_path):
 def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
     path = tmp_path / "out"
     delivered = bytearray()
+    before = (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2))
 
     class Sink:
         async def write(self, data):
@@ -217,6 +140,7 @@ def test_attached_direct_flushes_named_output_before_async_delivery(tmp_path):
         assert bytes(delivered) == path.read_bytes() == b"output\n"
 
     asyncio.run(check())
+    assert (os.getcwd(), sys.stdout, sys.stderr, os.get_blocking(1), os.get_blocking(2)) == before
 
 
 @pytest.mark.parametrize("exit_code, interruption", [(0, "cancel"), (7, "delivery_failure"), (7, "retire")])

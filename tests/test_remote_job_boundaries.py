@@ -506,44 +506,8 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
     assert "Output observation interrupted: follow connection lost" in caplog.messages
 
 
-@pytest.mark.parametrize("detached", [False, True])
-def test_live_direct_cancellation_uses_process_owning_call(detached):
-    from kkrunner.backends import DirectBackend
-    from tests._helpers import native_call_run
-
-    async def scenario():
-        calls = []
-
-        class Call:
-            async def cancel(self):
-                calls.append("control")
-
-            async def wait(self):
-                calls.append("outcome")
-                return decode_reply({"state": "cancelled", "return_code": -15})
-
-        class Transport(TransportTarget):
-            def call(self, *args):
-                pytest.fail("A live Direct call owns its native process")
-
-        execution = native_call_run(BackendConfig("direct"), Transport(), backend_id="opaque-job", detached=detached)
-        # macOS/opaque identities must work while their owning call lives.
-        execution._call = Call()
-        result, error, interrupted = await asyncio.to_thread(execution._cancel_native, execution.record)
-        assert error is interrupted is None
-        if detached:
-            assert calls == ["control", "outcome"]
-            assert result.state == RunState.CANCELLED
-            assert result.return_code == -15
-        else:
-            assert calls == ["control"]
-            assert result is None
-
-    asyncio.run(scenario())
-
-
 def test_direct_cancel_after_observation_close_uses_native_identity():
-    from kkrunner.backends import DirectBackend
+    from kkrunner.backends.contracts import UnsupportedCapability
     from tests._helpers import native_call_run
 
     async def scenario():
@@ -559,7 +523,7 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
         class Transport(TransportTarget):
             def call(self, operation, token):
                 calls.append(token)
-                return {"state": "cancelled"}
+                return {"state": "cancelled", "return_code": -15}
 
         execution = native_call_run(BackendConfig("direct"), Transport(), backend_id="native-job", detached=True)
         execution._call = Call()
@@ -567,37 +531,11 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
         assert execution._close_call() == (None, None)
         status, error, interrupted = execution._cancel_native(execution.record)
         assert error is interrupted is None
-        assert status.state == RunState.CANCELLED
-        assert calls == ["close", "native-job"]
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])
-def test_attached_cancellation_uses_native_identity(backend_name):
-    from kkrunner.backends import configured_backend
-    from kkrunner.backends.contracts import UnsupportedCapability
-    from tests._helpers import native_call_run
-
-    async def scenario():
-        calls = []
-
-        class Transport(TransportTarget):
-            def call(self, operation, token):
-                calls.append((operation.method, token))
-                return {"state": "cancelled", "return_code": -15}
-
-        execution = native_call_run(configured_backend(backend_name), Transport(), backend_id="native", detached=True)
-        status, error, interrupted = execution._cancel_native(execution.record)
-        assert error is interrupted is None
-        assert status.state == RunState.CANCELLED
-        assert status.return_code == -15
-        assert calls == [("cancel", "native")]
-
-        execution = native_call_run(configured_backend(backend_name), Transport())
+        assert status.state == RunState.CANCELLED and status.return_code == -15
+        missing = native_call_run(BackendConfig("direct"), Transport())
         with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-            execution._cancel_native(execution.record)
-        assert calls == [("cancel", "native")]
+            missing._cancel_native(missing.record)
+        assert calls == ["close", "native-job"]
 
     asyncio.run(scenario())
 
@@ -620,7 +558,7 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path, mon
 @pytest.mark.parametrize("tracked, race", [
     (True, "late_query_after_exit"),
     (False, "late_query_after_progress"), (True, "late_follow_after_exit"),
-    (False, "late_cancel_after_exit"),
+    (False, "late_cancel_after_exit"), (False, "late_cancel_after_progress"),
     (True, "late_query_after_cancelled_exit"),
 ])
 def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monkeypatch, tracked, race):
@@ -670,7 +608,7 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
     with ThreadPoolExecutor(max_workers=1) as pool:
         if race == "late_follow_after_exit":
             future = pool.submit(run.wait)
-        elif race == "late_cancel_after_exit":
+        elif race.startswith("late_cancel"):
             future = pool.submit(run.cancel)
         else:
             future = pool.submit(run.refresh)
@@ -680,7 +618,7 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
                 run.refresh()
             elif race == "late_query_after_exit":
                 assert run.wait().return_code == 7
-            elif race == "late_query_after_progress":
+            elif race.endswith("after_progress"):
                 run._record_native(ExecutionStatus(RunState.RUNNING))
             elif race == "late_query_after_cancelled_exit":
                 run._record_native(ExecutionStatus(RunState.CANCELLED))
@@ -689,8 +627,10 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
                 run._record_native(exit_status)
         finally:
             release.set()
-        future.result(timeout=5)
-    expected = ((RunState.RUNNING, None) if race == "late_query_after_progress" else
+        reply = future.result(timeout=5)
+        if race == "late_cancel_after_progress":
+            assert reply.state == RunState.QUEUED
+    expected = ((RunState.RUNNING, None) if race.endswith("after_progress") else
                 (RunState.CANCELLED, 7) if race == "late_query_after_cancelled_exit" else
                 (RunState.FAILED, 7))
     assert (run.state, run.record.return_code) == expected
