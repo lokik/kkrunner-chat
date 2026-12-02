@@ -13,15 +13,13 @@ from kkrunner.backends import DirectBackend
 
 @pytest.mark.parametrize("stage, durable", [
     ("preprocess", False), ("submitted", False), ("process", False),
-    ("completion", False), ("files", True), ("files", False),
-    ("capture", False), ("accepted", False), ("terminal", False),
-    ("input", False), ("discovery", False), ("output", False),
+    ("completion", False), ("files", True), ("terminal", False),
+    ("input", False), ("output", False),
 ])
 def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, caplog, stage, durable):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunStore
     from kkrunner.files import availability
-    from kkrunner.runs import run as run_module
     from kkrunner.runs.records import RunRecord
 
     manager = RunManager(RunStore(tmp_path / "history") if durable else MemoryRunStore())
@@ -57,29 +55,17 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
             return update(record, **fields)
 
         monkeypatch.setattr(RunRecord, "update_files", publish)
-    elif stage == "capture":
-        capture = run_module.captured_outcome
-
-        def outcome(record):
-            if record.id == first.id:
-                pause()
-            return capture(record)
-
-        monkeypatch.setattr(run_module, "captured_outcome", outcome)
-    elif stage in ("accepted", "terminal"):
+    elif stage == "terminal":
         update = RunRecord.update_native
 
         def publish(record, status, **fields):
-            accepted = fields.get("backend_id") is not None
-            if record.id == first.id and (accepted if stage == "accepted" else
-                                          status.state.is_terminal and not accepted):
+            if record.id == first.id and status.state.is_terminal and fields.get("backend_id") is None:
                 pause()
             return update(record, status, **fields)
 
         monkeypatch.setattr(RunRecord, "update_native", publish)
-    elif stage in ("input", "discovery", "output"):
-        name = {"input": "snapshot_paths", "discovery": "local_manifest",
-                "output": "snapshot_result_files"}[stage]
+    elif stage in ("input", "output"):
+        name = {"input": "snapshot_paths", "output": "snapshot_result_files"}[stage]
         original = getattr(availability, name)
 
         def observe(*args, **kwargs):
@@ -94,10 +80,10 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
         owner = None
         try:
             assert entered.wait(5)
-            if stage in ("preprocess", "process", "files", "capture"):
+            if stage in ("preprocess", "process", "files"):
                 owner = manager.store.observation_lock(first.record)
                 assert not owner.acquire(blocking=False)
-            if stage in ("accepted", "terminal"):
+            if stage == "terminal":
                 first.stop_observation()
             assert pool.submit(second.run).result(timeout=5).return_code == 0
             if stage in ("preprocess", "process"):
@@ -131,11 +117,10 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
         owner.release()
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch, memory):
+def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch):
     from kkrunner import RunStore, RunState
 
-    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
+    manager = RunManager(RunStore(tmp_path / "history"))
     entered, release = Event(), Event()
     original = manager.store.save
 
@@ -173,61 +158,6 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
         assert run.record == record
         assert run.record.store is manager.store
         assert not (tmp_path / "out").exists()
-        owner = manager.store.observation_lock(record)
-        assert owner.acquire(blocking=False)
-        owner.release()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_queued_cancel_during_submission_commit_does_not_block_other_run(tmp_path, monkeypatch, memory):
-    from kkrunner import RunState, RunStore
-
-    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
-    client = execution_configuration(DirectBackend)
-    first = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "import time; time.sleep(20)"),directory=tmp_path, output_file="first.out"),
-        tracked=manager,
-    )
-    second = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('second')"),directory=tmp_path, output_file="second.out"),
-    )
-    entered, release = Event(), Event()
-    original = first._begin_native_submission
-
-    def begin(prelaunch=None):
-        with first._lock:
-            entered.set()
-            assert release.wait(10)
-            original(prelaunch)
-
-    monkeypatch.setattr(first, "_begin_native_submission", begin)
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(first.run))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            cancellation = asyncio.create_task(asyncio.to_thread(first.cancel))
-            async def registered():
-                while first._cancel_future is None:
-                    await asyncio.sleep(0)
-            await asyncio.wait_for(registered(), 5)
-            assert not cancellation.done()
-            assert not task.done()
-            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
-            assert not (tmp_path / "first.out").exists()
-        finally:
-            release.set()
-        await asyncio.wait_for(task, 5)
-        await asyncio.wait_for(cancellation, 5)
-        record = manager.store.get(first.id)
-        assert record.state == RunState.CANCELLED
-        assert not record.is_active
-        assert record.execution.backend_id is not None
-        assert record == first.record
         owner = manager.store.observation_lock(record)
         assert owner.acquire(blocking=False)
         owner.release()

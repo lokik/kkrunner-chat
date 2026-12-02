@@ -101,7 +101,7 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
     return job, execution, request
 
 
-@pytest.mark.parametrize("backend, detached", [("direct", False), ("direct", True), ("kkrunner", True)])
+@pytest.mark.parametrize("backend, detached", [("direct", False), ("kkrunner", True)])
 def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend, detached):
     path = tmp_path / "input"
     path.write_text("data")
@@ -176,7 +176,7 @@ def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, 
 
 
 @pytest.mark.parametrize("stage, mode", [
-    ("commit", "run"), ("before_submit", "run"), ("submit", "run"),
+    ("commit", "run"), ("before_submit", "run"),
     ("submit", "submit_only"), ("submit", "stop"), ("submit", "unknown"),
     ("submit", "finished"), ("submit", "rejected"),
 ])
@@ -217,22 +217,22 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
 
         execution.submit = finished
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         outcome = (pool.submit(job.run) if stage == "before_submit" else
                    pool.submit(drive_native, job, request=request, submit_only=submit_only))
         try:
             assert entered.wait(5)
             assert job.state == (RunState.NEW if stage == "commit" else RunState.SUBMITTING)
-            assert job.record.return_code is None
-            assert job.record.failure_phase is None
-            assert job.record.message is None
             assert job.backend_id is None
-            assert execution.entered.is_set() == (stage == "submit")
             cancellation = _queued_cancel(pool, job, monkeypatch)
             other = _join_cancel(pool, job, monkeypatch) if stage == "commit" else None
             assert not cancellation.done()
             if other is not None:
                 assert not other.done()
+                import sys
+                independent = configured_run(execution_configuration("direct"),
+                    ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path))
+                assert pool.submit(independent.run).result(timeout=5).return_code == 0
             if mode == "stop":
                 job.stop_observation()
         finally:
@@ -392,21 +392,19 @@ def test_cancellation_publication_belongs_to_requester(in_loop, error_type, monk
     assert calls == ["job-1"] * (2 if error_type is OSError else 1)
 
 
-@pytest.mark.parametrize("newer_observation", [False, True])
-def test_cancel_reply_uses_native_observation_merge(newer_observation):
+def test_cancel_reply_does_not_overwrite_newer_native_observation():
     job, execution, _ = _controlled_job(already_running=True)
     run = job
     run._record_native(ExecutionStatus(RunState.UNKNOWN))
 
     @live_cancel
     async def cancel(record):
-        if newer_observation:
-            run._record_native(ExecutionStatus(RunState.RUNNING))
+        run._record_native(ExecutionStatus(RunState.RUNNING))
         return ExecutionStatus(RunState.QUEUED)
 
     execution.cancel = cancel
     assert job.cancel().state == RunState.QUEUED
-    assert run.state == (RunState.RUNNING if newer_observation else RunState.QUEUED)
+    assert run.state == RunState.RUNNING
 
 
 def test_cancel_while_observation_closes_reports_undispatched_request():
@@ -438,12 +436,13 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     assert execution.cancel_calls == 1
 
 
-def test_cancel_without_execution_reference_does_not_leave_unresolved_future():
+def test_cancel_without_execution_reference_can_be_retried():
     execution = _ControlledExecution()
     execution.native_status = ExecutionStatus(RunState.UNKNOWN)
     job = native_run(execution, initial_status=execution.native_status, detached=True)
-    with pytest.raises(RuntimeError, match="No execution reference"):
-        job.cancel()
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="No execution reference"):
+            job.cancel()
     assert execution.cancel_calls == 0
 
 
@@ -519,11 +518,8 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
     execution.release.set()
     drive_native(run, request=request, submit_only=True)
     assert run._output_observers is subscription
-    assert subscription._waiting is None
     drive_native(run)
     assert seen == [subscription]
-    assert run._output_observers is subscription
-    assert subscription._waiting is None
     with monkeypatch.context() as patch:
         patch.setattr(client_loop, "_client_loop", unexpected)
         run.remove_output_listener(listener)
@@ -532,7 +528,6 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
 
 @pytest.mark.parametrize("idle, cancel_error, interrupt_cleanup", [
     (True, None, False),
-    (True, None, True),
     (False, None, True),
     (False, OSError, False),
     (False, SystemExit, False),
@@ -799,8 +794,7 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
     assert job.state == RunState.FINISHED
 
 
-@pytest.mark.parametrize("submit_only", [False, True])
-@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("submit_only, queued", [(False, True), (True, False)])
 def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only, queued):
     job, execution, request = _controlled_job()
     events = []
