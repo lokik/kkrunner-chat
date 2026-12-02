@@ -275,7 +275,7 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
     assert "Completion observer failed" in caplog.text
 
 
-@pytest.mark.parametrize("stage", ["done", "discovering", "ready", "download_failed"])
+@pytest.mark.parametrize("stage", ["done", "discovering", "collecting", "ready", "processed", "download_failed"])
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stage):
     from kkrunner import Run
     from kkrunner.targets import LocalTarget
@@ -285,11 +285,14 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "out"
     path.write_text("confirmed result")
-    processing = stage in ("discovering", "ready")
+    processing = stage in ("discovering", "ready", "processed")
+    declarations = (FileEntry(path),)
+    if stage == "collecting":
+        declarations += (FileEntry(tmp_path / "part-*.dat", kind="pattern"),)
     stale = manager.store.save(RunRecord.new(
         store=manager.store, directory=tmp_path, processing_required=processing,
         backend=BackendConfig("retired") if stage == "discovering" else None,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=declarations, stdout_index=0)),
     ))
     stale = save_snapshot(stale, state=RunState.RUNNING, file_state=RunFileState.WAITING)
     record = stale.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -308,8 +311,20 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
     if stage == "download_failed":
         record = save_snapshot(record, file_state=RunFileState.FAILED,
                                file_failure_phase=FailurePhase.DOWNLOAD, file_message="test transfer failure")
+    elif stage == "collecting":
+        part = tmp_path / "part-one.dat"
+        part.write_text("original")
+        files = record.files.with_outputs(OutputFiles(declarations=None, members=(
+            FileEntry(path, availability_state="available"), FileEntry(part, availability_state="available"),
+        ), stdout_index=0))
+        record = save_snapshot(record, file_state=RunFileState.COLLECTING, files=files)
+        (tmp_path / "part-later.dat").write_text("not selected")
+        monkeypatch.setattr(file_session_module, "discover_results", unexpected)
     elif stage != "discovering":
         record = manager.collect_files(record)
+        if stage == "processed":
+            manager.retry_postprocessing(record, lambda _: "other observer")
+            record = manager.store.get(record.id)
 
     processed, notified = [], []
 
@@ -330,19 +345,28 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         with pytest.raises(RuntimeError, match="test transfer failure"):
             run.wait()
         assert notified == [None] and run.result is None
+    elif stage == "processed":
+        from kkrunner import ProcessingPending
+        from kkrunner.runs import run as run_module
+
+        monkeypatch.setattr(run_module, "finish_files", unexpected)
+        with pytest.raises(ProcessingPending, match="Another observer processed"):
+            run.wait()
     elif processing:
         assert run.wait() == "parsed"
         assert notified == ["parsed"]
         assert run.file_state == RunFileState.POSTPROCESSED
     else:
-        result = run.run()
+        result = run.wait() if stage == "collecting" else run.run()
         assert (result.state, result.return_code) == (RunState.FINISHED, 0)
         assert notified == [result]
         assert run.file_state == RunFileState.DONE
+        if stage == "collecting":
+            assert set(run.record.files.outputs.versions_by_path()) == {str(path), str(part)}
     assert len(processed) == int(stage in ("ready", "discovering"))
     assert seen == ([("confirmed result", "out")] if stage == "discovering" else [])
     assert run.record == manager.store.get(record.id)
-    if stage not in ("ready", "discovering"):
+    if stage not in ("ready", "discovering", "collecting"):
         assert run.record == record
 
 

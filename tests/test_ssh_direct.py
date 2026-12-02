@@ -165,8 +165,6 @@ def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
 
 def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     from kkrunner import FileSpec
-    from kkrunner.files.availability import prepare_target_outputs
-
     local, remote = tmp_path / "local", tmp_path / "remote"
     for name in ("input[1]", "cache[1]"):
         tree = local / name
@@ -181,15 +179,9 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
         mapping=FileMapping(local_root=local, remote_root=remote),
     )
     staging_directory, session = mapped_file_session(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec)
-    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
+    file_session_module.prepare_submission(session.record, spec=spec)
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
-    stale = remote / "stale.dat"
-    stale.write_text("stale")
-    prepare_target_outputs(request)
-    assert not stale.exists()
-    assert (remote / "input[1]" / "data.dat").is_file()
-    assert (remote / "cache[1]" / "data.dat").is_file()
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])

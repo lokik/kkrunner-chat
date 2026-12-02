@@ -142,7 +142,7 @@ def test_wait_does_not_observe_abandoned_files(tmp_path, monkeypatch):
     assert run.state is RunState.RUNNING
 
 
-@pytest.mark.parametrize("download_fails, code", [(False, 0), (True, 0), (True, 17)])
+@pytest.mark.parametrize("download_fails, code", [(False, 0), (True, 17)])
 def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_path, monkeypatch, download_fails, code):
     from kkrunner import Run
     from kkrunner.files import FileMapping

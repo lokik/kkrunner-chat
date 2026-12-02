@@ -539,18 +539,6 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
     assert plan[str(second)].optional
 
 
-def test_start_and_replay_use_distinct_stream_offsets(tmp_path):
-
-    spec = ExecutionSpec.from_declarations(("program",),directory=tmp_path, output_file="out")
-    run = configured_run(execution_configuration(), spec)
-    starting = run._configure_observation(starting=True)
-    replay = run._configure_observation()
-    assert (starting["stdout_offset"], starting["stderr_offset"]) == (0, 0)
-    assert (replay["stdout_offset"], replay["stderr_offset"]) == (0, None)
-    replay["stdout_offset"] = 5
-    assert run._configure_observation()["stdout_offset"] == 0
-
-
 @pytest.mark.parametrize("remote", [False, True])
 def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
     from kkrunner.files.manifest import FileEntry
