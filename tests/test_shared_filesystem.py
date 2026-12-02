@@ -6,24 +6,19 @@ from ._helpers import input_version
 from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner.files import OutputFiles
 from kkrunner.files.manifest import FileSyncPolicy
 from ._helpers import attached_file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
 from ._helpers import save_snapshot
 
-from kkrunner import RunFileState
 from kkrunner import ExecutionSpec, RunState, FileSpec
 from kkrunner.targets import LocalTarget
 from kkrunner.files import FileMapping
-from kkrunner.files.manifest import FileManifest
-from kkrunner.execution import ExecutionStatus
 
 
 class SharedMount(LocalTarget):

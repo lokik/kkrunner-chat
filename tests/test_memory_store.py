@@ -1,8 +1,5 @@
 """Memory and disk stores share identity rules, not persistence."""
-from kkrunner.backends import DirectBackend
 from tests._helpers import reserve_submitting
-from ._helpers import input_version
-from tests._helpers import execution_configuration, configured_run
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
