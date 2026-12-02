@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from dataclasses import replace
 from itertools import chain
 from threading import Lock
@@ -196,16 +196,8 @@ class RunManager:
 
     def _claim_file_phase(self, record, file_state):
         """Retain an active reservation or atomically admit its new footprint."""
-        if record.is_active:
-            return record.update_files(file_state=file_state)
-        with self._reservation_transaction(record.store) as check:
-            def update(latest):
-                candidate = latest._with_files(file_state=file_state)
-                if candidate.is_active:
-                    check(candidate)
-                return candidate
-
-            return record._update(update)
+        with (nullcontext() if record.is_active else self._reservation_transaction(record.store)) as check:
+            return record.update_files(file_state=file_state, check=check)
 
     def collect_files(self, run):
         """Finish confirmed output collection, including an explicit download retry.
@@ -217,10 +209,11 @@ class RunManager:
         with ExitStack() as ownership:
             store, _ = ownership.enter_context(file_ownership(run, self.store))
             current = resolve_record(run, store)
-            if not current.file_completion_pending:
-                if not current.collection_retry_required():
-                    return current
-                current = self._claim_file_phase(current, RunFileState.FINALIZING)
+            phase = current.collection_phase(explicit=True)
+            if phase is None:
+                return current
+            if phase != current.file_state:
+                current = self._claim_file_phase(current, phase)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing:
                 raise ValueError("File collection requires an available target")
