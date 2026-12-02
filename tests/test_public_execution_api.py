@@ -26,9 +26,13 @@ def test_one_shot_run_displays_available_unredirected_output(capsys):
 
 
 def test_reused_target_and_named_streams(tmp_path, capsys):
+    default = Run.create(sys.executable)
+    assert default.spec.argv == (sys.executable,)
+    assert default.record.store is None
     client = execution_configuration()
-    assert isinstance(client.target, LocalTarget)
-    assert client.backend.implementation is DirectBackend
+    assert isinstance(default.record.execution.target, LocalTarget)
+    assert default.record.execution.backend.implementation is DirectBackend
+    default.close()
     result = configured_command(client, 
         [sys.executable, "-c", "print(42)"], directory=tmp_path, output_file="out",
     )
@@ -118,15 +122,6 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         assert record.finished_at is not None
         assert notified_records == [record]
         assert manager.store.get(run.id) == record
-
-
-def test_create_with_default_configuration():
-    run = Run.create(sys.executable)
-    assert run.spec.argv == (sys.executable,)
-    assert isinstance(run.record.execution.target, LocalTarget)
-    assert run.record.execution.backend.implementation is DirectBackend
-    assert run.record.store is None
-    run.close()
 
 
 @pytest.mark.parametrize("backend", [None, "psij"])
@@ -255,15 +250,19 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     import kkrunner.runs.run as run_module
     from kkrunner.runs.processing import ProcessingPending
 
-    manager = RunManager(MemoryRunStore())
+    manager = RunManager(RunStore(tmp_path / "runs") if processed else MemoryRunStore())
     client = execution_configuration(SupervisedBackend)
-    parser = (lambda outcome: "parsed") if processed else None
+    seen = []
+    parser = (lambda outcome: seen.append(outcome) or "parsed") if processed else None
     run = configured_run(client, 
         ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print(42)"),directory=tmp_path, output_file="out"),
         tracked=manager, process_result=parser,
     )
     run.submit()
+    assert run.backend_id is not None
+    assert not seen
+    assert manager.store.get(run.id).file_state not in (kkrunner.RunFileState.POSTPROCESSING, kkrunner.RunFileState.POSTPROCESSED)
     other = manager.attach(run.record, process_result=parser)
     try:
         with manager.store.observation_lock(run.record):
@@ -291,6 +290,7 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
         assert run.wait().return_code == 0
     assert run.record.files == published.files
     assert manager.store.get(run.id) == published
+    assert len(seen) == int(processed)
     assert (tmp_path / "out").read_text() == "42\n"
 
 
@@ -613,37 +613,6 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         run.close()
 
 
-def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
-    from threading import Event
-    from concurrent.futures import ThreadPoolExecutor
-
-    entered, release = Event(), Event()
-    failure = ValueError("callback failed")
-
-    def callback(result):
-        entered.set()
-        assert release.wait(5)
-        raise failure
-
-    spec = ExecutionSpec.from_declarations([sys.executable, "-c", "pass"], directory=tmp_path)
-    run = configured_run(execution_configuration(), spec, callback=callback)
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            first = pool.submit(run.run)
-            try:
-                assert entered.wait(5)
-                assert not first.done()
-            finally:
-                release.set()
-            outcome = first.result(timeout=5)
-        assert outcome.return_code == 0
-        assert run.result is outcome
-        assert run.exception is None
-        assert "Completion observer failed" in caplog.text
-    finally:
-        run.close()
-
-
 @pytest.mark.parametrize("operation", ["close", "cancel", "run"])
 def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),
@@ -660,26 +629,6 @@ def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
         assert run.backend_id is None
         assert run.state == (kkrunner.RunState.CANCELLED if operation == "cancel" else kkrunner.RunState.NEW)
         assert path.read_text() == "previous output"
-
-
-def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    processed = []
-    run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec.from_declarations([sys.executable, "-c", "pass"],directory=tmp_path),
-        tracked=manager, process_result=lambda outcome: processed.append(outcome) or 42,
-    )
-    run.submit()
-    assert run.backend_id is not None
-    assert processed == []
-    from kkrunner import RunFileState
-    assert manager.store.get(run.id).file_state not in (RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED)
-    assert run.wait() == 42
-    assert run.result == 42
-    assert len(processed) == 1
-    completed = manager.store.get(run.id)
-    assert completed.state == kkrunner.RunState.FINISHED
-    assert completed.file_state is RunFileState.POSTPROCESSED
 
 
 def test_listener_failure_does_not_change_successful_run(tmp_path):

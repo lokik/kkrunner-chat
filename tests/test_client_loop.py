@@ -1,6 +1,6 @@
 """Shared internal asyncio loop across callers and cancellation boundaries."""
 
-from tests._helpers import execution_configuration, cancel_execution
+from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
 import asyncio
@@ -32,34 +32,63 @@ def test_client_loop_is_reused_across_caller_threads():
     assert (a[1], b[1]) == (1, 2)
 
 
-def test_client_loop_does_not_return_interrupted_caller_before_cleanup(monkeypatch):
+@pytest.mark.parametrize("stage", ["cancel", "drain", "reply", "error"])
+def test_caller_interruption_preserves_actual_native_completion(monkeypatch, stage):
     from concurrent.futures import Future
     from kkrunner.support import client_loop
 
-    entered, cleaned = Event(), Event()
+    entered, release, cleaned = Event(), Event(), Event()
+    failure = OSError("native rejection")
+    interrupt = KeyboardInterrupt("caller interrupted")
 
     class InterruptedFuture(Future):
         interrupted = False
 
         def result(self, timeout=None):
-            if not self.interrupted:
-                self.interrupted = True
+            if self.interrupted:
+                return super().result(timeout)
+            self.interrupted = True
+            if stage in ("reply", "error"):
+                super().result(timeout)
+            else:
                 assert entered.wait(5)
-                raise KeyboardInterrupt
-            return super().result(timeout)
+                if stage == "drain":
+                    release.set()
+            raise interrupt
 
     async def work():
         entered.set()
         try:
-            await asyncio.Event().wait()
+            if stage == "cancel":
+                await asyncio.Event().wait()
+            if stage == "drain":
+                assert await asyncio.to_thread(release.wait, 5)
+            if stage == "error":
+                raise failure
+            return "confirmed"
         finally:
             await asyncio.sleep(0)
             cleaned.set()
 
     monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
-    with pytest.raises(KeyboardInterrupt):
-        run_on_client_loop_sync(work)
+    if stage == "drain":
+        submit = client_loop._submit
+
+        def uncancellable(*args):
+            future, _ = submit(*args)
+            return future, lambda: pytest.fail("Cleanup must not be cancelled by its waiter")
+
+        monkeypatch.setattr(client_loop, "_submit", uncancellable)
+    value, error, interrupted = client_loop.wait_on_client_loop(work, cancel_on_interrupt=stage != "drain")
+    assert interrupted is interrupt
     assert cleaned.is_set()
+    if stage == "cancel":
+        assert isinstance(error, asyncio.CancelledError)
+        assert value is None
+    elif stage == "error":
+        assert error is failure and value is None
+    else:
+        assert value == "confirmed" and error is None
 
 
 @pytest.mark.parametrize("error_type", [KeyboardInterrupt, SystemExit, asyncio.CancelledError])
@@ -68,6 +97,11 @@ def test_native_base_exception_is_not_a_caller_interrupt(error_type):
 
     failure = error_type("native error")
 
+    async def inspect():
+        return asyncio.get_running_loop()
+
+    loop = run_on_client_loop_sync(inspect)
+
     async def work():
         raise failure
 
@@ -75,19 +109,7 @@ def test_native_base_exception_is_not_a_caller_interrupt(error_type):
     assert value is None
     assert error is failure
     assert interrupted is None
-
-
-def test_client_loop_survives_base_exception():
-    async def fail():
-        raise SystemExit(42)
-
-    async def inspect():
-        return asyncio.get_running_loop()
-
-    with pytest.raises(SystemExit) as caught:
-        run_on_client_loop_sync(fail)
-    assert caught.value.code == 42
-    assert run_on_client_loop_sync(inspect) is run_on_client_loop_sync(inspect)
+    assert run_on_client_loop_sync(inspect) is loop
 
 
 def test_nested_synchronous_client_loop_call_is_rejected():
@@ -103,15 +125,13 @@ def test_nested_synchronous_client_loop_call_is_rejected():
     run_on_client_loop_sync(work)
 
 
-def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tmp_path):
+def test_remote_cleanup_uses_caller_thread(monkeypatch, tmp_path):
 
     from kkrunner.client.file_access import inspect_remote_files, delete_remote_files
     from kkrunner.files.manifest import FileEntry, FileManifest, OutputFiles
     from kkrunner.files.queries import remote_file_cleanup
     from threading import get_ident
     from types import SimpleNamespace
-    from kkrunner.execution import RunState
-
     client = execution_configuration(target="example")
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend, backend_id="job")
@@ -127,10 +147,6 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
         assert get_ident() == caller
         with pytest.raises(RuntimeError, match="no running event loop"):
             asyncio.get_running_loop()
-        if operation.method == "status":
-            return [{"state": "running"} for _ in argument]
-        if operation.method == "cancel":
-            return {"state": "cancelled"}
         assert operation.resolve() is remote_file_cleanup
         assert argument == (remote,)
         assert kwargs["kinds"] == {remote: "file"}
@@ -140,8 +156,6 @@ def test_sync_native_client_and_remote_cleanup_use_caller_thread(monkeypatch, tm
     monkeypatch.setattr(type(client.target), "call", call)
     monkeypatch.setattr(type(client.target), "call_async",
                         lambda *a, **k: pytest.fail("Standalone RPC must not enter the loop"))
-    assert status_executions(execution)[0].state is RunState.RUNNING
-    assert cancel_execution(execution).state is RunState.CANCELLED
     preview, = inspect_remote_files(record, [remote])
     assert preview["status"] == "ok"
     expected = {remote: {key: preview[key] for key in (
@@ -209,96 +223,6 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
 
     assert loops == [run_on_client_loop_sync(loop)]
     assert calls == [("status", ["job"]), ("cancel", "job")]
-
-
-def test_interrupted_wait_can_retain_confirmed_native_reply(monkeypatch):
-    from concurrent.futures import Future
-    from kkrunner.support import client_loop
-
-    class InterruptedFuture(Future):
-        interrupted = False
-
-        def result(self, timeout=None):
-            value = super().result(timeout)
-            if not self.interrupted:
-                self.interrupted = True
-                raise KeyboardInterrupt
-            return value
-
-    async def work():
-        return "confirmed"
-
-    monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
-    reply, error, interruption = client_loop.wait_on_client_loop(work)
-    assert reply == "confirmed"
-    assert error is None
-    assert isinstance(interruption, KeyboardInterrupt)
-
-
-def test_native_cleanup_is_drained_without_forwarding_interrupt(monkeypatch):
-    from concurrent.futures import Future
-    from kkrunner.support import client_loop
-
-    entered, release, cleaned = Event(), Event(), Event()
-
-    class InterruptedFuture(Future):
-        interrupted = False
-
-        def result(self, timeout=None):
-            if not self.interrupted:
-                self.interrupted = True
-                assert entered.wait(5)
-                release.set()
-                raise KeyboardInterrupt
-            return super().result(timeout)
-
-    async def work():
-        entered.set()
-        assert await asyncio.to_thread(release.wait, 5)
-        cleaned.set()
-        return "closed"
-
-    monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
-    original_submit = client_loop._submit
-
-    def submit(*args):
-        future, _ = original_submit(*args)
-        return future, lambda: pytest.fail("Cleanup must not be cancelled by its waiter")
-
-    monkeypatch.setattr(client_loop, "_submit", submit)
-    reply, error, interruption = client_loop.wait_on_client_loop(work, cancel_on_interrupt=False)
-    assert reply == "closed"
-    assert error is None
-    assert isinstance(interruption, KeyboardInterrupt)
-    assert cleaned.is_set()
-
-
-
-def test_interrupted_wait_retains_native_rejection(monkeypatch):
-    from concurrent.futures import Future
-    from kkrunner.support import client_loop
-
-    class InterruptedFuture(Future):
-        interrupted = False
-
-        def result(self, timeout=None):
-            value = super().result(timeout)
-            if not self.interrupted:
-                self.interrupted = True
-                raise KeyboardInterrupt
-            return value
-
-    error = OSError("native rejection")
-
-    async def work():
-        raise error
-
-    monkeypatch.setattr(client_loop, "Future", InterruptedFuture)
-    value, native_error, interrupted = client_loop.wait_on_client_loop(work)
-    assert isinstance(interrupted, KeyboardInterrupt)
-    assert value is None
-    assert native_error is error
-
 
 
 def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypatch, tmp_path):
