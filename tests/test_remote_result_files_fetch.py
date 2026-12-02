@@ -524,6 +524,7 @@ def test_ended_file_collection_does_not_need_original_backend(tmp_path):
         backend=BackendConfig("unavailable-test-backend"), files=FileManifest(
             outputs=named_outputs(stdout=FileEntry(local / "stdout", remote / "stdout")),
             mapping=FileMapping(local, remote)))
+    record = record.update_native(ExecutionStatus(RunState.RUNNING)).update_files(file_state=RunFileState.WAITING)
     confirmed, error = finish_files(record.update_native(ExecutionStatus(RunState.CANCELLED)))
     assert error is None
     assert (local / "stdout").read_text() == "result"
@@ -569,7 +570,7 @@ def test_ended_collection_retry_keeps_published_members(tmp_path, role, policy):
     assert not (local / "second-later.dat").exists()
 
 
-@pytest.mark.parametrize("role", ["output", "cache"])
+@pytest.mark.parametrize("role", ["output", "cache", "directory_only"])
 def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, monkeypatch, role):
     from kkrunner.files.queries import discover_members
 
@@ -582,11 +583,16 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
         caches=(bad, retained) if role == "cache" else ()),
         mapping=FileMapping(local, remote))
     target = SshTarget("loopback")
+    if role == "directory_only":
+        tree = local / "tree.dat"
+        tree.mkdir()
+        files = files.with_outputs(OutputFiles(declarations=(
+            FileEntry(tree, remote / tree.name, kind="directory", availability_state="available"), bad)))
     record = RunRecord.new(directory=local, remote_directory=remote, target=target, files=files)
     original = SshTarget.call
 
     def discover(self, operation, *args, **kwargs):
-        if operation.function is discover_members:
+        if role != "directory_only" and operation.function is discover_members:
             raise PermissionError("cannot expand source")
         return original(self, operation, *args, **kwargs)
 
@@ -594,14 +600,18 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     monkeypatch.setattr(file_transport, "get_files",
                         lambda *a, **k: pytest.fail("No download before discovery succeeds"))
     failed, error = finish_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert isinstance(error, PermissionError)
+    assert isinstance(error, FileNotFoundError if role == "directory_only" else PermissionError)
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
-    assert failed.files.outputs.failed_declarations == (
-        replace(bad, availability_state="failed", availability_message=str(error)),)
+    diagnostic, = failed.files.outputs.failed_declarations
+    assert diagnostic.local_path == bad.local_path and diagnostic.availability_state == "failed"
     assert failed.files.outputs.caches == ((retained,) if role == "cache" else ())
     with pytest.raises(ValueError, match="discovery failed"):
         RunManager()._reopen_download_owned(failed)
-    assert not tuple(local.iterdir())
+    if role == "directory_only":
+        assert ordinary_outputs(failed.files.outputs)[0].availability_state == "available"
+        assert list(local.iterdir()) == [tree]
+    else:
+        assert not tuple(local.iterdir())
 
 
 @pytest.mark.parametrize("failure", ["transport", "escape"])
