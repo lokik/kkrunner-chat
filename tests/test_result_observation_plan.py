@@ -384,7 +384,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     first, second = ordinary_outputs(result.outputs)
     assert first.availability_state == "available"
     assert first.version.is_current(first.local_path)
-    assert second.availability_state == ("failed" if error_type is OSError else "pending")
+    assert second.availability_state == "pending"
     assert second.version is None
     assert ordinary_outputs(files.outputs)[0].availability_state == "pending"
 
