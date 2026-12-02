@@ -1,5 +1,4 @@
 from kkrunner.runs.records import RunRecord
-from tests._helpers import reserve_submitting
 from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
@@ -167,28 +166,6 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     assert store.get(record.id) == running
 
 
-def test_reservation_does_not_sync_application_inputs(tmp_path, monkeypatch):
-    input_file = tmp_path / "input.inp"
-    input_file.write_text("input")
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        target=LocalTarget(),
-        files=FileManifest(input_declarations=(FileEntry(local_path=str(input_file)),)),
-        metadata={"test": {"task": "SCF"}},
-        processing_required=True,
-    )
-    events = []
-    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path, fingerprint: events.append(("sync", Path(path).name)))
-    reserved = reserve_submitting(manager, record)
-    # Assert the observable persisted state, not the internal method used
-    # to publish it. Reserving a pathname must not flush its contents.
-    assert reserved.state == RunState.SUBMITTING
-    assert store.get(record.id) == reserved
-    assert events == []
-
-
 @pytest.mark.parametrize("durable", [False, True])
 def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypatch, durable):
     from kkrunner import MemoryRunStore
@@ -269,10 +246,13 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
         "memory": RunManager(MemoryRunStore()),
         "disk": RunManager(RunStore(tmp_path / "runs")),
     }[tracked]
-    run = configured_run(execution_configuration(), 
+    def preprocess():
+        assert not synced, "The reservation must not synchronize file contents"
+
+    run = configured_run(execution_configuration(),
         ExecutionSpec.from_declarations(
             (sys.executable, "-c", "print('output')"),directory=tmp_path, input_files=(source,), output_file=output),
-        tracked=manager,
+        tracked=manager, preprocess=preprocess,
     )
     assert run.run().return_code == 0
     assert output.read_text() == "output\n"

@@ -202,7 +202,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
         directory=work, remote_directory=remote,
         target=client.target, backend=client.backend,
         files=FileManifest(
-            mapping=FileMapping(str(work), str(remote)),
+            mapping=FileMapping(str(work), str(remote), filesystem_id="cluster-fs"),
             outputs=OutputFiles(declarations=None,members=(FileEntry(str(path), str(source), version=version),), stdout_index=0, captured_at="2026-10-13T08:00:00+00:00")),
     ))
     record = save_snapshot(
@@ -249,7 +249,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             files = FileManifest(
                 outputs=OutputFiles(declarations=(entry,) if concurrent == "remote_writer" else ()),
                 input_declarations=(entry,) if concurrent == "remote_reader" else (),
-                mapping=FileMapping(str(unrelated.parent), str(remote)), input_sync="never")
+                mapping=FileMapping(str(unrelated.parent), str(remote), filesystem_id="cluster-fs"), input_sync="never")
             proposed = RunRecord.new(store=other.store, directory=unrelated.parent, remote_directory=remote,
                                         target=client.target, files=files)
             if concurrent == "remote_writer":
@@ -277,6 +277,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             assert downloading.wait(5), "transfer did not start"
             assert not path.exists()
             assert disk.runs() == previous_history
+            assert manager.file_reference_records() == previous_history
             assert not memory.runs()
             # Even an independently configured manager in this process
             # sees the internal reservation. Neither application store owns it.
@@ -286,6 +287,13 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
             (reservation,) = independent.conflicts(proposed)
             assert manager.conflicts(proposed) == (reservation,)
             assert other.conflicts(proposed) == (reservation,)
+            reader = RunRecord.new(directory=work, files=FileManifest(input_declarations=(FileEntry(path),)))
+            assert manager.conflicts(reader) == (reservation,)
+            unrelated = tmp_path / "other-fs"
+            remote_writer = RunRecord.new(directory=unrelated, remote_directory=remote, target=client.target,
+                files=FileManifest(mapping=FileMapping(unrelated, remote, filesystem_id="other-fs"),
+                    outputs=OutputFiles(declarations=(FileEntry(remote_path=source),))))
+            assert not manager.conflicts(remote_writer)
             with pytest.raises(DuplicateSubmissionError):
                 reserve_submitting(independent, proposed)
             run = pool.submit(submit).result(timeout=3)

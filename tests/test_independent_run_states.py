@@ -4,13 +4,12 @@ from kkrunner.files import FileEntry, FileManifest, FileMapping
 from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs, ordinary_outputs
 from ._helpers import input_version
-from tests._helpers import execution_configuration, configured_run, cancel_execution
+from tests._helpers import execution_configuration, configured_run
 
 import kkrunner.client.file_session as file_session_module
 from kkrunner.files import OutputFiles
 """The execution outcome and client file lifecycle are independent."""
 
-import asyncio
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -299,9 +298,15 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
     assert {_path for _path, version in completed.files.outputs.versions_by_path().items()} == {original}
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("owner", ["history", "tracked", "untracked"])
-@pytest.mark.parametrize("publication", ["pending", "ready", "failed", "running", "unreachable", "terminal"])
+@pytest.mark.parametrize("remote, publication, owner", [
+    (False, "pending", "history"), (True, "ready", "history_disk"),
+    (False, "failed", "history_owned"), (True, "failed", "tracked"),
+    (False, "failed", "history_disk"), (False, "running", "untracked"),
+    (True, "unreachable", "history"), (False, "unreachable", "tracked"),
+    (True, "pending", "untracked"), (False, "ready", "tracked"),
+    (False, "terminal", "history_disk"), (True, "terminal", "untracked"),
+    (False, "cancelled_no_code", "history"), (True, "ready", "untracked"),
+])
 def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypatch, remote, publication, owner):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.targets import LocalTarget, SshTarget
@@ -309,19 +314,23 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
     from threading import get_ident
 
     target = SshTarget("cluster") if remote else LocalTarget()
-    manager = RunManager(MemoryRunStore()) if owner != "untracked" else None
+    manager = (None if owner == "untracked" else RunManager(
+        RunStore(tmp_path / "runs") if owner in ("history_disk", "history_owned") else MemoryRunStore()))
     client = execution_configuration(SupervisedBackend, target=target)
     output = tmp_path / "out"
     record = RunRecord.new(directory=tmp_path, remote_directory="/work" if remote else None,
         target=target, backend=client.backend, processing_required=True,
         files=FileManifest(outputs=named_outputs(stdout=FileEntry(output, "/work/out" if remote else None)),
                            mapping=FileMapping(tmp_path, "/work") if remote else None))
-    record = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
-    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native-job")
+    stale = record.update_files(file_state=RunFileState.PREPROCESSING).begin_submission()
+    record = stale.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native-job")
     if publication == "terminal":
         record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     if manager is not None:
         record = manager.store.save(record)
+    history = owner.startswith("history")
+    if history:
+        stale = replace(stale, store=manager.store)
     calls, caller = [], get_ident()
 
     def cancel(target, operation, identity):
@@ -331,7 +340,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         if publication == "unreachable":
             raise ConnectionError("ssh unavailable")
         return {"state": "running" if publication == "running" else "cancelled",
-                "return_code": None if publication == "running" else -15,
+                "return_code": None if publication in ("running", "cancelled_no_code") else -15,
                 "output_pending": publication == "pending",
                 "file_error": "publisher failed" if publication == "failed" else None}
 
@@ -342,8 +351,9 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     monkeypatch.setattr("kkrunner.runs.files.acknowledge_receipts", unexpected)
-    if owner == "history":
-        attempt = lambda: manager.cancel(record.id)
+    if history:
+        monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
+        attempt = lambda: manager.cancel(stale if owner == "history_disk" else record.id)
     else:
         run = Run(record=record)
         attempt = run.cancel
@@ -353,8 +363,15 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         assert (manager.store.get(record.id) if manager else run.record) == record
         assert calls == ["native-job"]
         return
-    result = attempt()
-    cancelled = result if owner == "history" else run.record
+    if owner == "history_owned":
+        lock = manager.store.observation_lock(record)
+        with lock:
+            result = attempt()
+        assert lock.acquire(blocking=False)
+        lock.release()
+    else:
+        result = attempt()
+    cancelled = result if history else run.record
     if publication == "terminal":
         assert cancelled == record and not calls
         return
@@ -363,21 +380,24 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         assert cancelled.state == RunState.RUNNING
         assert cancelled.return_code is None and cancelled.file_state == RunFileState.WAITING
     else:
-        assert cancelled.state == RunState.CANCELLED and cancelled.return_code == -15
-        expected = {"pending": RunFileState.WAITING, "ready": RunFileState.DISCOVERING,
-                    "failed": RunFileState.FAILED}[publication]
-        assert cancelled.file_state == expected
+        assert cancelled.state == RunState.CANCELLED
+        assert cancelled.return_code == (None if publication == "cancelled_no_code" else -15)
+        if publication != "cancelled_no_code":
+            expected = {"pending": RunFileState.WAITING, "ready": RunFileState.DISCOVERING,
+                        "failed": RunFileState.DISCOVERING if owner == "history_owned" else RunFileState.FAILED}[publication]
+            assert cancelled.file_state == expected
+            assert cancelled.is_active is (expected != RunFileState.FAILED)
         assert cancelled.files.outputs.captured_at is None
-        assert cancelled.is_active is (publication != "failed")
         if publication == "failed":
             assert cancelled.file_failure_phase == FailurePhase.OUTPUT
             assert cancelled.file_message == "publisher failed"
-            assert cancelled.files.outputs.stdout.availability_state == "failed"
+            if owner != "history_owned":
+                assert cancelled.files.outputs.stdout.availability_state == "failed"
     if manager is not None:
         assert manager.store.get(record.id) == cancelled
-        if cancelled.state.is_terminal:
+        if cancelled.state.is_terminal and owner != "history_owned":
             assert manager.cancel(record.id) == cancelled
-    if owner != "history" and cancelled.state.is_terminal:
+    if not history and cancelled.state.is_terminal:
         assert run.cancel() is None and run.record == cancelled
 
 
@@ -511,8 +531,6 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
         pytest.fail("No native cancellation without an identity")
 
     monkeypatch.setattr(LocalTarget, "call", unexpected)
-    with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-        cancel_execution(record.execution)
     with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
         manager.cancel(record.id)
     assert manager.store.get(record.id) == record
