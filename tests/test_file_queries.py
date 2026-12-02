@@ -698,7 +698,7 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     ]
     target = factory()
     operation = Operation.standalone(queries.discover_members)
-    reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): None})
+    reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): 4, str(tree / ".hidden.dat"): 4})
     groups = [list(map(tuple, members)) for members in reply]
     assert groups == [
         [(str(root / "literal[1].dat"), "file")],

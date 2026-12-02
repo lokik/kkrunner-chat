@@ -359,29 +359,20 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
     plan = {}
     input_targets = set()
 
-    def select(entry, role, required, matches, *, on_target=False):
-        for path in select_members(
-                plan, entry, matches, required=required, remote=on_target,
-                by_target=not is_local, map_other=map_source if on_target else map_other,
-                availability="pending" if separate else "available"):
-            if role == "input":
-                input_targets.add(path)
-
     for role, entry in declarations:
         syntax = entry.kind
         required = role == "input" and (
             not entry.optional or (not entry.is_pattern() and
                 entry.local_path in (manifest.input_path, manifest.stdin_path))
         )
-        if syntax in ("file", "directory"):
-            if separate or local.get(local_request(entry)):
-                select(entry, role, required, ((entry.local_path, syntax),))
-            elif required and not is_local:
-                raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
-            continue
         local_members = local.get(local_request(entry), ())
         remote_members = remote.get((entry.remote_path, syntax), ())
-        if required and not is_local and (not separate or policy != FileSyncPolicy.NEVER):
+        if syntax in ("file", "directory"):
+            if separate:
+                local_members = ((entry.local_path, syntax),)
+            elif not local_members and required and not is_local:
+                raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
+        elif required and not is_local and (not separate or policy != FileSyncPolicy.NEVER):
             if syntax == "tree" and (
                     not (local_members or remote_members)
                     or policy == FileSyncPolicy.ALWAYS and not local_members):
@@ -394,7 +385,12 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
         # through the same selection rule.
         for observed, on_target in ((local_members, False), (remote_members, True)):
             member_required = required and not (on_target and separate and policy == FileSyncPolicy.ALWAYS)
-            select(entry, role, member_required, observed, on_target=on_target)
+            for path in select_members(
+                    plan, entry, observed, required=member_required, remote=on_target,
+                    by_target=not is_local, map_other=map_source if on_target else map_other,
+                    availability="pending" if separate else "available"):
+                if role == "input":
+                    input_targets.add(path)
     return plan, input_targets
 
 
