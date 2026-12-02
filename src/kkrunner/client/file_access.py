@@ -26,11 +26,14 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, e
             destination = directory_entry_path(path)
             if not Path(destination).is_relative_to(mapping.local_root):
                 raise ValueError(f"Local path {destination} is outside mapped root {mapping.local_root}")
-            if path in existing or overwrite and recorded is not None:
-                # Publication replaces the final entry, not its symlink target.
-                remote = None if path in existing else recorded
+            if path in existing:
+                remote = None
+            elif recorded is None:
+                remote = mapping.map_local(path)
             else:
-                remote = mapping.map_local(path, recorded=recorded)
+                if not overwrite:
+                    relative_local_path(path, mapping.local_root)
+                remote = recorded
             if remote is not None:
                 if (remote == remote_root
                         or posixpath.commonpath((remote_root, remote)) != remote_root):
@@ -113,12 +116,12 @@ def snapshot_file(run, file, *, destination=None):
     source_root = None
     if mapping is not None:
         mapping.check_local_root()
-        if local:
-            root = Path(mapping.local_root)
-            path = root / relative_local_path(path, root)
+        if local or (entry.local_path == path and entry.remote_path is not None):
+            relative = relative_local_path(path, mapping.local_root)
+            path = Path(mapping.local_root) / relative if local else entry.remote_path
         else:
-            source_root = mapping.remote_root
-            path = mapping.map_local(path, recorded=entry.remote_path if entry.local_path == path else None)
+            path = mapping.map_local(path)
+        source_root = None if local else mapping.remote_root
     elif not local:
         raise ValueError("Remote file access requires a committed file mapping")
     return transport.snapshot_file(

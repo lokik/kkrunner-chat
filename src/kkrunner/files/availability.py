@@ -16,19 +16,19 @@ from functools import cache, partial
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import sync_directories, sync_file_data
-from kkrunner.files.paths import directory_entry_path, discovered_paths, mapped_member_path
+from kkrunner.files.paths import discovered_paths, local_path_identities, mapped_member_path
 from kkrunner.files.queries import checked_files, discover_members, expand_file_patterns
 from kkrunner.support.decorators import depends_on, portable
 
 
 def output_exclusion(files, *, remote=False):
     """Resolve protected names once for output discovery or snapshot selection."""
-    from kkrunner.files.paths import file_references, local_path_identities, local_references
+    from kkrunner.files.paths import file_references, local_references
 
     protected = file_references(chain(files.inputs, files.outputs.caches, files.outputs.uncollected),
                                 remote=remote, manifest=files)
     if not remote:
-        protected = local_references(protected, local_path_identities)
+        protected = set(local_references(protected, local_path_identities))
     exact = {ref.path for ref in protected if not ref.pattern and not ref.directory}
     other = tuple(ref for ref in protected if ref.pattern or ref.directory)
 
@@ -44,9 +44,9 @@ def output_exclusion(files, *, remote=False):
 
 
 @portable
-@depends_on(directory_entry_path, expand_file_patterns)
+@depends_on(local_path_identities, expand_file_patterns)
 def prepare_target_outputs(request):
-    """Protect target inputs and caches, then clear stale declared outputs.
+    """Protect target inputs and caches, then clear stale outputs of a validated request.
 
     Standalone target-side operation with the same rules for direct-local and
     direct-SSH execution. The portable path helper is sent with the operation.
@@ -70,30 +70,25 @@ def prepare_target_outputs(request):
 
     protected, protected_inodes, protected_directories = set(), set(), set()
     for candidate, directory in candidates.items():
-        real = os.path.realpath(candidate)
-        protected.update((real, directory_entry_path(candidate)))
-        if directory:
-            protected_directories.add(real)
+        names = local_path_identities(candidate)
+        protected.update(names)
         try:
             info = os.stat(candidate)
         except FileNotFoundError:
-            continue
-        protected_inodes.add((info.st_dev, info.st_ino))
-        # Never clear descendants of a physically observed directory, even
-        # when a wildcard or a mismatched literal file declaration named it.
-        if stat.S_ISDIR(info.st_mode):
-            protected_directories.add(real)
+            pass
+        else:
+            protected_inodes.add((info.st_dev, info.st_ino))
+            directory = directory or stat.S_ISDIR(info.st_mode)
+        if directory:
+            protected_directories.update(names)
 
     def is_protected(path):
         if not protected:
             return False
-        real = os.path.realpath(path)
-        # Also protect the directory entry itself if it is a symlink.
-        entry = directory_entry_path(path)
-        if real in protected or entry in protected:
-            return True
-        if any(os.path.commonpath((root, name)) == root
-               for root in protected_directories for name in (real, entry)):
+        names = local_path_identities(path)
+        if not protected.isdisjoint(names) or any(
+                os.path.commonpath((root, name)) == root
+                for root in protected_directories for name in names):
             return True
         if not protected_inodes:
             return False
@@ -103,7 +98,6 @@ def prepare_target_outputs(request):
             return False
         return (info.st_dev, info.st_ino) in protected_inodes
 
-    execution_dir = os.path.normpath(request.get("directory") or os.getcwd())
     for path in streams:
         if is_protected(path):
             raise ValueError("Output stream conflicts with input/cache: " + path)
@@ -111,23 +105,19 @@ def prepare_target_outputs(request):
     # must not leave a partially cleared directory after a preflight failure.
     removable = {}
     for declaration, kind in dict.fromkeys(map(tuple, declarations)):
-        if kind not in ("file", "directory", "pattern", "tree"):
-            raise ValueError("Invalid output declaration kind")
         directory = kind in ("directory", "tree")
         wildcard = kind == "pattern"
         if directory:
-            normalized = os.path.normpath(declaration)
-            if (not os.path.isabs(normalized) or normalized == os.sep
-                    or os.path.commonpath((normalized, execution_dir)) == normalized):
+            root = os.path.commonpath((declaration,))
+            if root == os.sep or os.path.commonpath((root, request["directory"])) == root:
                 raise ValueError("Refusing to clear a root or working directory: " + declaration)
-            cursor = normalized
+            cursor = declaration
             while cursor != os.path.dirname(cursor):
                 if os.path.islink(cursor):
                     raise ValueError("Directory output crosses a symbolic link: " + declaration)
                 cursor = os.path.dirname(cursor)
-            if os.path.lexists(normalized) and not os.path.isdir(normalized):
+            if os.path.lexists(declaration) and not os.path.isdir(declaration):
                 raise ValueError("Declared directory output is not a directory: " + declaration)
-            root = os.path.realpath(normalized)
             if any(os.path.commonpath((root, candidate)) == root for candidate in protected):
                 raise ValueError("Directory output contains input/cache: " + declaration)
         matches = expanded[declaration] if wildcard else (declaration,)

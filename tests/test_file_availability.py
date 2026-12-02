@@ -169,10 +169,12 @@ def test_directory_output_cannot_remove_declared_input_symlink(tmp_path):
     output.mkdir()
     alias = output / "input.txt"
     alias.symlink_to(data)
+    parent_alias = tmp_path / "mount"
+    parent_alias.symlink_to(output, target_is_directory=True)
     with pytest.raises(ValueError, match="Directory output contains input/cache"):
         prepare_target_outputs({
             "directory": str(tmp_path),
-            "protected_declarations": [[str(alias), "file"]],
+            "protected_declarations": [[str(parent_alias / alias.name), "file"]],
             "output_declarations": [[str(output), "tree"]],
         })
     assert alias.is_symlink()
@@ -807,7 +809,7 @@ def test_result_settlement_distinguishes_skip_from_empty_error(tmp_path, message
         assert diagnostic.availability_message == message
 
 
-@pytest.mark.parametrize("kind", ["root", "symlink"])
+@pytest.mark.parametrize("kind", ["root", "double_slash", "symlink"])
 def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, kind):
     actual = tmp_path / "actual"
     actual.mkdir()
@@ -817,11 +819,12 @@ def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, 
     if kind == "symlink":
         directory = tmp_path / "alias"
         directory.symlink_to(actual, target_is_directory=True)
-    with pytest.raises(ValueError, match="working directory" if kind == "root" else "symbolic link"):
+    path = "//" + str(directory).lstrip("/") if kind == "double_slash" else str(directory)
+    with pytest.raises(ValueError, match="symbolic link" if kind == "symlink" else "working directory"):
         prepare_target_outputs({
             "directory": str(tmp_path), "protected_declarations": [],
             "stdin": None, "output_file": None, "error_file": None,
-            "output_declarations": [[str(directory), "tree"]],
+            "output_declarations": [[path, "tree"]],
         })
     assert marker.read_text() == "safe"
 

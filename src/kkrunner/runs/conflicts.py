@@ -157,7 +157,7 @@ def referenced_paths(record, *, remote=None):
     references = file_references(record.files.namespace_entries(), remote=remote, manifest=record.files)
     if remote:
         return references
-    return local_references(references, lru_cache(maxsize=None)(local_path_identities))
+    return set(local_references(references, lru_cache(maxsize=None)(local_path_identities)))
 
 
 def file_reference_overlaps(path, reference, *, directory=False):
@@ -223,7 +223,7 @@ def conflicting_runs(left, candidates, *, all_details=False):
     # Alias resolution is scan-local, not part of a persistent footprint.
     identities = lru_cache(maxsize=None)(local_path_identities)
     # Only the four local role sets of the current pair need projections.
-    aliases = lru_cache(maxsize=4)(lambda refs: local_references(refs, identities))
+    aliases = lru_cache(maxsize=4)(lambda refs: set(local_references(refs, identities)))
     for right in candidates:
         footprint = _reservation(right, other_namespace=left.namespace)
         if footprint.empty:
