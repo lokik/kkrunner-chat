@@ -251,9 +251,11 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
         from kkrunner.backends import PsijBackend
         monkeypatch.setattr(PsijBackend, "submit", staticmethod(
             lambda request: {"remote_id": "native", "state": "finished", "return_code": None}))
-        run = Run.create(("unused",), directory=tmp_path, backend=PsijBackend)
+        import sys
+        run = Run.create((sys.executable, "-c", "pass"), directory=tmp_path, backend=PsijBackend)
         run.submit()
         record = run.record
+        assert record.state == RunState.FINISHED
     else:
         if tracked:
             record = manager.store.save(record)
