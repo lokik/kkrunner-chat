@@ -1,9 +1,6 @@
 """Direct attachments follow saved output without re-submitting a computation."""
 
-from kkrunner import Run, RunFileState, RunState
-from kkrunner.runs.records import RunRecord
-from kkrunner.execution import ExecutionStatus
-from kkrunner.files import OutputFiles
+from kkrunner import RunState
 
 import asyncio
 import subprocess
@@ -14,12 +11,9 @@ import pytest
 from kkrunner.backends.implementations.direct.process import direct_identity
 
 from kkrunner.backends import DirectBackend
-from kkrunner.backends.config import BackendConfig
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget
 from .transfer_helpers import LoopbackSshTransport
 from kkrunner.targets.contracts import Operation
-from kkrunner.files import FileEntry, FileManifest
-from kkrunner.runs import ExecutionMetadata, WorkingDirectory
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")

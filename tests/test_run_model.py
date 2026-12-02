@@ -2,20 +2,18 @@ from kkrunner import ExecutionSpec, FileSpec
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 import pytest
 
 import kkrunner.client.file_session as file_session_module
-from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import OutputFiles
+from kkrunner.targets import SshTarget
 from kkrunner.files.manifest import (
     FileEntry,
     FileManifest,
     FileMapping,
     FileSyncPolicy,
 )
-from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
 
 def test_pathless_file_is_invalid():

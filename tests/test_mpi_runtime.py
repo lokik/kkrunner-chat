@@ -2,7 +2,6 @@
 
 from tests._helpers import execution_configuration, configured_run
 
-import json
 import os
 import sys
 from dataclasses import asdict

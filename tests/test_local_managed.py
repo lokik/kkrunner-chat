@@ -7,11 +7,9 @@ from kkrunner.client.backend_execution import recover_submission as recover_nati
 
 from tests._helpers import native_run, drive_native
 
-import asyncio
 
 import sys
 import time
-from dataclasses import replace
 
 import pytest
 
@@ -21,7 +19,7 @@ from kkrunner import ExecutionSpec, Run, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
+from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
 from kkrunner.targets import LocalTarget

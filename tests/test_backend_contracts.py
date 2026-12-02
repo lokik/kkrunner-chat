@@ -8,7 +8,7 @@ from kkrunner.client.backend_execution import status_executions
 
 import pytest
 
-from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
+from kkrunner.execution import ExecutionStatus, RunState
 
 from kkrunner.backends.contracts import (
     decode_job_status,

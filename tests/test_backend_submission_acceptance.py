@@ -1,10 +1,8 @@
 """Native submission confirmation follows the certainty of the reply."""
 
-from kkrunner.targets import Target as TransportTarget
 
 import pytest
 
-from kkrunner.backends import configured_backend
 from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotStarted, decode_job_status
 from tests._helpers import native_call_run
 

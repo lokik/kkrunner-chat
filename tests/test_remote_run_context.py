@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from kkrunner import ExecutionSpec, Run, RunManager, RunState, RunFileState, RunStore
+from kkrunner import ExecutionSpec
 from kkrunner.client.file_session import map_submission, prepare_submission, validate_collection
-from kkrunner.files import FileEntry, FileManifest, FileMapping, FileSpec, OutputFiles
+from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.runs import RunRecord, WorkingDirectory
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.targets import SshTarget
 
 
 @pytest.mark.parametrize("root, expected, queries", [
