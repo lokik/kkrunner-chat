@@ -63,15 +63,17 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
     assert (run.record.files.mapping is not None) is remote
 
 
-@pytest.mark.parametrize("method, tracked", [("submit", False), ("run", True)])
-def test_cancel_during_remote_mapping_skips_staging(tmp_path, monkeypatch, method, tracked):
+@pytest.mark.parametrize("method, tracked, unstarted", [
+    ("submit", False, False), ("run", True, False), ("run", False, True),
+])
+def test_cancel_during_remote_mapping_skips_staging(tmp_path, monkeypatch, method, tracked, unstarted):
     from kkrunner import RunFileState
 
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
     run = Run.create(
         ExecutionSpec.from_declarations(("ignored",),
             directory=tmp_path, output_file="out",
-            mapping=FileMapping(local_root=tmp_path, remote_root="~"),
+            mapping=FileMapping(local_root=tmp_path, remote_root="~", shared_filesystem=unstarted),
         ),
         target=SshTarget("cluster"), backend="kkrunner", tracked=manager,
     )
@@ -83,16 +85,24 @@ def test_cancel_during_remote_mapping_skips_staging(tmp_path, monkeypatch, metho
     def unexpected(*args, **kwargs):
         pytest.fail("Cancelled submission must not stage files or launch a producer")
 
-    monkeypatch.setattr(SshTarget, "resolve_path", resolve)
+    monkeypatch.setattr(SshTarget, "resolve_path", unexpected if unstarted else resolve)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(file_session_module, "prepare_submission", unexpected)
     monkeypatch.setattr(run, "_submit_native", unexpected)
+    if unstarted:
+        assert run.record.files.mapping is None
+        run.cancel()
+        cancelled = run.record
+        assert cancelled.finished_at is not None
     with pytest.raises(asyncio.CancelledError):
         getattr(run, method)()
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.DONE
     assert run.backend_id is None
-    assert run.record.execution.directory.remote == (None if tracked else "/remote")
-    assert run.record.files.outputs.stdout.remote_path == (None if tracked else "/remote/out")
+    assert run.record.execution.directory.remote == (None if tracked or unstarted else "/remote")
+    assert run.record.files.outputs.stdout.remote_path == (None if tracked or unstarted else "/remote/out")
+    if unstarted:
+        assert run.record is cancelled and run.record.files.mapping is None
     assert run.record.files.outputs.stdout.availability_state == "skipped"
     if tracked:
         assert run.record.store is None
@@ -226,35 +236,6 @@ def test_manifest_mapping_preserves_shared_role_and_observes_new_alias(tmp_path)
     alias.symlink_to(second)
     _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping, tmp_path.resolve())
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
-
-
-def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypatch):
-    from kkrunner import RunFileState
-
-    client = execution_configuration("kkrunner", target=SshTarget("cluster"))
-    run = configured_run(client, ExecutionSpec.from_declarations(
-        ("ignored",),
-        directory=tmp_path,
-        output_file="out",
-        mapping=FileMapping(local_root=tmp_path, shared_filesystem=True),
-    ))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Unstarted cancellation must not resolve the remote root")
-
-    monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-    monkeypatch.setattr(SshTarget, "call", unexpected)
-    assert run.record.files.mapping is None
-    run.cancel()
-    assert run.state is RunState.CANCELLED
-    assert run.file_state is RunFileState.DONE
-    cancelled = run.record
-    assert cancelled.finished_at is not None
-    with pytest.raises(asyncio.CancelledError):
-        run.run()
-    assert run.record is cancelled
-    assert run.record.files.outputs.stdout.availability_state == "skipped"
-    assert run.record.files.mapping is None
 
 
 @pytest.mark.parametrize("shared", [False, True])

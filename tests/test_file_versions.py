@@ -112,6 +112,17 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     assert changed.available and changed != original
     assert len(stats) == 2 and calls == [str(path)]
     assert original.state(path) is FileState.OVERWRITTEN
+    from dataclasses import replace
+    from kkrunner.files.versions import FileVersionCaptureError
+    without_fingerprint = replace(original, fingerprint=None)
+    path.write_bytes(b"new contents")
+    calls.clear()
+    assert original.state(path) is FileState.OVERWRITTEN
+    with pytest.raises(FileVersionCaptureError, match="File identity changed"):
+        FileVersion.capture(path, expected=original)
+    assert not calls
+    assert without_fingerprint.state(path) is FileState.OVERWRITTEN
+    assert calls == [str(path)]
     path.unlink()
     assert original.state(path) is FileState.MISSING
 
@@ -208,39 +219,6 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
         assert observed.fingerprint == (None if stage == "before" else captured.fingerprint)
     stages = ["before", "digest", "after"]
     assert events == stages[:stages.index(stage) + 1]
-
-
-def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from kkrunner.files import queries
-
-    path = tmp_path / "data"
-    path.write_bytes(b"old")
-    original = FileVersion.capture(path, strict=True)
-    without_fingerprint = replace(original, fingerprint=None)
-    path.write_bytes(b"new contents")
-    open_file = queries.open_regular_file
-    calls = []
-
-    def observe(source, **kwargs):
-        calls.append(os.fspath(source))
-        return open_file(source, **kwargs)
-
-    monkeypatch.setattr(queries, "open_regular_file", observe)
-    assert original.state(path) is FileState.OVERWRITTEN
-    from kkrunner.files.versions import FileVersionCaptureError
-    with pytest.raises(FileVersionCaptureError, match="File identity changed"):
-        FileVersion.capture(path, expected=original)
-    assert calls == []
-    # Remote provenance may carry only a digest, not a local fingerprint.
-    assert without_fingerprint.state(path) is FileState.OVERWRITTEN
-    assert calls == [str(path)]
-
-    # Equal size alone does not establish content identity.
-    path.write_bytes(b"new")
-    calls.clear()
-    assert original.state(path) is FileState.OVERWRITTEN
-    assert calls == [str(path)]
 
 
 @pytest.mark.parametrize("digest", [False, True])
