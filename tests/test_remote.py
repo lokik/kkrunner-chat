@@ -242,7 +242,8 @@ def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, init
     local, remote = paired_directories(tmp_path)
     local_file, remote_file = local / "result.dat", remote / "result.dat"
     source, destination = (local_file, remote_file) if role == "input" else (remote_file, local_file)
-    source.write_text("source")
+    source.write_text("remote" if role == "output" else "local")
+    replacement = "local!" if role == "output" else "another producer"
     if initial is not None:
         destination.write_text(initial)
     observed = []
@@ -253,7 +254,7 @@ def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, init
             if operation.function is _query_files and str(remote_file) in args[0]:
                 observed.append(kwargs.get("digest", False))
                 if len(observed) == 1:
-                    destination.write_text("another producer")
+                    destination.write_text(replacement)
             return result
 
     if role == "input":
@@ -278,7 +279,7 @@ def test_missing_policy_never_overwrites_a_late_destination(tmp_path, role, init
         entry, = ordinary_outputs(session.files.outputs)
         assert entry.availability_state == ("failed" if initial is None else "skipped")
         assert entry.version is None
-    assert destination.read_text() == "another producer"
+    assert destination.read_text() == replacement
 
 
 @pytest.mark.parametrize("role", ("input", "output"))
