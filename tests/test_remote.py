@@ -748,20 +748,16 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path):
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER])
 def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_path, policy):
     from kkrunner import FileSpec
-    from kkrunner.files.queries import discover_members, query_files
+    from kkrunner.files.queries import discover_members
     from kkrunner.files.fingerprints import file_fingerprint
 
-    calls, queries = [], []
+    calls = []
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
             if operation.function is discover_members:
+                calls.append(kwargs.get("digest"))
                 if "digest" in kwargs:
-                    # The baseline describes the target after staging, not
-                    # just the members selected by the earlier discovery.
                     (remote / "first" / "late").write_text("already present")
-                    queries.append((tuple(args[0]), kwargs["digest"]))
-                else:
-                    calls.append(tuple(args[0]))
             return super().call(operation, *args, **kwargs)
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -770,19 +766,19 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
         (remote / name).mkdir(parents=True)
         (remote / name / "data").write_text(name)
     spec = ExecutionSpec.from_declarations(
-        ("unused",),
+        ("unused", str(local / "first" / "data")),
         directory=local,
         cache_files=tuple(FileSpec(name, kind="directory") for name in ("first", "missing", "second")),
         **_launch(local, remote, input_files=FileSyncPolicy.NEVER, output_files=policy),
     )
     staging_directory, session = mapped_file_session(_executor(Target()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert not input_versions(staged_files)
-    assert len(calls) == 1
+    assert request["argv"][-1] == str(remote / "first" / "data")
+    assert calls == ([None] if policy == FileSyncPolicy.NEVER else [{}])
     if policy == FileSyncPolicy.NEVER:
-        assert not queries
+        assert not staged_files.outputs.cache_baselines
         return
-    assert len(queries) == 1 and queries[0][1] == {}
     before = dict(staged_files.outputs.cache_baselines)
     assert before == {
         **{str(remote / name): file_fingerprint(remote / name) for name in ("first", "second")},
