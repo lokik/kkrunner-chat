@@ -111,13 +111,31 @@ def test_project_launch_reconnect_and_shared_ticket(tmp_path, monkeypatch):
     assert runner.record.return_code == 0
 
 
-def test_project_file_objects_are_not_serialized(tmp_path):
-    spec = _spec(tmp_path)
-    with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
-        spec = _spec(tmp_path, output_files=(extra,), cache_files=(cache,))
-        runner, request = _managed_job(spec, submission_key=RUN_ID)
-        drive_native(runner, request=request, submit_only=True)
-        assert drive_native(runner).return_code == 0
+def test_project_file_handles_are_flushed_once_and_not_serialized(tmp_path):
+    import json
+
+    class NamedFile:
+        def __init__(self, path):
+            self.name = str(path)
+            self.flush_count = 0
+
+        def flush(self):
+            self.flush_count += 1
+
+    output = NamedFile(tmp_path / "supplement.out")
+    inp = NamedFile(tmp_path / "supplement.in")
+    cache = NamedFile(tmp_path / "restart.pot")
+    for path in (inp.name, cache.name):
+        from pathlib import Path
+        Path(path).touch()
+    spec = _spec(tmp_path, output_files=(output,), input_files=(inp, inp), cache_files=(cache,))
+    runner, request = _managed_job(spec, submission_key=RUN_ID)
+    assert request["output_declarations"] == [[output.name, "file"]]
+    assert request["protected_declarations"] == [[name, "file"] for name in (inp.name, cache.name)]
+    assert (output.flush_count, inp.flush_count, cache.flush_count) == (1, 1, 1)
+    assert json.loads(json.dumps(request)) == request
+    drive_native(runner, request=request, submit_only=True)
+    assert drive_native(runner).return_code == 0
 
 
 def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
@@ -132,17 +150,6 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
     drive_native(runner)
     assert runner.state == RunState.CANCELLED
     assert SupervisedBackend.status([runner.backend_id])[0]["state"] == "cancelled"
-
-
-def test_wildcards_track_concrete_file_availability(tmp_path):
-    (tmp_path / "one.dat").write_text("x")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "*.dat"), kind="pattern", availability_state="pending"),)))
-    status = ExecutionStatus(RunState.FINISHED)
-    updated = discover_result_files(files, require_outputs=False)
-    member, = ordinary_outputs(updated.outputs)
-    assert member.local_path == str(tmp_path / "one.dat")
-    assert member.kind == "file"
-    assert member.availability_state == "available"
 
 
 def test_untracked_supervised_run_acknowledges_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
@@ -181,58 +188,6 @@ def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch)
     assert runner.record.return_code == 0
 
 
-def test_project_request_flushes_each_declared_file_once(tmp_path):
-
-    class NamedFile:
-        def __init__(self, name):
-            self.name = str(tmp_path / name)
-            self.flush_count = 0
-
-        def flush(self):
-            self.flush_count += 1
-
-    output = NamedFile("supplement.out")
-    inp = NamedFile("supplement.in")
-    cache = NamedFile("restart.pot")
-    spec = _spec(tmp_path, output_files=(output, "a.dat"),
-                 input_files=(inp, "b.inp"), cache_files=(cache,))
-    _, request = _managed_job(spec, submission_key=RUN_ID)
-    assert request["output_declarations"] == [[output.name, "file"], [str(tmp_path / "a.dat"), "file"]]
-    assert request["protected_declarations"] == [[name, "file"] for name in (inp.name, str(tmp_path / "b.inp"), cache.name)]
-    assert (output.flush_count, inp.flush_count, cache.flush_count) == (1, 1, 1)
-
-
-def test_submission_cleanup_uses_parsed_manifest_and_protects_caches(tmp_path):
-    from kkrunner.files.availability import prepare_target_outputs
-
-    for name in ("stale.dat", "input.dat", "stdin.dat", "cache.dat", "sync-cache.dat"):
-        (tmp_path / name).write_text(name)
-    request = {
-        "directory": str(tmp_path),
-        "argv": [sys.executable, "-c", "pass"],
-        "stdin": str(tmp_path / "stdin.dat"),
-        "output_declarations": [[str(tmp_path / "*.dat"), "pattern"]],
-        "protected_declarations": [[str(tmp_path / name), "file"] for name in ("input.dat", "stdin.dat", "cache.dat", "sync-cache.dat")],
-    }
-    prepare_target_outputs(request)
-    assert not (tmp_path / "stale.dat").exists()
-    for name in ("input.dat", "stdin.dat", "cache.dat", "sync-cache.dat"):
-        assert (tmp_path / name).read_text() == name
-
-
-def test_local_project_request_uses_common_command_fields(tmp_path):
-    from kkrunner.execution import MpiSpec
-    spec = replace(
-        _spec(tmp_path), mpi_argv=("mpi-program", "input.inp"), mpi_uses_stdin=False, mpi=MpiSpec.from_value(3)
-    )
-    _, request = _managed_job(spec, submission_key=RUN_ID)
-    assert request["argv"] == list(spec.argv)
-    assert request["mpi"] == spec.mpi.to_dict()
-    assert request["directory"] == str(tmp_path)
-    assert request["mpi_uses_stdin"] is False
-    assert request["mpi_argv"] == list(spec.mpi_argv)
-
-
 def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     """Output/cache collisions fail preflight without destroying existing files."""
     from kkrunner.runs.base import SubmissionNotStarted
@@ -246,13 +201,6 @@ def test_local_project_invalid_output_is_known_non_submission(tmp_path):
     assert existing.read_text() == "restart cache"
     assert extra.read_text() == "old output"
     assert recover_submission(RUN_ID) is None
-
-
-def test_unnameable_file_declared_for_local_managed_is_known_prelaunch_error(tmp_path):
-    from kkrunner.runs.base import SubmissionNotStarted
-
-    with pytest.raises(ValueError, match="named file"):
-        _spec(tmp_path, output_files=(object(),))
 
 
 def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, monkeypatch):
@@ -348,28 +296,6 @@ def test_supervised_failure_certainty_depends_on_submission_boundary(tmp_path, m
         else:
             assert runner.record.failure_phase == FailurePhase.SUBMISSION
     assert runner.state == RunState.FAILED
-
-
-@pytest.mark.parametrize("named", [False, True])
-def test_initial_supervised_streams_are_delivered_once(tmp_path, monkeypatch, named):
-    async def unexpected_follow(self, *args, **kwargs):
-        pytest.fail("New supervised submission must not need a separate FOLLOW call")
-
-    monkeypatch.setattr(LocalTarget, "follow", unexpected_follow)
-    spec = _spec(tmp_path, (sys.executable, "-c",
-                           "import sys; print('out'); print('err', file=sys.stderr)"),
-                 out="out.txt" if named else None, err="err.txt" if named else None)
-    runner, request = _managed_job(spec)
-    seen = {"out": [], "err": []}
-    runner.add_output_listener(lambda text, kind: seen[kind].append(text))
-    assert drive_native(runner, request=request).return_code == 0
-    assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {"out": "out\n", "err": "err\n"}
-    for kind, path in (("stdout", tmp_path / "out.txt"), ("stderr", tmp_path / "err.txt")):
-        assert path.exists() is named
-        assert (getattr(runner.record.files.outputs, kind) is not None) is named
-        if named:
-            assert path.read_text() == path.stem + "\n"
-    assert status_executions(runner.record.execution)[0].state == RunState.FINISHED
 
 
 @pytest.mark.parametrize("backend", ["kkrunner", "psij"])

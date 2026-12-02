@@ -28,6 +28,7 @@ def test_output_observer_failure_does_not_fail_run_or_other_listeners(tmp_path):
     assert runner.state == RunState.FINISHED and result.return_code == 0
     assert len(errors) == 1
     assert "".join(received) == (tmp_path / "out.txt").read_text() == "ok\n"
+    assert runner.record.failure_phase is None
 
 
 def test_unknown_native_outcome_never_calls_processor(tmp_path, monkeypatch):

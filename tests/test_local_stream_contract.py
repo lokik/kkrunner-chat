@@ -23,31 +23,6 @@ def _run(spec):
     return configured_run(execution_configuration(DirectBackend), spec, tracked=False)
 
 
-@pytest.mark.parametrize("store_stdout, store_stderr", ((True, True), (True, False), (False, True), (False, False)))
-def test_local_stream_targets_are_independent(tmp_path, store_stdout, store_stderr):
-    stdout_path = tmp_path / "stdout.txt"
-    stderr_path = tmp_path / "stderr.txt"
-    stdout = stdout_path.open("wb") if store_stdout else None
-    stderr = stderr_path.open("wb") if store_stderr else None
-    run = _run(ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c",
-              "import sys; print('from stdout'); print('from stderr', file=sys.stderr)"),input_file=None, output_file=stdout, error_file=stderr, directory=str(tmp_path)))
-    observed = {"out": [], "err": []}
-    run.add_output_listener(lambda data, kind: observed[kind].append(data))
-    assert run.run().return_code == 0
-    assert run.state is RunState.FINISHED
-    assert "".join(observed["out"]) == "from stdout\n"
-    assert "".join(observed["err"]) == "from stderr\n"
-    assert stdout_path.exists() is store_stdout
-    assert stderr_path.exists() is store_stderr
-    if stdout is not None:
-        assert stdout_path.read_bytes() == b"from stdout\n"
-        assert stdout.closed
-    if stderr is not None:
-        assert stderr_path.read_bytes() == b"from stderr\n"
-        assert stderr.closed
-
-
 def test_concurrent_cancel_sends_a_single_stop(tmp_path, monkeypatch):
     calls = []
     killpg = os.killpg
@@ -163,19 +138,6 @@ def test_local_direct_execution_preserves_declared_spec_and_stream_paths(tmp_pat
     assert run.record.files.outputs.stdout.local_path == str(out)
     assert run.record.files.outputs.stderr.local_path == str(err)
     assert out.read_text() == "ready\n"
-
-
-def test_named_direct_output_preserves_previous_hardlinked_artifact(tmp_path):
-    path = tmp_path / "out"
-    alias = tmp_path / "alias"
-    path.write_bytes(b"old output")
-    os.link(path, alias)
-    run = _run(ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('new output')"),directory=tmp_path, output_file=path))
-    assert run.run().return_code == 0
-    assert path.read_bytes() == b"new output\n"
-    assert alias.read_bytes() == b"old output"
-    assert not os.path.samefile(path, alias)
 
 
 def test_attached_direct_short_producer_write_reports_file_error(tmp_path):

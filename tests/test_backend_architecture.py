@@ -77,29 +77,6 @@ def test_process_backend_selection_is_explicit(tmp_path, monkeypatch, tracked, b
         assert manager.store.get(run.id).execution.backend.implementation is expected
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend))
-def test_same_ssh_endpoint_runs_selected_backend(tmp_path, monkeypatch, backend):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    local, remote = tmp_path / "client", tmp_path / "target"
-    local.mkdir()
-
-    client = execution_configuration(backend, target=LoopbackSshTransport())
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
-        directory=str(local),
-        output_file="stdout",
-        error_file="stderr",
-        mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
-    )
-    run = configured_run(client, spec, tracked=False)
-    assert run.run().return_code == 0
-    assert (local / "stdout").read_bytes() == (remote / "stdout").read_bytes() == b"out\n"
-    assert (local / "stderr").read_bytes() == (remote / "stderr").read_bytes() == b"err\n"
-    # Even direct execution has an opaque live-session identity; it is not a
-    # durable reattachment guarantee.
-    assert run.backend_id is not None
-
-
 def _alive(pid):
     try:
         return psutil.Process(pid).status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)

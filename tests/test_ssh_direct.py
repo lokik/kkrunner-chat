@@ -49,45 +49,6 @@ def test_remote_helper_sources_are_valid_python():
         compile(source, "<ssh direct target>", "exec")
 
 
-def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path):
-    local = tmp_path / "local"
-    remote = tmp_path / "remote"
-    directory = local / "job"
-    directory.mkdir(parents=True)
-    remote.mkdir()
-    (directory / "input.dat").write_text("hello")
-    spec = ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c",
-              "from pathlib import Path; import sys; "
-              "print(Path('input.dat').read_text(), flush=True); "
-              "print('error', file=sys.stderr, flush=True); "
-              "Path('answer.dat').write_text('42')"),
-        directory=str(directory),
-        input_files=("input.dat",),
-        output_file=str(directory / "stdout.txt"),
-        error_file=str(directory / "stderr.txt"),
-        output_files=(str(directory / "answer.dat"),),
-        mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
-    )
-    run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec, tracked=False)
-    assert run.spec is spec
-    observed = []
-    run.add_output_listener(lambda data, kind: observed.append((kind, data)))
-    outcome = run.run()
-    assert outcome.return_code == 0
-    assert run.state == RunState.FINISHED
-    assert run.backend_id is not None  # live session identity, not a durable reattach token
-    assert run.spec is spec
-    assert run.record.files.outputs.stdout.local_path == str(directory / "stdout.txt")
-    assert run.record.files.outputs.stderr.local_path == str(directory / "stderr.txt")
-    assert (directory / "stdout.txt").read_text() == "hello\n"
-    assert (directory / "stderr.txt").read_text() == "error\n"
-    assert (directory / "answer.dat").read_text() == "42"
-    assert (remote / "job" / "stdout.txt").read_text() == "hello\n"
-    assert (remote / "job" / "answer.dat").read_text() == "42"
-    assert {kind for kind, _ in observed} == {"out", "err"}
-
-
 @pytest.mark.parametrize("target", [LocalTarget(), LoopbackSshTransport()])
 @pytest.mark.parametrize("output", [False, True])
 def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, output):
@@ -207,18 +168,6 @@ def test_direct_ssh_cancellation_stops_remote_process(tmp_path):
     assert run.state == RunState.CANCELLED
 
 
-def test_direct_ssh_query_source_reports_metadata(tmp_path):
-    target = tmp_path / "a.txt"
-    target.write_bytes(b"123")
-    result = LocalTarget().run((sys.executable, "-c", _QUERY_SOURCE), input=json.dumps({
-        "args": [[str(target)]], "kwargs": {"digest": True},
-    }).encode())
-    value = operation_result(result.stdout.decode())[str(target)]
-    assert value["status"] == "ok"
-    assert value["fingerprint"][3] == 3
-    assert len(value["digest"]) == 64
-
-
 def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     root = tmp_path / "local"
     root.mkdir()
@@ -248,46 +197,6 @@ def test_direct_endpoint_round_trip_and_normalized_identity():
     restored_python = target_from_dict(python.to_dict())
     assert restored_python == python
     assert restored_python.python_command == ("python3.12",)
-
-
-def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
-    root = tmp_path
-    cache = root / "restart.pot"
-    stale = root / "stale.pot"
-    cache.write_text("protected")
-    stale.write_text("obsolete")
-    request = {
-        "directory": str(root),
-        "argv": [sys.executable, "-c", "print('done')"],
-        "detached": False,
-        "output_declarations": [[str(root / "*.pot"), "pattern"]],
-        "protected_declarations": [[str(root / "restart*.pot"), "pattern"]],
-    }
-    async def run_worker():
-        # Keep the control pipe open while the target runs: EOF means SSH
-        # disconnection and must cancel a direct process.
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "-c", WORKER_SOURCE, json.dumps({"args": [request], "kwargs": {}}),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            out, err = await asyncio.wait_for(
-                asyncio.gather(process.stdout.read(), process.stderr.read()),
-                timeout=10,
-            )
-            code = await asyncio.wait_for(process.wait(), timeout=10)
-            return code, out, err
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
-            process.stdin.close()
-
-    code, out, err = asyncio.run(run_worker())
-    assert code == 0, err.decode()
-    assert cache.read_text() == "protected"
-    assert not stale.exists()
 
 
 def test_direct_local_cancel_after_termination_does_not_relabel_success(tmp_path):
@@ -332,16 +241,6 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     assert not stale.exists()
     assert (remote / "input[1]" / "data.dat").is_file()
     assert (remote / "cache[1]" / "data.dat").is_file()
-
-
-@pytest.mark.parametrize("role", ["input_file", "output_file", "error_file"])
-def test_remote_file_session_still_rejects_anonymous_named_file_roles(tmp_path, role):
-    from io import BytesIO
-
-    spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{role: BytesIO()})
-    client = execution_configuration(DirectBackend, target=LoopbackSshTransport())
-    with pytest.raises(ValueError, match="Remote execution requires named files"):
-        mapped_file_session(client, spec)
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])

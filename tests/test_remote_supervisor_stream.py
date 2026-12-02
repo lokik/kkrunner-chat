@@ -382,6 +382,7 @@ def test_terminal_flush_can_be_interrupted_by_observer_eof(owner, _socket_path):
             await asyncio.wait_for(finishing, 2)
             assert not streams._connections
             assert not streams.stop_requested.done()
+            assert not Path(streams.socket_path).exists()
         finally:
             client.close()
             if finishing is None:
@@ -1376,3 +1377,53 @@ def test_retired_supervisor_launch_failure_preserves_native_receipt(tmp_path, mo
         assert "output_error" not in facts
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("owner", [False, True])
+def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, owner, _socket_path):
+    import socket
+    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
+    from tests._helpers import read_frames as receive
+
+    async def check(path):
+        streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None})
+        client, supervisor = socket.socketpair()
+        with client, supervisor:
+            await streams.start(path)
+            await streams.attach_initial(supervisor, owner=owner, output=False)
+            reader, writer = await asyncio.open_unix_connection(sock=client)
+            follower, = streams._connections
+
+            async def subscription(enabled):
+                writer.write(b"follow\n" if enabled else b"unfollow\n")
+                await writer.drain()
+
+                async def changed():
+                    while follower.enabled != enabled:
+                        await asyncio.sleep(.01)
+
+                await asyncio.wait_for(changed(), 5)
+
+            frames = receive(reader)
+            try:
+                await streams.publish("out", b"saved")
+                await streams.publish("err", b"missed")
+                await subscription(True)
+                await streams.publish("err", b"live")
+                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
+                assert sorted(observed) == [("err", 6, b"live"), ("out", 0, b"saved")]
+                await subscription(False)
+                await streams.publish("out", b"again")
+                await streams.publish("err", b"gap")
+                await subscription(True)
+                await streams.publish("err", b"next")
+                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
+                assert sorted(observed) == [("err", 13, b"next"), ("out", 5, b"again")]
+                assert not streams.stop_requested.done()
+            finally:
+                await frames.aclose()
+                writer.close()
+                await writer.wait_closed()
+                await streams.finish({"state": "finished", "return_code": 0})
+
+    asyncio.run(check(_socket_path()))

@@ -20,38 +20,12 @@ from kkrunner.client.output import OutputObservers
         (b"broken:\xff", [("broken:�", "err")]),
     ],
 )
-def test_emit_bytes_decodes_nonempty_chunks(data, expected):
+@pytest.mark.parametrize("kind", ["out", "err"])
+def test_emit_bytes_decodes_nonempty_chunks(data, expected, kind):
     received = []
     observers = OutputObservers(lambda text, kind: received.append((text, kind)))
-    observers.emit_bytes(data, "err")
-    assert received == expected
-
-
-@pytest.mark.parametrize("kind", ("out", "err"))
-def test_observed_output_delivers_decoded_bytes(kind):
-    received = []
-    job = native_run(detached=True)
-    job.add_output_listener(lambda text, stream: received.append((text, stream)))
-    job._output_observers.emit_bytes("výstup".encode("utf8"), kind)
-    job._output_observers.emit_bytes(b"message:\xff", kind)
-    job._output_observers.emit_bytes(b"", kind)
-    assert received == [("výstup", kind), ("message:�", kind)]
-
-
-def test_observer_failure_does_not_prevent_other_byte_listeners():
-    received = []
-    observers = OutputObservers()
-
-    def broken(text, kind):
-        raise RuntimeError("listener failed")
-
-    observers.add(broken)
-    observers.add(lambda text, kind: received.append((text, kind)))
-    with pytest.warns(OutputObserverWarning, match="listener failed") as caught:
-        observers.emit_bytes(b"first", "out")
-        observers.emit_bytes(b"second", "out")
-    assert len(caught) == 1
-    assert received == [("first", "out"), ("second", "out")]
+    observers.emit_bytes(data, kind)
+    assert received == [(text, kind) for text, _ in expected]
 
 
 def test_removing_output_listener_does_not_remove_other_listeners():
@@ -66,6 +40,8 @@ def test_removing_output_listener_does_not_remove_other_listeners():
 
     observers.add(removed)
     observers.add(kept)
+    observers.add(kept)
+    observers.remove(kept)
     observers.remove(removed)
     observers.remove(removed)
     observers.emit_bytes(b"first", "out")
@@ -182,19 +158,6 @@ def test_listener_changes_apply_to_next_delivery():
         ("second", "two"), ("third", "two"),
         ("second", "three"), ("third", "three"),
     ]
-
-
-def test_duplicate_listener_removal_removes_one_registration():
-    received = []
-    observers = OutputObservers()
-    listener = lambda text, kind: received.append(text)
-    observers.add(listener)
-    observers.add(listener)
-    observers.remove(listener)
-    observers.emit_bytes(b"once", "out")
-    assert received == ["once"]
-    observers.remove(listener)
-    assert not observers.enabled
 
 
 def test_flush_uses_updated_listener_registrations_between_streams():

@@ -450,20 +450,24 @@ def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monk
         assert "file_error" not in reported[0]
 
 
-@pytest.mark.parametrize("named_stderr", [False, True])
-def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads(tmp_path, monkeypatch, named_stderr, _spec):
+@pytest.mark.parametrize("detached, output, named_stderr", [
+    (True, True, False), (True, True, True), (False, False, True), (True, False, True),
+])
+def test_preconnected_supervisor_launch_and_output_policy(tmp_path, monkeypatch, detached, output, named_stderr, _spec):
     from tests._helpers import read_frames as receive
 
     async def check():
         _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
         rd, wr = os.pipe()
         marker = tmp_path / "started"
-        spec = _spec(tmp_path, wr, detached=True, argv=[
+        spec = _spec(tmp_path, wr, detached=detached, argv=[
             sys.executable, "-c",
             "from pathlib import Path; import sys; print('first', flush=True); "
             "print('warning', file=sys.stderr, flush=True); Path('started').touch()",
         ])
-        spec["channels"]["out"] = None
+        spec["initial_output"] = output
+        if output:
+            spec["channels"]["out"] = None
         if not named_stderr:
             spec["channels"]["err"] = None
         connection = _initial_connection(spec)
@@ -492,11 +496,15 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
 
                 result = await asyncio.wait_for(collect(), 5)
                 assert result["return_code"] == 0
-                assert received == {"out": b"first\n", "err": b"warning\n"}
+                assert received == ({"out": b"first\n", "err": b"warning\n"} if output else {"out": b"", "err": b""})
             finally:
                 writer.close()
                 await writer.wait_closed()
             assert await asyncio.wait_for(task, 5) == 0
+            if named_stderr:
+                assert (tmp_path / "stderr").read_bytes() == b"warning\n"
+            if not output:
+                assert (tmp_path / "stdout").read_bytes() == b"first\n"
         finally:
             connection.close()
             if not task.done():
@@ -504,56 +512,6 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
                 await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(check())
-
-
-@pytest.mark.parametrize("owner", [False, True])
-def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, owner):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-    from tests._helpers import read_frames as receive
-
-    async def check(path):
-        streams = SupervisorStreams({"out": str(tmp_path / "out"), "err": None})
-        client, supervisor = socket.socketpair()
-        with client, supervisor:
-            await streams.start(path)
-            await streams.attach_initial(supervisor, owner=owner, output=False)
-            reader, writer = await asyncio.open_unix_connection(sock=client)
-            follower, = streams._connections
-
-            async def subscription(enabled):
-                writer.write(b"follow\n" if enabled else b"unfollow\n")
-                await writer.drain()
-
-                async def changed():
-                    while follower.enabled != enabled:
-                        await asyncio.sleep(.01)
-
-                await asyncio.wait_for(changed(), 5)
-
-            frames = receive(reader)
-            try:
-                await streams.publish("out", b"saved")
-                await streams.publish("err", b"missed")
-                await subscription(True)
-                await streams.publish("err", b"live")
-                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
-                assert sorted(observed) == [("err", 6, b"live"), ("out", 0, b"saved")]
-                await subscription(False)
-                await streams.publish("out", b"again")
-                await streams.publish("err", b"gap")
-                await subscription(True)
-                await streams.publish("err", b"next")
-                observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]
-                assert sorted(observed) == [("err", 13, b"next"), ("out", 5, b"again")]
-                assert not streams.stop_requested.done()
-            finally:
-                await frames.aclose()
-                writer.close()
-                await writer.wait_closed()
-                await streams.finish({"state": "finished", "return_code": 0})
-
-    with tempfile.TemporaryDirectory(prefix="kkrunner-test-") as directory:
-        asyncio.run(check(os.path.join(directory, "socket")))
 
 
 async def _wait_for_pending_exit(receipt_id):
@@ -891,43 +849,6 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize("detached", [False, True])
-def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatch, detached, _spec):
-    from tests._helpers import read_frames as receive
-
-    async def check():
-        _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
-        rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=detached, argv=[
-            sys.executable, "-c",
-            "import sys; sys.stdout.buffer.write(b'x' * 1048576); print('err', file=sys.stderr)",
-        ])
-        spec["initial_output"] = False
-        connection = _initial_connection(spec)
-        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
-        try:
-            with os.fdopen(rd, "rb") as pipe:
-                assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
-            reader, writer = await asyncio.open_unix_connection(sock=connection)
-            try:
-                async def collect():
-                    return [kind async for kind, _, _ in receive(reader)]
-                assert await asyncio.wait_for(collect(), 5) == ["terminal"]
-                assert await asyncio.wait_for(task, 5) == 0
-            finally:
-                writer.close()
-                await writer.wait_closed()
-        finally:
-            connection.close()
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-        assert (tmp_path / "stdout").read_bytes() == b"x" * 1048576
-        assert (tmp_path / "stderr").read_bytes() == b"err\n"
 
     asyncio.run(check())
 

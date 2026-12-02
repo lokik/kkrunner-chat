@@ -43,6 +43,7 @@ def test_portable_file_query_matches_native_batch(tmp_path):
     kwargs = {"digest": True}
     native = query_files(paths, **kwargs)
     assert native[str(target)]["digest"] == file_digest(target)
+    assert native[str(target)]["fingerprint"][3] == len(payload)
     assert native[str(missing)]["status"] == "missing"
     isolated = _isolated(
         _operation_script(query_files),

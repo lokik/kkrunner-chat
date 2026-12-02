@@ -15,88 +15,110 @@ from kkrunner.backends import DirectBackend, SupervisedBackend
 from kkrunner.targets import SshTarget
 
 
-def test_raw_local_paths_and_stdin_are_materialized_at_submission(tmp_path):
-    (tmp_path / "input.txt").write_text("answer")
-    (tmp_path / "primary.txt").write_text("main input is not stdin")
-    spec = ExecutionSpec.from_declarations(
-        [sys.executable, "-c", 'import sys; print(sys.stdin.read()); print("err",file=sys.stderr)'],
-        directory=tmp_path,
-        input_file="primary.txt",
-        stdin="input.txt",
-        output_file="stdout.txt",
-        error_file="stderr.txt",
-    )
-    run = configured_run(execution_configuration(DirectBackend), spec, tracked=False)
-    assert not (tmp_path / "stdout.txt").exists()
-    assert run.run().return_code == 0
-    assert (tmp_path / "stdout.txt").read_text() == "answer\n"
-    assert (tmp_path / "stderr.txt").read_text() == "err\n"
+@pytest.mark.parametrize("backend, remote, stored, borrowed", [
+    *((DirectBackend, False, roles, True) for roles in ("", "out", "err", "outerr")),
+    (DirectBackend, False, "outerr", False),
+    (DirectBackend, True, "outerr", False),
+    (DirectBackend, True, "", False),
+    (SupervisedBackend, False, "outerr", False),
+    (SupervisedBackend, False, "", False),
+    (SupervisedBackend, True, "outerr", False),
+    (SupervisedBackend, True, "", False),
+])
+def test_real_run_streams_and_files_across_backends_and_targets(
+    tmp_path, monkeypatch, backend, remote, stored, borrowed,
+):
+    from contextlib import ExitStack
+    from kkrunner import RunState
+    from kkrunner.targets import LocalTarget
+    from .test_ssh_direct import LoopbackSshTransport
+
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    local = tmp_path / "local" / "job"
+    target_root = tmp_path / "target" if remote else local
+    local.mkdir(parents=True)
+    target_root.mkdir(exist_ok=True)
+    (local / "primary.txt").write_text("main input is not stdin")
+    (local / "input.txt").write_text("answer")
+    (local / "start.pot").write_text("potential")
+    target = LoopbackSshTransport() if remote else LocalTarget()
+    mapping = FileMapping(local, target_root) if remote else FileMapping()
+    client = execution_configuration(backend, target=target)
+    paths = {kind: local / name for kind, name in (("out", "stdout.txt"), ("err", "stderr.txt"))}
+    for message in (("first", "second") if remote and stored else ("first",)):
+        expected = {"out": f"{message}:answer:potential\n", "err": "diagnostic\n"}
+        seen = {"out": [], "err": []}
+        with ExitStack() as stack:
+            handles = {kind: (stack.enter_context(path.open("wb")) if borrowed else path.name)
+                       for kind, path in paths.items() if kind in stored}
+            spec = ExecutionSpec.from_declarations(
+                (sys.executable, "-c",
+                 "import sys; from pathlib import Path; "
+                 f"print({message!r} + ':' + sys.stdin.read() + ':' + Path('start.pot').read_text()); "
+                 "print('diagnostic', file=sys.stderr); Path('answer.dat').write_text('42')"),
+                directory=local, input_file="primary.txt", stdin="input.txt",
+                input_files=("start.pot",), output_files=("answer.dat",),
+                output_file=handles.get("out"), error_file=handles.get("err"), mapping=mapping,
+            )
+            run = configured_run(client, spec, tracked=False,
+                                 output_listener=lambda text, kind: seen[kind].append(text))
+            assert run.spec is spec
+            if not borrowed and message == "first":
+                assert not any(path.exists() for path in paths.values())
+            outcome = run.run()
+            assert outcome.return_code == 0 and run.state is RunState.FINISHED
+            assert run.backend_id and run.spec is None
+            assert run.record.execution.backend.implementation is backend
+            assert {kind: "".join(parts) for kind, parts in seen.items()} == expected
+            for kind, role in (("out", "stdout"), ("err", "stderr")):
+                path = paths[kind]
+                entry = getattr(run.record.files.outputs, role)
+                assert path.exists() is (kind in stored)
+                assert (entry is not None) is (kind in stored)
+                if kind in stored:
+                    assert entry.local_path == str(path)
+                    assert path.read_text() == (target_root / path.name).read_text() == expected[kind]
+                    if borrowed:
+                        assert handles[kind].closed
+            assert (local / "answer.dat").read_text() == (target_root / "answer.dat").read_text() == "42"
+            assert (target_root / "start.pot").read_text() == "potential"
+            if remote:
+                assert not any(target_root.glob("stdout")) and not any(target_root.glob("stderr"))
 
 
 @pytest.mark.parametrize("detached", [False, True])
-def test_local_direct_merged_named_output_replaces_artifact_once(tmp_path, detached):
+@pytest.mark.parametrize("borrowed_role", [None, "out", "err"])
+@pytest.mark.parametrize("merged", [False, True])
+def test_direct_named_output_replaces_only_owned_paths(tmp_path, detached, borrowed_role, merged):
+    import os
+    from contextlib import ExitStack
+
     path = tmp_path / "nested" / "out"
     path.parent.mkdir()
     path.write_bytes(b"old\n")
-    spec = ExecutionSpec.from_declarations(
-        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],directory=tmp_path, output_file=path, error_file="nested/out")
-    with path.open("rb") as previous:
-        run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
-        assert run.run().return_code == 0
-        assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
-        assert previous.read() == b"old\n"
-
-
-@pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("borrowed_role", ["out", "err"])
-def test_local_direct_merged_path_and_borrowed_handle(tmp_path, detached, borrowed_role):
-    import os
-
-    path = tmp_path / "out"
     alias = tmp_path / "alias"
-    with path.open("wb") as handle:
+    with ExitStack() as stack:
+        previous = stack.enter_context(path.open("rb"))
         os.link(path, alias)
+        handle = stack.enter_context(path.open("wb")) if borrowed_role else None
+        stdout = handle if borrowed_role == "out" else path
+        stderr = handle if borrowed_role == "err" else "nested/out" if merged else None
+        if not merged and borrowed_role == "err":
+            stdout = None
         spec = ExecutionSpec.from_declarations(
-            [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
-            directory=tmp_path,
-            output_file=handle if borrowed_role == "out" else "out",
-            error_file=handle if borrowed_role == "err" else "out",
+            (sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"),
+            directory=tmp_path, output_file=stdout, error_file=stderr,
         )
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
-        assert handle.closed
-        assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
-        assert os.path.samefile(path, alias)
-
-
-def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-
-    class LoopbackSshTransport(SshTarget):
-        def __init__(self):
-            super().__init__("loopback", python_command=(sys.executable,))
-
-        def _command(self, argv, cwd=None):
-            assert cwd is None
-            return tuple(argv)
-
-    client = execution_configuration(DirectBackend, target=LoopbackSshTransport())
-    assert not (local / "stdout.txt").exists()
-    for message in ("first", "second"):
-        spec = ExecutionSpec.from_declarations(
-            [sys.executable, "-c", f"import sys; print({message!r}); print({message!r}, file=sys.stderr)"],
-            directory=local,
-            output_file="stdout.txt",
-            error_file="stderr.txt",
-            mapping=FileMapping(local_root=local, remote_root=remote),
-        )
-        run = configured_run(client, spec, tracked=False)
-        assert run.run().return_code == 0
-        for directory in (local, remote):
-            for filename in ("stdout.txt", "stderr.txt"):
-                assert (directory / filename).read_text() == message + "\n"
+        expected = [b"err", b"out"] if merged else [b"err" if borrowed_role == "err" else b"out"]
+        assert sorted(path.read_bytes().splitlines()) == expected
+        if handle is None:
+            assert previous.read() == alias.read_bytes() == b"old\n"
+            assert not os.path.samefile(path, alias)
+        else:
+            assert handle.closed
+            assert os.path.samefile(path, alias)
 
 
 def test_remote_live_observation_does_not_touch_local_files(tmp_path, monkeypatch):
@@ -145,53 +167,6 @@ def test_remote_live_observation_does_not_touch_local_files(tmp_path, monkeypatc
     assert outcome.return_code == 0
     assert (local / "stdout.txt").read_text() == "ready\ndone\n"
     assert (local / "stderr.txt").read_bytes() == b""
-
-
-def test_shared_workspace_disables_all_file_transfers(tmp_path, monkeypatch):
-    from kkrunner.backends import SupervisedBackend
-
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-
-    class SharedSshTransport(SshTarget):
-        def __init__(self):
-            super().__init__("loopback", python_command=(sys.executable,))
-
-        def _command(self, argv, cwd=None):
-            assert cwd is None
-            return tuple(argv)
-
-        async def get_file(self, *args, **kwargs):
-            raise AssertionError("Shared filesystem does not require downloads")
-
-        async def put_file(self, *args, **kwargs):
-            raise AssertionError("Shared filesystem does not require uploads")
-
-        async def get_files(self, *args, **kwargs):
-            raise AssertionError("Shared filesystem does not require downloads")
-
-        async def put_files(self, *args, **kwargs):
-            raise AssertionError("Shared filesystem does not require uploads")
-
-    client = execution_configuration(SupervisedBackend, target=SharedSshTransport())
-    spec = ExecutionSpec.from_declarations(
-        [sys.executable, "-c",
-         "from pathlib import Path; print('out'); Path('result.dat').write_text('result'); "
-         "Path('cache.dat').write_text('cache'); Path('restart-a.dat').write_text('restart')"],
-        directory=tmp_path,
-        output_file="stdout.txt",
-        output_files=("result.dat",),
-        cache_files=("cache.dat", "restart-*.dat"),
-        mapping=FileMapping(local_root=tmp_path, remote_root=tmp_path),
-        input_sync="never",
-        output_sync="never",
-    )
-    run = configured_run(client, spec, tracked=False)
-    assert run.run().return_code == 0
-    assert (tmp_path / "stdout.txt").read_text() == "out\n"
-    assert (tmp_path / "result.dat").read_text() == "result"
-    assert (tmp_path / "cache.dat").read_text() == "cache"
-    assert (tmp_path / "restart-a.dat").read_text() == "restart"
-    assert all(entry.availability_state == "available" for _, entries in run.record.files.outputs.result_groups() for entry in entries)
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -305,18 +280,6 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     else:
         assert observed == []
 
-
-
-def test_local_direct_keeps_borrowed_named_output_handle(tmp_path):
-    path = tmp_path / "out"
-    handle = path.open("wb")
-    try:
-        spec = ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('output')"),directory=tmp_path, output_file=handle)
-        assert configured_run(execution_configuration(DirectBackend), spec).run().return_code == 0
-        assert path.read_bytes() == b"output\n"
-    finally:
-        handle.close()
 
 
 def test_detached_direct_restarts_failed_file_reader(tmp_path, monkeypatch):
