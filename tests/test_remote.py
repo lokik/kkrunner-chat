@@ -500,7 +500,7 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
          primary, auxiliary, "absent.dat"),
         directory=local,
         input_file=primary,
-        input_files=(auxiliary, FileSpec(remote_only, optional=policy == FileSyncPolicy.ALWAYS),
+        input_files=("aux*.dat", FileSpec(remote_only, optional=policy == FileSyncPolicy.ALWAYS),
                      FileSpec("absent.dat", optional=policy != FileSyncPolicy.NEVER)),
         **_launch(local, remote, input_files=policy),
     ), tracked=False)
@@ -518,6 +518,7 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
     else:
         assert (remote / auxiliary).read_text() == "old"
     assert input_version(run.record.files, local / auxiliary) is None
+    assert all(entry.kind == "file" for entry in run.record.files.inputs)
     assert sorted(hashed) == sorted({
         FileSyncPolicy.ALWAYS: [],
         FileSyncPolicy.CHANGED: [primary, auxiliary],

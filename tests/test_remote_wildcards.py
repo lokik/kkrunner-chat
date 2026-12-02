@@ -97,35 +97,3 @@ def test_missing_required_input_prevents_any_upload(tmp_path, transfer_log, miss
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
     assert run.backend_id is None and run.exception is caught.value
 
-
-@pytest.mark.parametrize("remote", [False, True])
-def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
-    from kkrunner import ExecutionSpec
-    from kkrunner.targets import LocalTarget
-    from kkrunner.files import FileMapping
-
-    local = tmp_path / "local"
-    local.mkdir()
-    source = local / "file[1].dat"
-    source.write_text("input")
-    pattern = local / "file*.dat"
-    target = _OperationLoopbackTransport() if remote else LocalTarget()
-    spec = ExecutionSpec.from_declarations(
-        argv=("ignored",),
-        directory=local,
-        input_files=(pattern,),
-        mapping=FileMapping(local_root=local, remote_root=tmp_path / "remote"),
-    )
-    staging_directory, session = mapped_file_session(execution_configuration(target=target), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False, digest_inputs=False)
-    files = staged_files
-    member, = files.inputs
-    assert member.local_path == str(source)
-    assert member.kind == "file"
-    assert member.availability_state == "available"
-    assert not member.is_pattern()
-    assert all(version.digest is None for version in input_versions(files))
-    if remote:
-        assert member.remote_path == str(tmp_path / "remote" / source.name)
-
-

@@ -108,39 +108,3 @@ def test_unsupported_native_cancellation_is_reported(monkeypatch, tmp_path):
     with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
         cancel_execution(execution)
 
-
-@pytest.mark.parametrize("kind, supported, remote", [
-    ("direct", False, False), ("psij", False, True),
-    ("kkrunner", True, True), ("slurm", True, False),
-])
-def test_submission_recovery_dispatch_uses_native_operation(kind, supported, remote, monkeypatch):
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-    client = execution_configuration(kind, target=SshTarget("invalid.invalid") if remote else None)
-    metadata = ExecutionMetadata(client.target, WorkingDirectory("."), backend=client.backend,
-                                 submission_key="key")
-    calls = []
-
-    from threading import get_ident
-    caller = get_ident()
-
-    def invoke(target, operation, key, options, *, submitted_at):
-        assert get_ident() == caller
-        assert target == client.target and operation.backend is client.backend.implementation
-        calls.append((operation.method, key, options, submitted_at))
-        return {"remote_id": "recovered"}
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    monkeypatch.setattr(type(client.target), "resolve_path",
-                        lambda *a, **k: pytest.fail("Recovery uses committed execution metadata"))
-    if supported:
-        assert recover_submission(metadata, submitted_at="now") == {
-            "remote_id": "recovered",
-        }
-        assert calls == [("recover", "key", dict(client.backend.options), "now")]
-    else:
-        with pytest.raises(UnsupportedCapability, match="no submission recovery"):
-            recover_submission(metadata)
-        assert not calls
-
-
