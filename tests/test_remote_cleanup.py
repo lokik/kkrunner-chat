@@ -147,8 +147,9 @@ def test_cleanup_refuses_filesystem_root_before_walking(monkeypatch):
     assert "filesystem root" in reply["message"]
 
 
-@pytest.mark.parametrize("changed", [None, "root", "nested"])
-def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, changed):
+@pytest.mark.parametrize("changed", [None, "root", "nested", PermissionError, FileNotFoundError])
+def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, monkeypatch, changed):
+    import os
 
     root = tmp_path / "tree"
     nested = root / "nested"
@@ -157,59 +158,44 @@ def test_directory_cleanup_rejects_unconfirmed_members(tmp_path, changed):
     other = tmp_path / "other"
     other.mkdir()
     (other / "data").touch()
+    (root / "alias").symlink_to(other, target_is_directory=True)
+    (root / "z").touch()
     paths = (str(nested / "original"), str(other), "/" + str(root), str(nested), str(root))
-    kinds = dict(zip(paths, ("file", "directory", "directory", "directory", "directory")))
+    unreadable = changed in (PermissionError, FileNotFoundError)
+    if unreadable:
+        paths = (str(root),)
+    kinds = dict(zip(paths, ("directory",) if unreadable else
+                     ("file", "directory", "directory", "directory", "directory")))
     preview = remote_file_cleanup(kinds)
-    assert preview[0]["fingerprint"] == next(
-        item["fingerprint"] for item in preview[-1]["contents"] if item["path"] == paths[0])
-    changed_path = (root if changed == "root" else nested) / "new"
+    contents = preview[-1]["contents"]
+    assert [(os.path.relpath(item["path"], root), item["kind"]) for item in contents] == [
+        ("alias", "symlink"), ("nested", "directory"), ("nested/original", "file"), ("z", "file"),
+    ]
+    if unreadable:
+        scandir = os.scandir
+
+        def scan(path):
+            if path == str(nested):
+                raise changed("cannot read nested directory")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", scan)
+    else:
+        assert preview[0]["fingerprint"] == next(
+            item["fingerprint"] for item in contents if item["path"] == paths[0])
+        if changed:
+            changed_path = (root if changed == "root" else nested) / "new"
+            changed_path.write_text("unreviewed data")
+    replies = remote_file_cleanup(kinds, expected=dict(zip(paths, preview)), require_all=not unreadable)
     if changed:
-        changed_path.write_text("unreviewed data")
-    replies = remote_file_cleanup(kinds, expected=dict(zip(paths, preview)),
-                                  require_all=True)
-    reply = replies[-1]
-    if changed:
-        assert reply["status"] == "changed"
+        assert replies[-1]["status"] == ("skipped" if unreadable else "changed")
         assert (nested / "original").read_text() == "data"
         assert (other / "data").exists()
-        assert changed_path.read_text() == "unreviewed data"
+        if not unreadable:
+            assert changed_path.read_text() == "unreviewed data"
     else:
         assert [item["status"] for item in replies] == ["deleted"] * 5
         assert not other.exists() and not root.exists()
-
-
-@pytest.mark.parametrize("failure", [PermissionError, FileNotFoundError])
-def test_directory_cleanup_rejects_incomplete_tree_and_preserves_link_identity(tmp_path, monkeypatch, failure):
-    import os
-
-    root = tmp_path / "tree"
-    nested = root / "nested"
-    nested.mkdir(parents=True)
-    (nested / "data").write_text("data")
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "keep").write_text("keep")
-    (root / "alias").symlink_to(outside, target_is_directory=True)
-    (root / "z").touch()
-    kinds = {str(root): "directory"}
-
-    preview, = remote_file_cleanup(kinds)
-    assert [(os.path.relpath(item["path"], root), item["kind"]) for item in preview["contents"]] == [
-        ("alias", "symlink"), ("nested", "directory"),
-        (os.path.join("nested", "data"), "file"), ("z", "file"),
-    ]
-
-    scandir = os.scandir
-    def unreadable(path):
-        if path == str(nested):
-            raise failure("cannot read nested directory")
-        return scandir(path)
-
-    monkeypatch.setattr(os, "scandir", unreadable)
-    reply, = remote_file_cleanup(kinds, expected={str(root): preview})
-    assert reply["status"] == "skipped"
-    assert (nested / "data").read_text() == "data"
-    assert (outside / "keep").read_text() == "keep"
 
 
 @pytest.mark.parametrize("lost_reply", [False, True])
