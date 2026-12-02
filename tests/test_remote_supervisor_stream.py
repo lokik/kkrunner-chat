@@ -1137,17 +1137,18 @@ def test_follow_socket_uses_relay_outcome_for_disconnect(_socket_path, reason):
                     return b""
                 await asyncio.Future()
 
+        reply = STREAM_MAGIC + encode_frame("terminal", {"state": "finished", "return_code": 0})
+
         async def send(reader, writer):
             try:
                 assert await reader.readline()
                 if reason == "terminal":
                     await control_entered.wait()
-                    writer.write(STREAM_MAGIC + encode_frame(
-                        "terminal", {"state": "finished", "return_code": 0},
-                    ))
+                else:
+                    assert await reader.read() == b""
+                if reason != "control_error":
+                    writer.write(reply)
                     await writer.drain()
-                    return
-                await reader.read()
             finally:
                 writer.close()
                 try:
@@ -1162,9 +1163,7 @@ def test_follow_socket_uses_relay_outcome_for_disconnect(_socket_path, reason):
                 chunks.append(data)
 
             await asyncio.wait_for(relay_observation(path, {"out": 0}, write, control=Control()), 2)
-            assert b"".join(chunks) == (STREAM_MAGIC + encode_frame(
-                "terminal", {"state": "finished", "return_code": 0},
-            ) if reason == "terminal" else b"")
+            assert b"".join(chunks) == (b"" if reason == "control_error" else reply)
             assert control_entered.is_set()
             await asyncio.wait_for(peer_closed.wait(), 2)
 
