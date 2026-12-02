@@ -167,11 +167,11 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
     validating, release = Event(), Event()
     original_state = FileVersion.state
 
-    def state(version, path):
+    def state(version, path, **kwargs):
         if str(path) == str(output) and not release.is_set():
             validating.set()
             assert release.wait(5)
-        return original_state(version, path)
+        return original_state(version, path, **kwargs)
 
     monkeypatch.setattr(FileVersion, "state", state)
 
@@ -323,7 +323,7 @@ def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, mo
 
 
 @pytest.mark.parametrize("change", ["none", "before", "input", "restored_input"])
-def test_inspect_captured_primary_without_publishing(tmp_path, change):
+def test_inspect_captured_primary_without_publishing(tmp_path, change, monkeypatch):
     from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_result
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -342,9 +342,16 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
     if change == "restored_input":
         source.unlink()
     calls = []
+    from kkrunner.files import operations
+    from unittest.mock import Mock, call
+    fingerprints = Mock(wraps=operations.file_fingerprint)
+    monkeypatch.setattr(operations, "file_fingerprint", fingerprints)
 
     def parse(outcome):
         calls.append(outcome)
+        assert fingerprints.call_args_list.count(call(output)) == 1
+        assert outcome.file_operations.fingerprint(output) == record.files.outputs.stdout.version.fingerprint
+        assert fingerprints.call_args_list.count(call(output)) == 1
         assert outcome.files is record.files
         assert outcome.error_file is None
         assert outcome.input_file == (None if change == "restored_input" else str(source))
@@ -374,10 +381,10 @@ def test_captured_file_read_does_not_require_a_run_record(tmp_path):
     files = FileManifest(outputs=OutputFiles(declarations=None,
         members=(FileEntry(stdout, version=FileVersion.capture(stdout)),), stdout_index=0, captured_at="imported"))
 
-    assert read_captured_files(files, lambda input_file: stdout.read_text(),
+    assert read_captured_files(files, lambda *_: stdout.read_text(),
                                primary_only=True) == "external result"
 
-    def read(input_file):
+    def read(input_file, operations):
         assert input_file is None
         stdout.write_text("replacement")
         return "external result"
@@ -426,7 +433,7 @@ def test_processing_rejects_changed_captured_output(tmp_path, route, when, kind)
             path.write_text("original")
             files = FileManifest(outputs=named_outputs(stdout=FileEntry(path)))
         files = capture_output_fixture(files)
-        assert files.outputs.state is FileState.CURRENT
+        assert files.outputs.state() is FileState.CURRENT
         record = manager.store.save(RunRecord.new(directory=tmp_path, files=files, processing_required=True))
         record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
                                file_state=RunFileState.READY)

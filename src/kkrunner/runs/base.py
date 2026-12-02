@@ -9,6 +9,7 @@ from typing import Optional, Any
 from kkrunner.backends.contracts import SubmissionNotStarted as SubmissionNotStarted
 from kkrunner.execution import FailurePhase, MpiSpec, RunState, validate_command
 from kkrunner.files.manifest import FileManifest, FileMapping, FileSyncPolicy
+from kkrunner.files.operations import FileOperations
 from kkrunner.files.file_spec import sequence
 from kkrunner.files.paths import file_path, normalized_local_path
 
@@ -28,6 +29,8 @@ class ExecutionOutcome:
     return_code: Optional[int] = None
     state: RunState = RunState.UNKNOWN
     include_error: bool = field(default=True, kw_only=True)
+    # Pre-read observations are shared only during the processor call.
+    file_operations: FileOperations | None = field(default=None, compare=False, repr=False, kw_only=True)
 
     @property
     def output_file(self):

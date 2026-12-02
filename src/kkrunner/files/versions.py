@@ -35,7 +35,7 @@ def directory_state(path) -> FileState:
     return FileState.CURRENT if stat_module.S_ISDIR(mode) else FileState.OVERWRITTEN
 
 
-def current_input_file(files):
+def current_input_file(files, *, observe=None):
     """Return the original primary input only while its captured identity is current."""
     if files.input_declarations is not None or (primary := files.input) is None:
         return None
@@ -44,7 +44,7 @@ def current_input_file(files):
         current = directory_state(path) is FileState.CURRENT and all(
             directory_state(entry.local_path) is FileState.CURRENT
             if entry.kind == "directory" else
-            entry.version is not None and entry.version.is_current(entry.local_path)
+            entry.version is not None and entry.version.is_current(entry.local_path, observe=observe)
             for entry in files.input_members
             if entry.local_path is not None
             and (entry.local_path != path or entry.kind != "directory")
@@ -54,7 +54,7 @@ def current_input_file(files):
     else:
         version = next((entry.version for entry in files.input_members
                         if entry.local_path == path and entry.version is not None), None)
-        current = version is not None and version.is_current(path)
+        current = version is not None and version.is_current(path, observe=observe)
     return path if current else None
 
 
@@ -181,13 +181,14 @@ class FileVersion:
         identity = self.digest if self.digest is not None else self.fingerprint
         return hash(identity)
 
-    def is_current(self, path: str | Path) -> bool:
-        return self.state(path) is FileState.CURRENT
+    def is_current(self, path: str | Path, *, observe=None) -> bool:
+        return self.state(path, observe=observe) is FileState.CURRENT
 
-    def state(self, path: str | Path) -> FileState:
-        """Return the current relationship of a path to the captured version."""
+    def state(self, path: str | Path, *, observe=None) -> FileState:
+        """Compare with fresh or same-operation filesystem evidence."""
         try:
-            self.capture(path, expected=self, digest=self.digest is not None)
+            self.capture(path, expected=self, digest=self.digest is not None,
+                         fingerprint=observe(path) if observe is not None else None)
         except FileNotFoundError:
             return FileState.MISSING
         except FileVersionCaptureError:

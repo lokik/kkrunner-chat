@@ -6,6 +6,7 @@ Live and historical callers own their resources and storage boundaries.
 
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState, RunState
 from kkrunner.files.transport import requires_file_transfer
+from kkrunner.files.operations import FileOperations
 
 
 class ProcessingPending(RuntimeError):
@@ -32,8 +33,9 @@ def captured_outcome(record, *, include_error=True):
 def read_captured_files(files, read, *, primary_only=False):
     """Read captured membership with one pre/post check, independent of execution.
 
-    The callback receives the original input path selected for this read, or
-    None. Inspection needs only stdout; full processing needs all outputs.
+    The callback receives the selected input path (or None) and the pre-read
+    FileOperations. Inspection needs only stdout; full processing needs all
+    outputs. Post-checks always observe fresh facts.
     """
     from kkrunner.files.versions import FileState, current_input_file
 
@@ -45,24 +47,29 @@ def read_captured_files(files, read, *, primary_only=False):
         if stdout is None or stdout.local_path is None or stdout.version is None:
             raise CapturedResultUnavailable("output result file is unavailable")
 
-    def verify():
+    operations = FileOperations()
+
+    def verify(observe=None):
         if primary_only:
-            state = stdout.version.state(stdout.local_path)
+            state = stdout.version.state(stdout.local_path, observe=observe)
         else:
             if (failed := outputs.first_failed_file):
                 raise OSError(failed.availability_message or "Output files unavailable")
-            state = outputs.state
+            state = outputs.state(observe)
         if state is not FileState.CURRENT:
             raise ValueError(f"Postprocessing requires unchanged captured files ({state.value})")
 
     try:
-        verify()
+        verify(operations.fingerprint)
     except (OSError, ValueError) as exc:
         if primary_only:
             raise CapturedResultUnavailable(f"historical output is unavailable: {exc}") from exc
         raise
-    input_file = current_input_file(files)
-    result = read(input_file)
+    input_file = current_input_file(files, observe=operations.fingerprint)
+    try:
+        result = read(input_file, operations)
+    finally:
+        operations.invalidate()
     try:
         verify()
     except (OSError, ValueError) as exc:
@@ -87,9 +94,9 @@ def read_captured_result(record, process_result, *, primary_only=False):
 
     return read_captured_files(
         record.files,
-        lambda input_file: process_result(ExecutionOutcome(
+        lambda input_file, operations: process_result(ExecutionOutcome(
             files=record.files, input_file=input_file, state=record.state,
-            return_code=record.return_code, include_error=not primary_only,
+            return_code=record.return_code, include_error=not primary_only, file_operations=operations,
         )),
         primary_only=primary_only,
     )

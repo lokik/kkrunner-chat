@@ -291,8 +291,7 @@ class OutputFiles:
                        failed_declarations=(*self.failed_declarations, *diagnostics)
                        if diagnostics else self.failed_declarations)
 
-    @property
-    def state(self):
+    def state(self, observe=None):
         if self.captured_at is None:
             return FileState.CURRENT
         directories = (entry.local_path for entry in self.entries
@@ -300,7 +299,7 @@ class OutputFiles:
                        and entry.local_path is not None)
         state = FileState.CURRENT
         for observed in chain(map(directory_state, directories),
-                              (version.state(path) for path, version in self.versions_by_path().items())):
+                              (version.state(path, observe=observe) for path, version in self.versions_by_path().items())):
             if observed is FileState.OVERWRITTEN:
                 return observed
             if observed is FileState.UNAVAILABLE or (
