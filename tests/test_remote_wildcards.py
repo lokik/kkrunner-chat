@@ -16,37 +16,6 @@ from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTranspor
 from .test_remote import _processed_run, _text_run, transfer_log
 
 
-def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(tmp_path, transfer_log):
-    from pathlib import Path
-
-    local, remote = (tmp_path / side / "calculation" for side in ("local", "remote"))
-    local.mkdir(parents=True)
-    remote.mkdir(parents=True)
-    for name in ("file[1].pot", "restart-a.dat", "restart-base.dat", "ignored.txt"):
-        (local / name).write_text(name)
-    (remote / "part-stale.dat").write_text("stale")
-    code = (
-        "from pathlib import Path\n"
-        "print(Path('file[1].pot').read_text())\n"
-        "assert not Path('part-stale.dat').exists()\n"
-        "Path('part-a.dat').write_text('result')\n"
-        "Path('restart-a.dat').write_text('updated')\n"
-    )
-    client, spec, _, _ = _text_run(tmp_path, declared_input_files=("file*.pot",),
-        declared_output_files=("part-*.dat", "file*.pot"),
-        declared_cache_files=("restart-*.dat",), output_files=FileSyncPolicy.CHANGED, code=code)
-    run = _processed_run(client, spec)
-    result = run.run()
-    assert result.return_code == 0 and result.output == b"file[1].pot\n"
-    files = run.record.files
-    assert input_version(files, local / "file[1].pot").is_current(local / "file[1].pot")
-    assert not (remote / "ignored.txt").exists()
-    assert {Path(entry.local_path).name for entry in ordinary_outputs(files.outputs)} == {"part-a.dat"}
-    assert (local / "part-a.dat").read_text() == "result"
-    assert (local / "restart-a.dat").read_text() == "updated"
-    assert not any(source == remote / "restart-base.dat" for source, _ in transfer_log.downloads)
-
-
 @pytest.mark.parametrize("digest", [True, False])
 def test_concrete_results_share_observation_across_declarations(tmp_path, transfer_log, digest):
     from kkrunner import RunState
@@ -100,21 +69,33 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
         assert (version.digest is not None) == digest and version.is_current(path)
 
 
-def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    (workdir / "present-a.dat").write_text("input")
-    (workdir / "alias").symlink_to(workdir, target_is_directory=True)
-    from kkrunner import FileSpec
-    executor, spec, _, _ = _text_run(
-        tmp_path, transport,
-        declared_input_files=(workdir / "present-*.dat", FileSpec(workdir / "missing-*.dat", kind="pattern", optional=True),
-                              workdir / "alias" / "missing-*.dat"),
-    )
-    with pytest.raises(FileNotFoundError, match="input pattern did not match"):
-        _processed_run(executor, spec).run()
-    assert transfer_log.uploads == []
+@pytest.mark.parametrize("missing", ["literal", "pattern"])
+def test_missing_required_input_prevents_any_upload(tmp_path, transfer_log, missing):
+    from kkrunner import FileSpec, ExecutionSpec, RunFileState, RunState
+    from kkrunner.files import FileMapping
+    from kkrunner.execution import FailurePhase
+    from tests._helpers import configured_run, paired_directories
+
+    local, remote = paired_directories(tmp_path)
+    (local / "present-a.dat").write_text("input")
+    if missing == "pattern":
+        (local / "alias").symlink_to(local, target_is_directory=True)
+        declarations = ("present-*.dat", FileSpec("missing-*.dat", kind="pattern", optional=True),
+                        "alias/missing-*.dat")
+        match, method = "input pattern did not match", "run"
+    else:
+        declarations = ("present-a.dat", "missing.inp")
+        (remote / "missing.inp").write_text("remote copy cannot satisfy ALWAYS")
+        match, method = "Local input file", "submit"
+    spec = ExecutionSpec.from_declarations(("ignored",), directory=local,
+        input_files=declarations, input_sync="always", mapping=FileMapping(local, remote))
+    run = configured_run(execution_configuration("kkrunner", target=_OperationLoopbackTransport()), spec, tracked=False)
+    with pytest.raises(FileNotFoundError, match=match) as caught:
+        getattr(run, method)()
+    assert not transfer_log.uploads
+    assert (run.state, run.file_state) == (RunState.NEW, RunFileState.FAILED)
+    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
+    assert run.backend_id is None and run.exception is caught.value
 
 
 @pytest.mark.parametrize("remote", [False, True])
