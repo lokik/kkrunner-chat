@@ -18,7 +18,7 @@ def matching_file(manifest, path):
     root = manifest.mapping.local_root if manifest.mapping is not None else None
     # A name containing glob syntax outside the literal root requires an exact member.
     literal_only = has_file_magic(path, literal_root=root)
-    project = reference_projector(None, manifest, remote=False)
+    project = reference_projector(manifest, remote=False)
     patterns = {}
     for kind, entries in manifest.outputs.result_groups():
         for entry in entries:
@@ -58,7 +58,7 @@ def check_destination(manifest, source, destination):
     targets = {FileReference(path) for path in local_path_identities(destination)}
     if FileReference(os.path.realpath(source)) in targets:
         raise ValueError("Snapshot destination overlaps a declared file")
-    project = reference_projector(None, manifest, remote=False)
+    project = reference_projector(manifest, remote=False)
     for entry in manifest.namespace_entries():
         if (reference := project(entry)) is not None and any(
                 ref.overlaps(target) for ref in local_references((reference,), local_path_identities)

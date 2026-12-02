@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from contextlib import contextmanager, ExitStack
 from dataclasses import replace
 from itertools import chain
@@ -180,10 +179,8 @@ class RunManager:
     def file_mutation(self, entries, *, remote_of=None):
         """Reserve files for a destructive operation within this client process.
 
-        Entries specify exact local paths (or remote paths in remote_of's
-        target namespace) and file/directory kinds. Relative remote paths require
-        a recorded target working directory. Check existing tracked
-        reservations, then keep a process-local reservation until the operation
+        Entries specify exact absolute paths and file/directory kinds.
+        Check existing tracked reservations, then keep a process-local reservation until the operation
         returns. Unrelated submissions remain possible. Other processes cannot
         see the temporary reservation; no run is added to history.
         """
@@ -202,10 +199,8 @@ class RunManager:
             if any(entry.remote_path is None or entry.local_path is not None
                    for entry in entries):
                 raise ValueError("Remote file mutation requires remote-only paths")
-            if execution.directory.remote is None and any(not os.path.isabs(entry.remote_path) for entry in entries):
-                raise ValueError("Relative remote file mutation requires a target working directory")
             scope = FileReservation(
-                target=(frozenset(), file_references(entries, execution.directory, remote=True)),
+                target=(frozenset(), file_references(entries, remote=True)),
                 namespace=filesystem_namespace(remote_of),
             )
             owner = store_for(remote_of, self.store)

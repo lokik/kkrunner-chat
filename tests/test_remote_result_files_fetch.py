@@ -80,6 +80,12 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     assert (outside / "result.dat").read_text() == "preserved"
     assert list(outside.iterdir()) == [outside / "result.dat"]
 
+    # The parent entry is outside even when the final symlink points back in.
+    (local / "inside").write_text("inside")
+    (outside / "back").symlink_to(local / "inside")
+    with pytest.raises(ValueError, match="outside mapped root"):
+        plan_result_downloads(mapping, {local / "alias" / "back": str(remote / "back")})
+
 
 def test_historical_batch_preserves_confirmed_versions_and_independent_member_failures(tmp_path, monkeypatch):
     from dataclasses import replace
@@ -996,7 +1002,7 @@ def test_historical_mapping_failure_is_recorded_for_affected_files(tmp_path, mon
     def validate(self):
         raise error
 
-    monkeypatch.setattr(FileMapping, "validate", validate)
+    monkeypatch.setattr(FileMapping, "check_local_root", validate)
     monkeypatch.setattr(file_transport, "get_files",
                         lambda *args, **kwargs: pytest.fail("Invalid mapping must prevent transfer"))
     restored = manager.retrieve_result_files(record)

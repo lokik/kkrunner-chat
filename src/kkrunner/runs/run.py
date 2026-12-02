@@ -12,6 +12,7 @@ import os
 from concurrent.futures import Future, wait
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from threading import Condition, Event, RLock
 
 from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
@@ -63,11 +64,9 @@ class Run:
         if process_result is not None and not record.processing_required:
             raise ValueError("Result processing was not declared in RunRecord")
         # Only a pending remote submission needs a frozen local mapping root.
-        target = record.execution.target
-        self._submission_mapping = (spec.mapping.canonicalized(target)
-                                    if spec is not None and record.store is None and record.state == RunState.NEW
-                                    and not target.is_local
-                                    else None)
+        self._submission_root = (str(Path(spec.mapping.local_root or Path.home()).expanduser().resolve())
+                                 if spec is not None and record.store is None and record.state == RunState.NEW
+                                 and not record.execution.target.is_local else None)
         self._spec = spec
         self._owns_execution = spec is not None
         self.manager = manager
@@ -325,10 +324,6 @@ class Run:
         if (record.state != RunState.NEW
                 or record.file_state != RunFileState.NEW or record.execution.backend_id is not None):
             raise RuntimeError(f"Run is already {record.state.value}")
-        mapping = self._submission_mapping
-        if not record.execution.target.is_local and mapping is None:
-            raise RuntimeError("Run has no submission declaration")
-        self._submission_mapping = None
         manager = self.manager
         handles = ()
         accepted = False
@@ -342,7 +337,7 @@ class Run:
             from kkrunner.client.file_session import prepare_submission
 
             if manager is not None:
-                self._adopt_submission_namespace(mapping)
+                self._adopt_submission_namespace()
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before preprocessing")
             if self._preprocess is not None:
@@ -356,7 +351,7 @@ class Run:
             )
             record = self._record
             if manager is None and not record.execution.target.is_local and record.execution.directory.remote is None:
-                self._adopt_submission_namespace(mapping)
+                self._adopt_submission_namespace()
                 if self.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before staging")
             # Stage exclusively from the adopted namespace, not the proposal.
@@ -412,14 +407,15 @@ class Run:
             if accepted and not submit_only:
                 self._finish(handles=handles, error=error)
 
-    def _adopt_submission_namespace(self, mapping):
+    def _adopt_submission_namespace(self):
         """Resolve the namespace once and adopt it with the required reservation."""
         from kkrunner.client.file_session import map_submission
 
         record = self._record
         try:
             directory, files = map_submission(
-                record.execution.target, record.files, record.execution.directory, mapping,
+                record.execution.target, record.files, record.execution.directory,
+                self._spec.mapping, self._submission_root,
             )
         except Exception as exc:
             if isinstance(exc, SubmissionNotStarted) or record.execution.target.is_local:
@@ -570,7 +566,6 @@ class Run:
 
     def close(self):
         """Discard an unused submission and release any observation reservation."""
-        self._submission_mapping = None
         self._spec = None
         self._release_observation()
 

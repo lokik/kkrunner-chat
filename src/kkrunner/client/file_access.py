@@ -19,24 +19,19 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, e
     """Group destinations; a None source denotes verification of existing contents."""
     if mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
-    mapping.validate()
     remote_root = mapping.remote_root
     transfers, errors = {}, {}
     for path, recorded in chain(files.items(), ((path, None) for path in existing)):
         try:
-            local = os.path.abspath(os.fspath(path))
-            destination = directory_entry_path(local)
-            if path in existing:
-                Path(destination).relative_to(mapping.local_root)
-                remote = None
-            elif overwrite and recorded is not None:
-                # Normal collection replaces the final entry, not its symlink target.
-                Path(destination).relative_to(mapping.local_root)
-                remote = recorded
+            destination = directory_entry_path(path)
+            if not Path(destination).is_relative_to(mapping.local_root):
+                raise ValueError(f"Local path {destination} is outside mapped root {mapping.local_root}")
+            if path in existing or overwrite and recorded is not None:
+                # Publication replaces the final entry, not its symlink target.
+                remote = None if path in existing else recorded
             else:
-                remote = mapping.map_local(local, recorded=recorded)
+                remote = mapping.map_local(path, recorded=recorded)
             if remote is not None:
-                remote = posixpath.normpath(posixpath.join(remote_root, remote))
                 if (remote == remote_root
                         or posixpath.commonpath((remote_root, remote)) != remote_root):
                     raise ValueError(f"File {remote} is outside source root {remote_root}")
@@ -123,15 +118,13 @@ def snapshot_file(run, file, *, destination=None):
     mapping = files.mapping
     source_root = None
     if mapping is not None:
-        mapping.validate()
+        mapping.check_local_root()
         if local:
             root = Path(mapping.local_root)
             path = root / relative_local_path(path, root)
         else:
             source_root = mapping.remote_root
             path = mapping.map_local(path, recorded=entry.remote_path if entry.local_path == path else None)
-            if not posixpath.isabs(path):
-                raise ValueError(f"Remote snapshot path must be absolute: {path}")
     elif not local:
         raise ValueError("Remote file access requires a committed file mapping")
     return transport.snapshot_file(

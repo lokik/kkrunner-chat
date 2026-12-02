@@ -223,48 +223,26 @@ def test_manifest_retains_directory_type_from_task_declaration(tmp_path):
         FileSpec("invalid", kind="other")
 
 
-def test_endpoint_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch):
+def test_target_cleanup_keeps_symbolic_confirmation_keys(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     path = tmp_path / "result.out"
     path.write_text("result")
-    symbolic = "~/result.out"
-    absolute = str(path)
-    transport = LoopbackSshTransport()
-
-    async def no_home_query(self):
-        raise AssertionError("Cleanup must resolve its path inside the target operation")
-
-    monkeypatch.setattr(LoopbackSshTransport, "home_directory", no_home_query)
-    record = SimpleNamespace(
-        execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputFiles(declarations=(
-            FileEntry(remote_path=symbolic),
-            FileEntry(remote_path=absolute, kind="directory"),
-        ))),
-    )
-    assert deletion_candidates(record.files, remote=True) == {symbolic: "file", absolute: "directory"}
-    preview = {item["path"]: item for item in inspect_remote_files(record)}
+    symbolic, absolute = "~/result.out", str(path)
+    preview = {item["path"]: item for item in remote_file_cleanup({symbolic: "file", absolute: "directory"})}
     assert preview[symbolic]["status"] == "ok" and preview[absolute]["status"] == "skipped"
-    deleted = delete_remote_files(record, {symbolic: preview[symbolic]})
-    assert deleted[0]["path"] == symbolic
-    assert deleted[0]["status"] == "deleted"
+    deleted, = remote_file_cleanup({symbolic: "file"}, expected={symbolic: preview[symbolic]})
+    assert deleted["path"] == symbolic and deleted["status"] == "deleted"
     assert not path.exists()
 
 
-def test_endpoint_cleanup_does_not_normalize_away_parent_traversal(tmp_path):
+def test_target_cleanup_does_not_normalize_away_parent_traversal(tmp_path):
     path = tmp_path / "result.out"
     path.write_text("keep")
     (tmp_path / "nested").mkdir()
     declared = str(tmp_path / "nested" / ".." / "result.out")
-    transport = LoopbackSshTransport()
-    record = SimpleNamespace(
-        execution=SimpleNamespace(target=transport),
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(remote_path=declared),))),
-    )
-    assert deletion_candidates(record.files, remote=True) == {declared: "file"}
-    preview = inspect_remote_files(record)
-    assert preview[0]["status"] == "skipped"
-    assert "Parent traversal" in preview[0]["message"]
+    preview, = remote_file_cleanup({declared: "file"})
+    assert preview["status"] == "skipped"
+    assert "Parent traversal" in preview["message"]
     assert path.read_text() == "keep"
 
 

@@ -33,7 +33,7 @@ def mapped_request(spec, *, selected_entries=()):
 
     directory, files = map_submission(
         SshTarget("cluster"), spec.files,
-        directory, mapping,
+        directory, mapping, Path(mapping.local_root),
     )
     return project_request(spec, directory, files, selected={entry.remote_path: entry for entry in selected_entries})
 
@@ -447,7 +447,8 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_file=value)
 
 
-def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("home", [False, True])
+def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch, home):
     from kkrunner.client.file_session import map_submission
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
@@ -456,10 +457,12 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
     first.mkdir()
     second.mkdir()
     monkeypatch.chdir(first)
+    monkeypatch.setenv("HOME", str(first))
+    name = "~/work/input.dat" if home else "input.dat"
     spec = ExecutionSpec.from_declarations(
-        ("program", "input.dat", "unmapped.dat"), mpi_argv=("parallel", "input.dat"),
-        directory="work",
-        input_file="input.dat",
+        ("program", name, "unmapped.dat"), mpi_argv=("parallel", "input.dat"),
+        directory="~/work" if home else "work",
+        input_file=name,
         stdin="input.dat",
         output_file="stdout.log",
         error_file="stderr.log",
@@ -470,7 +473,7 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
     directory = WorkingDirectory(spec.directory)
     monkeypatch.chdir(second)
     target = SshTarget("cluster")
-    mapping = FileMapping(local_root=tmp_path, remote_root="/remote").canonicalized(target)
+    mapping = FileMapping(local_root=tmp_path, remote_root="/remote")
     from kkrunner.files.manifest import FileManifest
     manifest = spec.files
     assert {entry.local_path for entry in manifest.namespace_entries()} == {
@@ -479,7 +482,7 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch):
             "result-*.dat", "cache.dat",
         )
     }
-    mapped_directory, files = map_submission(target, manifest, directory, mapping)
+    mapped_directory, files = map_submission(target, manifest, directory, mapping, tmp_path.resolve())
     request = project_request(spec, mapped_directory, files, selected={
         "/remote/first/work/input.dat": FileEntry(first / "work" / "input.dat", "/remote/first/work/input.dat"),
     })
@@ -735,7 +738,7 @@ def test_execution_specs_can_share_a_file_plan():
         ExecutionSpec.from_declarations(("true",),mapping={"local_root": "/local"})
 
 
-def test_file_path_uses_names_without_flushing(tmp_path):
+def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
     from kkrunner.files.paths import file_path
 
     class Named:
@@ -744,6 +747,11 @@ def test_file_path_uses_names_without_flushing(tmp_path):
             pytest.fail("Resolving a name must not flush a borrowed file")
 
     assert file_path(Named(), tmp_path, required=True) == str(tmp_path / "output.dat")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    named = Named()
+    named.name = "~/output.dat"
+    assert file_path(named, tmp_path) == str(tmp_path / "~/output.dat")
+    assert file_path(named.name, tmp_path) == str(tmp_path / "home/output.dat")
     assert file_path(Path("subdir/result.dat"), tmp_path) == str(tmp_path / "subdir/result.dat")
     assert file_path(None, tmp_path, required=True) is None
     assert file_path(object(), tmp_path) is None

@@ -32,7 +32,10 @@ class FileEntry:
         if self.local_path is not None:
             object.__setattr__(self, "local_path", normalized_local_path(self.local_path))
         if self.remote_path is not None:
-            object.__setattr__(self, "remote_path", os.fspath(self.remote_path))
+            path = os.fsdecode(self.remote_path)
+            if not posixpath.isabs(path) or posixpath.normpath(path) != path:
+                raise ValueError(f"Recorded remote path must be canonical and absolute: {path}")
+            object.__setattr__(self, "remote_path", path)
         if self.local_path is None and self.remote_path is None:
             raise ValueError("A file entry must have at least one location")
         if self.availability_state not in ("pending", "available", "failed", "skipped"):
@@ -98,8 +101,8 @@ def _sync_policy(name, value):
 class FileMapping:
     """Filesystem namespace, independent of any calculation policy.
 
-    Configured roots may be omitted or symbolic. A committed mapping has
-    canonical absolute roots and must pass validate() on historical use.
+    Configured roots may be omitted or symbolic; resolve() constructs the
+    committed mapping once using the frozen local root.
     """
 
     local_root: str | None = None
@@ -114,58 +117,36 @@ class FileMapping:
                 object.__setattr__(self, name, os.fspath(value))
         _validate_mapping(self)
 
-    def canonicalized(self, target):
-        """Freeze the configured local root before preprocessing."""
-        if target.is_local:
-            return self
-        local = Path(self.local_root or Path.home()).expanduser().resolve()
-        return replace(self, local_root=os.fspath(local))
-
-    def resolve(self, target):
-        """Resolve the target root using the already frozen local root."""
-        root = self.remote_root if self.remote_root is not None else "~"
-        if posixpath.isabs(root):
-            root = posixpath.normpath(root)
-        else:
-            if root != "~" and not root.startswith("~/"):
-                root = "~/" + root
-            root = target.resolve_path(root)
+    def resolve(self, target, local_root):
+        """Construct the committed mapping from configuration and a frozen root."""
+        root = self.remote_root or "~"
+        if not posixpath.isabs(root) and root != "~" and not root.startswith("~/"):
+            root = "~/" + root
+        root = target.resolve_path(root)
         if not posixpath.isabs(root):
             raise ValueError(f"Resolved remote root must be absolute: {root}")
-        return replace(self, remote_root=posixpath.normpath(root))
+        return replace(self, local_root=local_root, remote_root=root)
 
-    def validate(self):
-        """Check an established namespace without changing its recorded roots."""
-        if self.local_root is None:
-            raise ValueError("Recorded local root must be canonical and absolute")
-        local = Path(self.local_root)
-        if local.resolve() != local:
-            raise ValueError(f"Recorded local root is no longer canonical: {local}")
-        if self.remote_root is None or not posixpath.isabs(self.remote_root):
-            raise ValueError(f"Recorded remote root must be absolute: {self.remote_root}")
-        if posixpath.normpath(self.remote_root) != self.remote_root:
-            raise ValueError(f"Recorded remote root must be canonical: {self.remote_root}")
+    def check_local_root(self):
+        """Reject a changed physical root before filesystem operations."""
+        if self.local_root is None or str(Path(self.local_root).resolve()) != self.local_root:
+            raise ValueError(f"Recorded local root is no longer canonical: {self.local_root}")
 
     def map_local(self, path, *, recorded=None):
         """Validate local containment; preserve an explicitly recorded target name."""
         relative = relative_local_path(path, Path(self.local_root))
-        return recorded if recorded is not None else posixpath.join(
-            posixpath.normpath(self.remote_root), *relative.parts,
-        )
+        return recorded if recorded is not None else posixpath.join(self.remote_root, *relative.parts)
 
     def map_remote(self, path):
         """Map an absolute target name back, preserving its local spelling."""
         path = posixpath.normpath(os.fspath(path))
-        root = posixpath.normpath(self.remote_root)
-        if not posixpath.isabs(path):
-            raise ValueError(f"Remote path must be absolute: {path}")
-        if not posixpath.isabs(root):
-            raise ValueError(f"Remote path {path} is outside mapped root {root}")
-        relative = posixpath.relpath(path, root)
-        if relative == ".." or relative.startswith("../"):
-            raise ValueError(f"Remote path {path} is outside mapped root {root}")
+        root = self.remote_root
+        try:
+            relative = PurePosixPath(path).relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Remote path {path} is outside mapped root {root}") from exc
         local_root = Path(self.local_root)
-        local = local_root.joinpath(*PurePosixPath(relative).parts)
+        local = local_root.joinpath(*relative.parts)
         relative_local_path(local, local_root)
         return local
 
@@ -370,7 +351,7 @@ class FileManifest:
         from kkrunner.files.paths import file_path, has_file_magic
         from kkrunner.files.file_spec import FileSpec, sequence
 
-        directory = os.path.abspath(directory)
+        directory = normalized_local_path(directory)
         input_files, output_files, cache_files = map(sequence, (input_files, output_files, cache_files))
 
         def declared_entry(value, *, required=False, stream=False, literal=False):
