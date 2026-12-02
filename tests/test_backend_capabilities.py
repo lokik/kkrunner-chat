@@ -29,6 +29,10 @@ def test_create_backend_from_name_class_or_config():
     for implementation in implementations:
         assert configured_backend(implementation.name).implementation is implementation
         assert configured_backend(implementation).implementation is implementation
+        assert implementation.status([]) == []
+        for invalid in ("one", [None], [""]):
+            with pytest.raises(ValueError, match="list of nonempty native identities"):
+                implementation.status(invalid)
     from kkrunner.backends.contracts import Backend
     with pytest.raises(ValueError, match="Unsupported"):
         configured_backend(Backend)
@@ -77,4 +81,3 @@ def test_unsupported_native_cancellation_is_reported(monkeypatch, tmp_path):
                                   backend=BackendConfig("direct"), backend_id="native-id")
     with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
         cancel_execution(execution)
-

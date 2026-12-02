@@ -43,7 +43,7 @@ async def _read_files(paths, emit, completion, *, offsets=None, poll_interval=1.
         close_output_sources(sources)
 
 
-@pytest.mark.parametrize("initial", ["existing", "empty", "missing", "missing_parent", "live_only", "frozen_eof", "append_during_stat", "portable"])
+@pytest.mark.parametrize("initial", ["existing", "empty", "missing", "missing_parent", "live_only", "frozen_eof", "append_during_stat", "portable", "borrowed"])
 @async_test
 async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources, monkeypatch, initial):
     if initial == "portable":
@@ -55,6 +55,13 @@ async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources,
     elif initial not in ("missing", "missing_parent"):
         path.write_bytes(b"first")
     paths = {"out": path}
+    borrowed = initial == "borrowed"
+    if borrowed:
+        if not hasattr(os, "pread"):
+            pytest.skip("pread is required for independent descriptor cursors")
+        sources["out"] = path.open("a+b", buffering=0)
+        sources["out"].seek(5)
+        initial = "existing"
     if initial in ("missing", "empty"):
         limits = output_sizes(paths, sources)
         for offset in (None, 0, 1):
@@ -100,17 +107,8 @@ async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources,
             assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == [("out", offset, chunk)]
         assert offsets == {"out": start + 6}
         assert list(read_output_chunks(paths, offsets, sources)) == []
-
-
-def test_borrowed_reader_does_not_change_producer_cursor(tmp_path):
-    if not hasattr(os, "pread"):
-        pytest.skip("pread is required for independent descriptor cursors")
-    path = tmp_path / "out"
-    path.write_bytes(b"old")
-    with path.open("a+b", buffering=0) as original:
-        original.seek(3)
-        assert list(read_output_chunks({"out": path}, {"out": 0}, {"out": original}, chunk_size=2)) == [("out", 0, b"ol")]
-        assert original.tell() == 3
+        if borrowed:
+            assert sources["out"].tell() == 5
 
 
 def _completed(value):

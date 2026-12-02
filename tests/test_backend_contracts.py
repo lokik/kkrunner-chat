@@ -7,17 +7,6 @@ from kkrunner.backends.contracts import (
 )
 
 
-@pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
-def test_status_requires_a_batch_even_for_one_identity(kind):
-    from kkrunner.backends import backend_class
-
-    backend = backend_class(kind)
-    assert backend.status([]) == []
-    for invalid in ("one", [None], [""]):
-        with pytest.raises(ValueError, match="list of nonempty native identities"):
-            backend.status(invalid)
-
-
 @pytest.mark.parametrize("reply, error, message", [
     *((reply, ValueError, None) for reply in (
         {}, None, {"remote_id": "job"},
