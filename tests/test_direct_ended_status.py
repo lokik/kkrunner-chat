@@ -152,10 +152,12 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(process,
     with manager.store.observation_lock(record):
         pending, = manager.refresh((record,))
         assert pending.state == RunState.FINISHED and pending.is_active
-        assert pending.return_code is None and pending.file_state == RunFileState.DISCOVERING
+        assert pending.return_code is None and pending.file_state == RunFileState.WAITING
         with pytest.raises(DuplicateSubmissionError):
             reserve_submitting(manager, competing)
     if remote:
+        pending, = manager.refresh((pending,))
+        assert pending.file_state == RunFileState.DISCOVERING
         assert not (local / "out.log").exists() and not (local / "result.dat").exists()
     completed, = manager.refresh((pending,), retrieve_ended=True)
     assert completed == manager.store.get(record.id)
