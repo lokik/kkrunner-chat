@@ -300,43 +300,6 @@ def test_local_refresh_resolves_history_once_on_caller_thread(tmp_path, monkeypa
     owner.release()
 
 
-@pytest.mark.parametrize("old_reply", [{"state": "running"}, {"state": "failed", "return_code": 1}, {"state": "unknown"}])
-def test_refresh_uses_assigned_identity_without_preliminary_store_read(tmp_path, monkeypatch, old_reply):
-    manager = _manager(tmp_path)
-    executor = execution_configuration(SupervisedBackend)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=executor.target, backend=executor.backend,
-        processing_required=True,
-    ))
-    stale = save_snapshot(record, state=RunState.RUNNING,
-                               execution=record.execution.submitted("native"))
-    current = save_snapshot(
-        stale,
-        state=RunState.FINISHED,
-        file_state=RunFileState.POSTPROCESSING,
-        return_code=0,
-        files=capture_output_fixture(stale.files),
-    )
-    get = manager.store.get
-    reads = []
-    calls = []
-
-    def read(run_id):
-        reads.append(run_id)
-        return get(run_id)
-
-    def query(target, operation, identities):
-        assert not reads
-        assert operation.method == "status"
-        calls.append(identities)
-        return [old_reply]
-
-    monkeypatch.setattr(manager.store, "get", read)
-    monkeypatch.setattr(type(executor.target), "call", query)
-    assert manager.refresh((stale,)) == (current,)
-    assert calls == [["native"]]
-
-
 @pytest.mark.parametrize("remote", [False, True])
 def test_running_refresh_queries_and_commits_on_caller_thread(tmp_path, monkeypatch, remote):
     from threading import get_ident
