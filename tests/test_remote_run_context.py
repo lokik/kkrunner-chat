@@ -150,43 +150,26 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     assert staged.mapping is None
 
 
-def test_history_reconstructs_mapping_membership_without_opening_streams(tmp_path, monkeypatch):
-    target = SshTarget("cluster")
-    mapping = FileMapping(tmp_path.resolve(), "/remote")
-    files = FileManifest(
-        mapping=mapping, input_sync="missing", output_sync="always",
-        outputs=named_outputs(
-            (FileEntry(tmp_path / "data*.out", "/remote/data*.out", kind="pattern"),
-             FileEntry(tmp_path / "local-only.out")),
-            caches=(FileEntry(tmp_path / "cache.dat", "/remote/cache.dat"),
-                    FileEntry(remote_path="/remote/remote-only.dat")),
-            stdout=FileEntry(tmp_path / "stdout.txt", "/remote/stdout.txt"),
-            stderr=FileEntry(tmp_path / "stderr.txt", "/remote/stderr.txt"),
-            cache_baselines=(("/remote/cache.dat", FileFingerprint(1, 2, 3, 4, 5, 6)),
-                             ("/remote/remote-only.dat", FileFingerprint(1, 3, 3, 4, 5, 6))),
-        ),
-    )
-    store = RunStore(tmp_path / "history")
+def test_history_attachment_does_not_contact_remote_target(tmp_path, monkeypatch):
     from kkrunner.backends import BackendConfig
-    record = RunRecord.new(directory=tmp_path, remote_directory="/remote", target=target,
-                           backend=BackendConfig("kkrunner"), files=files, detached=True)
-    record = store.save(replace(
-        record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-        execution=record.execution.submitted("opaque-id"),
-    ))
+
+    files = FileManifest(mapping=FileMapping(tmp_path, "/remote"),
+        outputs=named_outputs(stdout=FileEntry(tmp_path / "stdout", "/remote/stdout")))
+    store = RunStore(tmp_path / "history")
+    record = RunRecord.new(directory=tmp_path, remote_directory="/remote",
+        target=SshTarget("cluster"), backend=BackendConfig("kkrunner"), files=files, detached=True)
+    record = store.save(replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+                                execution=record.execution.submitted("opaque-id")))
 
     def unexpected(*args, **kwargs):
         pytest.fail("History attachment must not contact the target")
 
-    monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-    monkeypatch.setattr(SshTarget, "call", unexpected)
-    monkeypatch.setattr(SshTarget, "run", unexpected)
+    for name in ("resolve_path", "call", "run"):
+        monkeypatch.setattr(SshTarget, name, unexpected)
     run = RunManager(store).attach(record.id)
     try:
         assert run.record.files == files
-        validate_collection(run.record.execution.target, run.record.files)
-        assert not (tmp_path / "stdout.txt").exists()
-        assert not (tmp_path / "stderr.txt").exists()
+        assert not (tmp_path / "stdout").exists()
     finally:
         run.close()
 

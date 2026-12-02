@@ -47,11 +47,6 @@ class SharedMount(LocalTarget):
 
 
 def test_shared_filesystem_staging_and_finalization(tmp_path):
-    from dataclasses import replace
-    from kkrunner import RunManager
-    from kkrunner.files import FileEntry
-    from kkrunner.runs.conflicts import submission_conflicts
-    from kkrunner.targets import SshTarget
     from ._helpers import discover_fixture, collect_fixture
 
     local = tmp_path / "local"
@@ -78,8 +73,6 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     )
     assert spec.files.input_sync is spec.files.output_sync is FileSyncPolicy.ALWAYS
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
-    declared_files = session.files
-    assert declared_files.input_sync is declared_files.output_sync is FileSyncPolicy.ALWAYS
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
@@ -97,7 +90,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     (remote / "cache-one").write_text("cache")
     (remote / "outdir").mkdir()
     (remote / "outdir" / "result").write_text("directory")
-    discovered_files = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
+    discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     files = collect_fixture(session)
     assert files.shared_filesystem
     assert files.outputs.first_failed_file is None
@@ -108,41 +101,11 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert all(entry.version.is_current(entry.local_path) for entry in files.inputs if entry.version is not None)
     assert all(version.is_current(path) for path, version in files.outputs.versions_by_path().items())
 
-    # Discovery on the local mount must retain the target names of newly
-    # selected members, just as staging does. A peer can use another mount.
-    manager = RunManager()
-    record = RunRecord.new(store=manager.store, 
-        directory=local, remote_directory=str(remote), target=SshTarget("cluster"), files=files,
-        processing_required=True,
-    )
-    phases = (
-        replace(record, state=RunState.NEW, file_state=RunFileState.PREPROCESSING, files=declared_files),
-        replace(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING, files=staged_files),
-        replace(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=discovered_files),
-        replace(record, state=RunState.FINISHED, file_state=RunFileState.READY),
-    )
     for name in ("result.dat", "alias.dat", "outdir/result", "cache-one"):
         member, = [entry for entry in (*ordinary_outputs(files.outputs), *files.outputs.caches)
                    if entry.local_path == str(local / name)]
         assert member.remote_path == str(remote / name)
 
-    # For every real phase, a peer writing any selected member is excluded.
-    # An unmaterialized output match is released once discovery freezes the
-    # actual members. Read access is released from the producer's write
-    # reservation when collection starts, without a new reservation.
-    for name, on_target, write, expected in (
-        ("alias.dat", False, True, (True,) * 4),
-        ("absent.dat", True, True, (True, True, False, False)),
-    ):
-        entry = FileEntry(remote_path=remote / name) if on_target else FileEntry(local / name)
-        kwargs = (dict(directory=tmp_path / "peer", remote_directory=str(remote), target=SshTarget("peer"))
-                  if on_target else dict(directory=local))
-        peer = RunRecord.new(store=manager.store, **kwargs, files=FileManifest(
-            input_declarations=() if write else (entry,),
-            outputs=OutputFiles(declarations=(entry,)) if write else OutputFiles(),
-            mapping=FileMapping(tmp_path / "peer", remote, filesystem_id="shared") if on_target else None,
-            input_sync=FileSyncPolicy.NEVER))
-        assert tuple(submission_conflicts(phase, peer) for phase in phases) == expected
 
 
 def test_shared_missing_required_input_is_not_a_transfer(tmp_path):

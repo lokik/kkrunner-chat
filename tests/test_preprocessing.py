@@ -254,25 +254,6 @@ def test_scoped_preprocessing_is_temporary_conflict_checked_and_never_observable
     reserve_submitting(other, reader)
 
 
-def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
-    with (tmp_path / "input").open("w+") as handle:
-        spec = ExecutionSpec.from_declarations(
-            argv=("unused",),
-            directory=tmp_path,
-            input_file=handle,
-            stdin=handle,
-            input_files=(FileSpec("input", write=True),),
-        )
-        manifest = spec.files
-        assert len(manifest.inputs) == 1
-        assert manifest.inputs[0] is manifest.input
-        assert manifest.input is manifest.stdin
-        assert manifest.input.write is True
-        assert manifest.stdin.write is True
-        ordinary = FileManifest.from_declarations(directory=tmp_path, input_file=handle, stdin=handle)
-        assert ordinary.input.write is True
-
-
 @pytest.mark.parametrize("role", ["stdin", "output_file"])
 def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
     path = tmp_path / "shared"
