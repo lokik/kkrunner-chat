@@ -39,7 +39,7 @@ def _historical_files(files, *, include_outputs=True):
     """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
     restore_captured = captured and include_outputs
-    paths, versions, result_paths, directories = {}, {}, {}, {}
+    paths, versions, result_paths, directories = {}, {}, {}, []
     for entry in files.versioned_entries():
         versions.setdefault(entry.local_path, entry.version)
     for entry in files.input_members:
@@ -62,7 +62,7 @@ def _historical_files(files, *, include_outputs=True):
         elif entry.kind == "directory" and restore_captured and (
                 unconfirmed or entry.availability_state == "available"
                 and directory_state(path) is FileState.MISSING):
-            directories[path] = entry
+            directories.append(path)
 
     requests = []
     for path, (entry, declared) in paths.items():
@@ -75,7 +75,6 @@ def _historical_files(files, *, include_outputs=True):
         if missing or (result_paths.get(path) and (version := versions.get(path)) is not None and version.digest is not None):
             requests.append((entry, not missing))
     result_paths.update((entry.local_path, False) for entry in files.outputs.caches if entry.kind == "file")
-    result_paths.update(directories)
     return requests, versions, result_paths, directories
 
 
@@ -130,13 +129,13 @@ def retrieve_result_files(record, *, reserve):
     with reserve(reservation, owner=record.store):
         try:
             # Restore only recorded literal directories; never walk the target.
-            for path, entry in directories.items():
+            for path in directories:
                 try:
                     ensure_directories((path,), root=mapping.local_root)
                 except (OSError, ValueError) as exc:
-                    mark((entry,), "failed", str(exc))
+                    updates[path] = {"availability": ("failed", str(exc))}
                 else:
-                    mark((entry,), "available")
+                    updates[path] = {"availability": ("available", None)}
             download_result_files(
                 record.execution.target, transfers,
                 source_directory=mapping.remote_root,
