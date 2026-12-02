@@ -56,9 +56,11 @@ def _mock_terminal_publication(monkeypatch, callback):
     monkeypatch.setattr(remote_process_worker, "publish_state", publish)
 
 
-def _initial_connection(spec):
+def _initial_connection(spec, *, backpressure=False):
     """Pass the child endpoint exactly as Popen does in production."""
     client, supervisor = socket.socketpair()
+    if backpressure:
+        supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
     spec["initial_follower_fd"] = supervisor.detach()
     return client
 
@@ -510,9 +512,7 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
     spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", command])
     if not detached:
         spec["channels"] = {"out": None, "err": None}
-    client, supervisor = socket.socketpair()
-    supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-    spec["initial_follower_fd"] = supervisor.detach()
+    client = _initial_connection(spec, backpressure=True)
     task = asyncio.create_task(remote_process_worker._run(spec))
 
     def receipt():
@@ -612,9 +612,7 @@ async def test_spool_failure_stops_process_despite_other_backpressured_channel(t
         "time.sleep(.2); os.write(1, b'fail'); time.sleep(20)",
     ])
     spec["channels"]["err"] = None
-    client, supervisor = socket.socketpair()
-    supervisor.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-    spec["initial_follower_fd"] = supervisor.detach()
+    client = _initial_connection(spec, backpressure=True)
     task = asyncio.create_task(remote_process_worker._run(spec))
     try:
         native = await _wait_for_pending_exit(spec["receipt_id"])

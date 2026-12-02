@@ -65,10 +65,12 @@ def test_state_publication_recovers_after_directory_failure(tmp_path, monkeypatc
     assert remote_mailbox.read_receipt(key)["status"] == final
 
 
-@pytest.mark.parametrize("facts", [None, {"state": "unknown"}, {"state": "new"},
-                                   {"state": "finished", "output_pending": None},
-                                   {"state": "finished", "return_code": True}, "{", "{}"])
-def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts):
+@pytest.mark.parametrize("facts, invalid_identity", [
+    *((facts, False) for facts in (None, {"state": "unknown"}, {"state": "new"},
+       {"state": "finished", "output_pending": None}, {"state": "finished", "return_code": True}, "{", "{}")),
+    *((identity, True) for identity in ("", None, True, {"remote_id": "job"})),
+])
+def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts, invalid_identity):
     import json
 
     submission = uuid4().hex
@@ -76,9 +78,14 @@ def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts):
     handle = _handle(tmp_path, key)
     path = remote_mailbox._path(key)
     path.parent.mkdir(parents=True)
-    path.write_text(facts if isinstance(facts, str) else json.dumps(
-        {"remote_id": handle, **({"status": facts} if facts is not None else {})}))
-    if not isinstance(facts, str):
+    if invalid_identity:
+        path.write_text(json.dumps({"remote_id": facts, "status": status_reply(RunState.QUEUED)}))
+        with pytest.raises(ValueError, match="Invalid supervisor state"):
+            remote_mailbox.read_receipt(key)
+    else:
+        path.write_text(facts if isinstance(facts, str) else json.dumps(
+            {"remote_id": handle, **({"status": facts} if facts is not None else {})}))
+    if not invalid_identity and not isinstance(facts, str):
         assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
     other_key = uuid4().hex
     other = _handle(tmp_path, other_key)
@@ -158,18 +165,6 @@ def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_pat
     assert SupervisedBackend.acknowledge(handle)
     assert remote_mailbox.read_receipt(key) is None
     assert not SupervisedBackend.acknowledge(handle)
-
-
-@pytest.mark.parametrize("identity", ["", None, True, {"remote_id": "job"}])
-def test_receipt_requires_identity(tmp_path, identity):
-    import json
-
-    key = uuid4().hex
-    path = remote_mailbox._path(key)
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"remote_id": identity, "status": status_reply(RunState.QUEUED)}))
-    with pytest.raises(ValueError, match="Invalid supervisor state"):
-        remote_mailbox.read_receipt(key)
 
 
 @pytest.mark.parametrize("key", ["../run", r"run\key", "run\x00key"])

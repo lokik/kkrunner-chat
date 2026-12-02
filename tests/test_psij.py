@@ -145,32 +145,6 @@ def test_native_status_rejects_non_integer_exit_code(code):
         psij_status(NativeStatus("COMPLETED", code))
 
 
-@pytest.mark.parametrize("immediate", [False, True])
-def test_cancel_observes_existing_native_job(monkeypatch, immediate):
-
-    native = NativeJob()
-    native.update("ACTIVE")
-    cancelled = []
-    attachments = []
-
-    def cancel():
-        cancelled.append(True)
-        if immediate:
-            native.update("CANCELED", 1)
-
-    def attach(identity):
-        attachments.append(decode_psij_handle(identity)["native_id"])
-        return native
-
-    monkeypatch.setattr(native, "cancel", cancel)
-    monkeypatch.setattr(operations, "_attach_job", attach)
-    facts = PsijBackend.cancel(handle("pbs-1", "pbs"))
-    assert cancelled == [True]
-    assert attachments == ["pbs-1"]
-    assert facts["state"] == ("cancelled" if immediate else "running")
-    assert facts["return_code"] == (1 if immediate else None)
-
-
 @pytest.mark.parametrize("scenario, controlled", [
     ("disabled", True), ("enabled", True), ("failure", True),
 ])
@@ -377,6 +351,8 @@ async def test_psij_first_terminal_callback_wins_across_threads(monkeypatch, sce
 @pytest.mark.parametrize("operation, executor_name, initial, code, expected", [
     ("status", "pbs", "COMPLETED", 9, "failed"),
     ("cancel", "pbs", "COMPLETED", 0, "cancelled"),
+    ("cancel", "pbs", "ACTIVE", None, "cancelled"),
+    ("cancel", "pbs", "ACTIVE", None, "running"),
     ("follow", "slurm", "COMPLETED", 0, "finished"),
 ])
 def test_psij_operations_share_validated_native_attachment(monkeypatch, operation, executor_name, initial, code, expected):
@@ -393,7 +369,17 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
     def attach(job, native_id):
         original_attach(job, native_id)
         job.update(initial, code, "native message")
+        if operation == "cancel":
+            cancel = job.cancel
 
+            def request_cancel():
+                cancelled.append(True)
+                if expected == "cancelled":
+                    cancel()
+
+            job.cancel = request_cancel
+
+    cancelled = []
     monkeypatch.setattr(executor, "attach", attach)
 
     def invoke(identity):
@@ -411,7 +397,10 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
     assert len(executor.attached) == 1
     assert executor.attached[0][1] == "native-123"
     assert facts["state"] == expected
-    if operation != "cancel":
+    if operation == "cancel":
+        assert cancelled == [True]
+        assert facts["return_code"] == (1 if expected == "cancelled" else None)
+    else:
         assert facts["return_code"] == code and facts["error"] == "native message"
 
 

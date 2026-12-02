@@ -89,7 +89,8 @@ def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch):
             return (f" 1 | {name('1')} | RUNNING \n2|{name('2')}|PENDING\n"
                     f"1|{name('1')}|COMPLETED|extra\n1_1|{name('1')}|FAILED\n1|other-job|FAILED\n")
         if argv[0] == "scontrol":
-            return ""
+            return (f"JobId=9 JobName={name('9')} JobState=RUNNING ExitCode=0:0\n"
+                    f"JobId=10 JobName={name('10')} JobState=COMPLETED ExitCode=7:0\n")
         assert argv == ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P",
                         "-j", "3,4,5,6,7,8", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit")
         return (f" 3 | {name('3')} | COMPLETED |0:0|2026-10-13T08:00:00\n"
@@ -102,10 +103,11 @@ def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch):
                 f"3_1|{name('3')}|FAILED|7:0|2026-10-14T08:00:00\n"
                 "3|other-job|FAILED|7:0|2026-10-14T08:00:00\n")
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    replies = SlurmBackend.status([handle(str(i), cluster="test") for i in [3, 1, 2, 4, 5, 6, 7, 8, 1]])
+    replies = SlurmBackend.status([handle(str(i), cluster="test") for i in [3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 1]])
     assert [(r["state"], r["return_code"]) for r in replies] == [
         ("finished", 0), ("running", None), ("queued", None), ("failed", 7), ("cancelled", -15),
-        ("finished", None), ("finished", None), ("failed", -9), ("running", None),
+        ("finished", None), ("finished", None), ("failed", -9),
+        ("running", None), ("failed", 7), ("running", None),
     ]
     assert calls == ["squeue", "scontrol", "sacct"]
 
@@ -156,23 +158,6 @@ def test_cancel_acceptance_preserves_observed_native_identity_and_state(monkeypa
         assert (facts["state"], facts["return_code"]) == (state, 0 if state == "finished" else None)
     assert calls == ["scancel", "squeue"] + ([] if state == "running" else
                     ["scontrol"] if state == "finished" else ["scontrol", "sacct"])
-
-
-def test_controller_fallback_is_batched_and_precedes_stale_accounting(monkeypatch):
-    calls = []
-
-    def output(argv):
-        calls.append(argv[0])
-        if argv[0] == "squeue":
-            return ""
-        assert argv[0] == "scontrol"
-        return (f"JobId=1 JobName={name('1')} JobState=RUNNING ExitCode=0:0\n"
-                f"JobId=2 JobName={name('2')} JobState=COMPLETED ExitCode=7:0\n")
-
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    facts = SlurmBackend.status([handle("1"), handle("2")])
-    assert [(f["state"], f["return_code"]) for f in facts] == [("running", None), ("failed", 7)]
-    assert calls == ["squeue", "scontrol"]
 
 
 def test_waiters_across_threads_share_one_scheduler_batch(monkeypatch):
