@@ -372,7 +372,7 @@ def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypa
     monkeypatch.setattr(SshTarget, "run", run)
     def query(self, operation, sources, **kwargs):
         from kkrunner.files.queries import query_files
-        assert declarations and operation.resolve() is query_files
+        assert declarations and operation.function is query_files
         assert get_ident() == caller
         return {path: {"status": "missing"} for path in sources}
 

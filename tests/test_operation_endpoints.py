@@ -323,7 +323,8 @@ def test_operation_requires_explicit_public_static_method(name):
 
 
 def test_operation_accepts_declared_static_method_but_not_inherited_or_nested():
-    assert Operation.for_backend(_OperationFixture, "public").method == "public"
+    operation = Operation.for_backend(_OperationFixture, "public")
+    assert operation.method == "public" and operation.function is _OperationFixture.public
     with pytest.raises(ValueError, match="static backend operation"):
         Operation.for_backend(_InheritedOperation, "public")
 

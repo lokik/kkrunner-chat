@@ -41,7 +41,7 @@ def loopback_file_transport(monkeypatch):
     original_sync = SshTarget.call
 
     def call_sync(self, operation, *args, **kwargs):
-        if operation.resolve() in (discover_members, archive_compressions):
+        if operation.function in (discover_members, archive_compressions):
             return LocalTarget().call(operation, *args, **kwargs)
         return original_sync(self, operation, *args, **kwargs)
 
@@ -49,7 +49,7 @@ def loopback_file_transport(monkeypatch):
     original_stream = SshTarget.call_stream
 
     def call_stream(self, operation, *args, **kwargs):
-        if operation.resolve() is send_archive:
+        if operation.function is send_archive:
             return LoopbackFileTransfer().call_stream(operation, *args, **kwargs)
         return original_stream(self, operation, *args, **kwargs)
 
@@ -126,7 +126,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
         return original_read(path, **kwargs)
 
     def download(target, operation, *args, **kwargs):
-        if operation.resolve() is send_archive:
+        if operation.function is send_archive:
             batches.append((len(kwargs["files"]), get_ident()))
         return original_stream(target, operation, *args, **kwargs)
 
@@ -209,7 +209,7 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     original_stream = SshTarget.call_stream
 
     def download(target, operation, *args, **kwargs):
-        if operation.resolve() is not send_archive:
+        if operation.function is not send_archive:
             return original_stream(target, operation, *args, **kwargs)
         downloading.set()
         assert release.wait(5), "transfer was not released"
@@ -434,7 +434,7 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     original_stream, attempts = SshTarget.call_stream, []
 
     def download(target, operation, *args, **kwargs):
-        if operation.resolve() is send_archive:
+        if operation.function is send_archive:
             attempts.append(tuple(kwargs["files"]))
         return original_stream(target, operation, *args, **kwargs)
 
@@ -809,7 +809,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     original = SshTarget.call
 
     def discover(self, operation, *args, **kwargs):
-        if operation.resolve() is discover_members:
+        if operation.function is discover_members:
             sources = [path for path, _ in args[0]]
             queries.extend(sources)
             if any("bad*" in path for path in sources):
@@ -885,12 +885,12 @@ def test_manager_persists_frozen_members_before_transfer_and_retries_after_reloa
         if operation.method == "status":
             assert args[0] == ["native-job"]
             return [{"state": "finished"}]
-        if retry and operation.resolve() is discover_members:
+        if retry and operation.function is discover_members:
             pytest.fail("A frozen plan must not be rediscovered")
         return original_call(target, operation, *args, **kwargs)
 
     def transfer(target, operation, *args, **kwargs):
-        if operation.resolve() is not send_archive:
+        if operation.function is not send_archive:
             return original_stream(target, operation, *args, **kwargs)
         saved = manager.store.get(record.id)
         assert saved.file_state == RunFileState.COLLECTING
@@ -1117,7 +1117,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     original_call, real_sync = SshTarget.call, durability.fsync_directory
 
     def call(target, operation, *args, **kwargs):
-        assert operation.resolve() is not discover_members
+        assert operation.function is not discover_members
         return original_call(target, operation, *args, **kwargs)
 
     def sync(path):

@@ -590,7 +590,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
             self.queries = []
 
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files:
+            if operation.function is not _query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -668,7 +668,7 @@ def test_input_disappearing_after_comparison_is_not_rechecked(tmp_path, monkeypa
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files:
+            if operation.function is not _query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -719,7 +719,7 @@ def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatc
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if policy == FileSyncPolicy.ALWAYS and operation.resolve() is _query_files:
+            if policy == FileSyncPolicy.ALWAYS and operation.function is _query_files:
                 assert not kwargs.get("digest", False), "ALWAYS does not compare output digests"
             return super().call(operation, *args, **kwargs)
 
@@ -829,7 +829,7 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     calls, queries = [], []
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is discover_members:
+            if operation.function is discover_members:
                 if "digest" in kwargs:
                     # The baseline describes the target after staging, not
                     # just the members selected by the earlier discovery.
@@ -909,7 +909,7 @@ def test_missing_output_policy_preserves_copy_appearing_during_observation(tmp_p
 
     class Observed(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files:
+            if operation.function is not _query_files:
                 return super().call(operation, *args, **kwargs)
             sources = args[0]
             digest = kwargs.get("digest", False)
@@ -1228,7 +1228,7 @@ def test_missing_input_policy_does_not_overwrite_late_destination(tmp_path):
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
             result = super().call(operation, *args, **kwargs)
-            if operation.resolve() is _query_files and str(destination) in args[0]:
+            if operation.function is _query_files and str(destination) in args[0]:
                 destination.write_text("another producer")
             return result
 
@@ -1314,7 +1314,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
 
     class Target(_OperationLoopbackTransport):
         def call(self, operation, *args, **kwargs):
-            if operation.resolve() is queries.discover_members and "digest" in kwargs:
+            if operation.function is queries.discover_members and "digest" in kwargs:
                 calls.append((tuple(args[0]), kwargs))
             return super().call(operation, *args, **kwargs)
 

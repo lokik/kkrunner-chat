@@ -35,7 +35,7 @@ class LoopbackFileTransfer(LocalTarget):
     compression = None
 
     def call_stream(self, operation, *args, stream_from=None, stream_to=None, **kwargs):
-        function = operation.resolve()
+        function = operation.function
         with TemporaryFile() as stream:
             if stream_from is not None:
                 stream_from(stream=stream)
