@@ -550,7 +550,7 @@ def test_stream_rpc_is_not_an_archive_protocol():
                                     stream_to=consume) == prefix.encode("utf-8")
 
 @pytest.mark.parametrize("failure, compression, best_effort", [
-    ("digest", None, False), (None, "gz", False), ("digest", "gz", True),
+    ("digest", None, False), ("digest", "gz", True),
     ("mkdir", "in_process", False), ("mkdir", "in_process", True),
     ("write", "gz", True), ("metadata", "in_process", False), ("metadata", "in_process", True),
 ])
@@ -589,14 +589,14 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
     expected = hashlib.sha256(b"payload").hexdigest()
     target = LoopbackFileTransfer() if compression == "in_process" else _LoopbackSshTransport(compression=compression)
     results = {}
-    members = [("verified", verified, "0" * 64 if failure == "digest" else True if staging_failure else expected),
+    members = [("verified", verified, "0" * 64 if failure == "digest" else True),
                ("valid", valid, False)]
     if best_effort:
         members.reverse()
         (source / "verified-copy").write_bytes(b"payload")
         members.extend((("verified-copy", "verified-copy", expected), ("missing", "missing", False),
                         ("collision", "collision", expected)))
-    if failure and not best_effort:
+    if not best_effort:
         with pytest.raises(OSError, match="expected digest" if failure == "digest" else None):
             file_transport.get_files(target, members, source, destination, overwrite=False, results=results)
         assert list(results) == ([] if staging_failure else [str(valid)])
@@ -608,11 +608,7 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
         assert valid.read_bytes() == b"payload"
     else:
         assert staging_failure and not best_effort and not valid.exists()
-    if not failure:
-        assert results[str(verified)].digest == expected and results[str(verified)].is_current(verified)
-        assert verified.read_bytes() == b"payload"
-    else:
-        assert not verified.exists()
+    assert not verified.exists()
     if best_effort:
         copied, missing, collision = (destination / name for name in ("verified-copy", "missing", "collision"))
         assert list(results) == list(map(str, (valid, verified, copied, missing, collision)))

@@ -101,13 +101,10 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job._native_scope is None
 
 
-@pytest.mark.parametrize("delivered, drained, state, failure", [
-    (0, None, RunState.FINISHED, None), (3, False, RunState.FINISHED, None),
-    (6, True, RunState.FINISHED, None),
-    (0, None, RunState.FINISHED, "delivery"), (0, None, RunState.CANCELLED, "delivery"),
-    *((0, False, RunState.FINISHED, error) for error in ("io", "interrupt", "pending", "unobserved")),
-])
-def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered, drained, state, failure):
+@pytest.mark.parametrize("failure", [None, "delivery", "cancelled", "io", "interrupt", "pending", "unobserved"])
+def test_named_output_replay_after_native_completion(tmp_path, caplog, failure):
+    state = RunState.CANCELLED if failure == "cancelled" else RunState.FINISHED
+    delivery_error = failure in ("delivery", "cancelled")
     path = tmp_path / "out"
     data = b"saved\n"
     path.write_bytes(data)
@@ -134,22 +131,21 @@ def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered
                     raise OSError("replay failed")
                 return await super().follow(operation, identity, on_output, **options)
             calls.append("native")
-            if delivered:
-                on_output(data[:delivered], "out", offset=0)
+            if failure is None:
+                on_output(data[:3], "out", offset=0)
             facts = {"state": state.value, "return_code": code}
-            if failure == "delivery":
+            if delivery_error:
                 facts["output_error"] = "FOLLOW stream truncated"
             if failure in ("pending", "unobserved"):
                 facts["output_pending"] = True if failure == "pending" else None
-            if drained is not None:
-                facts["output_drained"] = drained
+            if not delivery_error:
+                facts["output_drained"] = False
             return decode_reply(facts)
 
         def call(self, operation, *args, **kwargs):
             assert operation.method != "status", "Confirmed native receipt requires no further status query"
             return super().call(operation, *args, **kwargs)
 
-    delivery_error = failure == "delivery"
     spec = ExecutionSpec.from_declarations(("unused",), directory=tmp_path, output_file=path,
         **(dict(error_file=extras[0], output_files=(extras[1],)) if delivery_error else {}))
     processor = process if delivery_error else None
@@ -183,7 +179,7 @@ def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered
         assert run.file_state == (RunFileState.POSTPROCESSED if processed else RunFileState.DONE)
         assert "FOLLOW stream truncated" in caplog.text
     else:
-        assert calls == (["native"] if drained else ["native", "replay"])
+        assert calls == ["native", "replay"]
         assert "".join(seen) == data.decode() and run.file_state == RunFileState.DONE
 
 

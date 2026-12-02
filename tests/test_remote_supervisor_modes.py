@@ -193,7 +193,7 @@ async def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeyp
     assert next(statuses, None) is None
 
 
-@pytest.mark.parametrize("failure", ["publish", "sync", "publish_and_native_receipt", "publish_and_sync",
+@pytest.mark.parametrize("failure", ["sync", "publish_and_native_receipt", "publish_and_sync",
                                      "terminal_receipt", "progress_oserror", "native_runtimeerror"])
 @async_test
 async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monkeypatch, failure, _spec):

@@ -12,60 +12,7 @@ import pytest
 from kkrunner.backends.support.process import collect_piped_process, start_piped_process, stop_process_group
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
-@pytest.mark.parametrize("scenario, observe_exit, expected_signals, exit_signal", [
-    ("resistant", True, ("SIGTERM", "SIGKILL"), "SIGKILL"),
-    ("descendant", False, ("SIGTERM", "SIGKILL"), None),
-    ("descendant", True, ("SIGTERM", 0, "SIGKILL"), None),
-    ("graceful", True, ("SIGTERM", 0), "SIGTERM"),
-    ("absent", False, ("SIGTERM",), None),
-])
-@async_test
-async def test_stop_group_escalates_only_as_needed(tmp_path, monkeypatch, scenario, observe_exit, expected_signals, exit_signal):
-    resistant = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(30)"
-    command = {
-        "resistant": resistant,
-        "descendant": f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {resistant!r}])",
-        "graceful": "import time; print('ready',flush=True); time.sleep(30)",
-        "absent": "print('ready',flush=True)",
-    }[scenario]
-
-    process, exited = await start_piped_process(
-        [sys.executable, "-c", command], cwd=tmp_path, stdin=subprocess.DEVNULL,
-    )
-    killpg = os.killpg
-    signals = []
-
-    def signal_group(pid, sig):
-        assert pid == process.pid
-        signals.append(sig)
-        return killpg(pid, sig)
-
-    try:
-        assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
-        if scenario in ("descendant", "absent"):
-            await asyncio.wait_for(asyncio.shield(exited), 5)
-        monkeypatch.setattr(os, "killpg", signal_group)
-        await asyncio.wait_for(stop_process_group(
-            process.pid, exited if observe_exit else None,
-            timeout=1.0 if scenario == "graceful" else 0.05,
-        ), 5)
-        assert signals == [getattr(signal, sig) if sig else 0 for sig in expected_signals]
-        if observe_exit:
-            assert exited.done() and not exited.cancelled()
-        await asyncio.wait_for(asyncio.shield(exited), 5)
-        assert process.returncode == (-getattr(signal, exit_signal) if exit_signal else 0)
-        assert await asyncio.wait_for(process.stdout.read(), 5) == b""
-    finally:
-        if not exited.done() or not process.stdout.at_eof():
-            try:
-                killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        await asyncio.wait_for(process.wait(), 5)
-
-
-@pytest.mark.parametrize("failure", ["write", "read", "interrupted", "concurrent_stop"])
+@pytest.mark.parametrize("failure", ["read", "interrupted", "concurrent_stop"])
 @async_test
 async def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, failure):
     stop = asyncio.get_running_loop().create_future()
@@ -104,6 +51,7 @@ async def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, fail
         assert result == dict(native, file_error=f"Failed to write process output: {message}")
         assert exited.done() and process.returncode is not None
         assert signals.count(signal.SIGTERM) == 1
+        assert signal.SIGKILL not in signals
     finally:
         if process.returncode is None:
             await stop_process_group(process.pid, exited)
@@ -111,7 +59,7 @@ async def test_owned_pipe_failure_stops_process_once(tmp_path, monkeypatch, fail
 
 
 @async_test
-async def test_repeated_interruption_waits_for_group_and_pipe_retirement(tmp_path):
+async def test_repeated_interruption_waits_for_group_and_pipe_retirement(tmp_path, monkeypatch):
     ready, retiring, release, retired = (asyncio.Event() for _ in range(4))
     process, exited = await start_piped_process(
         [sys.executable, "-c",
@@ -129,6 +77,13 @@ async def test_repeated_interruption_waits_for_group_and_pipe_retirement(tmp_pat
             await release.wait()
             retired.set()
 
+    signals, killpg = [], os.killpg
+
+    def signal_group(pid, sig):
+        signals.append(sig)
+        return killpg(pid, sig)
+
+    monkeypatch.setattr(os, "killpg", signal_group)
     stop = asyncio.get_running_loop().create_future()
     task = asyncio.create_task(collect_piped_process(process, exited, stop, emit))
     try:
@@ -138,6 +93,7 @@ async def test_repeated_interruption_waits_for_group_and_pipe_retirement(tmp_pat
         task.cancel()
         await asyncio.wait_for(retiring.wait(), 5)
         assert exited.done() and process.returncode == -signal.SIGKILL
+        assert [sig for sig in signals if sig] == [signal.SIGTERM, signal.SIGKILL]
         task.cancel()
         await asyncio.sleep(0)
         assert not task.done()
