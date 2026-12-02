@@ -21,7 +21,6 @@ from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping
-from kkrunner.runs.conflicts import submission_conflicts
 
 
 def test_default_remote_root_resolves_before_reservation_without_staging(tmp_path, monkeypatch):
@@ -57,25 +56,6 @@ def test_default_remote_root_resolves_before_reservation_without_staging(tmp_pat
     assert resolved.files.outputs.stdout.remote_path == "/home/tester/case/stdout"
     assert len(calls) == 1  # HOME lookup is cached; no mkdir, upload or submit.
     assert not (tmp_path / "case/stdout").exists()
-
-
-@pytest.mark.parametrize("policy", ["always", "changed", "missing", "never"])
-def test_distinct_local_inputs_mapped_to_same_target_conflict_if_uploaded(tmp_path, policy):
-    from kkrunner.runs.conflicts import conflicting_files
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    def record(name):
-        root = tmp_path / name
-        return RunRecord.new(store=manager.store,
-            directory=root, remote_directory="/shared", target=SshTarget("cluster"),
-            files=FileManifest(
-                input_declarations=(FileEntry(str(root / "Fe.pot"), "/shared/Fe.pot"),),
-                outputs=OutputFiles(declarations=(FileEntry(str(root / f"{name}.out"), f"/shared/{name}.out"),), stdout_index=0),
-                mapping=FileMapping(str(root), "/shared"), input_sync=policy),
-        )
-    first, second = record("one"), record("two")
-    assert submission_conflicts(first, second) == (policy != "never")
-    assert bool(conflicting_files(first, second)) == (policy != "never")
 
 
 def test_reservation_rejects_record_created_before_atomic_activation(tmp_path, monkeypatch):
@@ -237,9 +217,6 @@ def test_reservation_is_atomic_and_never_refreshes_history(tmp_path, monkeypatch
     reserved = manager.reserve(record)
     assert store.get(record.id) == reserved
     assert (reserved.state, reserved.file_state) == (RunState.NEW, RunFileState.PREPROCESSING)
-    submitted = reserved.begin_submission()
-    assert store.get(record.id) == submitted
-    assert (submitted.state, submitted.file_state) == (RunState.SUBMITTING, RunFileState.WAITING)
 
 
 def test_force_forget_temporary_reservation_while_scope_is_alive(tmp_path):

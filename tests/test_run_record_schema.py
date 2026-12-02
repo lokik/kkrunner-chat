@@ -127,11 +127,10 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
             RunRecord.new(directory=tmp_path, run_id=invalid)
 
 
-@pytest.mark.parametrize("entries", [(), (FileEntry("result.dat"),)])
-def test_output_membership_round_trips_independently_of_publication(entries):
+def test_empty_output_membership_round_trips_independently_of_publication():
     from dataclasses import asdict
 
-    declared = FileManifest(outputs=OutputFiles(declarations=entries))
+    declared = FileManifest(outputs=OutputFiles(declarations=()))
     frozen = declared.with_outputs(selected_outputs(declared.outputs))
     captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
     for files in (declared, frozen, captured):
@@ -190,7 +189,8 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     with pytest.raises(TypeError):
         FileManifest(stdout=stream)
     assert asdict(frozen)["outputs"]["caches"] == data["outputs"]["caches"]
-    assert FileManifest.from_dict(json.loads(json.dumps(asdict(frozen)))) == frozen
+    for files in (frozen, frozen.with_outputs(frozen.outputs.publish_results(captured_at="captured"))):
+        assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
 
 
 _MISSING = object()

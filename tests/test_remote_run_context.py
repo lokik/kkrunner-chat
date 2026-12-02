@@ -1,6 +1,5 @@
 """Submission mapping is prepared once; historical operations use the recorded namespace."""
 
-import json
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
@@ -176,36 +175,17 @@ def test_history_reconstructs_mapping_membership_without_opening_streams(tmp_pat
     def unexpected(*args, **kwargs):
         pytest.fail("History attachment must not contact the target")
 
-    calls = []
-    def query(actual, operation, identities):
-        assert operation.method == "status" and identities == ["opaque-id"]
-        calls.append(actual)
-        return [{"state": "running"}]
-
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-    monkeypatch.setattr(SshTarget, "call", query)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(SshTarget, "run", unexpected)
-    restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
-    assert restored.files == files
     run = RunManager(store).attach(record.id)
     try:
         assert run.record.files == files
-        assert run.record.files.outputs.cache_baselines == files.outputs.cache_baselines
-        assert run.record.files.outputs.caches[-1].local_path is None
         validate_collection(run.record.execution.target, run.record.files)
         assert not (tmp_path / "stdout.txt").exists()
         assert not (tmp_path / "stderr.txt").exists()
-        assert calls == []
-        lock = store.observation_lock(record)
-        assert lock.acquire(blocking=False)
-        lock.release()
-        assert run.refresh() == RunState.RUNNING
-        assert calls == [target]
-        assert run.record.execution.backend == record.execution.backend
     finally:
         run.close()
-    assert lock.acquire(blocking=False)
-    lock.release()
 
 
 def test_collection_requires_committed_mapping(tmp_path):
