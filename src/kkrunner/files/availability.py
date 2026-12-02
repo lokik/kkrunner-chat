@@ -444,14 +444,13 @@ def capture_members(entries, *, sync, digest_regular_files=True, root=None, supp
     for path, receipt in sorted(versions.items()):
         if receipt is not None and digest_regular_files and receipt.digest is None:
             raise FileVersionCaptureError(f"Published output has no content identity: {path}")
-        current = FileVersion.capture(
+        versions[path] = FileVersion.capture(
             path, digest=digest_regular_files, strict=True,
             expected=receipt if receipt is not None else supplied.get(path),
             fingerprint=None if receipt is not None else observed.get(path, {}).get("fingerprint"), sync=sync,
         )
         if sync:
             directories.add(os.path.dirname(path))
-        versions[path] = receipt if receipt is not None else current
     if sync:
         sync_directories(directories, root=root)
     return versions
