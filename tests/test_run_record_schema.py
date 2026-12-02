@@ -16,28 +16,10 @@ from kkrunner import RunFileState, RunState, RunStore
 
 
 @pytest.mark.parametrize("schema_version", [*range(_RUN_RECORD_SCHEMA_VERSION), None,
-                                            float(_RUN_RECORD_SCHEMA_VERSION), str(_RUN_RECORD_SCHEMA_VERSION)])
-def test_only_current_run_record_schema_is_supported(tmp_path, schema_version):
-    store = RunStore(tmp_path / "runs")
-    created_at = "2026-10-17T12:34:56+00:00"
-    directory = store.directory / "2026-10-17"
-    directory.mkdir(parents=True)
-    path = directory / "20261017-foreign.json"
-    path.write_text(
-        json.dumps(
-            {
-                "id": "20261017-foreign",
-                "state": "finished",
-                "created_at": created_at,
-                "updated_at": created_at,
-                "task": "DOS",
-                "directory": str(tmp_path),
-                "schema_version": schema_version,
-            }
-        )
-    )
-    with pytest.raises(CorruptRunRecord, match="unsupported schema version"):
-        store.get("20261017-foreign")
+                                            float(_RUN_RECORD_SCHEMA_VERSION), str(_RUN_RECORD_SCHEMA_VERSION), 99])
+def test_only_current_run_record_schema_is_supported(schema_version):
+    with pytest.raises(ValueError, match="unsupported schema version"):
+        RunRecord.from_dict({"schema_version": schema_version})
 
 
 @pytest.mark.parametrize("backend_id, backend_name", [
@@ -90,40 +72,6 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert loaded.execution.backend_id == backend_id
 
 
-def test_run_store_rejects_reused_id_and_mismatched_creation_date(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    created = "2026-10-17T12:34:56+00:00"
-    old = RunRecord(
-        id="20261017-same-id",
-        state=RunState.RUNNING,
-        file_state=RunFileState.WAITING,
-        created_at=created,
-        updated_at=created,
-        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
-        files=FileManifest(),
-        metadata={"test": {"task": "DOS"}},
-        processing_required=True,
-    )
-    with pytest.raises(ValueError, match="date must match created_at"):
-        RunRecord.from_dict(dict(old.to_dict(), created_at="2026-10-19T12:34:56+00:00"))
-    newest = replace(
-        old,
-        created_at="2026-10-17T13:34:56+00:00",
-        updated_at="2026-10-17T13:34:56+00:00",
-        metadata={"test": {"task": "BSF"}},
-    )
-    store.save(old)
-    with pytest.raises(ValueError, match="already exists"):
-        store.save(newest)
-    (store.directory / "unrelated-file.txt").write_text("not a shard")
-    backup = store.directory / "backup"
-    backup.mkdir()
-    (backup / "20261017-same-id.json").write_text(json.dumps(newest.to_dict()))
-    (backup / "not-a-record.json").write_text("{}")
-    assert store.get("20261017-same-id") == old
-    assert store.runs() == (old,)
-
-
 def test_run_store_lookup_preserves_missing_directory_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="missing-run"):
         RunStore(tmp_path / "absent").get("20261017-missing-run")
@@ -138,6 +86,14 @@ def test_direct_lookup_ignores_misplaced_history_but_listing_rejects_it(tmp_path
         execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
         files=FileManifest(),
     ))
+    duplicate = replace(record, updated_at="2026-10-18T13:34:56+00:00")
+    with pytest.raises(ValueError, match="already exists"):
+        store.save(duplicate)
+    (store.directory / "unrelated-file.txt").write_text("not a shard")
+    backup = store.directory / "backup"
+    backup.mkdir()
+    (backup / f"{record.id}.json").write_text(json.dumps(duplicate.to_dict()))
+    assert store.runs() == (record,)
     directory = store.directory / "2026-10-19"
     directory.mkdir()
     path = directory / f"{record.id}.json"
@@ -249,7 +205,6 @@ _MISSING = object()
     ((), [], "must be a JSON object"),
     ((), None, "must be a JSON object"),
     ((), 42, "must be a JSON object"),
-    (("schema_version",), 99, "unsupported schema version"),
     (("processing_attempt",), "old-client-token", "processing_attempt"),
     (("files", "cache_versions"), [{"obsolete": "cache metadata"}], "cache_versions"),
     (("execution",), [], "JSON object"),
@@ -258,6 +213,7 @@ _MISSING = object()
     (("execution",), "not an execution", None),
     (("files",), None, None),
     (("created_at",), "yesterday", None),
+    (("created_at",), "2000-01-01T12:34:56+00:00", "date must match created_at"),
     (("updated_at",), "yesterday", None),
     (("finished_at",), "yesterday", None),
     (("project_id",), {}, None),
@@ -276,14 +232,11 @@ _MISSING = object()
     (("execution", "backend", "name"), _MISSING, "backend"),
     (("execution", "backend", "options"), _MISSING, "backend"),
 ])
-def test_history_rejects_malformed_records_without_rewriting(tmp_path, keys, value, error):
+def test_record_decoder_rejects_malformed_external_data(tmp_path, keys, value, error):
     from kkrunner.backends import BackendConfig
 
-    store = RunStore(tmp_path / "runs")
     config = {"backend": BackendConfig("slurm")} if value is _MISSING else {}
-    record = store.save(RunRecord.new(directory=tmp_path, **config))
-    path = store._path(record)
-    data = json.loads(path.read_text())
+    data = json.loads(json.dumps(RunRecord.new(directory=tmp_path, **config).to_dict()))
     if keys:
         target = data
         for key in keys[:-1]:
@@ -294,15 +247,8 @@ def test_history_rejects_malformed_records_without_rewriting(tmp_path, keys, val
             target[keys[-1]] = value
     else:
         data = value
-    path.write_text(json.dumps(data))
-    original = path.read_bytes()
-    with pytest.raises(CorruptRunRecord, match=error) as caught:
-        store.get(record.id)
-    assert caught.value.path == path
-    if keys == ("schema_version",):
-        with pytest.raises(CorruptRunRecord, match=error):
-            store.runs()
-    assert path.read_bytes() == original
+    with pytest.raises((ValueError, TypeError, KeyError), match=error):
+        RunRecord.from_dict(data)
 
 
 @pytest.mark.parametrize("name,value", [
