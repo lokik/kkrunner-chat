@@ -113,13 +113,11 @@ def apply_file_observation(record, *, status=None, before=None, collect=False,
         latest, owned = ownership.enter_context(try_file_ownership(record, read_busy=status is not None))
         if status is not None:
             latest = latest.update_native(status, before=before, recover_unobserved=owned is not None)
-        if owned is None:
-            return record if latest is None else latest
-        if not latest.file_completion_pending:
-            return latest
-        return finish_observed_files(
-            latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
-        )
+        if owned is not None and latest.file_completion_pending:
+            return finish_observed_files(
+                latest, ownership, collect=collect, retrieve_ended=retrieve_ended,
+            )
+        return record if latest is None else latest
 
 
 def finish_observed_files(record, ownership=None, *, collect=True, retrieve_ended=False, publish=None):
