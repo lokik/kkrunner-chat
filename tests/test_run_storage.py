@@ -52,9 +52,7 @@ def test_active_queries_and_conflicts_ignore_corrupt_history(tmp_path):
     with pytest.raises(ValueError, match="already exists"):
         store.save(old)
     updated = store._update(old, lambda current: replace(current, message="observed"))
-    moved = store.reassign_project(updated.id, "new-project", expected_project_id=None)
-    assert moved.project_id == "new-project"
-    assert store.forget(moved) == moved
+    assert store.forget(updated) == updated
     with pytest.raises(FileNotFoundError):
         store.get(old.id)
 
@@ -115,8 +113,7 @@ def test_active_record_in_dated_history_is_rejected(tmp_path):
     assert _records(store) == {path}
 
 
-@pytest.mark.parametrize("operation", ["update", "reassign"])
-def test_interrupted_archiving_is_readable_and_repaired_without_rewriting(tmp_path, monkeypatch, operation):
+def test_interrupted_archiving_is_readable_and_repaired_without_rewriting(tmp_path, monkeypatch):
     store = RunStore(tmp_path / "runs")
     running = store.save(_record(store, tmp_path, "running", RunState.RUNNING,
                                  "2025-01-01T10:00:00+00:00"))
@@ -139,14 +136,8 @@ def test_interrupted_archiving_is_readable_and_repaired_without_rewriting(tmp_pa
     original = active.read_bytes()
     before = active.stat()
 
-    def mutate():
-        if operation == "update":
-            return peer._update(finished, lambda current: current)
-        return peer.reassign_project(finished.id, finished.project_id,
-                                     expected_project_id=finished.project_id)
-
     for _ in range(2):
-        assert mutate() == finished
+        assert peer._update(finished, lambda current: current) == finished
         assert _records(peer) == {destination}
         assert destination.read_bytes() == original
         assert peer.get(finished.id) == finished
@@ -206,7 +197,6 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     from kkrunner.support.file_locks import FileLock
     operations = (lambda: store.get(bad.id),
                   lambda: store._update(bad, lambda _: pytest.fail("corrupt transition")),
-                  lambda: store.reassign_project(bad.id, "other", expected_project_id=None),
                   lambda: store.forget(bad, force=True))
     for operation in operations:
         with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
