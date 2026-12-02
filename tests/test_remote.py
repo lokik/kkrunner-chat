@@ -168,20 +168,19 @@ def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, tr
 def test_remote_input_tree_policies(tmp_path, policy, transfer_log):
     from kkrunner.files.queries import file_digest
 
-    local, remote = tmp_path / "local/calculation", tmp_path / "remote/calculation"
+    local, remote = paired_directories(tmp_path)
     for root, content in ((local, "new"), (remote, "old")):
-        (root / "tree").mkdir(parents=True)
+        (root / "tree").mkdir()
         (root / "tree/data").write_text(content)
         (root / "tree/common").write_text("same")
     (local / "tree/empty").mkdir()
     (local / "tree/new").write_text("new member")
     (remote / "tree/obsolete").write_text("retained")
-    executor, spec, _, remote_root = _text_run(tmp_path, _OperationLoopbackTransport(),
-        input_files=policy, declared_input_files=(FileSpec(local / "tree", kind="directory"), local / "tree/data"))
-    if policy == FileSyncPolicy.NEVER:
-        _expose_shared_input(remote_root, "input.txt", b"hello")
-    runner = _processed_run(executor, spec)
-    assert runner.run(validate_inputs=lambda _: None).return_code == 0
+    spec = ExecutionSpec.from_declarations(("unused",), directory=local,
+        input_files=(FileSpec("tree", kind="directory"), "tree/data"),
+        **_launch(local, remote, input_files=policy))
+    _, session = mapped_file_session(_executor(), spec)
+    _, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     uploaded = policy in (FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED)
     assert (remote / "tree/data").read_text() == ("new" if uploaded else "old")
     assert transfer_log.uploads.count((local / "tree/data", remote / "tree/data")) == int(uploaded)
@@ -189,7 +188,7 @@ def test_remote_input_tree_policies(tmp_path, policy, transfer_log):
     assert (remote / "tree/empty").is_dir() == (policy != FileSyncPolicy.NEVER)
     assert (remote / "tree/new").exists() == (policy != FileSyncPolicy.NEVER)
     for name in ("tree/data", "tree/obsolete", "tree/common"):
-        assert input_version(runner.record.files, local / name).digest == file_digest(remote / name)
+        assert input_version(files, local / name).digest == file_digest(remote / name)
 
 
 def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, transfer_log):
@@ -701,6 +700,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
         str(remote / name): file_fingerprint(remote / name)
         for name in (names[0], names[2], names[3], "tree", "tree/data", "tree/nested", "tree/nested/data")
     }
+
 
 
 @pytest.mark.parametrize("remote, policy", [(False, "always"), (True, "always"), (True, "changed")])

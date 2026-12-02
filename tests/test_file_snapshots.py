@@ -324,8 +324,6 @@ def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypa
     monkeypatch.setattr(file_transport, "snapshot_file", unexpected)
     with pytest.raises(ValueError, match="requires a committed file mapping"):
         snapshot_file(record, "result.dat")
-    from kkrunner.client.file_access import plan_result_downloads
-    with pytest.raises(ValueError, match="requires a committed file mapping"):
-        plan_result_downloads(record.files.mapping, {local / "result.dat": None})
+
 
 

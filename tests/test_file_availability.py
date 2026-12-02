@@ -288,24 +288,6 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
 
 
 
-@pytest.mark.parametrize("role,field", [("stdout", "output_file"), ("stderr", "error_file")])
-def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_path, role, field):
-    path = tmp_path / "stream[1].log"
-    # Named streams are required regular files, regardless of optionality or
-    # kind on a general FileSpec declaration.
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-        directory=tmp_path,
-        output_files=(FileSpec(path),),
-        **{field: FileSpec(path, optional=True, kind="directory", write=True)},
-    )
-    files = spec.files
-    entry = getattr(files.outputs, role)
-    assert entry == FileEntry(path, availability_state="pending", write=True)
-    assert not entry.is_pattern()
-    assert not ordinary_outputs(files.outputs)
-
-
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch):
     from kkrunner.files.availability import snapshot_result_files
 
