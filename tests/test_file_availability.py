@@ -553,7 +553,7 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
 @pytest.mark.parametrize("required, excluded, expected", [
     (True, False, "failed"),
     (False, False, "skipped"),
-    (True, True, "skipped"),
+    (True, "input", "skipped"), (True, "uncollected", "skipped"),
 ])
 def test_local_pattern_without_collectable_members(tmp_path, required, excluded, expected):
     pattern = str(tmp_path / "result-*.dat")
@@ -561,8 +561,9 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
     if excluded:
         path.write_bytes(b"input")
     manifest = FileManifest(
-        input_declarations=(FileEntry(str(path)),) if excluded else (),
-        outputs=OutputFiles(declarations=(FileEntry(pattern, kind="pattern", optional=not required, availability_state="pending"),)))
+        input_declarations=(FileEntry(str(path)),) if excluded == "input" else (),
+        outputs=OutputFiles(declarations=(FileEntry(pattern, kind="pattern", optional=not required, availability_state="pending"),),
+                            uncollected=(FileEntry(str(path)),) if excluded == "uncollected" else ()))
     found = discover_result_files(manifest)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
     if expected == "failed":
@@ -1125,3 +1126,30 @@ def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, 
             "output_declarations": [[str(directory), "tree"]],
         })
     assert marker.read_text() == "safe"
+
+
+def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
+    from pathlib import Path
+    from kkrunner import ExecutionSpec
+    from kkrunner.files.snapshots import matching_file
+    from tests._helpers import capture_output_fixture
+
+    source = tmp_path / "input.dat"
+    source.write_text("input")
+    cache = tmp_path / "cache.dat"
+    cache.write_text("cache")
+    (tmp_path / "input-alias.dat").symlink_to(source)
+    (tmp_path / "cache-alias.dat").symlink_to(cache)
+    result = tmp_path / "result.dat"
+    result.write_text("result")
+    files = capture_output_fixture(ExecutionSpec.from_declarations(
+        ("true",),
+        directory=tmp_path,
+        input_files=("input.dat",),
+        cache_files=("cache.dat",),
+        output_files=("*.dat",),
+    ).files)
+    assert {Path(_path) for _path, version in files.outputs.versions_by_path().items()} == {result}
+    assert matching_file(files, tmp_path / "input-alias.dat") is None
+    assert matching_file(files, tmp_path / "cache-alias.dat") is None
+    assert any(entry.local_path == str(cache) for entry in files.outputs.caches)
