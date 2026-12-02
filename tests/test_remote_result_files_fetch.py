@@ -146,7 +146,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
         path = local / name
         path.write_text("original")
         digest = name != "metadata-only"
-        version = FileVersion.capture(path, digest=digest, require_digest=digest)
+        version = FileVersion.capture(path, digest=digest, strict=True)
         if name == "existing.dat":
             version = replace(version, fingerprint=None)
         else:
@@ -357,14 +357,14 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     (local / "alias").symlink_to(actual, target_is_directory=True)
     path, alias = actual / "result[1].dat", local / "alias" / "result[1].dat"
     path.write_text("original")
-    version = FileVersion.capture(alias, require_digest=True)
+    version = FileVersion.capture(alias, strict=True)
     path.unlink()
     source = remote / path.name
     if remote_content != "missing":
         source.write_text(remote_content)
     second = actual / "second.dat"
     second.write_text("second result")
-    second_version = FileVersion.capture(second, require_digest=True)
+    second_version = FileVersion.capture(second, strict=True)
     second.unlink()
     (remote / second.name).write_text("second result")
     files = FileManifest(outputs=OutputFiles(declarations=None, members=(
@@ -827,9 +827,9 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path):
         final_source = remote / ("final-" + name)
         path.write_text("original")
         initial_source.write_text("original")
-        initial = FileEntry(path, initial_source, version=FileVersion.capture(path, require_digest=True))
+        initial = FileEntry(path, initial_source, version=FileVersion.capture(path, strict=True))
         path.write_text("changed")
-        final = FileEntry(path, final_source, version=FileVersion.capture(path, require_digest=True))
+        final = FileEntry(path, final_source, version=FileVersion.capture(path, strict=True))
         path.unlink()
         if name == "in-place":
             inputs.append(initial)
@@ -985,7 +985,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     versions = {}
     if published:
         first.write_text(first.name)
-        versions = {str(first): FileVersion.capture(first, require_digest=True)}
+        versions = {str(first): FileVersion.capture(first, strict=True)}
         session.files = frozen.with_outputs(frozen.outputs.publish_results({
             str(first): {"availability": ("available", None), "version": versions[str(first)]},
         }))
@@ -1073,7 +1073,7 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
         path, source = local / name, remote / name
         path.write_text(name)
         source.write_text(name)
-        version = FileVersion.capture(path, require_digest=True)
+        version = FileVersion.capture(path, strict=True)
         path.unlink()
         entries.append(FileEntry(str(path), str(source), version=version))
     manager = RunManager(RunStore(tmp_path / "runs"))

@@ -155,7 +155,7 @@ def test_digest_cannot_describe_an_unrelated_opened_file(tmp_path, monkeypatch, 
     path, other = tmp_path / "original", tmp_path / "other"
     path.write_bytes(b"old")
     other.write_bytes(b"new")
-    captured = FileVersion.capture(path, require_digest=True)
+    captured = FileVersion.capture(path, strict=True)
     original_open = os.open
 
     def substituted(name, flags, *args, **kwargs):
@@ -166,7 +166,7 @@ def test_digest_cannot_describe_an_unrelated_opened_file(tmp_path, monkeypatch, 
     monkeypatch.setattr(os, "open", substituted)
     if operation == "capture":
         with pytest.raises(FileVersionCaptureError, match="stable contents"):
-            FileVersion.capture(path, require_digest=True)
+            FileVersion.capture(path, strict=True)
         assert not FileVersion.capture(path).available
     elif operation == "state":
         assert replace(captured, fingerprint=None).state(path) is FileState.OVERWRITTEN

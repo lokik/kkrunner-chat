@@ -275,7 +275,7 @@ def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when
 
     path = tmp_path / "output"
     path.write_bytes(b"published")
-    previous = FileVersion.capture(path, require_digest=True)
+    previous = FileVersion.capture(path, strict=True)
     replacement = tmp_path / "replacement"
     if when == "fifo":
         if not hasattr(os, "mkfifo"):
