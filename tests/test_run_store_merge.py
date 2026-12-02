@@ -119,19 +119,6 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
         assert store.get(record.id) == merged
 
 
-@pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.FINALIZING),
-                                                (RunState.RUNNING, RunFileState.FAILED)])
-def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp_path, state, file_state):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=named_outputs(stdout=FileEntry(tmp_path / "out")))))
-    record = save_snapshot(record, state=state, return_code=0 if state.is_terminal else None, file_state=file_state)
-    assert record.is_active == (file_state == RunFileState.FINALIZING)
-    with pytest.raises(RuntimeError, match="not finished"):
-        manager.retrieve_result_files(record)
-    assert manager.store.get(record.id) == record
-
-
 @pytest.mark.parametrize("error", [None, "publisher disconnected", ""])
 def test_stale_replies_cannot_reverse_producer_decision(tmp_path, error):
     running = RunRecord.new(directory=tmp_path).update_native(

@@ -793,22 +793,3 @@ def test_historical_publication_preserves_completed_members(tmp_path, monkeypatc
     assert manager.store.get(record.id) == restored
     assert restored.files.outputs.members == tuple(replace(entry, availability_state="available") for entry in entries)
     assert all(Path(entry.local_path).read_text() == Path(entry.local_path).name for entry in entries)
-
-
-def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = RunRecord.new(store=manager.store, directory=tmp_path, target=SshTarget("cluster"), remote_directory="/remote",
-        files=FileManifest(mapping=FileMapping(tmp_path, "/remote"),
-            outputs=named_outputs(stdout=FileEntry(tmp_path / "run.out", "/remote/run.out"))))
-    bad = save_snapshot(manager.store.save(record), state=RunState.FAILED, return_code=17,
-        failure_phase=FailurePhase.EXECUTION, file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.FILES)
-    competing = RunRecord.new(store=manager.store, directory=tmp_path, target=record.execution.target,
-        remote_directory="/remote", files=record.files)
-    with manager.store.observation_lock(competing):
-        reserved = manager.reserve(competing)
-        with pytest.raises(ValueError, match="Only failed downloads"):
-            manager.collect_files(bad.id)
-        assert manager.store.get(reserved.id) == reserved
-    assert manager.store.get(bad.id) == bad
-

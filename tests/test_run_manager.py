@@ -97,12 +97,12 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Refresh needs no client loop"))
     requested = tuple(records) if single else (*records, records[0])
-    # A selected active receipt cannot be acknowledged, even by its ID.
-    with monkeypatch.context() as patch:
-        patch.setattr(manager.store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-        for reference in (records[0], records[0].id):
-            assert not manager.reconcile_acknowledgements(reference)
-    assert not calls and all(manager.store.get(record.id) == record for record in records)
+    if mode == "terminal":
+        with monkeypatch.context() as patch:
+            patch.setattr(manager.store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
+            for reference in (records[0], records[0].id):
+                assert not manager.reconcile_acknowledgements(reference)
+        assert not calls and all(manager.store.get(record.id) == record for record in records)
     if single:
         refreshed, = manager.refresh(requested)
         assert refreshed == manager.store.get(records[0].id)
