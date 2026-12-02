@@ -19,7 +19,7 @@ from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.availability import discover_result_files, output_exclusion, prepare_target_outputs
 
 
-def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), protected_directories=(), stdout=None):
+def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), protected_directories=(), stdout=None, stdin=None):
     """Invoke the single target-side operation used by every backend."""
     return prepare_target_outputs({
         "output_file": None if stdout is None else str(stdout),
@@ -28,14 +28,14 @@ def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_p
         "protected_declarations": [[str(p), "file"] for p in protected_paths]
         + [[str(p), "pattern"] for p in protected_patterns]
         + [[str(p), "tree"] for p in protected_directories],
-        "stdin": None,
+        "stdin": None if stdin is None else str(stdin),
     })
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
 def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
     protected = ("input.dat", "cache.dat", "restart-1.pot")
-    stale = ("output.dat", "result-2.dat", "result-1.pot")
+    stale = ("output.dat", "result-2.dat", "result-1.pot", "missing1.dat", "stdin1.dat")
     for name in (*protected, *stale):
         (tmp_path / name).write_text(name)
     stream = tmp_path / "stdout"
@@ -44,36 +44,32 @@ def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
     directory.mkdir()
     member = directory / "data.dat"
     member.write_text("input")
-    missing = tmp_path / "missing.dat"
+    missing, stdin = tmp_path / "missing[1].dat", tmp_path / "stdin[1].dat"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    original, link = outside / "original.bin", tmp_path / "result-link.dat"
+    original.write_text("important")
+    link.symlink_to(original)
     policy = dict(patterns=(tmp_path / "**" / "*.dat", tmp_path / "result-*", tmp_path / "*.pot"),
                   protected_directories=(directory,),
                   protected_paths=(*(tmp_path / name for name in protected[:2]), missing),
-                  protected_patterns=(tmp_path / "restart-*.pot",))
-    for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot"):
+                  protected_patterns=(tmp_path / "restart-*.pot",), stdin=stdin)
+    for path in (tmp_path / "input.dat", tmp_path / "restart-1.pot", missing, stdin):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             _prepare_outputs(stdout=path, **policy)
     for conflicting in (missing, tmp_path / "input.dat", member):
         with pytest.raises(ValueError, match="conflicts with input/cache"):
             _prepare_outputs((tmp_path / "output.dat", conflicting), **policy)
     assert all((tmp_path / name).read_text() == name for name in (*protected, *stale))
+    assert not missing.exists() and not stdin.exists()
+    missing.write_text("primary")
+    stdin.write_text("stdin")
     _prepare_outputs(stdout=stream, **policy)
+    assert not link.is_symlink() and original.read_text() == "important"
     assert member.read_text() == "input"
     assert {path.name: path.read_text() for path in tmp_path.iterdir() if path.is_file()} == (
-        {name: name for name in protected} | {"stdout": "old stream"})
-
-
-def test_cleanup_unlinks_symlink_without_deleting_its_target(tmp_path):
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    original = outside / "original.dat"
-    original.write_text("important")
-    working = tmp_path / "working"
-    working.mkdir()
-    link = working / "result.dat"
-    link.symlink_to(original)
-    _prepare_outputs(patterns=(working / "*.dat",))
-    assert not link.is_symlink()
-    assert original.read_text() == "important"
+        {name: name for name in protected} | {"stdout": "old stream", missing.name: "primary",
+                                              stdin.name: "stdin"})
 
 
 @pytest.mark.parametrize("symlink, wildcard", [(False, False), (True, False), (False, True)])
@@ -121,24 +117,6 @@ def test_directory_cleanup_rejects_protected_descendant_before_deleting(tmp_path
     if kind == "symlink":
         assert protected.is_symlink() and protected.read_text() == "source"
     assert stale.exists() and output.is_dir()
-
-
-@pytest.mark.parametrize("field", ["input_file", "stdin"])
-def test_primary_input_and_stdin_protect_literal_path_even_when_missing(tmp_path, field):
-    source, stale = tmp_path / "input[1].dat", tmp_path / "input1.dat"
-    request = {"directory": str(tmp_path)}
-    if field == "stdin":
-        request["stdin"] = str(source)
-    else:
-        request["protected_declarations"] = [[str(source), "file"]]
-    with pytest.raises(ValueError, match="Output stream conflicts"):
-        prepare_target_outputs(dict(request, output_file=str(source)))
-    assert not source.exists()
-    source.write_text("input")
-    stale.write_text("stale")
-    prepare_target_outputs(dict(request, output_declarations=[[str(tmp_path / "*.dat"), "pattern"]]))
-    assert source.read_text() == "input"
-    assert not stale.exists()
 
 
 def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatch):
