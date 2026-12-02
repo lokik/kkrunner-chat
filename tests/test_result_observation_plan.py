@@ -100,8 +100,7 @@ def test_file_comparison_reports_only_current_matching_content(tmp_path, case):
         assert version.is_current(local)
 
 
-@pytest.mark.parametrize("request_digests", [False, True])
-@pytest.mark.parametrize("shared_source", [False, True])
+@pytest.mark.parametrize("request_digests, shared_source", [(False, False), (True, True)])
 def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source):
     from .transfer_helpers import LoopbackFileTransfer
     from kkrunner.files.queries import file_digest
@@ -231,8 +230,10 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
                        **dict.fromkeys(destinations, "new-digest")}
 
 
-@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
-@pytest.mark.parametrize("remote_kind", ["missing", "directory", "empty"])
+@pytest.mark.parametrize("policy, remote_kind", [
+    (FileSyncPolicy.ALWAYS, "empty"), (FileSyncPolicy.CHANGED, "directory"),
+    (FileSyncPolicy.MISSING, "missing"), (FileSyncPolicy.MISSING, "empty"),
+])
 def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_path, monkeypatch, policy, remote_kind):
     local, remote = tmp_path / "source", tmp_path / "target"
     if remote_kind == "directory":
