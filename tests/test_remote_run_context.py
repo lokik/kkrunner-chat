@@ -159,8 +159,9 @@ def test_history_reconstructs_mapping_membership_without_opening_streams(tmp_pat
         ),
     )
     store = RunStore(tmp_path / "history")
+    from kkrunner.backends import BackendConfig
     record = RunRecord.new(directory=tmp_path, remote_directory="/remote", target=target,
-                           files=files, detached=True)
+                           backend=BackendConfig("kkrunner"), files=files, detached=True)
     record = store.save(replace(
         record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
         execution=record.execution.submitted("opaque-id"),
@@ -169,8 +170,14 @@ def test_history_reconstructs_mapping_membership_without_opening_streams(tmp_pat
     def unexpected(*args, **kwargs):
         pytest.fail("History attachment must not contact the target")
 
+    calls = []
+    def query(actual, operation, identities):
+        assert operation.method == "status" and identities == ["opaque-id"]
+        calls.append(actual)
+        return [{"state": "running"}]
+
     monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call", query)
     monkeypatch.setattr(SshTarget, "run", unexpected)
     restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
     assert restored.files == files
@@ -182,8 +189,17 @@ def test_history_reconstructs_mapping_membership_without_opening_streams(tmp_pat
         validate_collection(run.record.execution.target, run.record.files)
         assert not (tmp_path / "stdout.txt").exists()
         assert not (tmp_path / "stderr.txt").exists()
+        assert calls == []
+        lock = store.observation_lock(record)
+        assert lock.acquire(blocking=False)
+        lock.release()
+        assert run.refresh() == RunState.RUNNING
+        assert calls == [target]
+        assert run.record.execution.backend == record.execution.backend
     finally:
         run.close()
+    assert lock.acquire(blocking=False)
+    lock.release()
 
 
 def test_collection_requires_committed_mapping(tmp_path):

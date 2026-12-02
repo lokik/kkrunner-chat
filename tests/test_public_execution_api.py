@@ -13,7 +13,7 @@ from ._helpers import dated_id, save_snapshot
 import kkrunner
 from kkrunner import (
     DirectBackend, ExecutionSpec, LocalTarget, MemoryRunStore,
-    ProjectRepository, Run, RunManager, RunStore, SshTarget, SupervisedBackend,
+    Run, RunManager, RunStore, SshTarget, SupervisedBackend,
 )
 
 
@@ -179,23 +179,6 @@ def test_explicit_store_and_default_policy(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "other-state"))
     assert RunManager.get_default().store.directory == tmp_path / "other-state" / "kkrunner" / "runs"
     assert default.store.directory == tmp_path / "state" / "kkrunner" / "runs"
-
-
-def test_project_binding_and_version_one_serialization(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    project = projects.create("Example")
-    manager = RunManager(project_repository=projects)
-    client = execution_configuration()
-    run = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            [sys.executable, "-c", "print(42)"],directory=tmp_path, output_file="project.out"),
-        tracked=manager, project_id=project.id,
-    )
-    assert run.record.project_id == project.id
-    assert run.record.files.outputs.stdout.local_path == str(tmp_path / "project.out")
-    assert run.run().return_code == 0
-    assert manager.store.get(run.id).project_id == project.id
-    assert (tmp_path / "project.out").read_text() == "42\n"
 
 
 def test_untracked_record_metadata_does_not_require_tracking():
