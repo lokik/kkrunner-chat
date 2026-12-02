@@ -77,23 +77,6 @@ def store(request, tmp_path):
     return RunStore(tmp_path / "store") if request.param == "disk" else MemoryRunStore()
 
 
-def test_store_validates_ids_before_accessing_history(store):
-    for bad_id in ("", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"):
-        for operation in (store.get, store.observation_lock, store.forget):
-            with pytest.raises(ValueError):
-                operation(bad_id)
-    assert not store.runs()
-    if store.durable:
-        record = RunRecord.new(store=store, directory=store.directory)
-        for operation in (lambda: store.get(record.id), lambda: store.forget(record.id),
-                          lambda: record.update_native(ExecutionStatus(RunState.RUNNING))):
-            with pytest.raises(FileNotFoundError):
-                operation()
-        assert not store.directory.exists()
-        store.directory.mkdir()
-        assert not tuple(store.active_records()) and not store._layout_marker.exists()
-
-
 @pytest.mark.parametrize("foreign", [False, True])
 def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_path, monkeypatch, foreign):
     other = MemoryRunStore() if isinstance(store, RunStore) else RunStore(tmp_path / "other")
@@ -147,8 +130,14 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     record = RunRecord.new(store=store, directory=tmp_path,
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),))))
 
+    for bad_id in ("", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"):
+        for operation in (store.get, store.observation_lock, store.forget):
+            with pytest.raises(ValueError):
+                operation(bad_id)
+
     def absent():
-        for operation in (lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
+        for operation in (lambda: store.get(record.id),
+                          lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
                           lambda: manager.collect_files(record),
                           lambda: store.forget(record.id, force=True)):
             with pytest.raises(FileNotFoundError):
@@ -156,6 +145,10 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         assert store.runs() == ()
 
     absent()
+    if store.durable:
+        assert not store.directory.exists()
+        store.directory.mkdir()
+        assert not tuple(store.active_records()) and not store._layout_marker.exists()
     saved = store.save(record)
     with pytest.raises(ValueError, match="already exists"):
         store.save(saved)

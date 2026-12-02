@@ -165,8 +165,10 @@ def _corrupt_state(store, record):
     return path
 
 
-def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
-    from kkrunner.files import FileManifest
+@pytest.mark.parametrize("damage, newest, active", [
+    ("invalid", False, None), ("duplicate", False, None), ("different", True, False),
+])
+def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, active):
     from kkrunner.runs import DuplicateSubmissionError
     from kkrunner.support.file_locks import FileLock
 
@@ -174,21 +176,58 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     manager = RunManager(store)
     good = _named_record(manager, tmp_path, "good")
     bad = _named_record(manager, tmp_path, "bad")
-    path = _corrupt_state(store, bad)
-    original = path.read_bytes()
-    for operation in (lambda: store.get(bad.id),
-                      lambda: store._update(bad, lambda _: pytest.fail("corrupt transition")),
-                      lambda: store.forget(bad, force=True), store.runs, manager.refresh):
-        with pytest.raises(CorruptRunRecord):
+    if damage == "invalid":
+        path = _corrupt_state(store, bad)
+        damaged_paths = (path,)
+        match = None
+    else:
+        finished = replace(bad, state=RunState.FINISHED, file_state=RunFileState.DONE)
+        historical = store._path(finished)
+        stranded = store._active_directory / historical.name
+        if damage == "different":
+            historical.parent.mkdir(parents=True, exist_ok=True)
+            historical.write_text(json.dumps(finished.to_dict()))
+        else:
+            finished = store._update(bad, lambda _: finished)
+            stranded.write_bytes(historical.read_bytes())
+        damaged_paths = (historical, stranded)
+        good = store._update(good, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
+        match = "duplicate run identity"
+    original = [path.read_bytes() for path in damaged_paths]
+    listing = dict(active=active, newest=newest)
+    operations = [lambda: store.get(bad.id),
+                  lambda: store._update(bad, lambda _: pytest.fail("corrupt transition")),
+                  lambda: store.runs(**listing)]
+    if damage == "invalid":
+        operations.extend((lambda: store.forget(bad, force=True), manager.refresh))
+    for operation in operations:
+        with pytest.raises(CorruptRunRecord, match=match):
             operation()
-        assert path.read_bytes() == original
+        assert [path.read_bytes() for path in damaged_paths] == original
+    errors = []
+    assert store.runs(**listing, on_error=errors.append) == (good,)
+    assert len(errors) == 1
+    assert [path.read_bytes() for path in damaged_paths] == original
+
+    if damage != "invalid":
+        stranded.unlink()
+        assert store.get(finished.id) == finished
+        wrong_day = store.directory / "2026-10-19"
+        if wrong_day == historical.parent:
+            wrong_day = store.directory / "2026-10-20"
+        wrong_day.mkdir(exist_ok=True)
+        misplaced = wrong_day / historical.name
+        misplaced.write_bytes(historical.read_bytes())
+        assert store.get(finished.id) == finished
+        with pytest.raises(CorruptRunRecord, match="identity does not match") as error:
+            store.runs()
+        assert error.value.path == misplaced
+        return
+
     lock = FileLock(store._run_lock_path(bad.id))
     assert lock.acquire(blocking=False)
     lock.release()
-
-    errors = []
-    assert store.runs(on_error=errors.append) == (good,)
-    assert [error.path for error in errors] == [path]
+    assert errors[0].path == path
     errors.clear()
     manager.refresh(on_error=errors.append)
     assert [error.path for error in errors] == [path]
@@ -203,52 +242,6 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     assert caught.value.conflicts[0].key == blocker.key
     assert manager.forget(blocker, force=True) == path
     assert manager.reserve(proposed).id == proposed.id
-
-
-@pytest.mark.parametrize("newest, active, different", [
-    (False, None, False), (True, False, True),
-])
-def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_it(tmp_path, newest, active, different):
-    from kkrunner import RunState, RunFileState
-    from dataclasses import replace
-
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = _named_record(manager, tmp_path, "duplicate")
-    finished = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE)
-    if different:
-        historical = store._path(finished)
-        historical.parent.mkdir(parents=True, exist_ok=True)
-        import json
-        historical.write_text(json.dumps(finished.to_dict()))
-    else:
-        finished = store._update(record, lambda _: finished)
-        historical = store._path(finished)
-        (store._active_directory / historical.name).write_bytes(historical.read_bytes())
-    stranded = store._active_directory / historical.name
-    original = (historical.read_bytes(), stranded.read_bytes())
-    good = _named_record(manager, tmp_path, "good")
-    good = store._update(good, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
-    for operation in (lambda: store.get(record.id), lambda: store._update(record, lambda _: finished),
-                      lambda: store.runs(active=active, newest=newest)):
-        with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
-            operation()
-    errors = []
-    assert store.runs(active=active, newest=newest, on_error=errors.append) == (good,)
-    assert len(errors) == 1
-    assert (historical.read_bytes(), stranded.read_bytes()) == original
-    stranded.unlink()
-    assert store.get(finished.id) == finished
-    wrong_day = store.directory / "2026-10-19"
-    if wrong_day == historical.parent:
-        wrong_day = store.directory / "2026-10-20"
-    wrong_day.mkdir(exist_ok=True)
-    misplaced = wrong_day / historical.name
-    misplaced.write_bytes(historical.read_bytes())
-    assert store.get(finished.id) == finished
-    with pytest.raises(CorruptRunRecord, match="identity does not match") as error:
-        store.runs()
-    assert error.value.path == misplaced
 
 
 @pytest.mark.parametrize("component, state", [
