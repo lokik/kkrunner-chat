@@ -81,34 +81,52 @@ def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
     assert subprocess.run(["/bin/sh"], input=script, text=True).returncode == 7
 
 
-def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_batch_status_uses_one_queue_and_one_accounting_query(monkeypatch, reverse):
     calls = []
+
     def output(argv):
         calls.append(argv[0])
         if argv[0] == "squeue":
             return (f" 1 | {name('1')} | RUNNING \n2|{name('2')}|PENDING\n"
-                    f"1|{name('1')}|COMPLETED|extra\n1_1|{name('1')}|FAILED\n1|other-job|FAILED\n")
+                    f"1|{name('1')}|COMPLETED|extra\n1_1|{name('1')}|FAILED\n1|other-job|FAILED\n"
+                    f"12|{name('12')}|CANCELLED\n13|{name('13')}|CANCELLED\n")
         if argv[0] == "scontrol":
-            return (f"JobId=9 JobName={name('9')} JobState=RUNNING ExitCode=0:0\n"
-                    f"JobId=10 JobName={name('10')} JobState=COMPLETED ExitCode=7:0\n")
-        assert argv == ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P",
-                        "-j", "3,4,5,6,7,8", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit")
-        return (f" 3 | {name('3')} | COMPLETED |0:0|2026-10-13T08:00:00\n"
-                f"4|{name('4')}|FAILED|7:0|2026-10-13T08:00:00\n"
-                f"5|{name('5')}|CANCELLED by 1000|0:15|2026-10-13T08:00:00\n"
-                f"6|{name('6')}|COMPLETED||2026-10-13T08:00:00\n"
-                f"7|{name('7')}|COMPLETED|invalid|2026-10-13T08:00:00\n"
-                f"8|{name('8')}|COMPLETED|0:9|2026-10-13T08:00:00\n"
-                f"3|{name('3')}|FAILED|7:0|2026-10-14T08:00:00|extra\n"
-                f"3_1|{name('3')}|FAILED|7:0|2026-10-14T08:00:00\n"
-                "3|other-job|FAILED|7:0|2026-10-14T08:00:00\n")
+            rows = ["JobId=9 JobName=other-job JobState=FAILED ExitCode=7:0"]
+            rows += [f"JobId={i} JobName={name(str(i))} JobState={state} ExitCode={code} "
+                     "WorkDir=/scratch/ JobState=FAILED ExitCode=7:0"
+                     for i, state, code in [(9, "RUNNING", "0:0"), (9, "RUNNING", "0:0"),
+                                             (10, "COMPLETED", "7:0"), (14, "COMPLETED", "0:0"),
+                                             (11, "RUNNING", "0:0"),
+                                             (11, "COMPLETED", "0:0"), (11, "RUNNING", "0:0")]]
+        else:
+            assert argv == ("sacct", "-M", "test", "--local", "-X", "--duplicates", "-n", "-P",
+                            "-j", "12,13,3,4,5,6,7,8", "--format=JobIDRaw,JobName%64,State%32,ExitCode,Submit")
+            rows = [f" {i} | {name(str(i))} | {state} |{code}|2026-10-13T08:00:00"
+                    for i, state, code in [(3, "COMPLETED", "0:0"), (4, "FAILED", "7:0"),
+                                           (5, "CANCELLED by 1000", "0:15"), (6, "COMPLETED", ""),
+                                           (7, "COMPLETED", "invalid"), (8, "COMPLETED", "0:9")]]
+            rows += [f"3|{name('3')}|FAILED|7:0|2026-10-14T08:00:00|extra",
+                     f"3_1|{name('3')}|FAILED|7:0|2026-10-14T08:00:00",
+                     "3|other-job|FAILED|7:0|2026-10-14T08:00:00"]
+            for i in ("12", "13"):
+                rows += [f"{i}|{name(i)}|{state}|{code}|2026-10-13T{hour}:00:00"
+                         for hour, state, code in [("09", "COMPLETED", "0:0"), ("09", "FAILED", "7:0"),
+                                                    ("10", "COMPLETED", "0:0")]]
+                rows.append(f"{i}|other-job|RUNNING|0:0|2026-10-14T10:00:00")
+            rows += [f"13|{name('13')}|{state}|{code}|2026-10-13T10:00:00"
+                     for state, code in [("FAILED", "7:0"), ("COMPLETED", "0:0")]]
+        return "\n".join(reversed(rows) if reverse else rows)
+
     monkeypatch.setattr(slurm, "_scheduler_output", output)
-    replies = SlurmBackend.status([handle(str(i), cluster="test") for i in [3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 1]])
+    replies = SlurmBackend.status([handle(str(i), cluster="test") for i in [3, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 1]])
     assert [(r["state"], r["return_code"]) for r in replies] == [
         ("finished", 0), ("running", None), ("queued", None), ("failed", 7), ("cancelled", -15),
-        ("finished", None), ("finished", None), ("failed", -9),
-        ("running", None), ("failed", 7), ("running", None),
+        ("finished", None), ("finished", None), ("failed", -9), ("running", None), ("failed", 7),
+        ("unknown", None), ("finished", 0), ("unknown", None), ("finished", 0), ("running", None),
     ]
+    assert replies[10]["error"] == "Ambiguous Slurm controller states"
+    assert replies[12]["error"] == "Ambiguous Slurm accounting attempts"
     assert calls == ["squeue", "scontrol", "sacct"]
 
 
@@ -622,63 +640,6 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
     assert all(kind == "out" for kind, _ in data)
     assert b"".join(chunk for _, chunk in data) == (b"hello\n" if output is not False else b"")
     assert delivery["output_drained"] is (output is not False)
-
-
-@pytest.mark.parametrize("reverse, latest_conflict", [(False, True), (True, False)])
-def test_accounting_uses_latest_matching_attempt_and_reports_conflict(monkeypatch, reverse, latest_conflict):
-    marker = name()
-    rows = [
-        f"123|{marker}|COMPLETED|0:0|2026-10-13T09:00:00",
-        f"123|{marker}|FAILED|7:0|2026-10-13T09:00:00",
-        f"123|{marker}|COMPLETED|0:0|2026-10-13T10:00:00",
-        "123|other-job|RUNNING|0:0|2026-10-14T10:00:00",
-    ]
-    if latest_conflict:
-        rows.extend([f"123|{marker}|FAILED|7:0|2026-10-13T10:00:00",
-                     f"123|{marker}|COMPLETED|0:0|2026-10-13T10:00:00"])
-    if reverse:
-        rows.reverse()
-
-    def output(argv):
-        if argv[0] == "squeue":
-            return f"123|{marker}|CANCELLED"
-        if argv[0] == "scontrol":
-            return ""
-        assert argv[0] == "sacct" and "--duplicates" in argv
-        return "\n".join(rows)
-
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    facts = SlurmBackend.status([handle()])[0]
-    if latest_conflict:
-        assert (facts["state"], facts["return_code"], facts["error"]) == (
-            "unknown", None, "Ambiguous Slurm accounting attempts")
-    else:
-        assert (facts["state"], facts["return_code"]) == ("finished", 0)
-
-
-@pytest.mark.parametrize("reverse, states, expected, code", [
-    (False, ("COMPLETED",), "finished", 0),
-    (True, ("RUNNING", "RUNNING"), "running", None),
-    (False, ("RUNNING", "COMPLETED", "RUNNING"), "unknown", None),
-])
-def test_controller_matches_identity_and_rejects_conflicting_records(monkeypatch, reverse, states, expected, code):
-    rows = ["JobId=123 JobName=another-job JobState=FAILED ExitCode=7:0"]
-    rows += [f"JobId=123 JobName={name()} JobState={state} ExitCode=0:0 "
-             "WorkDir=/scratch/ JobState=FAILED ExitCode=7:0" for state in states]
-    if reverse:
-        rows.reverse()
-
-    def output(argv):
-        if argv[0] == "squeue":
-            return ""
-        assert argv[0] == "scontrol"
-        return "\n".join(rows)
-
-    monkeypatch.setattr(slurm, "_scheduler_output", output)
-    facts = SlurmBackend.status([handle()])[0]
-    assert (facts["state"], facts["return_code"]) == (expected, code)
-    if expected == "unknown":
-        assert facts["error"] == "Ambiguous Slurm controller states"
 
 
 @pytest.mark.parametrize("source, scenario", [
