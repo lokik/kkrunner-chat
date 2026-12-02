@@ -147,7 +147,7 @@ class Run:
         files = spec.files
         directory = WorkingDirectory(spec.directory)
         if not target.is_local:
-            spec.require_named_files(files, message="Remote execution requires named files")
+            spec.require_named_files(message="Remote execution requires named files")
         record = RunRecord.new(
             files=files, metadata=metadata,
             processing_required=process_result is not None if processing_required is None else processing_required,
@@ -820,9 +820,6 @@ class Run:
 
     def _execute_native(self, *, request=None, on_submitted=None, submit_only=False):
         """Own the native lifecycle on the synchronous calling thread."""
-        if submit_only and not self.detached:
-            from kkrunner.backends.contracts import UnsupportedCapability
-            raise UnsupportedCapability("This execution requires run()")
         with self._control_lock:
             if self._native_scope is not None:
                 raise RuntimeError("Run already has an active caller")

@@ -73,35 +73,33 @@ def prepare_mpi(request):
     """Return argv, whether to use stdin, and an optional warning on the execution host."""
     import errno
     import os
-    import shutil
 
     argv, use_stdin, mpi = select_payload(request)
+    directory = request.get("directory")
     warning = None
     launcher = mpi.get("launcher") if mpi is not None else None
-    if mpi is not None and not launcher:
-        affinity = getattr(os, "sched_getaffinity", None)
-        serial = not mpi.get("required") and affinity is not None and len(affinity(0)) == 1
-        if not serial:
-            if os.environ.get("SLURM_NODELIST") and shutil.which("srun"):
-                launcher = ("srun",)
-            else:
-                for candidate in ("mpirun", "mpirun.opmpirun", "mpirun.mpich", "mpiexec"):
-                    if shutil.which(candidate):
-                        launcher = (candidate,)
-                        break
     if launcher:
-        # MPI can hide an exec failure behind launcher-specific diagnostics.
-        validate_executable(launcher[0], directory=request.get("directory"))
-        validate_executable(argv[0], directory=request.get("directory"))
-        return mpi_command(launcher, mpi.get("process_count"), argv), use_stdin, warning
-    if mpi is not None:
+        validate_executable(launcher[0], directory=directory)
+    elif mpi is not None:
+        affinity = getattr(os, "sched_getaffinity", None)
+        if mpi.get("required") or affinity is None or len(affinity(0)) != 1:
+            candidates = ("srun",) if os.environ.get("SLURM_NODELIST") else ()
+            for candidate in (*candidates, "mpirun", "mpirun.opmpirun", "mpirun.mpich", "mpiexec"):
+                try:
+                    validate_executable(candidate, directory=directory)
+                except (FileNotFoundError, PermissionError):
+                    continue
+                launcher = (candidate,)
+                break
+    if mpi is not None and not launcher:
         if mpi.get("required"):
             raise FileNotFoundError(errno.ENOENT, "MPI was requested but no MPI launcher was found")
         if mpi.get("warning", True):
             warning = "MPI autodetection did not find an MPI launcher; the calculation will run without MPI."
         argv, use_stdin = request["argv"], True
-    validate_executable(argv[0], directory=request.get("directory"))
-    return argv, use_stdin, warning
+    # MPI can hide an exec failure behind launcher-specific diagnostics.
+    validate_executable(argv[0], directory=directory)
+    return (mpi_command(launcher, mpi.get("process_count"), argv) if launcher else argv), use_stdin, warning
 
 
 @portable
