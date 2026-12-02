@@ -32,17 +32,13 @@ def archive_compression(target):
     if archive_compression not in cache:
         requested = ("zstd", "gz") if target.compression == "auto" else (target.compression,)
         local = archive_compressions(requested)
-        common = (set(local).intersection(
-            target.call(Operation.standalone(archive_compressions), local),
-        ) if local else set())
-        for name in requested:
-            if name in common:
-                cache[archive_compression] = "zst" if name == "zstd" else name
-                break
-        else:
+        remote = target.call(Operation.standalone(archive_compressions), local) if local else ()
+        name = next((name for name in local if name in remote), None)
+        if name is None:
             raise ValueError(
                 f"Archive compression {target.compression!r} is not supported on both hosts"
             )
+        cache[archive_compression] = "zst" if name == "zstd" else name
     return cache[archive_compression]
 
 
@@ -65,14 +61,17 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         )
         if not isinstance(digests, dict) or digests.keys() != members.keys():
             raise OSError("Incomplete file transfer receipt")
-        for name, value in digests.items():
-            if members[name][1] is not False:
-                if (not isinstance(value, str) or len(value) != 64
-                        or any(ch not in "0123456789abcdef" for ch in value)):
-                    raise OSError("Invalid file transfer digest")
-            elif value is not None:
-                raise OSError("Unexpected file transfer digest")
-        return {os.fspath(destination_root / name): digests[name] for name in members}
+        uploaded = {}
+        for name, (_, policy) in members.items():
+            value = digests[name]
+            valid = (value is None if policy is False else
+                     isinstance(value, str) and len(value) == 64
+                     and all(ch in "0123456789abcdef" for ch in value)
+                     and (policy is True or value == policy))
+            if not valid:
+                raise OSError("Invalid file transfer digest")
+            uploaded[os.fspath(destination_root / name)] = value
+        return uploaded
 
     if results is None:
         results = {}
