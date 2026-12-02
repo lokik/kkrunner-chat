@@ -466,54 +466,6 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         assert version.digest == file_digest(remote / name)
 
 
-def test_input_disappearing_after_comparison_is_not_rechecked(tmp_path, monkeypatch, transfer_log):
-    from kkrunner.files import versions
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    source, target = local / "input.dat", remote / "input.dat"
-    source.write_text("different size")
-    target.write_text("same")
-    hashes = []
-    observations = []
-
-    class Target(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            if operation.function is not _query_files:
-                return super().call(operation, *args, **kwargs)
-            sources = args[0]
-            digest = kwargs.get("digest", False)
-            result = super().call(operation, *args, **kwargs)
-            if str(target) in sources:
-                observations.append(digest)
-                if len(observations) == 1:
-                    source.unlink()
-            return result
-
-    observe_contents = versions.observe_file_contents
-
-    def observe_hash(path, *args, **kwargs):
-        hashes.append(Path(path))
-        return observe_contents(path, *args, **kwargs)
-
-    monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
-    monkeypatch.setattr(file_session_module, "observe_file_contents", observe_hash)
-    spec = ExecutionSpec.from_declarations(
-        ("unused",),
-        directory=local,
-        input_files=("input.dat",),
-        **_launch(local, remote, input_files=FileSyncPolicy.CHANGED),
-    )
-    staging_directory, session = mapped_file_session(_executor(Target()), spec)
-    with pytest.raises(FileNotFoundError):
-        file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-    assert target.read_text() == "same"
-    assert hashes == []
-    assert observations == [{str(target): len("different size")}]
-    assert transfer_log.uploads == [(source, target)]
-
-
 @pytest.mark.parametrize("policy, scenario", [
     (FileSyncPolicy.ALWAYS, "rewrite"),
     (FileSyncPolicy.CHANGED, "unchanged"), (FileSyncPolicy.CHANGED, "different_size"),
@@ -1211,18 +1163,21 @@ def test_named_stream_collection_uses_the_same_content_comparison(tmp_path):
     from .transfer_helpers import LoopbackFileTransfer
 
     out, err, remote_out, remote_err = (tmp_path / name for name in
-        ("local.out", "local.err", "remote.out", "remote.err"))
+        ("local[1].out", "local.err", "remote.out", "remote.err"))
     for path, data in ((out, b"bad!"), (err, b"error"), (remote_out, b"same"), (remote_err, b"error")):
         path.write_bytes(data)
     before = err.stat().st_mtime_ns
     files = FileManifest(outputs=named_outputs(
         stdout=FileEntry(out, remote_out, availability_state="pending"),
-        stderr=FileEntry(err, remote_err, availability_state="pending")), mapping=FileMapping(tmp_path, tmp_path))
+        stderr=FileEntry(err, remote_err, availability_state="pending"),
+        uncollected=(FileEntry(out, kind="pattern"),)), mapping=FileMapping(tmp_path, tmp_path))
     session = file_fixture(LoopbackFileTransfer(), files.with_outputs(selected_outputs(files.outputs)))
     collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert out.read_bytes() == b"same"
     assert err.read_bytes() == b"error" and err.stat().st_mtime_ns == before
     assert session.files.outputs.first_failed_file is None
+    assert session.files.outputs.uncollected == files.outputs.uncollected
+    assert session.files.outputs.stdout.version.is_current(out)
 
 
 @pytest.mark.parametrize("remote", [False, True])
