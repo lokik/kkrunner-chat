@@ -101,12 +101,13 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job._native_scope is None
 
 
-@pytest.mark.parametrize("delivered, drained, state, delivery_error", [
-    (0, None, RunState.FINISHED, False), (3, False, RunState.FINISHED, False),
-    (6, True, RunState.FINISHED, False),
-    (0, None, RunState.FINISHED, True), (0, None, RunState.CANCELLED, True),
+@pytest.mark.parametrize("delivered, drained, state, failure", [
+    (0, None, RunState.FINISHED, None), (3, False, RunState.FINISHED, None),
+    (6, True, RunState.FINISHED, None),
+    (0, None, RunState.FINISHED, "delivery"), (0, None, RunState.CANCELLED, "delivery"),
+    *((0, False, RunState.FINISHED, error) for error in ("io", "interrupt", "pending", "unobserved")),
 ])
-def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered, drained, state, delivery_error):
+def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered, drained, state, failure):
     path = tmp_path / "out"
     data = b"saved\n"
     path.write_bytes(data)
@@ -114,7 +115,8 @@ def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered
     extras = (tmp_path / "err", tmp_path / "other-result.dat")
     for extra in extras:
         extra.write_bytes(data)
-    seen, processed = [], []
+    seen, processed, calls = [], [], []
+
     def process(outcome):
         assert all(file.read_bytes() == data for file in (path, *extras))
         assert (outcome.state, outcome.return_code) == (state, code)
@@ -122,44 +124,66 @@ def test_named_output_replay_after_native_completion(tmp_path, caplog, delivered
         return outcome
 
     class Target(LocalTarget):
-        async def open_call(self, operation, argument, on_output, **options):
+        async def follow(self, operation, identity, on_output, **options):
             if operation.backend is None:
-                return await super().open_call(operation, argument, on_output, **options)
+                calls.append("replay")
+                assert run.state is state and run.record.return_code == code
+                if failure == "interrupt":
+                    raise KeyboardInterrupt("replay interrupted")
+                if failure == "io":
+                    raise OSError("replay failed")
+                return await super().follow(operation, identity, on_output, **options)
+            calls.append("native")
+            if delivered:
+                on_output(data[:delivered], "out", offset=0)
+            facts = {"state": state.value, "return_code": code}
+            if failure == "delivery":
+                facts["output_error"] = "FOLLOW stream truncated"
+            if failure in ("pending", "unobserved"):
+                facts["output_pending"] = True if failure == "pending" else None
+            if drained is not None:
+                facts["output_drained"] = drained
+            return decode_reply(facts)
 
-            async def invoke(emit):
-                if delivered:
-                    await emit("out", data[:delivered], offset=0)
-                facts = {"state": state.value, "return_code": code}
-                if delivery_error:
-                    facts["output_error"] = "FOLLOW stream truncated"
-                if drained is not None:
-                    facts["output_drained"] = drained
-                await emit("terminal", facts)
+        def call(self, operation, *args, **kwargs):
+            assert operation.method != "status", "Confirmed native receipt requires no further status query"
+            return super().call(operation, *args, **kwargs)
 
-            async def send(command):
-                pytest.fail("The listener was registered before observation")
-
-            return Call(invoke, send, on_output=on_output, **{
-                key: value for key, value in options.items()
-                if key in ("output", "submitting", "decode")})
-
+    delivery_error = failure == "delivery"
     spec = ExecutionSpec.from_declarations(("unused",), directory=tmp_path, output_file=path,
         **(dict(error_file=extras[0], output_files=(extras[1],)) if delivery_error else {}))
     processor = process if delivery_error else None
-    record = Run.create(spec, target=Target(), backend=BackendConfig("direct"), process_result=processor).record
-    run = Run(record=replace(record, state=RunState.RUNNING,
-        file_state=RunFileState.WAITING, execution=record.execution.submitted("saved")),
-        process_result=processor,
+    record = Run.create(spec, target=Target(), backend=BackendConfig("psij" if failure and not delivery_error else "direct"),
+                        process_result=processor).record
+    run = Run(record=replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
+        execution=record.execution.submitted("saved")), process_result=processor,
         output_listener=None if delivery_error else lambda text, kind: seen.append(text))
+    if failure in ("io", "interrupt", "pending", "unobserved"):
+        if failure == "interrupt":
+            with pytest.raises(KeyboardInterrupt, match="replay interrupted"):
+                drive_native(run)
+        else:
+            drive_native(run)
+        assert run.state is RunState.FINISHED and run.record.return_code == 0
+        if failure in ("pending", "unobserved"):
+            assert calls == ["native"] and run.file_state == RunFileState.WAITING
+        else:
+            assert calls == ["native", "replay"]
+            if failure == "io":
+                assert "Output delivery failed: replay failed" in caplog.text
+        return
+
     outcome = run.wait()
     assert (outcome.state, outcome.return_code, run.backend_id) == (state, code, "saved")
     assert run.record.failure_phase is None and run.exception is None
     assert all(entry.availability_state == "available" for entry in run.record.files.outputs.entries)
     if delivery_error:
+        assert calls == ["native"]
         assert processed == ([outcome] if state is RunState.FINISHED else [])
         assert run.file_state == (RunFileState.POSTPROCESSED if processed else RunFileState.DONE)
         assert "FOLLOW stream truncated" in caplog.text
     else:
+        assert calls == (["native"] if drained else ["native", "replay"])
         assert "".join(seen) == data.decode() and run.file_state == RunFileState.DONE
 
 
@@ -205,43 +229,6 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
         future.result(timeout=5)
     assert (run.state, run.record.return_code, run.backend_id) == (RunState.FAILED, 7, "existing")
     assert manager.store.get(run.id) == run.record
-
-
-@pytest.mark.parametrize("failure", ["io", "interrupt", "pending", "unobserved"])
-def test_native_receipt_is_committed_before_optional_replay(failure, caplog, monkeypatch):
-    calls = []
-    class Target(TransportTarget):
-        async def follow(self, operation, identity, on_output, **options):
-            if operation.backend is not None:
-                calls.append("native")
-                return decode_reply({"state": "finished", "return_code": 0,
-                    "output_pending": {"pending": True, "unobserved": None}.get(failure, False),
-                    "output_drained": False})
-            calls.append("replay")
-            assert run.record.state is RunState.FINISHED and run.record.return_code == 0
-            if failure == "interrupt":
-                raise KeyboardInterrupt("replay interrupted")
-            raise OSError("replay failed")
-
-        def call(self, *args, **kwargs):
-            pytest.fail("Confirmed native receipt requires no further status query")
-
-    run = native_call_run(BackendConfig("psij"), Target(), backend_id="accepted", detached=True)
-    run.add_output_listener(lambda *_: None)
-    options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
-    monkeypatch.setattr(run, "_configure_observation", lambda **_: options)
-    if failure == "interrupt":
-        with pytest.raises(KeyboardInterrupt, match="replay interrupted"):
-            run._execute_native()
-    else:
-        run._execute_native()
-    assert run.record.state is RunState.FINISHED and run.record.return_code == 0
-    if failure in ("pending", "unobserved"):
-        assert calls == ["native"] and run.record.file_state is RunFileState.WAITING
-    else:
-        assert calls == ["native", "replay"]
-        if failure == "io":
-            assert "Output delivery failed: replay failed" in caplog.text
 
 
 @pytest.mark.parametrize("observation_failure, confirmed", [

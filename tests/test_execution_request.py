@@ -167,6 +167,11 @@ def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
 
 @pytest.mark.parametrize("backend, invalid", [
     ("direct", "path"), ("supervised", "detachment"), ("psij", "mpi_stdin"), ("slurm", "path"),
+    *(("direct", (field, pair, diagnostic)) for field in ("protected_declarations", "output_declarations")
+      for pair, diagnostic in (
+        *(([path, "file"], "canonical absolute paths") for path in (None, "", 3, "relative", "/work/../file")),
+        (["/work/file", "invalid"], "kind or pair"), (["/work/file"], "kind or pair"), ("/work/file", "kind or pair"),
+      )),
 ])
 def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, invalid):
     from tests._helpers import capture_stream
@@ -180,7 +185,10 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
         "argv": [sys.executable, "-c", "pass"], "directory": str(tmp_path),
         "detached": backend != "direct", "output_declarations": [[str(stale), "file"]],
     }
-    if invalid == "path":
+    if isinstance(invalid, tuple):
+        field, pair, diagnostic = invalid
+        request.setdefault(field, []).append(pair)
+    elif invalid == "path":
         request["output_declarations"].append(["relative", "tree"])
         diagnostic = "canonical absolute paths"
     elif invalid == "detachment":
@@ -234,24 +242,6 @@ def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, b
         validate_request(dict(request, mpi=dict(request["mpi"], required=False)))
     request["mpi"]["launcher"].append("extra")
     assert spec.mpi.launcher == ("mpiexec", "-n", "4")
-
-
-@pytest.mark.parametrize("field", ["protected_declarations", "output_declarations"])
-def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(tmp_path, field):
-    from kkrunner.backends.support.messages import validate_request
-
-    request = {"argv": ["true"], "directory": str(tmp_path), "detached": False,
-               "stdin": None, "output_file": None}
-    path = str(tmp_path / "file")
-    validate_request(dict(request, **{field: [[path, "file"]]}))
-    for invalid in (None, "", 3, "relative", path + "/../other"):
-        with pytest.raises(ValueError, match="Target file paths"):
-            validate_request(dict(request, **{field: [[path, "file"], [invalid, "file"]]}))
-    with pytest.raises(ValueError, match="kind or pair"):
-        validate_request(dict(request, **{field: [[path, "invalid"]]}))
-    for invalid in ([[path]], [path]):
-        with pytest.raises(ValueError):
-            validate_request(dict(request, **{field: invalid}))
 
 
 @pytest.mark.parametrize("field", ["stdin", "output_file", "error_file"])
