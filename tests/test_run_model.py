@@ -42,8 +42,10 @@ def test_manifest_availability_validation_is_shared_with_file_entry(state, messa
 
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
 def test_sync_policies_survive_manifest_roundtrip(tmp_path, policy):
-    plan = FileManifest.from_declarations(directory=tmp_path, input_sync=policy, output_sync=policy)
-    assert (plan.input_sync, plan.output_sync) == (policy.value, policy.value)
+    policies = list(FileSyncPolicy)
+    other = policies[(policies.index(policy) + 1) % len(policies)]
+    plan = FileManifest.from_declarations(directory=tmp_path, input_sync=policy, output_sync=other)
+    assert (plan.input_sync, plan.output_sync) == (policy.value, other.value)
     assert FileManifest.from_dict(asdict(plan)) == plan
 
 

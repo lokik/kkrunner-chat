@@ -32,4 +32,6 @@ def test_missing_required_input_prevents_any_upload(tmp_path, transfer_log, miss
     assert (run.state, run.file_state) == (RunState.NEW, RunFileState.FAILED)
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
     assert run.backend_id is None and run.exception is caught.value
+    assert run.record.execution.directory.remote == str(remote)
+    assert run.record.files.mapping == FileMapping(local, remote)
 

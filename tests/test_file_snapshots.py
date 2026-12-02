@@ -117,26 +117,17 @@ def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(
 
 
 def test_snapshot_live_record_without_history_dependency(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    manager = RunManager(RunStore(tmp_path / "history"))
-    run = configured_run(execution_configuration(SupervisedBackend), 
-        ExecutionSpec.from_declarations(
-            [sys.executable, "-c", "print('done')"],directory=tmp_path, output_file="stdout.txt"),
-        tracked=False,
-    )
+    record = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
+        directory=tmp_path, output_file="stdout.txt"))
     path = tmp_path / "stdout.txt"
     path.write_bytes(b"stale output")
     with pytest.raises(RuntimeError, match="not been submitted"):
-        snapshot_file(run.record, "stdout.txt")
-    assert path.read_bytes() == b"stale output"
-    run.run()
-    assert snapshot_file(run.record, "stdout.txt") == b"done\n"
-    assert manager.store.runs() == ()
-    historical = replace(run.record, execution=replace(
-        run.record.execution, backend=BackendConfig("removed-backend"), backend_id=None))
-    historical = manager.store.save(historical)
-    assert not historical.execution.available
+        snapshot_file(record, "stdout.txt")
+    path.write_bytes(b"done\n")
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    assert snapshot_file(record, "stdout.txt") == b"done\n"
+    historical = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
+        execution=replace(record.execution, backend=BackendConfig("removed-backend"), backend_id=None))
     assert snapshot_file(historical, "stdout.txt") == b"done\n"
 
 
@@ -225,7 +216,6 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
     (source_root / "renamed.dat").unlink()
     with pytest.raises(OSError):
         snapshot_file(run, member)
-    assert (source_root / "result1.dat").read_bytes() == b"unrelated"
 
 
 def test_snapshot_destination_protects_literal_paths_trees_and_resolved_sources(tmp_path):

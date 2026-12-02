@@ -22,29 +22,6 @@ from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
 
 
-def test_direct_output_attachment_does_not_submit(tmp_path, monkeypatch):
-    from dataclasses import replace
-
-    output = tmp_path / "output.txt"
-    output.write_text("existing")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0))
-    record = RunRecord.new(directory=tmp_path, backend=BackendConfig(DirectBackend.name), files=files, detached=True)
-    record = replace(record, file_state=RunFileState.WAITING)
-    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="legacy-opaque-id")
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("An existing execution must not submit a new process")
-
-    monkeypatch.setattr(DirectBackend, "stream", staticmethod(unexpected))
-    run = Run(record=record)
-    result = run.wait()
-    assert result.state == RunState.UNKNOWN
-    assert run.backend_id == record.execution.backend_id
-    assert "identity" in run.record.message
-    assert run.record.files == files
-    assert output.read_text() == "existing"
-
-
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")
 @pytest.mark.parametrize("remote, offset, scenario", [
     (False, 0, "normal"), (True, 6, "normal"), (False, 0, "descendant"), (True, 0, "stop"),

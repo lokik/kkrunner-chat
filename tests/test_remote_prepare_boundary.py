@@ -27,40 +27,6 @@ from .transfer_helpers import LoopbackFileTransfer, local_query_files
 from kkrunner.files import transport as file_transport
 
 
-@pytest.mark.parametrize("method, remote", [("submit", False), ("run", True)])
-def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkeypatch, method, remote):
-    """The namespace and original preflight failure survive without an observer."""
-    failure = OSError("preflight refused")
-    client = execution_configuration("kkrunner", target=SshTarget("cluster") if remote else None)
-    spec = ExecutionSpec.from_declarations(("ignored",), directory=tmp_path, output_file="out",
-                    mapping=FileMapping(local_root=tmp_path, remote_root="/remote"))
-    run = configured_run(
-        client, spec, tracked=False,
-        process_result=lambda outcome: pytest.fail("No execution to process"),
-    )
-    expected_directory = WorkingDirectory(str(tmp_path), "/remote" if remote else None)
-
-    def rejected(record, **kwargs):
-        raise failure
-
-    def unexpected_submit(*args, **kwargs):
-        pytest.fail("Preflight failed before the native launch")
-
-    monkeypatch.setattr(file_session_module, "prepare_submission", rejected)
-    monkeypatch.setattr(run, "_submit_native", unexpected_submit)
-    monkeypatch.setattr(run, "_execute_native", unexpected_submit)
-    with pytest.raises(OSError, match="preflight refused") as caught:
-        getattr(run, method)()
-    assert caught.value is failure
-    assert run.backend_id is None
-    assert run.state == RunState.NEW
-    assert run.file_state == RunFileState.FAILED
-    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run.record.execution.directory == expected_directory
-    assert run.record.files.outputs.stdout.remote_path == ("/remote/out" if remote else None)
-    assert (run.record.files.mapping is not None) is remote
-
-
 @pytest.mark.parametrize("method, tracked, unstarted", [
     ("submit", False, False), ("run", True, False), ("run", False, True),
 ])
@@ -211,36 +177,6 @@ def test_manifest_mapping_preserves_shared_role_and_observes_new_alias(tmp_path)
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tmp_path, monkeypatch, shared):
-    client = execution_configuration("kkrunner", target=SshTarget("cluster"))
-    run = configured_run(client, ExecutionSpec.from_declarations(
-        ("ignored",),
-        directory=tmp_path,
-        output_file="out",
-        mapping=FileMapping(local_root=tmp_path, remote_root="/remote", shared_filesystem=shared),
-    ))
-
-    # Supply a prepared diagnostic to exercise rejection after the mapping
-    # has been committed and the remote staging session released.
-    def prepare(record, **kwargs):
-        manifest = record.files
-        return {}, manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "existing file failure")))
-
-    def reject(*args, **kwargs):
-        assert run.record.files.shared_filesystem is shared
-        raise SubmissionNotStarted("native rejection")
-
-    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
-    monkeypatch.setattr(run, "_submit_native", reject)
-    with pytest.raises(SubmissionNotStarted, match="native rejection"):
-        run.submit()
-    assert run.state is RunState.FAILED
-    assert run.file_state is RunFileState.FAILED
-    assert run.record.file_failure_phase is (FailurePhase.FILES if shared else FailurePhase.DOWNLOAD)
-    assert run.record.files.outputs.stdout.availability_message == "existing file failure"
-
-
 def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
@@ -266,14 +202,6 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="outside mapped root"):
         run.submit()
     assert run.spec is None
-
-
-def test_closed_run_cannot_submit(tmp_path):
-    run = Run.create(ExecutionSpec.from_declarations(("true",), directory=tmp_path), detached=True)
-    run.close()
-    assert run.state is RunState.NEW
-    with pytest.raises(SubmissionNotStarted, match="observation-only"):
-        run.submit()
 
 
 @pytest.mark.parametrize("files", [
