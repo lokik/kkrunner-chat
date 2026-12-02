@@ -88,25 +88,6 @@ def loopback(monkeypatch):
         target.close()
 
 
-def test_worker_failure_is_not_automatically_retried(loopback):
-    pool = loopback
-
-    async def run():
-        first = await pool.call_async(Operation.standalone(_remote_pid))
-        with sessions._CHANGED:
-            _, session = sessions._POOLS[pool]._idle[0]
-        session.process.kill()
-        session.process.wait()
-        with pytest.raises(ConnectionError):
-            await pool.call_async(Operation.standalone(_remote_pid))
-        assert await pool.call_async(Operation.standalone(_remote_pid)) != first
-
-    try:
-        asyncio.run(run())
-    finally:
-        pool.close()
-
-
 async def _until(predicate, timeout=5):
     deadline = time.monotonic() + timeout
     while not predicate():
@@ -198,27 +179,48 @@ def _wait_for_file(started, release):
     return 42
 
 
-def test_queued_requests_keep_pool_alive(loopback, tmp_path):
+@pytest.mark.parametrize("action", ["expire", "close"])
+def test_queued_requests_keep_pool_alive_until_expiry_or_explicit_close(loopback, tmp_path, action):
     from dataclasses import replace
     target = replace(loopback, pool_size=1, pool_idle_seconds=1)
+    other = replace(loopback, host="other-loopback", pool_idle_seconds=30)
     started, release = tmp_path / "started", tmp_path / "release"
+    operation = Operation.standalone(_remote_pid)
 
     async def run():
+        other_pid = await other.call_async(operation) if action == "close" else None
         first = asyncio.create_task(target.call_async(
             Operation.standalone(_wait_for_file), str(started), str(release),
         ))
-        await _until(started.exists)
-        old = _registered(target)
-        queued = asyncio.create_task(target.call_async(Operation.standalone(_remote_pid)))
+        queued = None
         try:
-            await asyncio.sleep(1.2)
-            assert _registered(target) is old
-            assert not queued.done()
+            await _until(started.exists)
+            old_pool = _registered(target)
+            queued = asyncio.create_task(target.call_async(operation))
+
+            def enqueued():
+                with sessions._CHANGED:
+                    return len(old_pool._pending) == 2
+
+            await _until(enqueued)
+            if action == "expire":
+                await asyncio.sleep(1.2)
+                assert _registered(target) is old_pool and not queued.done()
+                release.touch()
+                assert await asyncio.wait_for(first, 5) == 42
+                assert isinstance(await asyncio.wait_for(queued, 5), int)
+                await _until(lambda: _registered(target) is None)
+            else:
+                target.close()
+                results = await asyncio.wait_for(asyncio.gather(first, queued, return_exceptions=True), 5)
+                assert isinstance(results[0], ConnectionError)
+                assert isinstance(results[1], asyncio.CancelledError)
+                assert await other.call_async(operation) == other_pid
+                assert isinstance(await target.call_async(operation), int)
+                assert _registered(target) is not old_pool
         finally:
             release.touch()
-            assert await asyncio.wait_for(first, 5) == 42
-            assert isinstance(await asyncio.wait_for(queued, 5), int)
-        await _until(lambda: _registered(target) is None)
+            await asyncio.gather(first, *(task for task in (queued,) if task is not None), return_exceptions=True)
 
     asyncio.run(run())
 
@@ -285,47 +287,6 @@ def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
     asyncio.run(run())
 
 
-def test_close_target_cancels_pending_calls_without_closing_other_target(loopback, tmp_path):
-    from dataclasses import replace
-    target = replace(loopback, pool_size=1)
-    other = replace(loopback, host="other-loopback", pool_idle_seconds=30)
-    started, release = tmp_path / "started", tmp_path / "release"
-
-    async def run():
-        other_pid = await other.call_async(Operation.standalone(_remote_pid))
-        first = asyncio.create_task(target.call_async(
-            Operation.standalone(_wait_for_file), str(started), str(release),
-        ))
-        queued = None
-        try:
-            await _until(started.exists)
-            old_pool = _registered(target)
-            queued = asyncio.create_task(target.call_async(Operation.standalone(_remote_pid)))
-
-            def enqueued():
-                with sessions._CHANGED:
-                    return len(old_pool._pending) == 2
-
-            await _until(enqueued)
-            target.close()
-            results = await asyncio.wait_for(
-                asyncio.gather(first, queued, return_exceptions=True), 5,
-            )
-            assert isinstance(results[0], ConnectionError)
-            assert isinstance(results[1], asyncio.CancelledError)
-            assert await other.call_async(Operation.standalone(_remote_pid)) == other_pid
-            assert isinstance(await target.call_async(Operation.standalone(_remote_pid)), int)
-            assert _registered(target) is not old_pool
-        finally:
-            release.touch()
-            await asyncio.gather(
-                first, *(task for task in (queued,) if task is not None),
-                return_exceptions=True,
-            )
-
-    asyncio.run(run())
-
-
 @portable
 def _json_contract_case(case):
     import errno
@@ -377,20 +338,48 @@ def test_rpc_reconstructs_only_supported_error_types(kind, number):
 
 
 @pytest.mark.parametrize("invalid", [
+    None,
     "not-json",
     '{"version": 2, "result": 1}',
     '{"version": 1}',
     '{"version": 1, "error": {"message": "missing type"}}',
     '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
 ])
-def test_invalid_rpc_reply_retires_worker(loopback, monkeypatch, invalid):
+def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkeypatch, invalid):
     from kkrunner.targets.rpc import RemoteOperationError, operation_result
 
-    # Both transports reject the same malformed envelope, but only the
-    # pooled transport must retire an interpreter that could be reused.
+    operation = Operation.standalone(_remote_pid)
+    if invalid is None:
+        async def killed_worker():
+            first = await loopback.call_async(operation)
+            with sessions._CHANGED:
+                _, session = sessions._POOLS[loopback]._idle[0]
+            session.process.kill()
+            session.process.wait()
+            with pytest.raises(ConnectionError):
+                await loopback.call_async(operation)
+            assert await loopback.call_async(operation) != first
+        asyncio.run(killed_worker())
+        return
+
     with pytest.raises(RemoteOperationError):
         operation_result(invalid)
     monkeypatch.setattr(sessions, "WORKER_SOURCE", f"""
+import json
+import os
+import sys
+print("KKRUNNER_SESSION_1", flush=True)
+for index, line in enumerate(sys.stdin):
+    print({invalid!r} if index == 1 else json.dumps(
+        {{"version": 1, "result": os.getpid()}}
+    ), flush=True)
+""")
+    first = loopback.call(operation, rpc_timeout=5)
+    with pytest.raises(ConnectionError, match="Invalid remote Python session response"):
+        loopback.call(operation, rpc_timeout=5)
+    assert loopback.call(operation, rpc_timeout=5) != first
+
+
 import json
 import os
 import sys

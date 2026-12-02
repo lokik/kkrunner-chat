@@ -365,38 +365,35 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
     asyncio.run(exercise())
 
 
-def test_plain_wait_creates_no_control_tasks(monkeypatch):
+@pytest.mark.parametrize("forward", [False, True])
+def test_wait_without_subscription_only_forwards_requested_completion(monkeypatch, forward):
     async def exercise():
-        terminal = asyncio.get_running_loop().create_future()
-        call = Call(lambda *_: terminal, AsyncMock())
-        facts = {"state": "finished"}
-        asyncio.get_running_loop().call_soon(terminal.set_result, facts)
-
-        def unexpected(*args, **kwargs):
-            pytest.fail("Unsubscribed wait must not create control tasks")
-
-        monkeypatch.setattr(asyncio, "create_task", unexpected)
-        assert await call.wait() is facts
-
-    asyncio.run(exercise())
-
-
-def test_completion_without_subscription_creates_only_completion_forwarder():
-    async def exercise():
-        terminal = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        terminal = loop.create_future()
         facts = {"state": "finished"}
 
         async def send(command):
-            assert command == b"complete"
+            assert forward and command == b"complete"
             terminal.set_result(facts)
 
         control = AsyncMock(side_effect=send)
         call = Call(lambda *_: terminal, control)
-        completion = asyncio.get_running_loop().create_future()
-        completion.set_result(None)
         try:
-            assert await asyncio.wait_for(call.wait(completion=completion), 1) == facts
-            control.assert_awaited_once()
+            if forward:
+                completion = loop.create_future()
+                completion.set_result(None)
+                assert await asyncio.wait_for(call.wait(completion=completion), 1) is facts
+                control.assert_awaited_once_with(b"complete")
+            else:
+                loop.call_soon(terminal.set_result, facts)
+
+                def unexpected(*args, **kwargs):
+                    pytest.fail("Unsubscribed wait must not create control tasks")
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(asyncio, "create_task", unexpected)
+                    assert await call.wait() is facts
+                control.assert_not_awaited()
         finally:
             await call.close()
 

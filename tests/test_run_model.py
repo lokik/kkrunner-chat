@@ -181,24 +181,26 @@ def test_submitted_uses_execution_backend_id_validation():
 
 
 def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
-    from kkrunner import ExecutionSpec
+    from kkrunner import ExecutionSpec, FileSpec
 
     spec = ExecutionSpec.from_declarations(
         argv=("unused",),
         directory=str(tmp_path),
         input_file="input.inp",
-        input_files=("input.inp", "other.inp", "other.inp", None),
+        input_files=("input.inp", FileSpec("other.inp", optional=True), FileSpec("other.inp", optional=True), None),
         output_file="stdout.out",
         error_file="stderr.err",
         output_files=("stdout.out", "stderr.err", "result.dat", None),
-        cache_files=("restart.pot", None),
+        cache_files=(FileSpec("restart.pot", optional=True), FileSpec("required-cache.pot"), None),
     )
     files = spec.files
     assert tuple(entry.local_path for entry in files.inputs) == (str(tmp_path / "input.inp"), str(tmp_path / "other.inp"))
     assert files.outputs.stdout.local_path == str(tmp_path / "stdout.out")
     assert files.outputs.stderr.local_path == str(tmp_path / "stderr.err")
     assert tuple(x.local_path for x in files.outputs.entries) == tuple(str(tmp_path / name) for name in ("stdout.out", "stderr.err", "result.dat"))
-    assert len(files.outputs.caches) == 1
+    assert [entry.optional for entry in files.outputs.caches] == [True, False]
+    assert files.input.local_path == str(tmp_path / "input.inp")
+    assert [entry.optional for entry in files.inputs] == [False, True]
     assert FileManifest.from_dict(asdict(files)) == files
 
 
@@ -232,9 +234,10 @@ def test_file_models_reject_unknown_sync_policies(name, model):
         (("same.pot",), (), ("same.pot",)),
         ((), ("same.dat",), ("same.dat",)),
         (("same.dat",), ("same.dat",), ()),
+        ((), (), ("standard.out",)),
     ),
 )
-def test_manifest_rejects_duplicate_non_stream_file_roles(tmp_path, input_files, output_files, cache_files):
+def test_manifest_rejects_duplicate_file_roles(tmp_path, input_files, output_files, cache_files):
     from kkrunner import ExecutionSpec
 
     spec = ExecutionSpec.from_declarations(
@@ -249,47 +252,6 @@ def test_manifest_rejects_duplicate_non_stream_file_roles(tmp_path, input_files,
     )
     with pytest.raises(ValueError, match="Duplicate file declaration"):
         spec.files
-
-
-def test_manifest_rejects_cache_aliasing_stdout(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(tmp_path),
-        input_file=None,
-        input_files=(),
-        output_file="standard.out",
-        error_file=None,
-        output_files=(),
-        cache_files=("standard.out",),
-    )
-    with pytest.raises(ValueError, match="Duplicate file declaration"):
-        spec.files
-
-
-def test_manifest_preserves_cache_optionality_and_roundtrips(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    from kkrunner import FileSpec
-
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(tmp_path),
-        input_file=None,
-        input_files=(),
-        output_file=None,
-        error_file=None,
-        stdin=None,
-        output_files=(),
-        cache_files=(
-            FileSpec(tmp_path / "optional-cache.pot", optional=True),
-            FileSpec(tmp_path / "required-cache.pot"),
-        ),
-    )
-    manifest = spec.files
-    assert tuple((cache.optional for cache in manifest.outputs.caches)) == (True, False)
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 @pytest.mark.parametrize("colliding_role", ["stdout", "stderr", "output", "cache"])
@@ -334,76 +296,23 @@ def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(
     assert tuple(entry.local_path for entry in ordinary_outputs(manifest.outputs)) == (str(tmp_path / "result"),)
 
 
-@pytest.mark.parametrize("primary_is_taskfile", [True, False])
-def test_primary_input_rejects_optional_taskfile_declaration(tmp_path, primary_is_taskfile):
-    from kkrunner import ExecutionSpec
+@pytest.mark.parametrize("case", ["primary-optional", "primary-alias", "optional-first", "required-first"])
+def test_input_declarations_cannot_disagree_on_requiredness(tmp_path, case):
+    from kkrunner import ExecutionSpec, FileSpec
 
-    from kkrunner import FileSpec
-
-    primary = tmp_path / "main.inp"
+    required = tmp_path / "main.inp"
+    optional = FileSpec(required, optional=True)
+    primary, inputs = {
+        "primary-optional": (optional, ()),
+        "primary-alias": (required, (optional,)),
+        "optional-first": (None, (optional, required)),
+        "required-first": (None, (required, optional)),
+    }[case]
     spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(tmp_path),
-        input_file=FileSpec(primary, optional=True) if primary_is_taskfile else primary,
-        input_files=() if primary_is_taskfile else (FileSpec(primary, optional=True),),
-        stdin=None,
-        output_file=None,
-        error_file=None,
-        output_files=(),
-        cache_files=(),
+        ("unused",), directory=tmp_path, input_file=primary, input_files=inputs,
     )
     with pytest.raises(ValueError, match="cannot be declared optional|Conflicting optionality"):
         spec.files
-
-
-@pytest.mark.parametrize("optional_first", [True, False])
-def test_duplicate_input_declarations_with_conflicting_optionality_fail(tmp_path, optional_first):
-    from kkrunner import ExecutionSpec
-
-    from kkrunner import FileSpec
-
-    optional = FileSpec(tmp_path / "auxiliary.dat", optional=True)
-    required = tmp_path / "./auxiliary.dat"
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(tmp_path),
-        input_file=None,
-        input_files=(optional, required) if optional_first else (required, optional),
-        stdin=None,
-        output_file=None,
-        error_file=None,
-        output_files=(),
-        cache_files=(),
-    )
-    with pytest.raises(ValueError, match="Conflicting optionality"):
-        spec.files
-
-
-def test_consistent_input_optionality_survives_duplicate_references(tmp_path):
-    from kkrunner import ExecutionSpec
-
-    from kkrunner import FileSpec
-
-    primary = tmp_path / "main.inp"
-    auxiliary = tmp_path / "auxiliary.dat"
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(tmp_path),
-        input_file=primary,
-        input_files=(primary, FileSpec(auxiliary, optional=True), FileSpec(auxiliary, optional=True)),
-        stdin=None,
-        output_file=None,
-        error_file=None,
-        output_files=(),
-        cache_files=(),
-    )
-    manifest = spec.files
-    assert manifest.input.local_path == str(primary)
-    assert not manifest.input.optional
-    assert [(item.local_path, item.optional) for item in manifest.inputs] == [
-        (str(primary), False), (str(auxiliary), True),
-    ]
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
 
 
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])

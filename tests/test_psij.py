@@ -240,20 +240,18 @@ def test_target_follow_reads_scheduler_files_only_on_request(monkeypatch, tmp_pa
     assert facts["state"] == "finished"
 
 
-def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch, tmp_path):
+@pytest.mark.parametrize("first_read_fails", [False, True])
+def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path, first_read_fails):
+    from kkrunner.support.growing_file_tail import follow_growing_files
 
     async def exercise():
         native = NativeJob()
         native.update("ACTIVE")
-        attachments = []
-        attached = asyncio.Event()
-        stopped = asyncio.Event()
-        received = asyncio.Event()
-        stdout = tmp_path / "stdout"
-        stdout.write_bytes(b"first\n")
+        attachments, attempts = [], []
+        attached, stopped, received = (asyncio.Event() for _ in range(3))
+        path = tmp_path / "stdout"
+        path.write_bytes(b"first\n")
         control = asyncio.StreamReader()
-        from kkrunner.support.growing_file_tail import follow_growing_files
-        original = follow_growing_files
 
         def attach(identity):
             attachments.append(identity)
@@ -261,8 +259,11 @@ def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch,
             return native
 
         async def tail(*args, **kwargs):
+            attempts.append(True)
             try:
-                return await original(*args, **kwargs)
+                if first_read_fails and len(attempts) == 1:
+                    raise PermissionError("cannot read output")
+                return await follow_growing_files(*args, **kwargs)
             finally:
                 stopped.set()
 
@@ -276,88 +277,38 @@ def test_psij_subscription_changes_do_not_attach_to_scheduler_again(monkeypatch,
         monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", tail)
         out = Sink()
         task = asyncio.create_task(PsijBackend.follow(
-            handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(stdout),
-            output=False, control=control,
+            handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(path),
+            output=first_read_fails, control=control,
         ))
         try:
             await asyncio.wait_for(attached.wait(), 2)
             assert out.getvalue() == b""
-            control.feed_data(b"follow\n")
-            await asyncio.wait_for(received.wait(), 2)
-            assert out.getvalue() == b"first\n"
-            control.feed_data(b"unfollow\n")
-            await asyncio.wait_for(stopped.wait(), 2)
-            stdout.write_bytes(b"first\nsecond\n")
+            if first_read_fails:
+                await asyncio.wait_for(stopped.wait(), 2)
+                assert not task.done()
+                control.feed_data(b"unfollow\nfollow\n")
+                await asyncio.wait_for(received.wait(), 2)
+            else:
+                control.feed_data(b"follow\n")
+                await asyncio.wait_for(received.wait(), 2)
+                control.feed_data(b"unfollow\n")
+                await asyncio.wait_for(stopped.wait(), 2)
+                path.write_bytes(b"first\nsecond\n")
             native.update("COMPLETED", 0)
             facts = await asyncio.wait_for(task, 2)
-            assert facts["return_code"] == 0
-            assert facts["output_drained"] is False
+            assert facts["state"] == "finished" and facts["return_code"] == 0
+            assert facts["output_drained"] is first_read_fails
+            if first_read_fails:
+                assert facts["output_error"] == "cannot read output"
             assert out.getvalue() == b"first\n"
             assert len(attachments) == 1
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(exercise())
-
-
-
-def test_failed_optional_psij_tail_can_be_restarted_without_reattaching(monkeypatch, tmp_path):
-
-    async def check():
-        native = NativeJob()
-        native.update("ACTIVE")
-        failed = asyncio.Event()
-        received = asyncio.Event()
-        attempts = []
-        attachments = []
-        from kkrunner.support.growing_file_tail import follow_growing_files
-        original = follow_growing_files
-        path = tmp_path / "out"
-        path.write_bytes(b"output")
-
-        def attach(identity):
-            attachments.append(identity)
-            return native
-
-        async def tail(*args, **kwargs):
-            attempts.append(True)
-            if len(attempts) == 1:
-                failed.set()
-                raise PermissionError("cannot read output")
-            return await original(*args, **kwargs)
-
-        class Sink(io.BytesIO):
-            def write(self, data):
-                count = super().write(data)
-                received.set()
-                return count
-
-        monkeypatch.setattr(operations, "_attach_job", attach)
-        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", tail)
-        control = asyncio.StreamReader()
-        out = Sink()
-        task = asyncio.create_task(PsijBackend.follow(
-            handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(path), control=control,
-        ))
-        try:
-            await asyncio.wait_for(failed.wait(), 2)
-            assert not task.done()
-            control.feed_data(b"unfollow\nfollow\n")
-            await asyncio.wait_for(received.wait(), 2)
-            native.update("COMPLETED", 0)
-            facts = await asyncio.wait_for(task, 2)
-            assert facts["state"] == "finished"
-            assert facts["return_code"] == 0
-            assert facts["output_error"] == "cannot read output"
-            assert out.getvalue() == b"output"
-            assert len(attachments) == 1
+            assert len(attempts) == (2 if first_read_fails else 1)
         finally:
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    asyncio.run(check())
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("executor_name, url", [("pbs", None), ("slurm", None), ("slurm", "remote")])
