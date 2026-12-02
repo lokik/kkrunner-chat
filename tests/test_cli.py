@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 
-def test_client_parser_uses_persisted_run_id_or_explicit_handle():
-    from kkrunner_cli.client import parser
+def test_client_parser_uses_persisted_run_id_or_explicit_handle(capsys):
+    from kkrunner_cli.client import main, parser
     root = argparse.ArgumentParser()
     parser(root)
     parsed = root.parse_args(["--store", "/tmp/runs", "status", "run-abc"])
@@ -18,6 +18,10 @@ def test_client_parser_uses_persisted_run_id_or_explicit_handle():
     assert parsed.from_start
     with pytest.raises(SystemExit):
         root.parse_args(["status", "run-abc", "--remote-id", "opaque"])
+    with pytest.raises(SystemExit) as exc:
+        main(["status", "--remote-id", "not-a-handle"])
+    assert exc.value.code == 2
+    assert "Invalid remote execution id" in capsys.readouterr().err
 
 
 def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, capsys, tmp_path):

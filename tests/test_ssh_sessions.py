@@ -13,18 +13,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets import SshTarget
 from .transfer_helpers import loopback_command, LoopbackSshTransport
 from kkrunner.targets.implementations.ssh import sessions
-from kkrunner.support.decorators import depends_on, portable
-
-
-@portable
-def _double(value):
-    return value * 2
-
-
-@portable
-@depends_on(_double)
-def _add_one(value):
-    return _double(value) + 1
+from kkrunner.support.decorators import portable
 
 
 @portable
