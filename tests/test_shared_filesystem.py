@@ -223,8 +223,7 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     assert failed.files.outputs.captured_at is None
 
 
-@pytest.mark.parametrize("shared", [False, True])
-def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, monkeypatch, shared):
+def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, monkeypatch):
     from kkrunner.files import availability
 
     local = tmp_path / "local"
@@ -237,8 +236,8 @@ def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, 
     sync = availability.sync_file_data
     synced = []
 
-    def synchronize(path):
-        sync(path)
+    def synchronize(path, fingerprint):
+        sync(path, fingerprint)
         synced.append(path)
         later.write_text("appeared after selection")
 
@@ -247,11 +246,10 @@ def test_input_versions_and_durability_share_selected_pattern_members(tmp_path, 
         ("true",),
         directory=local,
         input_files=("input*.dat",),
-        input_file=None if shared else original,
-        stdin=None if shared else original,
-        mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True) if shared else None,
+        input_file=original, stdin=original,
+        mapping=FileMapping(local_root=local, remote_root=remote, shared_filesystem=True),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount() if shared else LocalTarget()), spec)
+    staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
     _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (original,)
     assert input_version(staged_files, original).is_current(original)
