@@ -120,11 +120,11 @@ class SupervisorStreams:
         for directory in directories:
             fsync_directory(directory)
 
-    def _register_follower(self, connection, offsets, *, output):
-        validate_offsets(self.channels, offsets)
+    def _register_follower(self, connection, offsets=None, *, output):
+        """Install validated cursors, or zero cursors for the initial observer."""
         cursors = {}
         for kind in self.channels:
-            offset = offsets[kind]
+            offset = 0 if offsets is None else offsets[kind]
             size = self._sizes[kind]
             # from_bytes=None means observe only newly arriving bytes.
             offset = size if offset is None else offset
@@ -138,6 +138,7 @@ class SupervisorStreams:
         connection.writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
         connection.offsets = cursors
         connection.enabled = output
+        connection.writer.write(STREAM_MAGIC)
 
     async def attach_initial(self, connection, *, owner, output=True, remote_id=None):
         """Install the inherited connection before the calculation can launch."""
@@ -156,8 +157,7 @@ class SupervisorStreams:
         reader, writer = await asyncio.open_unix_connection(sock=connection)
         follower = _Connection(writer, owner=owner, pending_id=remote_id)
         try:
-            self._register_follower(follower, dict.fromkeys(self.channels, 0), output=output)
-            writer.write(STREAM_MAGIC)
+            self._register_follower(follower, output=output)
             self._start_connection(reader, writer, connection=follower)
             return follower
         except OSError:
@@ -195,8 +195,6 @@ class SupervisorStreams:
         disconnect_watch = None
         try:
             if follower.offsets is None:
-                if not self._server.is_serving():
-                    return
                 raw = await reader.readline()
                 if not self._server.is_serving():
                     return
@@ -212,8 +210,9 @@ class SupervisorStreams:
                 output = request.get("output")
                 if command != "observe" or type(output) is not bool:
                     raise ValueError("Invalid supervisor observation request")
-                self._register_follower(follower, request.get("offsets"), output=output)
-                writer.write(STREAM_MAGIC)
+                offsets = request.get("offsets")
+                validate_offsets(self.channels, offsets)
+                self._register_follower(follower, offsets, output=output)
             # Detached clients can disconnect while a calculation is silent.
             # Observe EOF for *every* follower so an idle socket does not
             # remain registered until the next output or terminal event.
