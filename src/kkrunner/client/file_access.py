@@ -90,14 +90,12 @@ def download_result_files(target, transfers, *, source_directory, destination_di
             if destination not in received and batch_error is None:
                 continue
             result = received.get(destination, batch_error)
-            if isinstance(result, FileVersion):
-                for path in aliases:
-                    mark(path, "available", version=result)
-            else:
-                for path in aliases:
-                    mark(path, "failed", result)
-                if not best_effort and error is None:
-                    error = OSError(result)
+            version = result if isinstance(result, FileVersion) else None
+            state, message = ("available", None) if version is not None else ("failed", result)
+            for path in aliases:
+                mark(path, state, message, version=version)
+            if version is None and not best_effort and error is None:
+                error = OSError(result)
     if error is not None:
         raise error
 
