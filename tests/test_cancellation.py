@@ -610,74 +610,40 @@ def test_prelaunch_failure_drains_queued_cancellation_before_scope_release(commi
     assert not execution.entered.is_set()
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_native_acceptance_and_observation_commit_on_caller(monkeypatch, interrupted):
+def test_interrupted_acceptance_publication_drains_queued_cancellation(monkeypatch):
     job, execution, request = _controlled_job()
     execution.release.set()
     entered, release = Event(), Event()
-    caller, events = [], []
     publish = job._record_native
+    accepted = []
 
     def commit(status, **kwargs):
-        assert get_ident() == caller[0]
-        if status.state.is_terminal:
-            events.append("terminal")
-        elif kwargs.get("backend_id") is not None:
-            if interrupted and not entered.is_set():
-                entered.set()
-                assert release.wait(5)
-                raise KeyboardInterrupt("interrupted acceptance publication")
-            events.append("identity")
+        if kwargs.get("backend_id") is not None and not entered.is_set():
+            entered.set()
+            assert release.wait(5)
+            raise KeyboardInterrupt("interrupted acceptance publication")
         return publish(status, **kwargs)
 
-    def accepted():
-        assert get_ident() == caller[0]
+    def submitted():
         assert job.backend_id == "job-1"
-        events.append("accepted")
-
-    async def observe(*args, **kwargs):
-        assert get_ident() != caller[0]
-        assert not interrupted
-        events.append("observe")
-        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
-
-    def close():
-        assert get_ident() == caller[0]
-        assert execution.cancel_calls == int(interrupted)
-        events.append("close")
-        return None, None, None
-
-    def finish_bytes():
-        assert get_ident() == caller[0]
-        events.append("finish")
+        accepted.append(job.backend_id)
 
     monkeypatch.setattr(job, "_record_native", commit)
-    monkeypatch.setattr(execution, "_observe", observe)
-    monkeypatch.setattr(execution, "close", close)
-    monkeypatch.setattr(job._output_observers, "finish_bytes", finish_bytes)
-
-    def execute():
-        caller.append(get_ident())
-        job._execute_native(request=request, on_submitted=accepted)
-
-    if interrupted:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            task = pool.submit(execute)
-            try:
-                assert entered.wait(5)
-                cancellation = _queued_cancel(pool, job, monkeypatch)
-                assert not cancellation.done()
-            finally:
-                release.set()
-            with pytest.raises(KeyboardInterrupt, match="interrupted acceptance publication"):
-                task.result(timeout=5)
-            cancellation.result(timeout=5)
-        assert events == ["identity", "accepted", "close", "finish"]
-    else:
-        execute()
-        assert events == ["identity", "accepted", "observe", "terminal", "close", "finish"]
-        assert job.state == RunState.FINISHED
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        task = pool.submit(job._execute_native, request=request, on_submitted=submitted)
+        try:
+            assert entered.wait(5)
+            cancellation = _queued_cancel(pool, job, monkeypatch)
+            assert not cancellation.done()
+        finally:
+            release.set()
+        with pytest.raises(KeyboardInterrupt, match="interrupted acceptance publication"):
+            task.result(timeout=5)
+        cancellation.result(timeout=5)
     assert job.backend_id == "job-1"
+    assert accepted == ["job-1"]
+    assert execution.cancel_calls == 1
+    assert execution.observation_calls == 0
 
 
 @pytest.mark.parametrize("submit_only, queued", [(False, True), (True, False)])

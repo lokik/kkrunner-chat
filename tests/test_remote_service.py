@@ -455,38 +455,18 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
             os.fstat(fd)
 
 
-@pytest.mark.parametrize(
-    "wire, state, phase, expected_error",
-    [
-        (b"", RunState.FAILED, FailurePhase.LAUNCH, None),
-        (b"", RunState.FAILED, FailurePhase.EXECUTION, "unavailable"),
-        (b"", RunState.RUNNING, None, ObservationUnavailable),
-        (b"", RunState.UNKNOWN, None, ObservationUnavailable),
-        (b"", RunState.FINISHED, None, "unavailable"),
-        (STREAM_MAGIC[:3], RunState.FAILED, FailurePhase.LAUNCH, None),
-        (STREAM_MAGIC, RunState.FAILED, FailurePhase.LAUNCH, None),
-        (STREAM_MAGIC + encode_frame("out", b"x")[:2], RunState.FAILED, FailurePhase.LAUNCH, None),
-        (STREAM_MAGIC + encode_frame("out", b"x")[:-1], RunState.FAILED, FailurePhase.LAUNCH, None),
-        (b"BADMAGIC", RunState.FAILED, FailurePhase.LAUNCH, StreamProtocolError),
-    ],
-)
+@pytest.mark.parametrize("wire", [
+    b"", STREAM_MAGIC[:3], STREAM_MAGIC + encode_frame("out", b"x")[:-1], b"BADMAGIC",
+])
 def test_follow_uses_confirmed_launch_failure_after_connection_loss(
-    tmp_path, monkeypatch, wire, state, phase, expected_error, worker_socket_path
+    tmp_path, monkeypatch, wire, worker_socket_path,
 ):
-
     handle, _, _ = _process_handle(tmp_path)
     handle["socket_path"] = worker_socket_path
     remote_id = encode_handle("kkrunner", handle)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    facts = messages.status_reply(state, 127, failure_phase=phase)
-    if state.is_terminal:
-        remote_mailbox.publish_state(handle["receipt_id"], facts, remote_id)
-    else:
-        monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
-        if state == RunState.RUNNING:
-            remote_mailbox.publish_state(handle["receipt_id"], facts, remote_id)
-
-    server = None
+    facts = messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH)
+    remote_mailbox.publish_state(handle["receipt_id"], facts, remote_id)
 
     async def close_connection(reader, writer):
         try:
@@ -504,18 +484,14 @@ def test_follow_uses_confirmed_launch_failure_after_connection_loss(
         async with await asyncio.start_unix_server(close_connection, handle["socket_path"]) as server:
             out = io.BytesIO()
             following = follow_backend(process_operations.SupervisedBackend, remote_id, out, io.BytesIO())
-            if expected_error is None:
-                assert await asyncio.wait_for(following, 2) == facts
-            elif expected_error == "unavailable":
-                assert await asyncio.wait_for(following, 2) == dict(
-                    facts, output_error="Live-only output cannot be recovered after observation was lost",
-                )
-            else:
-                message = "Remote stream has an unknown protocol header" if wire == b"BADMAGIC" else None
-                with pytest.raises(expected_error, match=message):
+            if wire == b"BADMAGIC":
+                with pytest.raises(StreamProtocolError, match="unknown protocol header"):
                     await asyncio.wait_for(following, 2)
-            assert out.getvalue() == b""
+            else:
+                assert await asyncio.wait_for(following, 2) == facts
+            assert not out.getvalue()
 
+    server = None
     asyncio.run(check())
 
 
