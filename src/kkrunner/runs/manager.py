@@ -238,11 +238,10 @@ class RunManager:
         return run_files.acknowledge_receipt(record)
 
     def refresh(self, records=None, *, on_error=None, retrieve_ended=False):
-        """Refresh selected records or scan this manager's active history."""
+        """Refresh selected records or scan active history in unspecified order."""
         already_read = records is None
         if already_read:
-            options = {} if on_error is None else {"on_error": on_error}
-            records = self.store.runs(active=True, **options)
+            records = self.store.active_records(on_error=on_error)
         return run_observation.refresh_records(
             records, already_read=already_read, retrieve_ended=retrieve_ended,
         )
