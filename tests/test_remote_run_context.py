@@ -52,6 +52,15 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
     (root / "inside").symlink_to(actual, target_is_directory=True)
     (root / "outside").symlink_to(outside, target_is_directory=True)
     mapping = FileMapping(root, "/remote")
+    assert mapping.map_remote("/remote") == root
+    assert mapping.map_remote("/remote/nested/../file") == root / "file"
+    for path in ("/remote-other/file", "/remote/../file"):
+        with pytest.raises(ValueError, match="outside mapped root"):
+            mapping.map_remote(path)
+    with pytest.raises(ValueError, match="must be absolute"):
+        mapping.map_remote("relative")
+    with pytest.raises(ValueError, match="outside mapped root"):
+        FileMapping(root, "remote").map_remote("/remote/file")
     assert mapping.map_remote("/remote/inside/output.dat") == root / "inside/output.dat"
     with pytest.raises(ValueError, match="outside mapped root"):
         mapping.map_remote("/remote/outside/output.dat")
