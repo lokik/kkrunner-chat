@@ -261,26 +261,6 @@ async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path,
         assert (tmp_path / "stdout").read_bytes() == b"payload\n"
 
 
-@pytest.mark.parametrize("merged", [False, True])
-@async_test
-async def test_supervisor_pumps_native_binary_channels(tmp_path, merged, _spec):
-    rd, wr = submission_pair()
-    spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c",
-        "import sys; sys.stdout.buffer.write(b'A'*65536+bytes([0,255])); sys.stdout.flush(); "
-        "sys.stderr.buffer.write(b'B'*65536+bytes([1,254])); sys.stderr.flush()"])
-    if merged:
-        del spec["channels"]["err"]
-    assert await asyncio.wait_for(remote_process_worker._run(spec), 5) == 0
-    with socket.socket(fileno=rd) as pipe:
-        assert _read_submission(pipe)["remote_id"] == _remote_id(spec)
-    out, err = b"A"*65536+bytes([0,255]), b"B"*65536+bytes([1,254])
-    assert (tmp_path / "stdout").read_bytes() == (out + err if merged else out)
-    assert (tmp_path / "stderr").exists() is not merged
-    if not merged:
-        assert (tmp_path / "stderr").read_bytes() == err
-    assert mailbox.read_receipt(spec["receipt_id"])["status"]["state"] == "finished"
-
-
 @pytest.mark.parametrize("action", ["run", "interrupt", "cancel", "cancel_corrupt"])
 @async_test
 async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, monkeypatch, _spec, action):
@@ -384,22 +364,26 @@ async def test_failed_launch_publishes_same_failure_and_clears_old_output(tmp_pa
     assert not Path(_socket_path(spec)).exists()
 
 
-@pytest.mark.parametrize("output,named_stderr", [(True, False), (True, True), (False, True)])
+@pytest.mark.parametrize("output,named_stderr", [(True, False), (True, True), (False, True), (False, None)])
 @async_test
 async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, monkeypatch, output, named_stderr, _spec):
-    _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
     marker = tmp_path / "started"
-    payload = b"first\n" if output else b"x" * 1048576
+    payload = b"first\n" if output else b"x" * 1048576 + bytes([0, 255])
+    warning = b"warning\n" if output else b"B" * 65536 + bytes([1, 254])
     spec = _spec(tmp_path, None, detached=True, argv=[
         sys.executable, "-c",
         "from pathlib import Path; import sys; "
-        + ("print('first', flush=True); " if output else "sys.stdout.buffer.write(b'x' * 1048576); sys.stdout.flush(); ")
-        + "print('warning', file=sys.stderr, flush=True); Path('started').touch()",
+        + ("print('first', flush=True); print('warning', file=sys.stderr, flush=True); " if output else
+           "sys.stdout.buffer.write(b'x' * 1048576 + bytes([0, 255])); sys.stdout.flush(); "
+           "sys.stderr.buffer.write(b'B' * 65536 + bytes([1, 254])); sys.stderr.flush(); ")
+        + "Path('started').touch()",
     ])
     spec["initial_output"] = output
     if output:
         spec["channels"]["out"] = None
-    if not named_stderr:
+    if named_stderr is None:
+        del spec["channels"]["err"]
+    elif not named_stderr:
         spec["channels"]["err"] = None
     connection = _initial_connection(spec)
     task = asyncio.create_task(remote_process_worker._run(spec))
@@ -420,7 +404,7 @@ async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, m
                 frames = receive(reader)
                 try:
                     kind, _, reply = await anext(frames)
-                    assert kind == "started" and reply["remote_id"]
+                    assert kind == "started" and reply["remote_id"] == _remote_id(spec)
                     async for kind, offset, data in frames:
                         if kind == "terminal":
                             return data
@@ -431,7 +415,7 @@ async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, m
 
             result = await asyncio.wait_for(collect(), 5)
             assert result["return_code"] == 0
-            assert received == ({"out": payload, "err": b"warning\n"} if output else {"out": b"", "err": b""})
+            assert received == ({"out": payload, "err": warning} if output else {"out": b"", "err": b""})
         finally:
             writer.close()
             await writer.wait_closed()
@@ -443,13 +427,14 @@ async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, m
             await asyncio.gather(task, return_exceptions=True)
 
     if not output:
-        assert (tmp_path / "stdout").read_bytes() == payload
+        assert (tmp_path / "stdout").read_bytes() == (payload + warning if named_stderr is None else payload)
     else:
         assert not (tmp_path / "stdout").exists()
     if named_stderr:
-        assert (tmp_path / "stderr").read_bytes() == b"warning\n"
+        assert (tmp_path / "stderr").read_bytes() == warning
     else:
         assert not (tmp_path / "stderr").exists()
+    assert mailbox.read_receipt(spec["receipt_id"])["status"]["state"] == "finished"
 
 
 @pytest.mark.parametrize("owner", [False, True])
