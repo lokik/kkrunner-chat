@@ -108,27 +108,46 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, inner_firs
         list(walk)
 
 
-@pytest.mark.parametrize("change", ("resize", "replace", "disappear"))
-def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize("operation, change", [
+    ("query", "resize"), ("query", "replace"), ("query", "disappear"),
+    ("unbound", "resize"), ("bound", "resize"),
+])
+def test_file_observation_never_publishes_mixed_contents(tmp_path, monkeypatch, operation, change):
+    from kkrunner.files.versions import FileVersion, FileVersionCaptureError
+
     path = tmp_path / "input.dat"
     path.write_bytes(b"old")
     original = queries.open_regular_file
+    expected = FileVersion.capture(path, digest=False) if operation == "bound" else None
+    calls = []
 
     def changed_during_hash(source, **kwargs):
         opened = original(source, **kwargs)
-        if change == "resize":
-            path.write_bytes(b"new contents")
-        elif change == "replace":
-            info = path.stat()
-            replacement = tmp_path / "replacement"
-            replacement.write_bytes(b"new")
-            os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
-            replacement.replace(path)
-        else:
-            path.unlink()
+        calls.append(str(source))
+        if len(calls) == 1:
+            if change == "resize":
+                path.write_bytes(b"new contents")
+            elif change == "replace":
+                info = path.stat()
+                replacement = tmp_path / "replacement"
+                replacement.write_bytes(b"new")
+                os.utime(replacement, ns=(info.st_atime_ns, info.st_mtime_ns))
+                replacement.replace(path)
+            else:
+                path.unlink()
         return opened
 
     monkeypatch.setattr(queries, "open_regular_file", changed_during_hash)
+    if operation == "bound":
+        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
+            FileVersion.capture(path, expected=expected)
+        assert calls == [str(path)]
+        return
+    if operation == "unbound":
+        captured = FileVersion.capture(path, strict=True)
+        assert calls == [str(path)] * 2
+        assert captured.digest == queries.file_digest(path) and captured.is_current(path)
+        return
     reply = queries.query_files([str(path)], digest=True)[str(path)]
     assert "digest" not in reply
     if change == "disappear":
