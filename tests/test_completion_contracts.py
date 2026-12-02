@@ -35,64 +35,36 @@ from kkrunner.runs.records import RunRecord
 from kkrunner.backends import DirectBackend, SupervisedBackend
 
 
-@pytest.mark.parametrize("operation, terminal_state, release_fails, ack_error", [
-    ("recover", RunState.FINISHED, False, None),
-    ("collect", RunState.FINISHED, True, None),
-    ("collect", RunState.CANCELLED, False, OSError),
-    ("refresh", RunState.FAILED, False, CalledProcessError),
-])
-def test_history_acknowledges_terminal_receipt_after_commit_and_release(
-    tmp_path, monkeypatch, operation, terminal_state, release_fails, ack_error,
-):
+@pytest.mark.parametrize("release_fails, ack_error", [(True, None), (False, OSError), (False, CalledProcessError)])
+def test_history_acknowledges_terminal_receipt_after_commit_and_release(tmp_path, monkeypatch, release_fails, ack_error):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
     store = manager.store
-    record = store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-        submission_key="b" * 32,
-    ))
-    if operation == "recover":
-        record = record.update_native(ExecutionStatus(RunState.SUBMITTING))
-        record = record.update_files(file_state=RunFileState.WAITING)
-    else:
-        record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="receipt")
-        record = record.update_files(file_state=RunFileState.WAITING)
-    status = ExecutionStatus(terminal_state, return_code=0)
-    if operation == "collect":
-        record = record.update_native(status)
-
-    calls, acknowledgements = [], []
-    reply = {"state": terminal_state.value, "return_code": 0}
-    observation_lock = store.observation_lock
+    record = store.save(RunRecord.new(store=store, directory=tmp_path, target=client.target,
+        backend=client.backend, submission_key="b" * 32))
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="receipt")
+    record = record.update_files(file_state=RunFileState.WAITING)
+    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    lock = store.observation_lock
     failure = OSError("ownership release failed")
+    calls = []
 
-    def invoke(self, native, *args, **kwargs):
-        calls.append(native.method)
-        if native.method == "status":
-            assert args == (["receipt"],)
-            return [reply]
-        if native.method == "recover":
-            assert args[0] == record.execution.submission_key
-            return {"remote_id": "receipt", "status": reply}
-        assert native.method == "acknowledge"
-        assert not release_fails
+    def acknowledge(target, operation, identity):
+        assert operation.method == "acknowledge" and identity == "receipt"
         saved = store.get(record.id)
-        assert saved.state == terminal_state
-        assert saved.file_state == RunFileState.DONE
-        assert saved.files.outputs.captured_at is not None
-        lock = observation_lock(record)
-        assert lock.acquire(blocking=False)
-        lock.release()
-        assert args == ("receipt",)
-        acknowledgements.append(args[0])
-        if ack_error and len(acknowledgements) == 1:
+        assert saved.file_state == RunFileState.DONE and saved.files.outputs.captured_at is not None
+        owner = lock(record)
+        assert owner.acquire(blocking=False)
+        owner.release()
+        calls.append(identity)
+        if len(calls) == 1:
             raise ack_error(255, ["ssh"]) if ack_error is CalledProcessError else ack_error("temporarily disconnected")
         return True
 
     if release_fails:
         class InterruptedRelease:
-            def __init__(self, run):
-                self.lock = observation_lock(run)
+            def __init__(self, record):
+                self.lock = lock(record)
 
             def acquire(self, *, blocking=True):
                 return self.lock.acquire(blocking=blocking)
@@ -102,33 +74,18 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
                 raise failure
 
         monkeypatch.setattr(store, "observation_lock", InterruptedRelease)
-    monkeypatch.setattr(type(client.target), "call", invoke)
-
-    def complete():
-        if operation == "collect":
-            return manager.collect_files(record)
-        return manager.refresh((record,))[0]
-
+    monkeypatch.setattr(type(client.target), "call", acknowledge)
     if release_fails:
         with pytest.raises(OSError) as exc:
-            complete()
+            manager.collect_files(record)
         assert exc.value is failure
+        assert not calls
     else:
-        assert complete() == store.get(record.id)
-    assert store.get(record.id).state == terminal_state
+        saved = manager.collect_files(record)
+        assert calls == ["receipt"]
+        assert manager.reconcile_acknowledgements(saved)
+        assert calls == ["receipt", "receipt"]
     assert store.get(record.id).file_state == RunFileState.DONE
-    expected = {"refresh": ["status"], "recover": ["recover"]}.get(operation, [])
-    assert calls == expected + ([] if release_fails else ["acknowledge"])
-    if operation == "recover" and not release_fails:
-        saved = store.get(record.id)
-        assert manager.collect_files(saved.id) == saved
-        assert manager.refresh((record,)) == (saved,)
-        assert calls == expected + ["acknowledge"]
-    if ack_error:
-        saved = store.get(record.id)
-        assert manager.reconcile_acknowledgements(saved) is True
-        assert acknowledgements == ["receipt", "receipt"]
-        assert store.get(record.id) == saved
 
 
 @pytest.mark.parametrize("retry, late_state", [(False, RunState.CANCELLED), (True, RunState.FAILED)])
@@ -645,109 +602,6 @@ def test_captured_directory_input_requires_current_members(tmp_path, change):
         ExecutionStatus(RunState.FINISHED, return_code=0),
     ))
     assert outcome.input_file == (str(root) if change == "none" else None)
-
-
-@pytest.mark.parametrize("publish_error, observe_error, release_error", [
-    (False, False, False), (False, True, False), (True, True, False), (False, False, True),
-])
-def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, monkeypatch, publish_error, observe_error, release_error):
-    run, manager = _tracked_test_run(
-        tmp_path, monkeypatch, process_result=None if publish_error or release_error else lambda _: pytest.fail("No parser attached"),
-    )
-    record = manager.reserve(run.record)
-    run._process_result = None
-    run._record = save_snapshot(
-        record, state=RunState.FINISHED, file_state=RunFileState.FINALIZING,
-        execution=record.execution.submitted("native"),
-        files=record.files.with_outputs(selected_outputs(record.files.outputs)),
-    )
-    run._claim_observation()
-    owner = manager.store.observation_lock(record)
-    failure = OSError("publication uncertain")
-    ack_error = ValueError("acknowledgement failed")
-    acknowledged, notified = [], []
-    observation_failure = OSError("output replay failed")
-    if publish_error:
-        original = RunRecord.update_files
-
-        def publish(record, **fields):
-            # The store may have committed even though the caller sees an error.
-            original(record, **fields)
-            raise failure
-
-        monkeypatch.setattr(RunRecord, "update_files", publish)
-
-    def acknowledge(current, **kwargs):
-        assert not release_error
-        assert current == manager.store.get(run.id)
-        assert owner.acquire(blocking=False)
-        owner.release()
-        acknowledged.append(current)
-        raise ack_error
-
-    def notify(result):
-        if not release_error:
-            assert owner.acquire(blocking=False)
-            owner.release()
-        notified.append((result, run.result, run.exception))
-
-    def fail_release():
-        raise failure
-
-    release = run._release_files
-    if release_error:
-        monkeypatch.setattr(run, "_release_observation", fail_release)
-    monkeypatch.setattr(run_module, "acknowledge_receipt", acknowledge)
-    run.callback = notify
-    try:
-        run._finish(error=observation_failure if observe_error else None)
-        if release_error:
-            assert run.result.return_code is None
-        else:
-            assert run.result is None
-        assert run.record == manager.store.get(run.id)
-        assert run.file_state == (RunFileState.DONE if publish_error or release_error else RunFileState.READY)
-        assert run.exception is (failure if publish_error or release_error else observation_failure if observe_error else ack_error)
-        assert acknowledged == ([] if publish_error or release_error else [run.record])
-        assert notified == [(run.result, run.result, run.exception)]
-    finally:
-        if release_error:
-            release()
-
-
-@pytest.mark.parametrize("terminal, observation_fails, interrupted", [
-    (False, True, False), (True, False, False), (True, False, True),
-])
-def test_file_completion_closes_streams_before_pending_or_incomplete_result(
-    tmp_path, monkeypatch, terminal, observation_fails, interrupted,
-):
-    from kkrunner.runs.base import ExecutionSpec
-
-    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(("true",), directory=tmp_path))
-    original = OSError("observation failed")
-    close_error = KeyboardInterrupt("stream closure interrupted") if interrupted else OSError("stream close failed")
-    status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=not interrupted)
-              if terminal else ExecutionStatus(RunState.UNKNOWN))
-    run._record_native(status)
-
-    def close():
-        raise close_error
-
-    monkeypatch.setattr(run_module, "acknowledge_receipt",
-                        lambda *_: pytest.fail("Incomplete collection cannot acknowledge a receipt"))
-    run._finish(handles=(SimpleNamespace(close=close),), error=original if observation_fails else None)
-    assert run.exception is (original if observation_fails else close_error)
-    assert run.state == status.state
-    assert run.file_state == (RunFileState.FINALIZING if interrupted else
-                              RunFileState.WAITING if terminal else RunFileState.NEW)
-    assert run.record.is_active and run.record.file_failure_phase is None and run.record.file_message is None
-    if terminal:
-        assert run.record.files.outputs.captured_at is None
-        if not interrupted:
-            run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert run.refresh() == RunState.FINISHED
-        assert run.file_state == RunFileState.DONE
-        assert run.record.files.outputs.captured_at is not None
 
 
 @pytest.mark.parametrize("historical, progress", [

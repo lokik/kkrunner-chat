@@ -135,24 +135,6 @@ async def test_completion_forwarding_survives_subscription_control_write(write_f
         await call.close()
 
 
-@async_test
-async def test_terminal_reply_does_not_consume_borrowed_completion():
-    from kkrunner.client.output import OutputObservers
-
-    loop = asyncio.get_running_loop()
-    terminal, completion = loop.create_future(), loop.create_future()
-    call = Call(lambda emit: emit_terminal(emit, terminal), AsyncMock())
-    try:
-        waiting = asyncio.create_task(call.wait(OutputObservers(lambda *_: None), completion=completion))
-        await asyncio.sleep(0)
-        terminal.set_result({"state": "finished"})
-        assert await asyncio.wait_for(waiting, 1) == decode_reply({"state": "finished"})
-        assert not completion.done()
-    finally:
-        completion.cancel()
-        await call.close()
-
-
 @pytest.mark.parametrize("state, outcome_state, failure_at", [
     (None, "failed", "before"),
     ("running", "failed", "before"),
@@ -250,7 +232,14 @@ async def test_completed_invocation_can_be_read_after_close(outcome):
     retire = AsyncMock()
     call = Call(lambda emit: emit_terminal(emit, terminal), AsyncMock(), retire=retire)
     if outcome == "finished":
+        from kkrunner.client.output import OutputObservers
+        completion = asyncio.get_running_loop().create_future()
+        waiting = asyncio.create_task(call.wait(OutputObservers(lambda *_: None), completion=completion))
+        await asyncio.sleep(0)
         terminal.set_result({"state": "finished"})
+        assert await asyncio.wait_for(waiting, 1) == decode_reply({"state": "finished"})
+        assert not completion.done()
+        completion.cancel()
     elif outcome == "failed":
         terminal.set_exception(RuntimeError("native failure"))
     else:

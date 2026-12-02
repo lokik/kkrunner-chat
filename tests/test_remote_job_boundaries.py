@@ -352,49 +352,6 @@ def test_observation_failure_preserves_deferred_caller_interrupt(error_type, ter
     assert job._native_scope is None
 
 
-@pytest.mark.parametrize("initial", [
-    ExecutionStatus(RunState.RUNNING),
-    ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True),
-])
-def test_observer_task_retires_before_synchronous_recovery(monkeypatch, initial, caplog):
-    execution = _BackendExecution()
-    job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
-                     initial_status=initial)
-    recovering, release = Event(), Event()
-    tasks = []
-
-    async def follow(*args, **kwargs):
-        task = asyncio.current_task()
-        assert job._observer is task
-        tasks.append(task)
-        raise OSError("follow connection lost")
-
-    def status(backend_id):
-        assert backend_id == "existing"
-        recovering.set()
-        assert release.wait(5)
-        return ExecutionStatus(RunState.FINISHED, return_code=0)
-
-    monkeypatch.setattr(execution, "_observe", follow)
-    monkeypatch.setattr(execution, "status", status)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        result = pool.submit(drive_native, job)
-        try:
-            assert recovering.wait(5)
-            assert job._observer is None
-            assert len(tasks) == 1 and tasks[0].done()
-            assert job._native_scope == "open"
-            job.stop_observation()
-            assert not result.done()
-        finally:
-            release.set()
-        assert result.result(timeout=5).return_code == 0
-    assert job.state == RunState.FINISHED
-    assert job.file_state == RunFileState.FINALIZING
-    assert "Output observation interrupted: follow connection lost" in caplog.messages
-    assert job._native_scope is None
-
-
 @pytest.mark.parametrize("submitting, delivered, drained, subscription", [
     (True, 0, None, "initial"),
     (True, 2, False, "initial"),

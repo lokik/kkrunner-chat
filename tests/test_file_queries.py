@@ -300,44 +300,31 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
 
 
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
-def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path, replace_remote_tree):
-
+def test_missing_cache_policy_preserves_local_copies(tmp_path, replace_remote_tree):
     from .transfer_helpers import LoopbackFileTransfer
 
     local, remote = paired_directories(tmp_path)
-    names = ("exact", "member.cache")
     for root, content in ((local, "local"), (remote, "remote")):
-        for name in names:
-            (root / name).write_text(content)
         (root / "tree").mkdir()
-        (root / "tree" / "data").write_text(content)
-    spec = ExecutionSpec.from_declarations(
-        ("unused",),
-        directory=local,
+        for name in ("exact", "member.cache", "tree/data"):
+            (root / name).write_text(content)
+    spec = ExecutionSpec.from_declarations(("unused",), directory=local,
         cache_files=("exact", "*.cache", FileSpec("tree", kind="directory")),
         mapping=FileMapping(local_root=local, remote_root=remote),
-        input_sync="never",
-        output_sync="missing",
-    )
-    staging_directory, session = mapped_file_session(execution_configuration(target=LoopbackFileTransfer()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    session = attached_file_fixture(session.target, staged_files)
+        input_sync="never", output_sync="missing")
+    _, session = mapped_file_session(execution_configuration(target=LoopbackFileTransfer()), spec)
+    _, staged = file_session_module.prepare_submission(session.record, spec=spec)
+    session = attached_file_fixture(session.target, staged)
     if replace_remote_tree:
-        # A wrong-type remote directory declaration is now rejected during discovery.
-        (remote / "tree" / "data").unlink()
+        (remote / "tree/data").unlink()
         (remote / "tree").rmdir()
         (remote / "tree").write_text("not a directory")
-    if replace_remote_tree:
         with pytest.raises(ValueError, match="not a directory"):
             discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert (local / "tree" / "data").read_text() == "local"
-        return
-    files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert all(entry.availability_state == "skipped" for _, entries in files.outputs.result_groups() for entry in entries
-               if entry.kind == "file" and not entry.is_pattern())
-    assert not any(digest for _, _, digest in calls)
-    assert all((local / name).read_text() == "local" for name in names)
-    assert (local / "tree" / "data").read_text() == "local"
+    else:
+        files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
+        assert all(entry.availability_state == "skipped" for entry in files.outputs.caches if entry.kind == "file")
+    assert all((local / name).read_text() == "local" for name in ("exact", "member.cache", "tree/data"))
 
 
 def test_local_stat_distinguishes_lookup_and_io_errors(tmp_path, monkeypatch):

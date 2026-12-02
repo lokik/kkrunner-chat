@@ -205,7 +205,7 @@ def test_scoped_preprocessing_is_temporary_conflict_checked_and_never_observable
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
     tracked = RunManager(disk)
     save = {
-        "disk": lambda: RunManager(disk),
+        "disk": lambda: RunManager(disk, conflict_stores=(RunStore(disk.directory),)),
         "memory": lambda: RunManager(memory, conflict_stores=(disk,)),
         "unbound": lambda: RunManager(conflict_stores=(disk,)),
         "project": lambda: RunManager(project_repository=ProjectRepository(tmp_path / "projects", run_store=disk)),
@@ -269,21 +269,6 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
             assert not stream.closed
             assert path.read_text() == "original"
         save_snapshot(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
-
-
-def test_file_reference_scope_excludes_temporary_reservations_and_deduplicates_stores(tmp_path):
-    disk = RunStore(tmp_path / "runs")
-    peer = RunStore(disk.directory)
-    manager = RunManager(disk, conflict_stores=(peer,))
-    saved = RunRecord.new(store=manager.store, directory=tmp_path)
-    disk.save(saved)
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),directory=tmp_path, input_files=(FileSpec("input", write=True),))
-    with RunManager().preprocessing_reservation(spec.files, local_root=spec.mapping.local_root):
-        records = manager.file_reference_records()
-        assert records == (saved,)
-        assert len(disk.runs()) == 1
-    assert tuple(record.id for record in manager.file_reference_records()) == (saved.id,)
 
 
 def test_untracked_preprocessing_and_completion_never_register_history(tmp_path, monkeypatch):

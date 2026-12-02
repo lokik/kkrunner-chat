@@ -302,10 +302,27 @@ async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, 
     rd, wr = submission_pair()
     program = "import time; time.sleep(20)" if action.startswith("cancel") else "pass"
     spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", program])
+    key = "launch-key"
+    if action == "run":
+        spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
+    original_publish = remote_process_worker.publish_state
+
+    def publish(receipt_id, facts, remote_id):
+        if facts["state"] == "queued":
+            from kkrunner.backends.implementations.supervised.backend import ProcessIdentity
+            handle = decode_supervised_handle(remote_id)
+            assert handle["identity"] == ProcessIdentity.read(os.getpid())
+            assert handle["receipt_id"] == spec["receipt_id"]
+            assert Path(handle["socket_path"]).is_socket()
+        return original_publish(receipt_id, facts, remote_id)
+
+    monkeypatch.setattr(remote_process_worker, "publish_state", publish)
     task = asyncio.create_task(remote_process_worker._run(spec))
     try:
         await asyncio.wait_for(entered.wait(), 2)
         assert read_receipt(spec["receipt_id"])["status"]["state"] == "queued"
+        if action == "run":
+            assert SupervisedBackend.recover(key, {}) == {"remote_id": _remote_id(spec)}
         with socket.socket(fileno=os.dup(rd)) as pipe:
             assert pipe.recv(len(STREAM_MAGIC) + 1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == STREAM_MAGIC
         if action == "interrupt":
@@ -315,7 +332,6 @@ async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, 
             assert observed == []
         else:
             if action.startswith("cancel"):
-                from kkrunner.backends import SupervisedBackend
                 remote_id = _remote_id(spec)
                 if action == "cancel_corrupt":
                     mailbox._path(spec["receipt_id"]).write_text("{")

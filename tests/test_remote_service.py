@@ -142,38 +142,6 @@ def test_supervisor_liveness_preserves_confirmed_native_facts(tmp_path, monkeypa
     assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.FINISHED, 0)
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_supervisor_publishes_identity_only_after_control_endpoint_is_ready(tmp_path, monkeypatch, tracked):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    rd, wr = submission_pair()
-    key = "launch-key"
-    receipt_id = remote_mailbox.receipt_id_for_submission(key) if tracked else "a" * 32
-    spec = dict(initial_follower_fd=wr, receipt_id=receipt_id, channels={"out": None},
-                initial_output=False, detached=True, directory=str(tmp_path),
-                argv=[sys.executable, "-c", "raise SystemExit(42)"])
-    original_publish = remote_process_worker.publish_state
-    captured = []
-
-    def publish(receipt_id, facts, remote_id):
-        if facts["state"] == "queued":
-            handle = process_operations.decode_supervised_handle(remote_id)
-            assert handle["identity"] == process_operations.ProcessIdentity.read(os.getpid())
-            assert handle["receipt_id"] == spec["receipt_id"]
-            assert Path(handle["socket_path"]).is_socket()
-            captured.append(remote_id)
-        original_publish(receipt_id, facts, remote_id)
-
-    monkeypatch.setattr(remote_process_worker, "publish_state", publish)
-    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
-    with socket.socket(fileno=rd) as response:
-        assert remote_process_worker.main() == 42
-        assert process_operations._read_submission(response)["remote_id"] == captured[0]
-    assert len(captured) == len(list((tmp_path / "state").rglob("*.json"))) == 1
-    if tracked:
-        assert process_operations.SupervisedBackend.recover(key, {}) == {"remote_id": captured[0]}
-    assert not Path(process_operations.decode_supervised_handle(captured[0])["socket_path"]).parent.exists()
-
-
 @pytest.mark.parametrize("detached", [False, True])
 def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, detached):
     monkeypatch.chdir(tmp_path)
