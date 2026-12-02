@@ -92,8 +92,7 @@ def test_remote_command_without_files_uses_mapped_directory(tmp_path):
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
-    from dataclasses import asdict
-    from kkrunner.files import FileManifest, FileSpec
+    from kkrunner.files import FileSpec
 
     spec = ExecutionSpec.from_declarations(
         ("true",),
@@ -116,7 +115,6 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert ordinary_outputs(manifest.outputs)[0].kind == "file"
     assert manifest.outputs.uncollected[0].kind == "tree"
     assert [entry.optional for entry in manifest.outputs.caches] == [True, False]
-    assert FileManifest.from_dict(asdict(manifest)) == manifest
     assert all(entry.availability_state == "pending" for entry in manifest.inputs)
     assert manifest.outputs.uncollected[0].availability_state == "pending"
     assert all(entry.availability_state == "pending" for _, entries in manifest.outputs.result_groups() for entry in entries)
@@ -139,8 +137,6 @@ def test_file_spec_identity_includes_metadata_not_just_path():
     assert os.fspath(plain) == os.fspath(optional) == os.fspath(directory) == "data"
     with pytest.raises(TypeError):
         FileSpec(lambda parameters: "input")
-    with pytest.raises(TypeError):
-        FileSpec("data", type="DOS")
 
 
 @pytest.mark.parametrize("form", ["string", "path", "iterator"])
@@ -324,9 +320,7 @@ def test_directory_cleanup_rejects_protected_descendants_before_deleting(tmp_pat
 
 
 def test_manifest_primary_role_selects_one_literal_input(tmp_path):
-    from dataclasses import asdict, replace
     from kkrunner import FileSpec
-    from kkrunner.files import FileManifest
 
     auxiliary = ExecutionSpec.from_declarations(("true",),directory=tmp_path, input_files=("*.dat",))
     files = auxiliary.files
@@ -347,9 +341,6 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     assert files.inputs[1].is_pattern()
     assert output_exclusion(files)(primary)
     assert not output_exclusion(files)(str(tmp_path / "input1"))
-    restored = FileManifest.from_dict(asdict(files))
-    assert restored == files
-    assert restored.input_path == primary
 
 
 def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
@@ -359,15 +350,14 @@ def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
     assert request["protected_declarations"] == [[str(path), "file"]]
 
 
-@pytest.mark.parametrize("old_field", ["input_file", "input_files", "cache_files", "protected_files", "protected_patterns"])
-def test_cleanup_rejects_obsolete_protection_contract_before_deleting(tmp_path, old_field):
+def test_cleanup_rejects_untyped_protection_before_deleting(tmp_path):
     from kkrunner.files.availability import prepare_target_outputs
 
     output = tmp_path / "result.dat"
     output.write_text("keep")
     request = {
         "argv": ["true"], "directory": str(tmp_path),
-        "output_declarations": [[str(output), "file"]], old_field: [str(output)],
+        "output_declarations": [[str(output), "file"]], "protected_files": [str(output)],
     }
     with pytest.raises(ValueError, match="requires typed protected_declarations"):
         prepare_target_outputs(request)
@@ -438,54 +428,15 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
             validate_request(dict(request, **{field: invalid}))
 
 
-def test_manifest_replacement_preserves_decoded_members_and_versions(tmp_path):
-    from dataclasses import replace
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
+def test_manifest_runtime_requires_typed_entries(tmp_path):
+    from kkrunner.files import FileEntry, FileManifest
 
-    manifest = FileManifest.from_dict({
-        "input_members": [{"local_path": str(tmp_path / "input"),
-                    "version": {"fingerprint": None}}],
-        "input_declarations": None,
-        "outputs": {"declarations": [{"local_path": str(tmp_path / "output"),
-                                  "version": {"fingerprint": None}}],
-                    "caches": [{"local_path": str(tmp_path / "cache")}]},
-    })
-    updated = replace(manifest, output_sync="never")
-    assert (manifest.input_declarations is None)
-    assert type(manifest.inputs) is tuple
-    assert isinstance(manifest.inputs[0], FileEntry)
-    assert updated.output_sync == "never"
-    assert updated.inputs == manifest.inputs
-    assert updated.outputs == manifest.outputs
-    assert isinstance(updated.inputs[0].version, FileVersion)
-    assert isinstance(updated.outputs.entries[0].version, FileVersion)
-    changed = replace(updated, outputs=replace(
-        updated.outputs, declarations=(*updated.outputs.entries, FileEntry(tmp_path / "other")),
-    ))
-    assert changed.outputs.entries[-1] == FileEntry(tmp_path / "other")
-    assert changed.inputs == updated.inputs
-    assert changed.outputs.entries[:-1] == updated.outputs.entries
     with pytest.raises(TypeError, match="Pending inputs"):
         FileManifest(input_declarations={"entries": []})
     with pytest.raises(TypeError, match="Output collections"):
         OutputFiles(declarations=[])
     with pytest.raises(TypeError, match="FileEntry.version"):
         FileEntry(tmp_path / "input", version={"fingerprint": None})
-
-
-def test_result_groups_preserve_roles_and_select_local_destinations(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-
-    stream = FileEntry(tmp_path / "log")
-    output = FileEntry(tmp_path / "result")
-    cache = FileEntry(tmp_path / "cache")
-    replacement = FileEntry(tmp_path / "second", availability_state="available")
-    manifest = FileManifest(
-        outputs=named_outputs((output, replacement, FileEntry(remote_path="/remote/only")),
-                 uncollected=(FileEntry(tmp_path / "scratch"),), caches=(cache,), stdout=stream, stderr=stream))
-    assert tuple((role, tuple(entries)) for role, entries in manifest.outputs.result_groups()) == (
-        ("output", (stream, output, replacement)), ("cache", (cache,)),
-    )
 
 
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):

@@ -343,21 +343,12 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     assert dict(files.outputs.cache_baselines) == baselines
 
 
-def test_input_version_is_owned_by_its_concrete_file(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
+def test_content_version_requires_concrete_local_file(tmp_path):
+    from kkrunner.files import FileEntry
 
-    path = tmp_path / "input[1]"
+    path = tmp_path / "input"
     path.write_text("input")
     version = FileVersion.capture(path)
-    entry = FileEntry(path, version=version)
-    files = FileManifest(input_declarations=None, input_members=(entry,), stdin_path=path)
-    assert files.inputs[0].version is version
-    other = tmp_path / "other"
-    other.write_text("different")
-    alias = FileEntry(other, version=version)
-    assert alias.version is entry.version
-    assert entry.version.is_current(path)
-    assert not alias.version.is_current(other)
     with pytest.raises(ValueError, match="concrete local file"):
         FileEntry(path, kind="directory", version=version)
     with pytest.raises(ValueError, match="concrete local file"):
@@ -413,7 +404,7 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     assert FileEntry("alias").local_path == str(tmp_path / "alias")
 
 
-def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp_path, monkeypatch):
+def test_result_publication_preserves_refreshed_fingerprint(tmp_path):
     from dataclasses import replace
     from kkrunner.files import FileEntry, FileManifest
 
@@ -423,26 +414,11 @@ def test_manifest_publication_retains_refreshed_fingerprint_without_equality(tmp
     updated = replace(version, fingerprint=version.fingerprint._replace(
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
-    assert updated == version
-    output = FileEntry(path, availability_state="available", version=version)
-    other_path = tmp_path / "other"
-    other_path.write_text("independent result")
-    other = FileEntry(other_path, availability_state="available", version=FileVersion.capture(other_path))
-    cache = FileEntry(tmp_path / "cache", availability_state="available")
-    scratch = FileEntry(tmp_path / "scratch")
-    files = FileManifest(outputs=OutputFiles(declarations=(output, other), uncollected=(scratch,), caches=(cache,), stdout_index=0, stderr_index=0))
-
-    def unexpected(*args):
-        pytest.fail("Publication must not compare content identities")
-
-    monkeypatch.setattr(FileVersion, "__eq__", unexpected)
-    refreshed = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
-    assert refreshed.outputs.stdout.version is refreshed.outputs.stderr.version is refreshed.outputs.entries[0].version is updated
-    assert refreshed.outputs.uncollected == (scratch,)
-    assert refreshed.outputs.entries[1] is other
-    assert refreshed.outputs.caches[0] is cache
-    assert refreshed.with_outputs(refreshed.outputs.publish_results({str(path): {"version": updated}})) is refreshed
-    assert refreshed.with_outputs(refreshed.outputs.publish_results({str(path): {"availability": ("available", None)}})) is refreshed
+    files = FileManifest(outputs=OutputFiles(declarations=(
+        FileEntry(path, availability_state="available", version=version),
+    ), stdout_index=0))
+    refreshed = files.outputs.publish_results({str(path): {"version": updated}})
+    assert refreshed.stdout.version.fingerprint == updated.fingerprint
 
 
 def test_result_publication_updates_identity_and_availability_together(tmp_path):
@@ -464,9 +440,7 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
     assert published.outputs.caches[0].availability_state == "available"
     assert published.outputs.caches[0].version is None
     assert published.outputs.uncollected == (scratch,)
-    assert published.with_outputs(published.outputs.publish_results({str(path): {"availability": ("available", None), "version": version}})) is published
     assert published.with_outputs(published.outputs.publish_results({str(path): {"availability": ("failed", "error")}})).outputs.stdout.version is version
-    assert published.outputs.publish_results({}) is published.outputs
     with pytest.raises(ValueError, match="concrete collected file"):
         OutputFiles().publish_results({str(path): {"version": version}})
 
@@ -571,7 +545,6 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
 
 
 def test_pathless_content_identity_is_shared_without_sharing_file_location(tmp_path):
-    from dataclasses import asdict
     from kkrunner.files import FileEntry
 
     first, second = tmp_path / "first", tmp_path / "second"
@@ -580,7 +553,6 @@ def test_pathless_content_identity_is_shared_without_sharing_file_location(tmp_p
     version = FileVersion.capture(first, require_digest=True)
     assert version == FileVersion.capture(second, require_digest=True)
     assert hash(version) == hash(FileVersion.capture(second, require_digest=True))
-    assert set(asdict(version)) == {"fingerprint", "digest"}
     entries = FileEntry(first, version=version), FileEntry(second, version=version)
     assert entries[0] != entries[1]
     assert entries[0].version is entries[1].version

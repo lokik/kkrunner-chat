@@ -179,9 +179,10 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
         outputs=OutputFiles(declarations=(
             FileEntry(local / "part-*.dat", target / "part-*.dat" if remote else None, kind="pattern"),
             FileEntry(local / "literal.dat", target / "literal.dat" if remote else None),
-        )))
+        ), uncollected=(FileEntry(local / "*.scratch", target / "*.scratch" if remote else None, kind="pattern"),)))
     endpoint = _OperationLoopbackTransport() if remote else None
     frozen = discover_result_files(files, remote_target=endpoint)
+    assert frozen.outputs.uncollected == files.outputs.uncollected
     assert (frozen.outputs.declarations is None)
     literal, member = ordinary_outputs(frozen.outputs)
     assert literal.local_path == str(local / "literal.dat")
