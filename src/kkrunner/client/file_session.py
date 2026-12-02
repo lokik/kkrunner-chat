@@ -292,17 +292,15 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
                 if policy != FileSyncPolicy.NEVER and (compare_local or cache_missing):
                     raise
         regular = info is not None and stat.S_ISREG(info.mode)
-        if published and regular:
-            state = "available"
-        elif policy == FileSyncPolicy.NEVER and info is None or cache_missing and regular:
-            state = "skipped"
-        else:
-            state = "pending"
-        mark(aliases, state)
-        if state != "pending":
+        if (published and regular or cache_missing and regular
+                or policy == FileSyncPolicy.NEVER and info is None):
+            mark(aliases, "available" if published and regular else "skipped")
             del transfers[destination]
-        elif compare_local:
-            local_info[destination] = info
+        else:
+            if any(entry.availability_state != "pending" for entry in aliases):
+                mark(aliases, "pending")
+            if compare_local and info is not None:
+                local_info[destination] = info
 
     observed = _observe_file_pairs(
         target, ((path, remote) for path, (remote, _, _) in transfers.items()), local_info,
