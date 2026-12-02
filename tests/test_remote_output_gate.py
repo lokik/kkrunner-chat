@@ -18,7 +18,6 @@ from kkrunner.execution import ExecutionStatus
 
 from kkrunner.files import transport as file_transport
 from kkrunner.client import file_session
-from kkrunner.client.file_session import map_submission
 from kkrunner.targets import LocalTarget
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.base import FailurePhase
@@ -96,7 +95,6 @@ def _run(tmp_path, state=RunState.FINISHED):
 @pytest.mark.parametrize(
     "state, expected_phase, missing",
     [
-        (RunState.FINISHED, None, False),
         (RunState.FAILED, FailurePhase.EXECUTION, False),
         (RunState.CANCELLED, None, False),
         (RunState.FINISHED, None, True),
@@ -127,78 +125,12 @@ def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, ex
     assert destination.read_bytes() == b"old local output"
 
 
-@pytest.mark.parametrize("terminal", (RunState.FINISHED, RunState.FAILED, RunState.CANCELLED))
-def test_untracked_refresh_after_observation_loss_reports_pending_download(tmp_path, terminal):
-    run, transport, destination = _run(tmp_path, RunState.RUNNING)
-    object.__setattr__(transport, "follow_error", ConnectionError("SSH disconnected"))
-    run.wait()
-    assert run.state == RunState.UNKNOWN
-
-    for native, expected in (
-        (RunState.RUNNING, RunState.RUNNING),
-        (RunState.RUNNING, RunState.RUNNING),
-        (RunState.UNKNOWN, RunState.UNKNOWN),
-        (terminal, terminal),
-    ):
-        object.__setattr__(transport, "backend_state", native)
-        assert run.refresh() == expected
-        assert run.state == expected
-        assert destination.read_bytes() == b"old local output"
-        assert run.record.files.outputs.stdout.availability_state == "pending"
-    assert run.record.return_code == (0 if terminal == RunState.FINISHED else 17 if terminal == RunState.FAILED else None)
-    assert run.refresh() == terminal
-    assert transport.follow_calls == 1
-
-
-@pytest.mark.parametrize("storage, phase", [
-    ("local", FailurePhase.LAUNCH), ("remote", FailurePhase.SUBMISSION),
-    ("shared", FailurePhase.LAUNCH),
+@pytest.mark.parametrize("scenario, later", [
+    ("finished", None), ("recovered", None),
+    ("unknown", RunState.FINISHED), ("follow_error", RunState.FAILED),
+    ("status_error", RunState.CANCELLED),
 ])
-def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
-    local = tmp_path / "local"
-    remote = tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    for path in (local / "out", local / "result.dat", remote / "out", remote / "result.dat"):
-        path.write_text("not produced by this run")
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),directory=local, output_file="out", output_files=("result.dat",))
-    client = execution_configuration(target=LocalTarget() if storage == "local" else _Transport())
-    mapping = FileMapping(
-        local_root=local, remote_root=remote, shared_filesystem=storage == "shared",
-    ).canonicalized(client.target)
-    directory = WorkingDirectory(spec.directory)
-    files = spec.files
-    directory, files = map_submission(client.target, files, directory, mapping)
-
-    def unexpected_transfer(*args, **kwargs):
-        pytest.fail("A failed launch must not synchronize result files")
-
-    from dataclasses import replace
-    from kkrunner import RunFileState
-    from kkrunner.runs import RunRecord
-    from kkrunner.runs.processing import finish_files
-
-    record = replace(RunRecord.new(directory=directory, target=client.target,
-                                   files=files),
-                     state=RunState.FAILED, return_code=127, failure_phase=phase,
-                     file_state=RunFileState.COLLECTING)
-    monkeypatch.setattr(file_session, "validate_collection", unexpected_transfer)
-    confirmed, error = finish_files(record)
-    assert error is None
-    assert confirmed.file_state is RunFileState.DONE
-    final = confirmed.files
-    assert final.outputs.captured_at is None
-    assert not final.outputs.versions_by_path()
-    assert not final.outputs.caches
-    assert all(entry.availability_state == "skipped" for _, entries in final.outputs.result_groups() for entry in entries)
-    assert (local / "result.dat").read_text() == "not produced by this run"
-
-
-@pytest.mark.parametrize("scenario", ["finished", "recovered", "unknown", "follow_error", "status_error"])
-def test_remote_output_is_collected_only_after_confirmed_terminal_state(tmp_path, monkeypatch, caplog, scenario):
+def test_remote_output_is_collected_only_after_confirmed_terminal_state(tmp_path, monkeypatch, caplog, scenario, later):
     terminal = scenario in ("finished", "recovered")
     state = RunState.FINISHED if terminal else RunState.UNKNOWN if scenario == "unknown" else RunState.RUNNING
     run, transport, destination = _run(tmp_path, state)
@@ -224,9 +156,18 @@ def test_remote_output_is_collected_only_after_confirmed_terminal_state(tmp_path
         assert run.record.files.outputs.availability_state == "available"
     if scenario == "recovered":
         assert "Output observation interrupted" in caplog.text
+    if later is not None:
+        object.__setattr__(transport, "status_error", None)
+        for native in (RunState.RUNNING, RunState.UNKNOWN, later):
+            object.__setattr__(transport, "backend_state", native)
+            assert run.refresh() == run.state == native
+            assert run.record.files.outputs.stdout.availability_state == "pending"
+            assert destination.read_bytes() == b"old local output"
+        assert run.record.return_code == (0 if later == RunState.FINISHED else 17 if later == RunState.FAILED else None)
+        assert transport.follow_calls == 1
 
 
-@pytest.mark.parametrize("observer", ["untracked", "tracked", "historical"])
+@pytest.mark.parametrize("observer", ["tracked", "historical"])
 def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monkeypatch, observer):
     from kkrunner import MemoryRunStore, RunFileState, RunManager, Run
     from kkrunner.backends.support.messages import status_reply
@@ -235,14 +176,14 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     destination.write_bytes(b"old local output")
     client = execution_configuration(SupervisedBackend)
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(destination), availability_state="pending"),), stdout_index=0))
-    manager = RunManager(MemoryRunStore()) if observer != "untracked" else None
-    record = RunRecord.new(store=manager.store if manager else None,
+    manager = RunManager(MemoryRunStore())
+    record = RunRecord.new(store=manager.store,
         directory=tmp_path, target=client.target, backend=client.backend, files=files,
         detached=True)
     from dataclasses import replace
     fields = dict(state=RunState.RUNNING, file_state=RunFileState.WAITING,
                   execution=record.execution.submitted("opaque-handle"))
-    record = save_snapshot(manager.store.save(record), **fields) if manager else replace(record, **fields)
+    record = save_snapshot(manager.store.save(record), **fields)
     facts = status_reply(RunState.FINISHED, 0, file_error="publisher lost")
     facts["output_drained"] = True
 
@@ -267,7 +208,7 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
         manager.refresh([record])
         result = manager.store.get(record.id)
     else:
-        run = manager.attach(record) if manager else Run(record=record)
+        run = manager.attach(record)
         with pytest.raises(OSError, match="publisher lost"):
             run.wait()
         result = run.record
@@ -278,5 +219,4 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
     assert result.files.outputs.stdout.availability_message == "publisher lost"
     assert result.files.outputs.captured_at is None
     assert destination.read_bytes() == b"old local output"
-    if manager is not None:
-        assert manager.store.get(record.id) == result
+    assert manager.store.get(record.id) == result

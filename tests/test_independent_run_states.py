@@ -541,6 +541,8 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / "out"),), stdout_index=0))
     target = target_from_dict({"kind": "retired-transport", "host": "cluster"})
     manager = RunManager(RunStore(tmp_path / "runs"))
+    if decision == "launch_failure":
+        (tmp_path / "out").write_text("stale output")
     if decision == "captured":
         files = snapshot_result_files(files.with_outputs(selected_outputs(files.outputs.publish_results(pending=("skipped", None)))))
     record = RunRecord.new(directory=tmp_path, files=files, target=target)
@@ -575,6 +577,10 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
             confirmed = manager.collect_files(record)
         assert confirmed.file_state == RunFileState.DONE
         assert confirmed.files.outputs.stdout.availability_state == "skipped"
+        if decision == "launch_failure":
+            assert confirmed.files.outputs.captured_at is None
+            assert not confirmed.files.outputs.versions_by_path()
+            assert (tmp_path / "out").read_text() == "stale output"
 
 
 @pytest.mark.parametrize("producer_error, cleanup_fails, collect", [
