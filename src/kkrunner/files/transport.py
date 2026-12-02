@@ -95,7 +95,9 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     try:
         publish_archive(receipts, members, overwrite=overwrite, best_effort=best_effort)
     finally:
-        for name, receipt in receipts.items():
+        for name in members:
+            if (receipt := receipts.get(name)) is None:
+                continue
             results[os.fspath(destination_root / name)] = (
                 receipt if isinstance(receipt, str) else FileVersion(FileFingerprint(*receipt[2]), receipt[3])
             )
