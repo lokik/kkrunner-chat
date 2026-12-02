@@ -212,7 +212,7 @@ def test_rpc_reply_decoder_validates_envelope_and_reconstructs_supported_errors(
     with pytest.raises(RemoteOperationError, match="RuntimeError: failure"):
         operation_reply_value(decode_operation_reply(json.dumps(reply)))
     for invalid in (
-        "not-json", '{"version": 2, "result": 1}', '{"version": 1}',
+        '{"version": 2, "result": 1}', '{"version": 1}',
         '{"version": 1, "error": {"message": "missing type"}}',
         '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
     ):

@@ -248,39 +248,23 @@ async def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path,
 
 
 @pytest.mark.parametrize("merged", [False, True])
-def test_supervisor_pumps_native_binary_channels(tmp_path, monkeypatch, merged, _spec):
-    reported = []
-    _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: reported.append(outcome)
-    )
-
-    async def run():
-        rd, wr = submission_pair()
-        spec = _spec(
-            tmp_path,
-            wr,
-            detached=True,
-            argv=[
-                sys.executable,
-                "-c",
-                "import sys; sys.stdout.buffer.write(b'A' * 65536 + bytes([0, 255])); sys.stdout.buffer.flush(); sys.stderr.buffer.write(b'B' * 65536 + bytes([1, 254])); sys.stderr.buffer.flush()",
-            ],
-        )
-        if merged:
-            del spec["channels"]["err"]
-        return_code = await asyncio.wait_for(remote_process_worker._run(spec), 5)
-        with socket.socket(fileno=rd) as pipe:
-            assert _read_submission(pipe)["remote_id"] == _remote_id(spec)
-        return return_code
-
-    assert asyncio.run(run()) == 0
-    out = b"A" * 65536 + bytes([0, 255])
-    err = b"B" * 65536 + bytes([1, 254])
-    assert (tmp_path / "stdout").read_bytes() == (out + err if merged else out)
+@async_test
+async def test_supervisor_pumps_native_binary_channels(tmp_path, merged, _spec):
+    rd, wr = submission_pair()
+    spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c",
+        "import sys; sys.stdout.buffer.write(b'A'*65536+bytes([0,255])); sys.stdout.flush(); "
+        "sys.stderr.buffer.write(b'B'*65536+bytes([1,254])); sys.stderr.flush()"])
     if merged:
-        assert not (tmp_path / "stderr").exists()
-    else:
+        del spec["channels"]["err"]
+    assert await asyncio.wait_for(remote_process_worker._run(spec), 5) == 0
+    with socket.socket(fileno=rd) as pipe:
+        assert _read_submission(pipe)["remote_id"] == _remote_id(spec)
+    out, err = b"A"*65536+bytes([0,255]), b"B"*65536+bytes([1,254])
+    assert (tmp_path / "stdout").read_bytes() == (out + err if merged else out)
+    assert (tmp_path / "stderr").exists() is not merged
+    if not merged:
         assert (tmp_path / "stderr").read_bytes() == err
-    assert reported[0]["state"] == "finished"
+    assert mailbox.read_receipt(spec["receipt_id"])["status"]["state"] == "finished"
 
 
 @pytest.mark.parametrize("action", ["run", "interrupt", "cancel", "cancel_corrupt"])

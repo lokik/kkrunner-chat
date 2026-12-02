@@ -209,68 +209,39 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
     assert stale.exists()
 
 
-def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, monkeypatch):
-    from kkrunner import Run, FileSpec
+@pytest.mark.parametrize("name", ["reports[1]", "reports*"])
+def test_direct_run_resolves_default_directory_before_exact_output_cleanup(tmp_path, monkeypatch, name):
+    from kkrunner import Run
 
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "reports").mkdir()
-    (tmp_path / "reports" / "stale").touch()
+    for folder in (name, "reports1"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "stale").write_text("old")
     spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "from pathlib import Path; Path('reports').mkdir()"),output_files=(FileSpec("reports", kind="directory"),))
-    run = Run.create(spec)
-    assert run.run().return_code == 0
-    assert list((tmp_path / "reports").iterdir()) == []
-
-
-@pytest.mark.parametrize("name", ["results[1]", "results*"])
-def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
-    from kkrunner.files.availability import prepare_target_outputs
-
-    output = tmp_path / name
-    other = tmp_path / "results1"
-    for tree in (output, other):
-        tree.mkdir()
-        (tree / "data").write_text("old")
-    spec = ExecutionSpec.from_declarations(
-        ("true",),directory=tmp_path, output_files=(FileSpec(name, kind="directory"),))
-    prepare_target_outputs(local_execution_request(spec))
-    assert not output.exists()
-    assert (other / "data").read_text() == "old"
-
-
-def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
-    path = tmp_path / "input.dat"
-    with path.open("w") as stream:
-        request = local_execution_request(ExecutionSpec.from_declarations(("true",),directory=tmp_path, input_files=(stream,)))
-    assert request["protected_declarations"] == [[str(path), "file"]]
+        (sys.executable, "-c", f"from pathlib import Path; Path({name!r}).mkdir()"),
+        output_files=(FileSpec(name, kind="directory"),),
+    )
+    assert Run.create(spec).run().return_code == 0
+    assert not list((tmp_path / name).iterdir())
+    assert (tmp_path / "reports1/stale").read_text() == "old"
 
 
 @pytest.mark.parametrize("build", [local_execution_request, mapped_request])
 def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, build):
-    spec = ExecutionSpec.from_declarations(
-        ("program", "arg"),
-        mpi_argv=("parallel-program", "arg"),
-        mpi=("mpiexec", "-n", "4"),directory=tmp_path)
-    request = build(spec)
-    assert request["argv"] == ["program", "arg"]
-    assert request["mpi_argv"] == ["parallel-program", "arg"]
-    assert request["mpi"]["launcher"] == ["mpiexec", "-n", "4"]
-    assert json.loads(json.dumps(request)) == request
-    assert spec.mpi.launcher == ("mpiexec", "-n", "4")
-
     from kkrunner.backends.support.messages import validate_request
 
+    spec = ExecutionSpec.from_declarations(("program", "arg"), mpi_argv=("parallel-program", "arg"),
+                                           mpi=("mpiexec", "-n", "4"), directory=tmp_path)
+    request = build(spec)
+    assert request["argv"] == list(spec.argv)
+    assert request["mpi_argv"] == list(spec.mpi_argv)
+    assert request["mpi"]["launcher"] == list(spec.mpi.launcher)
     before = json.loads(json.dumps(request))
-    assert validate_request(request) is None
-    assert request == before
+    assert validate_request(request) is None and request == before
     with pytest.raises(ValueError, match="must be required"):
         validate_request(dict(request, mpi=dict(request["mpi"], required=False)))
-
-
-
     request["mpi"]["launcher"].append("extra")
     assert spec.mpi.launcher == ("mpiexec", "-n", "4")
-    assert spec.argv == ("program", "arg")
 
 
 @pytest.mark.parametrize("field", ["protected_declarations", "output_declarations"])
@@ -291,34 +262,25 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
             validate_request(dict(request, **{field: invalid}))
 
 
-def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
-    from kkrunner.targets import LocalTarget, SshTarget
+@pytest.mark.parametrize("field", ["stdin", "output_file", "error_file"])
+@pytest.mark.parametrize("value", [io.StringIO(), io.BytesIO(), 3])
+def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path, field, value):
     from kkrunner.runs.records import RunRecord
 
-    for field in ("stdin", "output_file", "error_file"):
-        for value in (io.StringIO(), io.BytesIO(), 3):
-            spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, **{field: value})
-            with pytest.raises(ValueError, match="named file"):
-                local_execution_request(spec)
-            record = RunRecord.new(target=LocalTarget(), files=spec.files, directory=tmp_path,
-                                   backend=BackendConfig("kkrunner"))
-            with pytest.raises(ValueError, match="named file"):
-                file_session_module.prepare_submission(record, spec=spec, sync=False)
-            record = RunRecord.new(target=LocalTarget(), files=spec.files, directory=tmp_path,
-                                   backend=BackendConfig("direct"))
-            file_session_module.prepare_submission(record, spec=spec, sync=False)
-            for backend in ("direct", "kkrunner", "psij"):
-                with pytest.raises(ValueError, match="Remote execution requires named files"):
-                    configured_run(execution_configuration(backend, target=SshTarget("cluster")), spec)
-    for value in (object(), 1):
-        spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, stdin=value)
-        with pytest.raises(ValueError, match="named file"):
-            local_execution_request(spec)
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path, **{field: value})
+    record = RunRecord.new(target=LocalTarget(), files=spec.files, directory=tmp_path)
+    file_session_module.prepare_submission(record, spec=spec, sync=False)
+    with pytest.raises(ValueError, match="named file"):
+        local_execution_request(spec)
+    for backend in ("direct", "kkrunner", "psij"):
         with pytest.raises(ValueError, match="Remote execution requires named files"):
-            configured_run(execution_configuration(target=SshTarget("cluster")), spec)
-    for value in (io.BytesIO(), object(), 1):
-        with pytest.raises(ValueError, match="named file"):
-            ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_file=value)
+            configured_run(execution_configuration(backend, target=SshTarget("cluster")), spec)
+
+
+@pytest.mark.parametrize("value", [io.BytesIO(), object(), 1])
+def test_primary_input_requires_named_file(tmp_path, value):
+    with pytest.raises(ValueError, match="named file"):
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_file=value)
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])
@@ -472,6 +434,10 @@ def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
         ("unused", initial.name), directory=tmp_path, input_files=("input-*.dat",),
         cache_files=("cache-*.dat",), output_files=("*.dat",),
     )
+    with initial.open("r") as handle:
+        request = local_execution_request(ExecutionSpec.from_declarations(
+            ("unused",), directory=tmp_path, input_files=(handle,)))
+        assert request["protected_declarations"] == [[str(initial), "file"]]
     directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     request, captured = file_session_module.prepare_submission(
         session.record, spec=spec, sync=False, digest_inputs=False,

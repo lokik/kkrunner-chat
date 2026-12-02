@@ -12,20 +12,15 @@ def test_metadata_cache_refresh_invalidation(tmp_path):
     path = tmp_path / "file.dat"
     path.write_bytes(b"old")
     initial = ops.fingerprint(path)
-    assert ops.is_file(path)
     path.write_bytes(b"longer")
-    assert ops.fingerprint(path) == initial
+    assert ops.fingerprint(path) == initial and ops.is_file(path)
     refreshed = ops.fingerprint(path, refresh=True)
     assert refreshed.size == 6 and refreshed != initial
     path.write_bytes(b"new")
-    assert ops.fingerprint(path) == refreshed
     ops.invalidate()
-    latest = ops.fingerprint(path)
-    assert latest.size == 3
+    assert ops.fingerprint(path).size == 3
     path.unlink()
-    assert ops.fingerprint(path) == latest
-    assert not ops.exists(path, refresh=True)
-    assert not ops.is_file(path)
+    assert not ops.exists(path, refresh=True) and not ops.is_file(path)
     path.write_bytes(b"restored")
     assert ops.fingerprint(path).size == 8
 

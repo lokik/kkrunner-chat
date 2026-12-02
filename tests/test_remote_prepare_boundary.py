@@ -23,8 +23,6 @@ from kkrunner.runs.manager import RunManager
 from kkrunner.runs.model import WorkingDirectory
 from kkrunner.runs.run import Run
 
-from .transfer_helpers import LoopbackFileTransfer, local_query_files
-from kkrunner.files import transport as file_transport
 
 
 @pytest.mark.parametrize("method, tracked, unstarted", [
@@ -106,31 +104,17 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
 
 
 def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkeypatch):
-    from kkrunner.targets import LocalTarget
+    from kkrunner.runs.records import retain_target
+    from .transfer_helpers import LoopbackSshTransport
+    import sys
 
-    local = tmp_path / "local"
-    target = tmp_path / "target"
+    local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     (local / "input").write_text("data")
-    def local_run(self, argv, **kwargs):
-        return LocalTarget().run(argv, **kwargs)
-
-    monkeypatch.setattr(SshTarget, "run", local_run)
-    upload = file_transport.put_files
-    def local_upload(self, *args, **kwargs):
-        return upload(LoopbackFileTransfer(), *args, **kwargs)
-
-    monkeypatch.setattr(file_transport, "put_files", local_upload)
-    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
-    client = execution_configuration(target=SshTarget("loopback"))
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=local,
-        input_file="input",
-        output_file="out",
-        mapping=FileMapping(local_root=local, remote_root=target),
-    )
-    from kkrunner.runs.records import retain_target
+    monkeypatch.setattr(SshTarget, "_command", LoopbackSshTransport._command)
+    client = execution_configuration(target=SshTarget("loopback", python_command=(sys.executable, "-I", "-S")))
+    spec = ExecutionSpec.from_declarations(("unused",), directory=local, input_file="input", output_file="out",
+                                           mapping=FileMapping(local, remote))
 
     class ReloadingStore(RunStore):
         def save(self, record, **kwargs):
@@ -138,14 +122,15 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     manager = RunManager(ReloadingStore(tmp_path / "runs"))
     run = configured_run(client, spec, tracked=manager)
+
     def stop(*args, **kwargs):
-        record = manager.store.get(run.id)
-        assert record.state == RunState.SUBMITTING and record.execution.backend_id is None
-        assert record.execution.directory.remote == str(target)
-        assert record.files.input_declarations is None
-        assert record.files.input.remote_path == str(target / "input")
-        assert record.files.outputs.stdout.remote_path == str(target / "out")
-        assert (target / "input").read_text() == "data"
+        saved = manager.store.get(run.id)
+        assert saved.state == RunState.SUBMITTING and saved.execution.backend_id is None
+        assert saved.execution.directory.remote == str(remote)
+        assert saved.files.input_declarations is None
+        assert saved.files.input.remote_path == str(remote / "input")
+        assert saved.files.outputs.stdout.remote_path == str(remote / "out")
+        assert (remote / "input").read_text() == "data"
         raise SubmissionNotStarted("stop before native execution")
 
     monkeypatch.setattr(run, "_submit_native", stop)
