@@ -141,6 +141,11 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     from kkrunner.files.transfer import send_archive
 
     local, remote = paired_directories(tmp_path)
+    initial_path = local / "run.out"
+    initial_path.write_text("before calculation")
+    initial_source = remote / "initial-run.out"
+    initial_source.write_text(initial_path.read_text())
+    initial = FileEntry(initial_path, initial_source, version=FileVersion.capture(initial_path))
     names = ("run.out", "missing.dat", "denied.dos", "metadata-only", "existing.dat", "verified.dat")
     entries = {}
     for name in names:
@@ -155,7 +160,8 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
         if name != "missing.dat":
             (remote / name).write_text("changed" if name == "verified.dat" else "original")
         entries[name] = FileEntry(path, remote / name, optional=name in ("missing.dat", "denied.dos"), version=version)
-    files = FileManifest(outputs=named_outputs(tuple(entries[name] for name in names[1:]),
+    files = FileManifest(input_declarations=None, input_members=(initial,),
+        outputs=named_outputs(tuple(entries[name] for name in names[1:]),
         stdout=entries["run.out"], captured_at="2026-10-13T08:00:00+00:00", concrete=True),
         mapping=FileMapping(local, remote))
     manager, record = _history(tmp_path, files)
@@ -182,6 +188,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     monkeypatch.setattr(file_transport, "query_target_files", lambda *a, **k: pytest.fail("Restore must not query target files"))
     restored = manager.retrieve_result_files(record)
     assert batches == [(5, get_ident())]
+    assert restored.files.input_members == (initial,)
     assert restored.files.outputs.versions_by_path() == record.files.outputs.versions_by_path()
     outputs = {Path(entry.local_path).name: entry for entry in restored.files.outputs.entries}
     assert outputs["existing.dat"] == entries["existing.dat"]
@@ -602,27 +609,6 @@ def test_historical_restore_validates_every_path_before_reserving(tmp_path, monk
     with pytest.raises(ValueError, match="outside source root"):
         retrieve_result_files(record, reserve=unexpected)
     assert not list(local.iterdir())
-
-
-def test_historical_retrieval_uses_output_not_original_input(tmp_path):
-    local, remote = paired_directories(tmp_path)
-    path = local / "in-place"
-    initial_source, final_source = remote / "initial", remote / "final"
-    path.write_text("original")
-    initial_source.write_text("original")
-    initial = FileEntry(path, initial_source, version=FileVersion.capture(path))
-    path.write_text("changed")
-    final_source.write_text("changed")
-    final = FileEntry(path, final_source, version=FileVersion.capture(path))
-    path.unlink()
-    files = FileManifest(input_declarations=None, input_members=(initial,),
-        outputs=OutputFiles(declarations=None, members=(final,), captured_at="2026-10-13T08:00:00+00:00"),
-        mapping=FileMapping(local, remote))
-    manager, record = _history(tmp_path, files)
-    restored = manager.retrieve_result_files(record)
-    assert path.read_text() == "changed"
-    assert restored.files.input_members == (initial,)
-    assert restored.files.outputs.members == (replace(final, availability_state="available"),)
 
 
 @pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved"])

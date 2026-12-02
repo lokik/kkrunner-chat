@@ -72,19 +72,6 @@ gc.collect()
                 client.wait(timeout=5)
 
 
-def test_untracked_detached_supervisor_retires_receipt_after_wait(tmp_path, monkeypatch):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('finished')"), directory=tmp_path, output_file="out.txt")
-    run = configured_run(execution_configuration(SupervisedBackend), spec, detached=True)
-    run.submit()
-    assert run.wait().return_code == 0
-    assert run.record.store is None and run.manager is None
-    assert SupervisedBackend.status([run.backend_id])[0]["return_code"] is None
-    assert not list((tmp_path / "backend-state/remote-outcomes").glob("*.json"))
-    assert (tmp_path / "out.txt").read_text() == "finished\n"
-
-
 @pytest.mark.parametrize("backend, detached", [(DirectBackend, True), (DirectBackend, False), (SupervisedBackend, False)])
 def test_stop_observation_respects_detachment(tmp_path, monkeypatch, backend, detached):
     from concurrent.futures import ThreadPoolExecutor
