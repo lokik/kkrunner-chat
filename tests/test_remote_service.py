@@ -317,47 +317,6 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
             os.fstat(fd)
 
 
-@pytest.mark.parametrize("wire", [
-    b"", STREAM_MAGIC[:3], STREAM_MAGIC + encode_frame("out", b"x")[:-1], b"BADMAGIC",
-    STREAM_MAGIC + b"X" + encode_frame("out", b"bad")[1:],
-])
-def test_follow_uses_confirmed_launch_failure_after_connection_loss(
-    tmp_path, monkeypatch, wire, worker_socket_path,
-):
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = worker_socket_path
-    remote_id = encode_handle("kkrunner", handle)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    facts = messages.status_reply(RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH)
-    remote_mailbox.publish_state(handle["receipt_id"], facts, remote_id)
-
-    async def close_connection(reader, writer):
-        try:
-            await reader.readline()
-            writer.write(wire)
-            await writer.drain()
-        finally:
-            server.close()
-            Path(handle["socket_path"]).unlink(missing_ok=True)
-            writer.close()
-            await writer.wait_closed()
-
-    async def check():
-        nonlocal server
-        async with await asyncio.start_unix_server(close_connection, handle["socket_path"]) as server:
-            out = io.BytesIO()
-            following = follow_backend(process_operations.SupervisedBackend, remote_id, out, io.BytesIO())
-            if wire == b"BADMAGIC" or wire.startswith(STREAM_MAGIC + b"X"):
-                with pytest.raises(StreamProtocolError, match="unknown protocol header|unknown channel code"):
-                    await asyncio.wait_for(following, 2)
-            else:
-                assert await asyncio.wait_for(following, 2) == facts
-            assert not out.getvalue()
-
-    server = None
-    asyncio.run(check())
-
-
 @pytest.mark.parametrize("offset", [-1, False])
 def test_follow_rejects_invalid_offset_before_connecting(tmp_path, offset):
     from kkrunner.targets import LocalTarget

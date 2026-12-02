@@ -462,6 +462,7 @@ async def test_ssh_relays_uninterpreted_producer_bytes_and_control(disconnect):
     (False, "named"), (True, "partial"), (True, "mixed"), (False, "terminal"),
     (True, "running"), (False, "receiver_fails"), (True, "receiver_fails_running"),
     (False, "retired"), (True, "missing"), (False, "launch_failure"),
+    *((False, "launch_" + name) for name in ("eof", "short_header", "short_frame", "bad_header", "bad_channel")),
 ])
 def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypatch, remote, scenario):
     """The same recovery contract must hold for a socket and the SSH byte relay."""
@@ -490,6 +491,8 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
         "mixed": (STREAM_MAGIC + _PROTOCOL.encode("err", b"live", offset=10)
                   + _PROTOCOL.encode("err", b"later", offset=20)),
         "terminal": first + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0, "output_drained": False}),
+        "launch_eof": b"", "launch_short_header": STREAM_MAGIC[:3], "launch_short_frame": first[:-1],
+        "launch_bad_header": b"BADMAGIC", "launch_bad_channel": STREAM_MAGIC + b"X" + _PROTOCOL.encode("out", b"bad")[1:],
     }.get(scenario, first)
 
     async def check(path):
@@ -498,7 +501,7 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
             "receipt_id": receipt_id, "socket_path": path,
         })
         native = (status_reply("failed", 127, failure_phase="launch", error="Executable not found")
-                  if scenario == "launch_failure" else status_reply("running" if running else "finished",
+                  if scenario.startswith("launch_") else status_reply("running" if running else "finished",
                                                                     None if running else 0))
         publish_state(receipt_id, native, remote_id)
         execution = SimpleNamespace(backend=SimpleNamespace(implementation=SupervisedBackend, name="kkrunner"),
@@ -524,7 +527,7 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
 
         (tmp_path / "alias").mkdir()
         observation = asyncio.to_thread(follow_saved_execution, execution, receive,
-                                        from_start=True, stdout_path=str(output),
+                                        from_start=True, stdout_path=None if scenario.startswith("launch_") else str(output),
                                         stderr_path=str(tmp_path / "alias" / ".." / "out")
                                         if scenario in ("named", "retired") else None)
         if scenario in ("retired", "missing", "launch_failure"):
@@ -539,6 +542,14 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
                 assert b"".join(chunks["out"]) == b"firstsecond" and not chunks["err"]
             return
         async with await asyncio.start_unix_server(send, path) as server:
+            if scenario.startswith("launch_"):
+                if scenario in ("launch_bad_header", "launch_bad_channel"):
+                    with pytest.raises(StreamProtocolError, match="unknown protocol header|unknown channel code"):
+                        await asyncio.wait_for(observation, 15)
+                else:
+                    assert await asyncio.wait_for(observation, 15) == native
+                assert not any(chunks.values())
+                return
             if running:
                 with pytest.raises(ObservationUnavailable) as caught:
                     await asyncio.wait_for(observation, 15)
