@@ -22,52 +22,72 @@ from kkrunner.runs.base import FailurePhase
 from kkrunner.files import FileManifest
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_preprocessing_reserves_generated_input_before_writing(tmp_path, monkeypatch, memory):
+@pytest.mark.parametrize("tracking", ["disk", "memory", "untracked"])
+def test_preprocessing_reserves_generated_input_before_writing(tmp_path, monkeypatch, tracking):
     from kkrunner import MemoryRunStore
+    memory = tracking == "memory"
     disk = RunStore(tmp_path / "runs")
-    store = MemoryRunStore() if memory else disk
-    manager = RunManager(store, conflict_stores=(disk,) if memory else ())
-    other = RunManager(RunStore(disk.directory), conflict_stores=(store,) if memory else ())
+    store = None if tracking == "untracked" else MemoryRunStore() if memory else disk
+    manager = RunManager(store, conflict_stores=(disk,) if memory else ()) if store is not None else False
+    other = RunManager(RunStore(disk.directory), conflict_stores=(store,) if memory else ()) if manager else None
+    if not manager:
+        def unexpected(*args, **kwargs):
+            pytest.fail("Untracked execution must not access any store")
+        monkeypatch.setattr(MemoryRunStore, "save", unexpected)
+        monkeypatch.setattr(RunStore, "save", unexpected)
+        monkeypatch.setattr(RunManager, "get_default", unexpected)
     input_file = tmp_path / "generated.inp"
     client = execution_configuration()
     spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "from pathlib import Path; print(Path('generated.inp').read_text())"),directory=tmp_path, input_file=FileSpec(input_file, write=True), output_file="out")
     competitor_spec = ExecutionSpec.from_declarations(spec.argv, directory=tmp_path, output_file="other.out", input_file=input_file)
-    competitor = configured_run(client, competitor_spec, tracked=other)
+    competitor = configured_run(client, competitor_spec, tracked=other) if other else None
 
     def preprocess():
         assert run.file_state == RunFileState.PREPROCESSING
         assert run.record.store is store
-        if memory:
-            assert not disk.runs()
-        assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
         assert not input_file.exists()
-        with monkeypatch.context() as patch:
-            patch.setattr(other, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
-            with pytest.raises(DuplicateSubmissionError):
-                competitor.run()
-        assert competitor.record.store is None
-        assert (competitor.state, competitor.file_state) == (RunState.NEW, RunFileState.FAILED)
-        assert competitor.record.file_failure_phase == FailurePhase.PREPROCESSING
-        assert other.store.runs() == (() if memory else (run.record,))
+        if manager:
+            if memory:
+                assert not disk.runs()
+            assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
+            with monkeypatch.context() as patch:
+                patch.setattr(other, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
+                with pytest.raises(DuplicateSubmissionError):
+                    competitor.run()
+            assert competitor.record.store is None
+            assert (competitor.state, competitor.file_state) == (RunState.NEW, RunFileState.FAILED)
+            assert competitor.record.file_failure_phase == FailurePhase.PREPROCESSING
+            assert other.store.runs() == (() if memory else (run.record,))
         input_file.write_text("generated")
 
-    run = configured_run(client, spec, tracked=manager, preprocess=preprocess)
+    def process(outcome):
+        assert run.file_state == RunFileState.POSTPROCESSING and run.record.store is store
+        assert (tmp_path / "out").read_text().strip() == "generated"
+        return outcome.return_code
+
+    run = configured_run(client, spec, tracked=manager, preprocess=preprocess, process_result=process)
+    identity = run.id
     prepare = file_session_module.prepare_submission
 
     def stage(record, **kwargs):
-        assert other.refresh((record,))[0].file_state == RunFileState.PREPROCESSING
+        if other:
+            assert other.refresh((record,))[0].file_state == RunFileState.PREPROCESSING
+        else:
+            assert record.store is None
         return prepare(record, **kwargs)
 
     monkeypatch.setattr(file_session_module, "prepare_submission", stage)
     assert not input_file.exists()
-    run.run()
-    assert run.state == RunState.FINISHED
-    assert (tmp_path / "out").read_text().strip() == "generated"
-    assert manager.store.get(run.id).files.input.write
-    if memory:
+    assert run.run() == 0
+    assert run.state == RunState.FINISHED and run.file_state == RunFileState.POSTPROCESSED
+    assert run.id == identity and run.record.store is store
+    if manager:
+        assert manager.store.get(run.id).files.input.write
+    if memory or not manager:
         assert not disk.runs()
+    run.close()
+    assert input_file.read_text() == "generated"
 
 
 @pytest.mark.parametrize("stage", ["callback", "staging", "cancelled"])
@@ -265,38 +285,6 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
             assert not stream.closed
             assert path.read_text() == "original"
         save_snapshot(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
-
-
-def test_untracked_preprocessing_and_completion_never_register_history(tmp_path, monkeypatch):
-    from kkrunner import MemoryRunStore
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Untracked execution must not access any store")
-
-    monkeypatch.setattr(MemoryRunStore, "save", unexpected)
-    monkeypatch.setattr(RunStore, "save", unexpected)
-    monkeypatch.setattr(RunManager, "get_default", unexpected)
-    source, output = tmp_path / "input.txt", tmp_path / "out.txt"
-
-    def preprocess():
-        assert run.file_state == RunFileState.PREPROCESSING and run.record.store is None
-        source.write_text("prepared")
-
-    def process(outcome):
-        assert run.file_state == RunFileState.POSTPROCESSING and run.record.store is None
-        assert output.read_text().strip() == "prepared"
-        return outcome.return_code
-
-    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "from pathlib import Path; print(Path('input.txt').read_text())"),
-        directory=tmp_path, input_files=(FileSpec("input.txt", write=True),), output_file=output),
-        preprocess=preprocess, process_result=process)
-    identity = run.id
-    assert run.run() == 0
-    assert run.record.id == identity and run.record.store is None
-    assert run.state == RunState.FINISHED and run.file_state == RunFileState.POSTPROCESSED
-    run.close()
-    assert source.read_text() == "prepared" and output.read_text().strip() == "prepared"
 
 
 @pytest.mark.parametrize("memory", [False, True])
