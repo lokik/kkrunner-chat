@@ -46,21 +46,19 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path, monkeyp
     def preprocess():
         assert run.file_state == RunFileState.PREPROCESSING
         assert run.record.store is store
-        if not manager:
-            input_file.write_text("generated")
-            return
-        if memory:
-            assert not disk.runs()
-        assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
         assert not input_file.exists()
-        with monkeypatch.context() as patch:
-            patch.setattr(other, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
-            with pytest.raises(DuplicateSubmissionError):
-                competitor.run()
-        assert competitor.record.store is None
-        assert (competitor.state, competitor.file_state) == (RunState.NEW, RunFileState.FAILED)
-        assert competitor.record.file_failure_phase == FailurePhase.PREPROCESSING
-        assert other.store.runs() == (() if memory else (run.record,))
+        if manager:
+            if memory:
+                assert not disk.runs()
+            assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
+            with monkeypatch.context() as patch:
+                patch.setattr(other, "refresh", lambda *_: pytest.fail("Submission must not refresh conflicts"))
+                with pytest.raises(DuplicateSubmissionError):
+                    competitor.run()
+            assert competitor.record.store is None
+            assert (competitor.state, competitor.file_state) == (RunState.NEW, RunFileState.FAILED)
+            assert competitor.record.file_failure_phase == FailurePhase.PREPROCESSING
+            assert other.store.runs() == (() if memory else (run.record,))
         input_file.write_text("generated")
 
     def process(outcome):
