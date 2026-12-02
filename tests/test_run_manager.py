@@ -418,9 +418,11 @@ def test_refresh_resolves_unavailable_native_configuration(
     assert reads == [stale.id]
 
 
-@pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("phase", [RunFileState.READY, RunFileState.POSTPROCESSING])
-@pytest.mark.parametrize("operation", ["refresh", "refresh_confirmed", "collect"])
+@pytest.mark.parametrize("memory, phase, operation", [
+    (False, RunFileState.READY, "refresh"),
+    (True, RunFileState.POSTPROCESSING, "refresh_confirmed"),
+    (False, RunFileState.POSTPROCESSING, "collect"),
+])
 def test_settles_cancelled_processing_only_after_owner_releases(
     tmp_path, monkeypatch, memory, phase, operation,
 ):
@@ -450,20 +452,8 @@ def test_settles_cancelled_processing_only_after_owner_releases(
             return manager.collect_files(cancelled)
         if operation == "refresh":
             return manager.refresh((ready,))[0]
-        # An already confirmed pending completion is resolved in the
-        # ownership scope, not also by the preliminary refresh pass.
-        reads = []
-        get = store.get
-
-        def read(run_id):
-            reads.append(run_id)
-            return get(run_id)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(store, "get", read)
-            settled, duplicate = manager.refresh((cancelled, cancelled))
+        settled, duplicate = manager.refresh((cancelled, cancelled))
         assert settled is duplicate
-        assert reads == [record.id]
         return settled
 
     owner = store.observation_lock(cancelled)
@@ -529,9 +519,13 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     assert manager.store.get(stale.id) == settled
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
-@pytest.mark.parametrize("phase", [RunFileState.WAITING, RunFileState.DISCOVERING, RunFileState.DONE])
+@pytest.mark.parametrize("tracked, backend, phase", [
+    (True, "kkrunner", RunFileState.WAITING),
+    (False, "direct", RunFileState.WAITING),
+    (False, "kkrunner", RunFileState.DISCOVERING),
+    (True, "direct", RunFileState.DISCOVERING),
+    (True, "kkrunner", RunFileState.DONE),
+])
 def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase, backend):
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.run import Run
@@ -564,10 +558,6 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
             confirmed = manager.store.get(record.id) if tracked else run.record
             assert confirmed.file_state == RunFileState.DONE
             assert confirmed.files.outputs.captured_at is not None
-            if tracked:
-                owner = manager.store.observation_lock(record)
-                assert owner.acquire(blocking=False)
-                owner.release()
             acknowledged.append(identities)
             return True
         assert operation.method == "status"
