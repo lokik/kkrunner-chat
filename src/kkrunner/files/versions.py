@@ -99,46 +99,57 @@ class FileVersion:
         previous: FileVersion | None = None,
         digest: bool = True,
         require_digest: bool = False,
-        before: FileFingerprint | None = None,
+        expected: FileVersion | None = None,
     ) -> "FileVersion":
-        """Capture a path or refresh an existing version using live evidence.
+        """Capture live identity, optionally requiring existing evidence.
 
-        A digest is never associated with metadata observed before or after a
-        concurrent rewrite. Strict callers such as persistent-history capture
-        retry once on unstable observations, but fail on I/O errors or
-        nonregular filesystem objects. Strict capture can reuse a prior
-        regular-file fingerprint; the opened file and final path must still
-        agree with the captured identity before a digest is returned.
+        Previous is a reuse hint; expected is a binding constraint. Only an
+        unbound strict capture retries unstable content. A metadata observation
+        can be enriched with a digest without losing its original identity.
         """
         if require_digest and not digest:
             raise ValueError("require_digest requires digest=True")
-        if before is not None and (not require_digest or previous is not None):
-            raise ValueError("An observed fingerprint requires strict capture of a path")
+        if expected is not None:
+            if previous is not None:
+                raise ValueError("Capture accepts previous or expected, not both")
+            if expected.digest is None and expected.fingerprint is None:
+                raise FileVersionCaptureError(f"No observed identity for {path}")
+            previous = expected
+            digest = digest or expected.digest is not None
+        strict = require_digest or expected is not None
         resolved = Path(normalized_local_path(path))
-        fingerprint = before
+        fingerprint = (expected.fingerprint if expected is not None
+                       and expected.digest is None and digest else None)
         try:
             if fingerprint is None:
                 fingerprint = file_fingerprint(resolved)
+            content_digest = None
             if not stat_module.S_ISREG(fingerprint.mode):
-                if require_digest:
+                if strict:
                     raise FileVersionCaptureError(f"Expected file at {resolved}")
             elif (digest and previous is not None and fingerprint == previous.fingerprint
-                    and (not require_digest or previous.digest is not None)):
+                    and (not strict or previous.digest is not None)):
                 return previous
             elif digest:
-                for _ in range(_STABLE_CAPTURE_ATTEMPTS if require_digest else 1):
+                for _ in range(_STABLE_CAPTURE_ATTEMPTS if require_digest and expected is None else 1):
                     after, content_digest = observe_file_contents(resolved, fingerprint)
                     if content_digest is not None:
-                        return cls(fingerprint=fingerprint, digest=content_digest)
+                        break
+                    if expected is not None:
+                        raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
                     fingerprint = FileFingerprint(*after)
                     if not stat_module.S_ISREG(fingerprint.mode):
                         break
-                if require_digest:
+                if strict and content_digest is None:
                     raise FileVersionCaptureError(f"Cannot capture stable contents of {resolved}")
+            current = cls(fingerprint, content_digest)
+            if expected is not None and not expected.matches(current):
+                raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
+            return current
         except OSError:
-            if require_digest:
+            if strict:
                 raise
-        return cls(fingerprint=fingerprint)
+            return cls(fingerprint)
 
     @property
     def available(self) -> bool:
@@ -146,6 +157,12 @@ class FileVersion:
         return self.digest is not None and (
             self.fingerprint is None or stat_module.S_ISREG(self.fingerprint.mode)
         )
+
+    def matches(self, observed: FileVersion) -> bool:
+        """Whether observed evidence satisfies this identity, without I/O."""
+        if self.digest is not None:
+            return self.digest == observed.digest
+        return self.fingerprint is not None and self.fingerprint == observed.fingerprint
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, FileVersion):

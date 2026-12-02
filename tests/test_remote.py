@@ -915,18 +915,20 @@ def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatc
         hashes.append(Path(path).name)
         return observe_contents(path, *args, **kwargs)
 
-    def sync(path):
-        if scenario == "rewrite" and Path(path).name == "exact.dat":
-            Path(path).write_text("another producer")
+    capture = availability.snapshot_result_files
+
+    def snapshot(files, **kwargs):
+        if scenario == "rewrite":
+            (local / "exact.dat").write_text("another producer")
+        return capture(files, **kwargs)
 
     monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
     monkeypatch.setattr(file_session_module, "observe_file_contents", observe_hash)
-    if scenario != "different_size":
-        monkeypatch.setattr(availability, "sync_file_data", sync)
+    monkeypatch.setattr(availability, "snapshot_result_files", snapshot)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     expected_hashes = list(names) if retained else []
     if scenario == "rewrite":
-        with pytest.raises(OSError, match="Published output changed before capture"):
+        with pytest.raises(OSError, match="File identity changed before capture"):
             discover_and_collect(session, status)
         assert session.files.outputs.captured_at is None
         assert sorted(hashes) == sorted(expected_hashes + ["exact.dat"])

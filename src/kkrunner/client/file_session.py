@@ -431,11 +431,8 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
     def mark(local, state, message=None, *, version=None, capture=True):
         if version is not None and capture:
             previous = version_at(local)
-            if previous is not None:
-                unchanged = (previous.digest == version.digest if previous.digest is not None
-                             else previous.fingerprint is not None and previous.fingerprint == version.fingerprint)
-                if not unchanged:
-                    raise FileVersionCaptureError(f"Published output changed before capture: {local}")
+            if previous is not None and not previous.matches(version):
+                raise FileVersionCaptureError(f"Published output changed before capture: {local}")
             updates.setdefault(local, {})["version"] = version
         updates.setdefault(local, {})["availability"] = state, message
 

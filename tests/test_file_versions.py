@@ -68,10 +68,12 @@ def test_metadata_only_snapshot_is_not_available_content_identity(tmp_path):
     with pytest.raises(ValueError, match="require_digest"):
         FileVersion.capture(path, digest=False, require_digest=True)
     assert content_version.available
-    with pytest.raises(ValueError, match="strict capture"):
-        FileVersion.capture(path, before=version.fingerprint)
-    with pytest.raises(ValueError, match="strict capture of a path"):
-        FileVersion.capture(path, previous=content_version, before=content_version.fingerprint, require_digest=True)
+    assert FileVersion.capture(path, expected=version, digest=False) == version
+    assert FileVersion.capture(path, expected=version).matches(version) is False
+    assert version.matches(content_version) and not content_version.matches(version)
+    assert not FileVersion(None).matches(FileVersion(None))
+    with pytest.raises(ValueError, match="previous or expected"):
+        FileVersion.capture(path, previous=content_version, expected=version)
     assert FileVersion.capture(path, previous=content_version, digest=False).digest is None
 
 
@@ -139,7 +141,8 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     assert calls == [str(path)]
 
 
-def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bound", [False, True])
+def test_strict_capture_retries_only_unbound_file_rewrite(tmp_path, monkeypatch, bound):
     from kkrunner.files import queries
 
     path = tmp_path / "data"
@@ -154,7 +157,14 @@ def test_strict_capture_retries_observed_file_rewrite(tmp_path, monkeypatch):
             path.write_bytes(b"new contents")
         return result
 
+    expected = FileVersion.capture(path, digest=False) if bound else None
     monkeypatch.setattr(queries, "open_regular_file", rewrite_once)
+    if bound:
+        from kkrunner.files.versions import FileVersionCaptureError
+        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
+            FileVersion.capture(path, expected=expected)
+        assert calls == [str(path)]
+        return
     captured = FileVersion.capture(path, require_digest=True)
     assert calls == [str(path), str(path)]
     assert captured.digest == queries.file_digest(path)
@@ -275,7 +285,7 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
             replacement = tmp_path / "replacement"
             replacement.write_bytes(b"published")
             replacement.replace(path)
-        with pytest.raises(FileVersionCaptureError, match="Published output changed before capture"):
+        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
             snapshot_result_files(files, sync=False, digest_regular_files=digest)
     else:
         captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
@@ -313,7 +323,7 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
         assert snapshot_result_files(files, sync=False) is files
     elif failure == "capture":
         output.write_bytes(b"changed")
-        with pytest.raises(FileVersionCaptureError, match="Published output changed"):
+        with pytest.raises(FileVersionCaptureError, match="File identity changed"):
             snapshot_result_files(files, sync=False)
     else:
         completed = snapshot_result_files(files, sync=False)

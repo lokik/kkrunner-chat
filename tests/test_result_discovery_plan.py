@@ -405,25 +405,23 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path):
 
 
 
-def test_import_preserves_committed_content_identity_and_rejects_conflict(tmp_path):
-    from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
+@pytest.mark.parametrize("role", ["input", "output"])
+def test_import_does_not_recapture_recorded_roles(tmp_path, role):
+    from kkrunner.files.availability import capture_local_manifest
     from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 
     path = tmp_path / "run.out"
-    path.write_text("first identity")
-    files = materialize_local_manifest(FileManifest.from_declarations(output_file=path))
-    previous = FileVersion.capture(path, require_digest=True)
-    files = files.with_outputs(files.outputs.publish_results({str(path): {"version": previous}}))
-    captured = capture_local_manifest(files)
-    assert captured.outputs.stdout.version is previous
-    path.write_text("second identity")
-    supplied = FileVersion.capture(path, require_digest=True)
-    with pytest.raises(FileVersionCaptureError, match="Conflicting captured identity"):
-        capture_local_manifest(files, versions={str(path): supplied})
-    assert captured.outputs.stdout.version is previous
+    path.write_text("original")
+    entry = FileEntry(path, availability_state="available", version=FileVersion.capture(path))
+    files = FileManifest(input_declarations=None,
+                         input_members=(entry,) if role == "input" else (),
+                         outputs=OutputFiles(declarations=None, members=(entry,) if role == "output" else ()))
+    with pytest.raises(FileVersionCaptureError, match="new manifest without recorded identities"):
+        capture_local_manifest(files)
 
 
-def test_import_observation_is_not_a_published_receipt(tmp_path):
+@pytest.mark.parametrize("changed", [False, True])
+def test_import_observation_binds_capture(tmp_path, changed):
     from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
     from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 
@@ -431,14 +429,14 @@ def test_import_observation_is_not_a_published_receipt(tmp_path):
     path.write_text("original")
     selection = materialize_local_manifest(FileManifest.from_declarations(output_file=path))
     observed = FileVersion.capture(path, digest=False)
-    captured = capture_local_manifest(selection, versions={str(path): observed})
-    assert captured.outputs.stdout.version.digest is not None
-    assert captured.outputs.stdout.version.fingerprint == observed.fingerprint
-
-    published = selection.with_outputs(selection.outputs.publish_results({str(path): {"version": observed}}))
-    with pytest.raises(FileVersionCaptureError):
-        capture_local_manifest(published)
-    assert published.outputs.stdout.version is observed
+    if changed:
+        path.write_text("changed after parsing")
+        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
+            capture_local_manifest(selection, versions={str(path): observed})
+    else:
+        captured = capture_local_manifest(selection, versions={str(path): observed})
+        assert captured.outputs.stdout.version.digest is not None
+        assert captured.outputs.stdout.version.fingerprint == observed.fingerprint
 
 
 def test_local_staging_and_import_share_concrete_capture(tmp_path):
