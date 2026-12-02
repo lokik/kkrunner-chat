@@ -62,19 +62,3 @@ def test_direct_follow_local_and_portable_ssh(tmp_path, remote, offset, scenario
         if child.poll() is None:
             child.terminate()
         child.wait(timeout=5)
-
-
-def test_unverifiable_direct_identity_ends_observation(tmp_path):
-    transport = LoopbackSshTransport()
-    result = asyncio.run(asyncio.wait_for(transport.follow(
-        Operation.for_backend(DirectBackend, "follow"), "legacy-opaque-id",
-        lambda *_: None, stdout_path=str(tmp_path / "out"), poll_interval=0.05,
-    ), timeout=3))
-    status, = transport.call(
-        Operation.for_backend(DirectBackend, "status"), ["legacy-opaque-id"],
-    )
-    from kkrunner.backends.contracts import decode_reply
-    assert result == decode_reply(dict(status, output_drained=True))
-    observed, _ = result
-    assert observed.state is RunState.UNKNOWN and observed.return_code is None
-    assert "identity" in observed.message

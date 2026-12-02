@@ -240,30 +240,48 @@ async def test_terminal_flush_can_be_interrupted_by_observer_eof(owner, _socket_
 
 
 @async_test
-async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _socket_path):
+async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, monkeypatch, _socket_path):
     output = tmp_path / "out"
     streams = _streams(output, None)
     await streams.start(_socket_path())
     reader, writer = await asyncio.open_unix_connection(streams.socket_path)
     writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
     await writer.drain()
-    # Also leave a connection that has not sent an observation request.
     await asyncio.wait_for(_wait_registered(streams), 2)
+    reading, release = asyncio.Event(), asyncio.Event()
+    original = streams._connect
+
+    async def connect(reader, connection):
+        readline = reader.readline
+
+        async def observed_read():
+            raw = await readline()
+            reading.set()
+            await release.wait()
+            return raw
+
+        reader.readline = observed_read
+        await original(reader, connection)
+
+    monkeypatch.setattr(streams, "_connect", connect)
     pending_reader, pending_writer = await asyncio.open_unix_connection(streams.socket_path)
     sibling = Path(streams.socket_path).with_name("unrelated")
     sibling.write_text("keep")
     try:
-        async def pending_registered():
-            while len(streams._connections) < 2:
-                await asyncio.sleep(0)
-        await asyncio.wait_for(pending_registered(), 2)
+        pending_writer.write(b'{"command":"cancel"}\n')
+        await pending_writer.drain()
+        await asyncio.wait_for(reading.wait(), 2)
         for _ in range(1024):
             await streams.publish("out", b"x" * 8192)
         finishing = asyncio.create_task(streams.finish({"state": "finished", "return_code": 0}))
+        await asyncio.sleep(0)
+        assert not streams._server.is_serving()
+        release.set()
         await asyncio.sleep(.1)
         assert not finishing.done()
         assert not Path(streams.socket_path).exists()
         assert await asyncio.wait_for(pending_reader.read(), 2) == b""
+        assert not streams.stop_requested.done()
         assert sibling.read_text() == "keep"
         with pytest.raises(FileNotFoundError):
             await asyncio.open_unix_connection(streams.socket_path)
@@ -292,6 +310,7 @@ async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, _sock
         await asyncio.wait_for(finishing, 5)
         assert not streams._connections
     finally:
+        release.set()
         writer.close()
         pending_writer.close()
         await asyncio.gather(writer.wait_closed(), pending_writer.wait_closed(), return_exceptions=True)
@@ -457,51 +476,6 @@ async def test_supervisor_syncs_named_streams_before_their_distinct_parent_direc
         ]
     finally:
         await streams.finish()
-
-@async_test
-async def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path, monkeypatch, _socket_path):
-    streams = _streams(tmp_path / "out", None)
-    reading = asyncio.Event()
-    release = asyncio.Event()
-    original = streams._connect
-
-    async def connect(reader, connection):
-        readline = reader.readline
-
-        async def observed_read():
-            raw = await readline()
-            reading.set()
-            await release.wait()
-            return raw
-
-        reader.readline = observed_read
-        await original(reader, connection)
-
-    monkeypatch.setattr(streams, "_connect", connect)
-    await streams.start(_socket_path())
-    reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-    finishing = None
-    try:
-        writer.write(b'{"command":"cancel"}\n')
-        await writer.drain()
-        await asyncio.wait_for(reading.wait(), 2)
-        finishing = asyncio.create_task(streams.finish())
-        # finish() retires the endpoint before its first suspension.
-        await asyncio.sleep(0)
-        assert not streams._server.is_serving()
-        release.set()
-        await asyncio.wait_for(finishing, 2)
-        assert await asyncio.wait_for(reader.read(), 2) == b""
-        assert not streams.stop_requested.done()
-    finally:
-        release.set()
-        writer.close()
-        await writer.wait_closed()
-        if finishing is None:
-            await streams.finish()
-        else:
-            await asyncio.gather(finishing, return_exceptions=True)
-
 
 @pytest.mark.parametrize("reason, cleanup_error, terminal", [
     ("control_eof", None, True), ("control_error", None, False), ("terminal", None, True),

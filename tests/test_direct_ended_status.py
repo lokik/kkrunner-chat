@@ -52,11 +52,14 @@ def process():
         child.wait(timeout=5)
 
 
-def test_direct_status_preserves_unverifiable_identity_diagnostics():
+def test_direct_status_and_follow_preserve_unverifiable_identity_diagnostics(tmp_path):
+    import asyncio
+    from kkrunner.backends.contracts import decode_reply
     from kkrunner.targets.contracts import Operation
     from tests.transfer_helpers import LoopbackSshTransport
 
     cases = [
+        ("legacy-opaque-id", "A verifiable direct process identity is unavailable"),
         ("direct", "A verifiable direct process identity is unavailable"),
         ("direct:linux:42:1", "A verifiable direct process identity is unavailable"),
         ("direct:linux:42:1:invalid:extra", "A verifiable direct process identity is unavailable"),
@@ -73,6 +76,12 @@ def test_direct_status_preserves_unverifiable_identity_diagnostics():
     for (_, message), reply in zip(cases, replies):
         assert reply == {"state": "unknown", "return_code": None, "failure_phase": None, "error": message}
     assert replies[-1] == replies[0]
+    result = asyncio.run(asyncio.wait_for(LoopbackSshTransport().follow(
+        Operation.for_backend(DirectBackend, "follow"), references[0],
+        lambda *_: pytest.fail("Unverifiable execution cannot deliver output"),
+        stdout_path=str(tmp_path / "out"), poll_interval=0.05,
+    ), timeout=3))
+    assert result == decode_reply(dict(replies[0], output_drained=True))
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
