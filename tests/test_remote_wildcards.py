@@ -1,19 +1,8 @@
-from tests._helpers import ordinary_outputs
-from ._helpers import input_version, input_versions
-from tests._helpers import execution_configuration
-
-from ._helpers import collect_fixture, discover_fixture, file_fixture
-from ._helpers import mapped_file_session
-import kkrunner.client.file_session as file_session_module
-
 import pytest
 
-from kkrunner.files.manifest import FileSyncPolicy
-from kkrunner.files import OutputFiles
-from kkrunner.files.queries import query_files as _query_files
-
-from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
-from .test_remote import _processed_run, _text_run, transfer_log
+from tests._helpers import execution_configuration
+from .transfer_helpers import LoopbackFileTransfer
+from .test_remote import transfer_log
 
 
 @pytest.mark.parametrize("missing", ["literal", "pattern"])
@@ -36,7 +25,7 @@ def test_missing_required_input_prevents_any_upload(tmp_path, transfer_log, miss
         match, method = "Local input file", "submit"
     spec = ExecutionSpec.from_declarations(("ignored",), directory=local,
         input_files=declarations, input_sync="always", mapping=FileMapping(local, remote))
-    run = configured_run(execution_configuration("kkrunner", target=_OperationLoopbackTransport()), spec, tracked=False)
+    run = configured_run(execution_configuration("kkrunner", target=LoopbackFileTransfer()), spec, tracked=False)
     with pytest.raises(FileNotFoundError, match=match) as caught:
         getattr(run, method)()
     assert not transfer_log.uploads
