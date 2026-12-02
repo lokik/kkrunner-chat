@@ -96,7 +96,7 @@ def _check_remote_request(tmp_path, selection, stream):
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
-    from kkrunner.files import FileSpec
+    from kkrunner.files import FileManifest, FileSpec
 
     spec = ExecutionSpec.from_declarations(
         ("true",),
