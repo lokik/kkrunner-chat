@@ -165,13 +165,11 @@ def select_members(selected, declaration, matches, *, required, remote=False,
         else:
             local, target = discovered_paths(declaration, path, remote=remote, map_other=map_other)
         key = target if by_target else local if local is not None else (None, target)
-        previous = selected.get(key)
-        if previous is not None:
-            if (previous.local_path, previous.remote_path, previous.kind) != (local, target, kind):
+        member = selected.get(key)
+        if member is not None:
+            if (member.local_path, member.remote_path, member.kind) != (local, target, kind):
                 raise ValueError(f"Conflicting concrete member identity: {local or target}")
-            changes = dict(kind=kind, optional=previous.optional and not required,
-                           write=previous.write or write)
-            member = previous
+            changes = dict(optional=member.optional and not required, write=member.write or write)
         else:
             member = declaration
             changes = dict(local_path=local, remote_path=target, kind=kind,
@@ -323,11 +321,8 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
     policy = manifest.input_sync if separate else FileSyncPolicy.NEVER
     local_root = None if is_local else Path(manifest.mapping.local_root)
 
-    declarations = {
-        role: tuple(entry for entry in entries if entry is not None)
-        for role, entries in (("input", manifest.inputs),
-                              ("cache", () if is_local else manifest.outputs.caches))
-    }
+    declarations = {"input": manifest.inputs,
+                    "cache": () if is_local else manifest.outputs.caches}
     remote_root = None if is_local else manifest.mapping.remote_root
     map_source = None if is_local else cache(manifest.mapping.map_remote)
 
@@ -500,7 +495,7 @@ def capture_local_manifest(files, *, versions=None, excluded=(), require_outputs
                                supplied=versions, excluded=excluded, observed=observed, sync=False)
     inputs = tuple(
         replace(entry, availability_state="skipped") if entry.local_path in excluded
-        else replace(entry, version=evidence.get(entry.local_path))
+        else replace(entry, version=evidence[entry.local_path]) if entry.local_path in evidence else entry
         for entry in inputs
     )
     updates = {entry.local_path: {"version": evidence[entry.local_path]}
