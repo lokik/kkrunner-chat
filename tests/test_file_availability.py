@@ -319,6 +319,8 @@ def test_remote_cache_discovery_reuses_baselines_without_retaining_disappeared_m
     assert by_path[existing.remote_path].local_path == str(local / "kept")
     assert by_path[existing.remote_path].kind == kind
     assert disappeared not in result.caches
+    from kkrunner.client.file_access import deletion_candidates
+    assert disappeared.remote_path not in deletion_candidates(files.with_outputs(result), remote=True)
     assert result.cache_baselines is baselines
     assert "/remote/cache/new" not in dict(result.cache_baselines)
 

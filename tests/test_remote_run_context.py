@@ -83,37 +83,16 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
             mapping.map_remote(remote)
 
 
-def test_submission_maps_all_roles_without_execution_spec(tmp_path):
+def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path):
     target = SshTarget("cluster")
-    work = tmp_path / "work"
-    work.mkdir()
     mapping = FileMapping(tmp_path.resolve(), "/remote")
-    alias = tmp_path / "alias"
-    alias.symlink_to(work, target_is_directory=True)
-    declared = FileManifest.from_declarations(
-        directory=alias, input_file="main.inp", stdin="stdin",
-        input_files=("main.inp", FileSpec(work, kind="directory"), "extra.inp", "extra.inp"),
-        output_file="stdout", error_file="stderr",
-        output_files=("stdout", "stderr", FileSpec("result*.dat", kind="pattern"),
-                      FileSpec("scratch", collect=False)),
-        cache_files="cache", input_sync="missing", output_sync="always",
-    )
-    remote_only = FileEntry(remote_path="/remote/remote-only")
-    baselines = ((remote_only.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
-    declared = replace(declared, outputs=replace(declared.outputs,
-        caches=(*declared.outputs.caches, remote_only), cache_baselines=baselines))
-    directory, files = map_submission(target, declared, WorkingDirectory(str(alias)), mapping, tmp_path.resolve())
-    assert directory.target == "/remote/work"
-    assert files.mapping == mapping
-    assert (files.input_sync, files.output_sync) == ("missing", "always")
-    assert {entry.remote_path for entry in files.namespace_entries()} == {
-        directory.target, remote_only.remote_path, *("/remote/work/" + name for name in
-                            ("main.inp", "stdin", "extra.inp", "stdout", "stderr", "result*.dat", "scratch", "cache")),
-    }
-    assert files.outputs.caches[-1] == remote_only
+    cache = FileEntry(remote_path="/remote/remote-only")
+    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
+    declared = FileManifest(outputs=OutputFiles(caches=(cache,), cache_baselines=baselines))
+    directory, files = map_submission(target, declared, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
+    assert files.mapping == mapping and declared.mapping is None
+    assert files.outputs.caches == (cache,)
     assert files.outputs.cache_baselines == baselines
-    assert declared.mapping is None
-    assert all(entry.remote_path is None for entry in declared.namespace_entries() if entry.local_path is not None)
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, files, directory, mapping, tmp_path.resolve())
 

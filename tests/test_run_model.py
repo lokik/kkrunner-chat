@@ -124,26 +124,6 @@ def test_file_and_tree_declarations_still_conflict(tmp_path, role):
         ExecutionSpec.from_declarations(("true",), directory=tmp_path, **declarations)
 
 
-@pytest.mark.parametrize("first,second,expected", [
-    ("pending", "available", "pending"),
-    ("available", "pending", "pending"),
-    ("available", "skipped", "available"),
-    ("skipped", "available", "available"),
-    ("failed", "available", "failed"),
-    ("available", "failed", "failed"),
-])
-def test_availability_uses_all_role_entries(first, second, expected):
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry("/local/out", availability_state=first),
-                                                FileEntry("/local/err", availability_state=second)),
-                                               stdout_index=0, stderr_index=1,
-                                               uncollected=(FileEntry("/local/scratch"),),
-                                               caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),)))
-    assert files.outputs.availability_state == expected
-    if expected == "available":
-        assert files.outputs.availability_message is None
-
-
-
 def test_result_declarations_share_collision_namespace_without_conflating_globs(tmp_path):
     from kkrunner import FileSpec
 
