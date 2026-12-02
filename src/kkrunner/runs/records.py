@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from kkrunner.runs.stores import RunStoreProtocol
 
 from kkrunner.files.manifest import FileManifest
-from kkrunner.execution import FailurePhase, RunFileState, RunState, merge_terminal_outcome
+from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.runs.metadata import freeze_metadata
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.support.durability import (
@@ -243,6 +243,15 @@ class RunRecord:
             return _changed_record(latest, **changes)
 
         return self._update(update)
+
+    def observation_lost(self, message, *, before=None, backend_id=None):
+        """Keep uncertain submissions recoverable without changing publication evidence."""
+        if self.state.is_terminal:
+            return self
+        return self.update_native(ExecutionStatus(
+            RunState.SUBMITTING if self.submission_recovery_pending and backend_id is None else RunState.UNKNOWN,
+            message=message, file_error=self.file_message if self.file_failure_phase == FailurePhase.OUTPUT else None,
+        ), before=before, backend_id=backend_id)
 
     @property
     def submission_recovery_pending(self):
