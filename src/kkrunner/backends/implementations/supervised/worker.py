@@ -12,7 +12,7 @@ import sys
 import tempfile
 from contextlib import ExitStack
 
-from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
+from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK, reject_initial
 from kkrunner.backends.implementations.supervised.mailbox import publish_state
 from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
@@ -32,32 +32,19 @@ def _exception_message(exc):
     return message
 
 
-def _send_submission(response, facts, remote_id):
-    """Send the native submission reply and close its one-shot channel."""
-    with response:
-        json.dump(dict(facts, remote_id=remote_id), response)
-
-
 async def _run(spec, remote_id):
     streams = SupervisorStreams(spec["channels"])
     detached = spec["detached"]
     outcome = None
     file_error = None
     process = None
-    initial_socket = None
     receipt_id = spec["receipt_id"]
-    response = os.fdopen(spec["handshake_fd"], "w", encoding="utf-8")
     try:
-        if "initial_follower_fd" in spec:
-            initial_socket = socket.socket(fileno=spec["initial_follower_fd"])
-        elif not detached:
-            raise ValueError("Attached supervisor requires an initial observer")
+        initial = await streams.attach_initial(
+            socket.socket(fileno=spec["initial_follower_fd"]),
+            owner=not detached, output=spec["initial_output"], remote_id=remote_id,
+        )
         await streams.start(spec["socket_path"])
-        if initial_socket is not None:
-            await streams.attach_initial(
-                initial_socket, owner=not detached, output=spec.get("initial_output", True),
-            )
-            initial_socket = None  # The asyncio stream now owns the socket.
         if streams.stop_requested.done():
             outcome = status_reply(RunState.CANCELLED, -signal.SIGTERM)
             return outcome["return_code"]
@@ -94,11 +81,8 @@ async def _run(spec, remote_id):
                     # The prelaunch receipt still identifies the accepted job.
                     # A temporary publication failure is not a producer failure.
                     logging.getLogger(__name__).warning("Unable to publish running supervisor state", exc_info=True)
-                try:
-                    _send_submission(response, running, remote_id)
-                except OSError:
-                    # The initial socket alone owns attached lifetime.
-                    logging.getLogger(__name__).warning("Unable to deliver supervisor acceptance", exc_info=True)
+                if initial is not None:
+                    initial.accept(running)
 
             process, exited = await start_piped_process(
                 spec["argv"], cwd=spec["directory"], stdin=stdin,
@@ -124,8 +108,6 @@ async def _run(spec, remote_id):
         outcome = None
         raise
     finally:
-        if initial_socket is not None:
-            initial_socket.close()
         try:
             streams.sync()
         except OSError as exc:
@@ -143,18 +125,7 @@ async def _run(spec, remote_id):
             # active run and retry recovery, never commit FINISHED from a socket.
             outcome = status_reply(RunState.UNKNOWN, error=f"Unable to persist terminal receipt: {exc}")
         finally:
-            try:
-                # A failed startup has not sent acceptance yet. Return the
-                # same confirmed facts as the receipt, never a fabricated RUNNING.
-                if not response.closed:
-                    if outcome is not None:
-                        _send_submission(response, outcome, remote_id)
-                    else:
-                        response.close()
-            except OSError:
-                logging.getLogger(__name__).warning("Unable to deliver final supervisor acceptance", exc_info=True)
-            finally:
-                await streams.finish(outcome)
+            await streams.finish(outcome)
     return return_code if return_code is not None else _LAUNCH_FAILURE_RETURN_CODE
 
 
@@ -163,7 +134,7 @@ def main():
     if raw is None:
         raise RuntimeError(f"Missing {_SPEC_ENV}")
     spec = json.loads(raw)
-    fd = spec["handshake_fd"]
+    fd = spec["initial_follower_fd"]
     socket_dir = None
     try:
         try:
@@ -182,9 +153,8 @@ def main():
         except BaseException as exc:
             # No producer could have started.
             if isinstance(exc, Exception):
-                _send_submission(os.fdopen(fd, "w", encoding="utf-8"),
-                                 status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
-                                              error=str(exc)), None)
+                reject_initial(fd, dict(status_reply(RunState.FAILED, failure_phase=FailurePhase.SUBMISSION,
+                                                     error=str(exc)), remote_id=None))
             else:
                 os.close(fd)
             raise

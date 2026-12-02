@@ -26,8 +26,6 @@ async def collect_socket(path, offsets, stdout, stderr, *, paths, connection=Non
 
     @framed_operation
     async def observe(path, *, write, control, output):
-        if connection is not None:
-            await write(STREAM_MAGIC)
         await relay_observation(path, offsets, write, connection=connection,
                                 control=control, output=output)
 
@@ -630,7 +628,7 @@ def test_attached_live_only_backpressure(tmp_path, disconnect, _socket_path):
                 assert streams.stop_requested.done()
             else:
                 size = 0
-                async for kind, offset, data in receive(reader, inherited=True):
+                async for kind, offset, data in receive(reader):
                     if kind == "terminal":
                         assert data["return_code"] == 0
                     else:
@@ -801,7 +799,7 @@ def test_terminal_waiter_and_explicit_subscriber_are_independent(tmp_path, detac
             assert not streams.stop_requested.done()
             await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
             async def collect():
-                return [kind async for kind, _, _ in receive(owner_reader, inherited=True)]
+                return [kind async for kind, _, _ in receive(owner_reader)]
             assert await asyncio.wait_for(collect(), 2) == ["terminal"]
         finally:
             owner_writer.close()
@@ -843,7 +841,6 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
 
         @framed_operation
         async def observe(connection, *, write, output, control):
-            await write(STREAM_MAGIC)
             await relay_observation(
                 None, {"out": 0, "err": 0}, write, connection=connection,
                 control=control, output=output,
@@ -981,7 +978,7 @@ def test_supervisor_finish_aborts_pending_connections_and_drains_followers(tmp_p
             if not initial:
                 writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
                 await writer.drain()
-                assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
+            assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
 
             async def wait_for_pending():
                 while len(streams._connections) < 2:
@@ -1080,7 +1077,7 @@ def test_initial_named_output_is_read_from_original_spool(tmp_path, _socket_path
         reader, writer = await asyncio.open_unix_connection(sock=client)
         try:
             await streams.publish("out", b"first")
-            frames = receive(reader, inherited=True)
+            frames = receive(reader)
             assert await asyncio.wait_for(frames.__anext__(), 2) == ("out", 0, b"first")
             # An already-open producer and observer retain their original file.
             output.rename(original)
