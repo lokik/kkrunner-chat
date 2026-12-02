@@ -109,6 +109,21 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         assert not tuple(store.active_records()) and not store._layout_marker.exists()
     with pytest.raises(FileNotFoundError):
         manager.collect_files(record)
+    if store.durable:
+        peer = RunStore(store.directory)
+        save = store.save
+
+        def create_before_save(candidate, **kwargs):
+            peer.save(replace(record, state=RunState.FAILED, file_state=RunFileState.DONE))
+            return save(candidate, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "save", create_before_save)
+            with pytest.raises(ValueError, match="already exists"):
+                manager.reserve(record)
+        published = peer.get(record.id)
+        assert published.state == RunState.FAILED
+        peer.forget(published)
     saved = store.save(record)
     with pytest.raises(ValueError, match="already exists"):
         store.save(saved)
@@ -226,17 +241,6 @@ def test_reservations_bind_only_on_success_and_distinguish_store_identity(tmp_pa
     assert set(error.value.file_conflicts) == {saved.key, peer.key}
 
 
-@pytest.mark.parametrize("operation, by_id", [
-    ("attach", False), ("forget", True), ("retry_postprocessing", False),
-])
-def test_history_ownership_requires_a_store(tmp_path, operation, by_id):
-    manager = RunManager()
-    record = RunRecord.new(directory=tmp_path)
-    with pytest.raises(RuntimeError, match="No run store is configured"):
-        args = (lambda outcome: outcome,) if operation == "retry_postprocessing" else ()
-        getattr(manager, operation)(record.id if by_id else record, *args)
-
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypatch):
     from kkrunner.execution import FailurePhase
@@ -251,8 +255,14 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypat
     record = owner.save(RunRecord.new(store=owner, directory=tmp_path, run_id=dated_id("same"),
                                       files=files, processing_required=True, detached=True))
     unrelated = other.save(RunRecord.new(store=other, directory=tmp_path, run_id=record.id))
+    unbound = RunRecord.from_dict(record.to_dict())
+    empty = RunManager()
+    for operation in (lambda: empty.attach(unbound), lambda: empty.forget(record.id),
+                      lambda: empty.retry_postprocessing(unbound, lambda outcome: outcome)):
+        with pytest.raises(RuntimeError, match="No run store is configured"):
+            operation()
     with pytest.raises(ValueError, match="store-bound RunRecords"):
-        manager.refresh((RunRecord.from_dict(record.to_dict()),))
+        manager.refresh((unbound,))
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     owner_manager = RunManager(owner)
     with monkeypatch.context() as patch:
@@ -291,7 +301,5 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypat
         file_failure_phase=FailurePhase.POSTPROCESSING, file_message="parser failed")
     processed, result = manager.retry_postprocessing(failed, lambda outcome: "parsed")
     assert result == "parsed" and processed.file_state == RunFileState.POSTPROCESSED
-    assert RunManager().retrieve_result_files(processed).store is owner
+    assert empty.retrieve_result_files(processed).store is owner
     assert other.get(record.id) == unrelated
-
-
