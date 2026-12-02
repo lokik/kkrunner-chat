@@ -258,33 +258,37 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
                 path = boundary / path
         return os.fspath(path.absolute())
 
-    metadata = {} if digest is not None else None
+    # Membership-only requests retain only kinds; evidence requests retain
+    # the stat observations themselves, never a parallel metadata dictionary.
+    observed = {}
     trees = directory_members(
         (literal(path) for path, kind in declarations if kind == "tree"), root=boundary,
-        metadata=metadata,
+        metadata=observed if digest is not None else None,
     )
+    if digest is None:
+        observed.update(member for members in trees.values() for member in members)
+    observed.update((path, None) for path, members in trees.items() if not members)
     expanded = expand_file_patterns(
         (path for path, kind in declarations if kind == "pattern"), root=boundary,
     )
-    # A tree supplies non-following observations for both files and directories.
-    observed = {path: kind for members in trees.values() for path, kind in members}
     followed = {}
     resolved = {}
 
+    def kind_of(info):
+        return _file_kind(info.st_mode) if digest is not None and info is not None else info
+
     def observe(path, *, follow=False):
-        # A followed stat cannot establish that the entry itself is a directory.
-        if follow and path in followed:
-            return followed[path]
-        if path in observed and (not follow or observed[path] != "symlink"):
-            return observed[path]
+        if follow:
+            info = observe(path)
+            if kind_of(info) != "symlink":
+                return info
         observations = followed if follow else observed
-        try:
-            info = (os.stat if follow else os.lstat)(path)
-            observations[path] = _file_kind(info.st_mode)
-            if metadata is not None and observations[path] in ("file", "directory"):
-                metadata[path] = info
-        except (FileNotFoundError, NotADirectoryError):
-            observations[path] = None
+        if path not in observations:
+            try:
+                info = (os.stat if follow else os.lstat)(path)
+                observations[path] = info if digest is not None else _file_kind(info.st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                observations[path] = None
         return observations[path]
 
     def resolve(path):
@@ -298,7 +302,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
         return resolved[path]
 
     def regular(path, *, pattern):
-        kind = observe(path, follow=True)
+        kind = kind_of(observe(path, follow=True))
         if real_root is not None and kind is not None:
             actual = resolve(path)
             if pattern and reject_file_aliases and kind == "file" and os.fspath(actual) != path:
@@ -318,7 +322,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
                 if ".." in relative.parts:
                     raise ValueError(f"File outside source root: {member}")
             if kind == "directory":
-                actual = observe(member)
+                actual = kind_of(observe(member))
                 if actual == "directory" and real_root is not None:
                     resolve(member)
                 members = [(member, "directory")] if actual == "directory" else []
@@ -326,10 +330,11 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
                 members = [(member, "file")] if regular(member, pattern=False) else []
         groups[path, kind] = members
     members = [groups[key] for key in declarations]
-    if metadata is None:
+    if digest is None:
         return members
-    return members, {path: file_observation(path, metadata[path], digest=path in digest)
-                     for path, _ in dict.fromkeys(member for group in members for member in group)}
+    return members, {path: file_observation(path, observe(path, follow=kind == "file"),
+                                            digest=path in digest)
+                     for path, kind in dict.fromkeys(member for group in members for member in group)}
 
 
 @portable

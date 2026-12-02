@@ -756,21 +756,28 @@ def test_discovery_evidence_does_not_repeat_tree_member_observations(tmp_path, m
     assert groups[-1] == [(str(tmp_path / "a.dat"), "file")]
 
 
-def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch, with_evidence):
     root = tmp_path.resolve()
     for name in ("part-a.dat", "part-b.dat"):
         (root / name).write_bytes(b"input")
     observed = []
-    original = queries._file_kind
+    original = os.lstat
 
-    def observe(mode):
-        observed.append(mode)
-        return original(mode)
+    def observe(path, *args, **kwargs):
+        observed.append(os.fspath(path))
+        return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(queries, "_file_kind", observe)
-    requests = [(pattern, "pattern") for pattern in ("part-*.dat", "part-a*.dat", "missing-*")]
-    groups = queries.discover_members(requests, root=root, reject_file_aliases=True)
-    assert len(observed) == 2
+    monkeypatch.setattr(os, "lstat", observe)
+    requests = [(str(root / pattern), "pattern")
+                for pattern in ("part-*.dat", "part-a*.dat", "missing-*")]
+    result = queries.discover_members(requests, digest={} if with_evidence else None)
+    if with_evidence:
+        groups, evidence = result
+        assert set(evidence) == {str(root / name) for name in ("part-a.dat", "part-b.dat")}
+    else:
+        groups = result
+    assert observed == [str(root / name) for name in ("part-a.dat", "part-b.dat")]
     assert groups == [
         [(str(root / name), "file") for name in ("part-a.dat", "part-b.dat")],
         [(str(root / "part-a.dat"), "file")],
@@ -902,7 +909,7 @@ def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatc
         expected = ((kind == "file" and name in ("source", "file-link"))
                     or (kind == "directory" and name == "dir"))
         assert groups[path, kind] == ([(path, kind)] if expected else [])
-    assert calls == (list(names[2:]) if directory_first else list(names))
+    assert calls == list(names[2:])
 
 
 @pytest.mark.parametrize("directory_first", [False, True])

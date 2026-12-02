@@ -1292,7 +1292,8 @@ def test_directory_transfer_rejects_non_directory_local_path(tmp_path, role, kin
     session = file_fixture(LoopbackFileTransfer(), files)
     with pytest.raises(ValueError, match="directory"):
         if role == "input":
-            file_session_module._resolve_inputs(session.target, files)
+            from kkrunner.files.availability import materialize_inputs
+            materialize_inputs(files, remote_target=session.target, separate=True)
         else:
             discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert (remote / "data").read_text() == "remote"
