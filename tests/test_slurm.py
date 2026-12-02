@@ -44,7 +44,8 @@ def request_at(tmp_path, **kwargs):
         ("program", "argument with spaces", "'quoted'"),directory=str(tmp_path), **kwargs))
 
 
-def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", [None, "missing", "invalid"])
+def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatch, tmp_path, failure):
     request = local_execution_request(ExecutionSpec.from_declarations(
         (sys.executable, "-c", "import sys; assert sys.argv[1:] == ['argument with spaces', \"'quoted'\"]; sys.exit(7)",
          "argument with spaces", "'quoted'"), directory=tmp_path, output_file="run%output", error_file="run.err"))
@@ -54,10 +55,20 @@ def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatc
 
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
-        return SimpleNamespace(stdout="123;test\n")
+        if failure == "missing":
+            raise FileNotFoundError("sbatch")
+        return SimpleNamespace(stdout="" if failure == "invalid" else "123;test\n")
 
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "run", run)
+        if failure:
+            with pytest.raises(SubmissionNotStarted if failure == "missing" else RuntimeError) as caught:
+                SlurmBackend.submit(request)
+            assert isinstance(caught.value, SubmissionNotStarted) is (failure == "missing")
+            if failure == "invalid":
+                assert "Invalid sbatch" in str(caught.value)
+            assert len(calls) == 1
+            return
         reply = SlurmBackend.submit(request)
     argv, kwargs = calls[0]
     assert argv[:3] == ("sbatch", "-M", "test")
@@ -450,47 +461,22 @@ def test_slurm_status_groups_clusters_and_validates_entire_batch_before_query(mo
     monkeypatch.setattr(slurm, "statuses", statuses)
     first, second = handle("1", cluster="a"), handle("1", cluster="b")
     third = handle("2", cluster="a")
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        SlurmBackend.status([first, second, "invalid"])
-    assert not queries
+    invalid = ["invalid", *(encode_handle("slurm", dict(native_id="42", name=name("42"), cluster=None) | changes)
+        for changes in ({"native_id": "42_1"}, {"native_id": 42}, {"native_id": "-1"},
+                        {"name": "another-job"}, {"cluster": "a,b"}, {"cluster": 42}))]
+    monkeypatch.setattr(slurm, "_scheduler_output", lambda *_: pytest.fail("No scheduler I/O for invalid identity"))
+    for identity in invalid:
+        with pytest.raises(ValueError, match="Invalid remote execution id"):
+            SlurmBackend.status([first, second, identity])
+        with pytest.raises(ValueError, match="Invalid remote execution id"):
+            SlurmBackend.cancel(identity)
+        assert not queries
     replies = SlurmBackend.status([first, second, third, first])
     assert [reply["state"] for reply in replies] == ["running", "queued", "running", "running"]
     assert queries == [
         ({("1", name("1")), ("2", name("2"))}, "a"),
         ({("1", name("1"))}, "b"),
     ]
-
-
-@pytest.mark.parametrize("changes", [
-    {"native_id": "42_1"}, {"native_id": 42}, {"native_id": "-1"},
-    {"name": "another-job"}, {"cluster": "a,b"}, {"cluster": 42},
-])
-def test_invalid_slurm_payload_is_rejected_before_scheduler_io(monkeypatch, changes):
-    payload = {"native_id": "42", "name": name("42"), "cluster": None}
-    payload.update(changes)
-    identity = encode_handle("slurm", payload)
-    monkeypatch.setattr(slurm, "_scheduler_output", lambda *_: pytest.fail("No scheduler I/O"))
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        SlurmBackend.status([identity])
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        SlurmBackend.cancel(identity)
-
-
-@pytest.mark.parametrize("missing", [False, True])
-def test_slurm_submission_certainty_changes_at_sbatch_boundary(monkeypatch, tmp_path, missing):
-    calls = []
-    def submit(*args, **kwargs):
-        calls.append(args)
-        if missing:
-            raise FileNotFoundError("sbatch")
-        return SimpleNamespace(stdout="")
-    monkeypatch.setattr(subprocess, "run", submit)
-    with pytest.raises(SubmissionNotStarted if missing else RuntimeError) as caught:
-        SlurmBackend.submit(request_at(tmp_path))
-    assert isinstance(caught.value, SubmissionNotStarted) is missing
-    assert len(calls) == 1
-    if not missing:
-        assert "Invalid sbatch" in str(caught.value)
 
 
 def test_queued_batch_backoff_survives_completed_waiter(monkeypatch):
