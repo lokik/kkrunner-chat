@@ -626,7 +626,7 @@ class Run:
 
         return wait_on_client_loop(cancel_detached, cancel_on_interrupt=False)
 
-    def _launch_native(self, request, prelaunch, *, follow_options, submit_only, on_submitted):
+    def _launch_native(self, request, prelaunch, *, follow_options, submit_only):
         """Own submission from its durable checkpoint through confirmed acceptance."""
         try:
             self._begin_native_submission(prelaunch)
@@ -660,12 +660,9 @@ class Run:
         # dispatched before a submission callback can wait for them.
         with self._control_lock:
             self._control_lock.notify_all()
-        if on_submitted is not None:
-            on_submitted()
-        if interrupted is not None:
-            raise interrupted
+        return status, interrupted
 
-    def _complete_native(self, *, follow_options, monitor):
+    def _complete_native(self, *, follow_options, monitor, accepted):
         """Select the receipt before publication; recover only after retirement."""
         before = self.record
         stop = self._observation_stopped if self._can_stop_observation() else None
@@ -679,13 +676,12 @@ class Run:
                 self._observer = None
 
         call = self._call
-        known = monitor and call is None and not before.native_observation_pending
-        reply = (before, {}) if known else None
+        reply = (before, {}) if monitor and call is None and not before.native_observation_pending else None
         failure = interrupted = close_interrupt = delivery = None
         queried = before
         lost = False
         try:
-            if monitor and not known and (stop is None or not stop.is_set()):
+            if monitor and reply is None and (stop is None or not stop.is_set()):
                 try:
                     reply, failure, interrupted = wait_on_client_loop(
                         observe, backend_execution.follow_native, before.execution, self._output_observers.emit_bytes,
@@ -706,7 +702,8 @@ class Run:
                     lost = True
             if reply is not None:
                 status, delivery = reply
-                if not known:
+                if status is not before and (status is not accepted
+                        or not status.state.is_terminal or status.output_pending is None):
                     publish = self._record_native if status.state.is_terminal else partial(
                         self._commit_record, RunRecord.observation_lost,
                         message=None if failure is None else str(failure))
@@ -716,7 +713,7 @@ class Run:
                         backend_execution.complete_output(
                             before.execution.target, delivery, self._output_observers.emit_bytes,
                             state=status.state, failure_phase=status.failure_phase,
-                            output_pending=False if known else status.output_pending,
+                            output_pending=False if status is before else status.output_pending,
                             subscription=self._output_observers, follow_options=follow_options, lost=lost,
                             replay=interrupted is close_interrupt is None and (failure is None or isinstance(failure, Exception)),
                             wait=partial(run_on_client_loop_sync, observe),
@@ -780,14 +777,19 @@ class Run:
             prelaunch = self._cancel_future if starting else None
             self._native_scope = "open"
         try:
+            accepted = None
             monitor = False
             try:
                 if starting:
-                    self._launch_native(request, prelaunch, follow_options=follow_options,
-                                        submit_only=submit_only, on_submitted=on_submitted)
+                    accepted, interrupted = self._launch_native(request, prelaunch, follow_options=follow_options,
+                                                                submit_only=submit_only)
+                    if on_submitted is not None:
+                        on_submitted()
+                    if interrupted is not None:
+                        raise interrupted
                 monitor = not submit_only
             finally:
-                interrupted = self._complete_native(follow_options=follow_options, monitor=monitor)
+                interrupted = self._complete_native(follow_options=follow_options, monitor=monitor, accepted=accepted)
             if interrupted is not None:
                 raise interrupted
         finally:

@@ -694,17 +694,21 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
 
 
 @pytest.mark.parametrize("observation_failure, confirmed", [
-    (False, False), (False, True), (True, False), (True, True), ("lost", False),
+    (False, False), (False, True), (True, False), (True, True), ("lost", False), ("accepted", True),
 ])
 def test_run_publishes_exit_received_during_owned_call_retirement(observation_failure, confirmed, monkeypatch, caplog):
     from kkrunner.backends.contracts import ObservationUnavailable
 
     entered = Event()
     retired = []
+    facts = {"state": "failed", "return_code": 7, "output_error": "delivery failed"}
 
     class Target(TransportTarget):
         async def open_call(self, operation, request, on_output, **options):
             async def invoke(emit):
+                if observation_failure == "accepted":
+                    entered.set()
+                    return await emit("terminal", dict(facts, remote_id="job"))
                 await emit("started", {"state": "running", "remote_id": "job"})
                 entered.set()
                 if observation_failure == "lost":
@@ -715,7 +719,7 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
                 except asyncio.CancelledError:
                     retired.append(run.state)
                     if confirmed:
-                        await emit("terminal", {"state": "failed", "return_code": 7, "output_error": "delivery failed"})
+                        await emit("terminal", facts)
                     else:
                         raise
 
@@ -748,13 +752,11 @@ def test_run_publishes_exit_received_during_owned_call_retirement(observation_fa
             assert entered.wait(5)
             if observation_failure is True:
                 run.add_output_listener(lambda *_: None)
-            elif not observation_failure:
-                run.stop_observation()
         finally:
             if not observation_failure:
                 run.stop_observation()
         result = future.result(timeout=5)
-    assert retired == ([] if lost else [RunState.RUNNING])
+    assert retired == ([] if lost or observation_failure == "accepted" else [RunState.RUNNING])
     assert (result.state, result.return_code) == ((RunState.FAILED, 7) if confirmed or lost else (RunState.UNKNOWN, None))
     assert query.call_count == int(lost)
     assert sum(c.args[0].state.is_terminal for c in publish.call_args_list) == int(confirmed or lost)
