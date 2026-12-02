@@ -1,9 +1,7 @@
 """Contracts shared by local project and PSI/J file discovery."""
 
-import glob
 import os
 from tests._helpers import capture_output_fixture
-from kkrunner import ExecutionSpec, FileSpec
 from kkrunner.files import availability
 from dataclasses import replace
 from pathlib import Path
@@ -12,11 +10,10 @@ from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 
 from ._helpers import mapped_file_session
-import kkrunner.client.file_session as file_session_module
 import pytest
 from kkrunner.files import OutputFiles
 from kkrunner.files.fingerprints import FileFingerprint
-from kkrunner.files.availability import discover_result_files, output_exclusion, prepare_target_outputs
+from kkrunner.files.availability import discover_result_files, prepare_target_outputs
 
 
 def _prepare_outputs(outputs=(), *, patterns=(), protected_paths=(), protected_patterns=(), protected_directories=(), stdout=None, stdin=None):

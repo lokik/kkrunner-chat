@@ -14,7 +14,7 @@ import time
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunManager, RunState, RunStore
+from kkrunner import ExecutionSpec, RunManager, RunState
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation

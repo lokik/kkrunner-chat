@@ -15,16 +15,13 @@ from kkrunner.backends.implementations.direct.process import direct_identity
 
 from ._helpers import save_snapshot
 
-from kkrunner.execution import ExecutionStatus
 from kkrunner import RunFileState
-from kkrunner import ExecutionOutcome, RunState, RunStore
+from kkrunner import RunState, RunStore
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets import SshTarget
-from kkrunner.files import FileEntry, FileManifest, FileMapping, OutputFiles
-from kkrunner.runs import ExecutionMetadata, WorkingDirectory
+from kkrunner.files import FileEntry, FileManifest, FileMapping
 from kkrunner.runs.manager import RunManager
-from kkrunner.runs.base import FailurePhase
 
 @pytest.fixture
 def ssh_loopback(monkeypatch):

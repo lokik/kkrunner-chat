@@ -1,9 +1,7 @@
 """Backend capabilities belong to immutable configurations, not transport endpoints."""
 
 from tests._helpers import execution_configuration, cancel_execution
-from kkrunner.client.backend_execution import recover_submission
 
-from kkrunner.targets import Target as TransportTarget
 
 import pytest
 
@@ -11,7 +9,7 @@ from kkrunner.backends import (
     DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend, available_backend_names, backend_class, configured_backend,
 )
 from kkrunner.backends.contracts import UnsupportedCapability
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner.targets import LocalTarget
 from kkrunner.backends.config import BackendConfig
 
 
