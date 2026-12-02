@@ -189,7 +189,7 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     with pytest.raises(TypeError):
         FileManifest(stdout=stream)
     assert asdict(frozen)["outputs"]["caches"] == data["outputs"]["caches"]
-    for files in (frozen, replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))):
+    for files in (frozen, frozen.with_outputs(frozen.outputs.publish_results(captured_at="captured"))):
         assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
 
 
