@@ -81,12 +81,3 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
     assert store.runs(active=True) == ()
 
 
-def test_force_forget_temporary_reservation_while_scope_is_alive(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    entry = FileEntry(tmp_path / "same.out")
-    proposed = RunRecord.new(directory=tmp_path,
-                             files=FileManifest.from_declarations(output_file=entry.local_path))
-    with manager.file_mutation((entry,)):
-        reservation, = manager.conflicts(proposed)
-        assert manager.forget(reservation, force=True) == reservation
-        assert manager.reserve(proposed).id == proposed.id

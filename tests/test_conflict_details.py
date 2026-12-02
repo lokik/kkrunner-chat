@@ -261,8 +261,8 @@ def test_mutation_rejects_unprepared_names(tmp_path, remote):
             pytest.fail("An unprepared name cannot be reserved")
 
 
-@pytest.mark.parametrize("location, fails", [("local", False), ("remote", True)])
-def test_destructive_scope_protects_only_selected_namespace_in_both_directions(tmp_path, location, fails):
+@pytest.mark.parametrize("location, fails, force", [("local", False, False), ("remote", True, False), ("local", False, True)])
+def test_destructive_scope_protects_only_selected_namespace_in_both_directions(tmp_path, location, fails, force):
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import nullcontext
     from dataclasses import replace
@@ -319,9 +319,14 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
                     local = RunRecord.new(directory=tmp_path, files=FileManifest(
                         outputs=OutputFiles(declarations=(FileEntry(tmp_path / "tree[1]/result"),))))
                     assert not peer.conflicts(local)
+                if force:
+                    reservation, = peer.conflicts(writer)
+                    assert manager.forget(reservation, force=True) == reservation
+                    assert pool.submit(peer.reserve, writer).result(timeout=5).id == writer.id
                 if fails:
                     raise OSError("mutation failed")
-        assert pool.submit(peer.reserve, writer).result(timeout=5).id == writer.id
+        if not force:
+            assert pool.submit(peer.reserve, writer).result(timeout=5).id == writer.id
 
 
 @pytest.mark.parametrize("materialized, filesystem", [

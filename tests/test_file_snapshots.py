@@ -61,10 +61,16 @@ def running_run(tmp_path, remote=False, output="result.dat", *, output_kind="fil
     return manager, record, local, target if remote else local
 
 
-@pytest.mark.parametrize("remote, shared", [(False, False), (True, False), (True, True)])
-def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, remote, shared, monkeypatch):
+@pytest.mark.parametrize("remote, shared, tracked", [(False, False, False), (False, False, True), (True, False, True), (True, True, True)])
+def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, remote, shared, tracked, monkeypatch):
     manager, run, local, source_root = running_run(tmp_path, remote, shared=shared)
     saved = run
+    if not tracked:
+        run = RunRecord.new(directory=local, files=FileManifest.from_declarations(directory=local, output_file="result.dat"))
+        (local / "result.dat").write_bytes(b"stale output")
+        with pytest.raises(RuntimeError, match="not been submitted"):
+            snapshot_file(run, "result.dat")
+        run = run.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     if remote:
         run = replace(run, execution=replace(run.execution, backend=BackendConfig("removed-backend")))
         assert not run.execution.available
@@ -85,12 +91,18 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     source.write_bytes(payload)
     destination = tmp_path / "observed.bin"
     destination.write_bytes(b"old snapshot")
-    assert snapshot_file(run, ordinary_outputs(run.files.outputs)[0]) == payload
+    entry = ordinary_outputs(run.files.outputs)[0] if tracked else run.files.outputs.stdout
+    assert snapshot_file(run, entry) == payload
     assert snapshot_file(run, "result.dat", destination=destination) == destination
     assert destination.read_bytes() == source.read_bytes() == payload
     source.write_bytes(b"partial\x00more")
     assert snapshot_file(run, "result.dat") == b"partial\x00more"
     assert destination.read_bytes() == payload
+    if not tracked:
+        historical = replace(run.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
+            files=capture_output_fixture(run.files),
+            execution=replace(run.execution, backend=BackendConfig("removed-backend"), backend_id=None))
+        assert snapshot_file(historical, "result.dat") == b"partial\x00more"
     for failure in ("missing", "directory"):
         if failure == "missing":
             source.unlink()
@@ -107,23 +119,9 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
         monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
         with pytest.raises(ValueError, match="requires a committed file mapping"):
             snapshot_file(unmapped, "result.dat")
-    assert manager.store.get(run.id) == saved
-
-
-def test_snapshot_live_record_without_history_dependency(tmp_path):
-    record = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
-        directory=tmp_path, output_file="stdout.txt"))
-    path = tmp_path / "stdout.txt"
-    path.write_bytes(b"stale output")
-    with pytest.raises(RuntimeError, match="not been submitted"):
-        snapshot_file(record, "stdout.txt")
-    path.write_bytes(b"done\n")
-    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    assert snapshot_file(record, "stdout.txt") == b"done\n"
-    historical = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
-        files=capture_output_fixture(record.files),
-        execution=replace(record.execution, backend=BackendConfig("removed-backend"), backend_id=None))
-    assert snapshot_file(historical, "stdout.txt") == b"done\n"
+    assert manager.store.get(saved.id) == saved
+    if not tracked:
+        assert run.store is None and manager.store.runs() == (saved,)
 
 
 @pytest.mark.parametrize("shared", [False, True])

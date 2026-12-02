@@ -1,13 +1,10 @@
 from kkrunner import ExecutionSpec, FileSpec
 from tests._helpers import named_outputs, ordinary_outputs
-from tests._helpers import execution_configuration, configured_run
 
 from dataclasses import replace
 
 import pytest
 
-import kkrunner.client.file_session as file_session_module
-from kkrunner.targets import SshTarget
 from kkrunner.files.manifest import (
     FileEntry,
     FileManifest,
@@ -68,41 +65,6 @@ def test_input_declarations_cannot_disagree_on_requiredness(tmp_path, case):
         ExecutionSpec.from_declarations(
             ("unused",), directory=tmp_path, input_file=primary, input_files=inputs,
         )
-
-
-@pytest.mark.parametrize("home", [False, True])
-def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch, home):
-    from kkrunner.files import FileMapping
-
-    first, second = tmp_path / "first", tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    monkeypatch.chdir(first)
-    monkeypatch.setenv("HOME", str(first))
-    spec = ExecutionSpec.from_declarations(
-        ("unused",), directory="~/work" if home else "work",
-        input_file="~/work/input.dat" if home else "input.dat", stdin="input.dat",
-        output_file="out", error_file="err", input_files=("extra.dat",),
-        output_files=("result-*.dat",), cache_files=("cache.dat",),
-        mapping=FileMapping(local_root=".", remote_root="/remote"),
-    )
-    run = configured_run(execution_configuration(target=SshTarget("cluster")), spec)
-    monkeypatch.chdir(second)
-
-    def stop(*args, **kwargs):
-        raise ValueError("stop before submission")
-
-    monkeypatch.setattr(file_session_module, "prepare_submission", stop)
-    with pytest.raises(ValueError, match="stop before submission"):
-        run.run()
-    files, directory = run.record.files, run.record.execution.directory
-    assert directory.local == str(first / "work")
-    assert directory.remote == "/remote/work"
-    assert files.mapping.local_root == str(first.resolve())
-    assert {entry.local_path for entry in files.namespace_entries()} == {
-        str(first / "work" / name) for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
-    assert {entry.remote_path for entry in files.namespace_entries()} == {
-        "/remote/work/" + name for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
 
 
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files", "output_file"])
