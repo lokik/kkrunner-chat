@@ -197,11 +197,12 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
         assert future.result(timeout=5) == "parsed"
     assert disk.get(record.id).state == RunState.FINISHED
 
-@pytest.mark.parametrize("tracking, error_type", [
-    ("untracked", ValueError), ("memory", ProcessingPending),
-    ("disk", KeyboardInterrupt), ("disk", asyncio.CancelledError),
+@pytest.mark.parametrize("tracking, error_type, reading", [
+    ("untracked", ValueError, False), ("memory", ProcessingPending, False),
+    ("disk", KeyboardInterrupt, False), ("disk", asyncio.CancelledError, False),
+    ("disk", OSError, True),
 ])
-def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, tracking, error_type):
+def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(tmp_path, monkeypatch, tracking, error_type, reading):
     from kkrunner.backends import DirectBackend
 
     from kkrunner import MemoryRunStore
@@ -226,9 +227,20 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
     operations = [run.run]
     if manager:
         operations.append(lambda: manager.retry_postprocessing(run.id, fail))
+    from kkrunner.runs import processing as processing_module
+
+    def fail_read(*args):
+        current = manager.store.get(run.id)
+        assert current.files.outputs.captured_at is not None
+        attempts.append(current.files)
+        raise error
+
     for attempt in operations:
-        with pytest.raises(error_type) as caught:
-            attempt()
+        with monkeypatch.context() as patch:
+            if reading:
+                patch.setattr(processing_module, "read_captured_result", fail_read)
+            with pytest.raises(error_type) as caught:
+                attempt()
         assert caught.value is error
         saved = manager.store.get(run.id) if manager else run.record
         if attempt == run.run:
