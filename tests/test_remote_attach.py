@@ -3,7 +3,6 @@ from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
 
 from kkrunner.backends.contracts import decode_reply
-from kkrunner.files import OutputFiles
 from tests._helpers import native_run
 from dataclasses import replace
 import sys
@@ -18,7 +17,6 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.targets import SshTarget
 from kkrunner.files import FileMapping, FileManifest
 from kkrunner.runs.base import ExecutionSpec, RunState
-from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from kkrunner.runs.records import RunRecord
 
 
@@ -67,8 +65,7 @@ def _wait_for_state(runner, expected, timeout=5):
     pytest.fail(f"remote run did not reach {expected.value}; current state={runner.state.value}")
 
 
-@pytest.mark.parametrize("role, kind, local_copy", [("stdout", "out", True), ("stderr", "err", False)])
-def test_remote_attachment_replays_named_stream_from_start(tmp_path, monkeypatch, role, kind, local_copy):
+def test_remote_attachment_replays_named_streams_from_start(tmp_path, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.files import FileEntry
     from kkrunner.runs.manager import RunManager
@@ -76,15 +73,15 @@ def test_remote_attachment_replays_named_stream_from_start(tmp_path, monkeypatch
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
-    path = local / role
-    if local_copy:
-        path.write_bytes(b"partial")
+    path = local / "stdout"
+    path.write_bytes(b"partial")
     endpoint = _executor()
     files = FileManifest(
         mapping=FileMapping(local, remote),
-        outputs=named_outputs(**{role: FileEntry(
-            local_path=path if local_copy else None, remote_path=remote / role,
-        )}),
+        outputs=named_outputs(
+            stdout=FileEntry(local_path=path, remote_path=remote / "stdout"),
+            stderr=FileEntry(remote_path=remote / "stderr"),
+        ),
     )
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = RunRecord.new(directory=local, remote_directory=str(remote),
@@ -100,13 +97,12 @@ def test_remote_attachment_replays_named_stream_from_start(tmp_path, monkeypatch
     async def follow(target, operation, identity, receive, **options):
         assert operation.method == "follow"
         assert identity == "opaque-handle"
-        assert options[role + "_path"] == str(remote / role)
-        assert options[role + "_offset"] == 0
-        other = "stderr" if role == "stdout" else "stdout"
-        assert options[other + "_path"] is None
-        assert options[other + "_offset"] is None
+        for role in ("stdout", "stderr"):
+            assert options[role + "_path"] == str(remote / role)
+            assert options[role + "_offset"] == 0
         follows.append(identity)
-        receive(b"complete output\n", kind)
+        receive(b"complete output\n", "out")
+        receive(b"complete error\n", "err")
         return decode_reply({"state": "unknown", "error": "observer disconnected"})
 
     monkeypatch.setattr(SshTarget, "call", unexpected)
@@ -117,13 +113,11 @@ def test_remote_attachment_replays_named_stream_from_start(tmp_path, monkeypatch
     assert not follows and not output
     assert attached.wait().state == RunState.UNKNOWN
     assert follows == ["opaque-handle"]
-    assert output == [("complete output\n", kind)]
+    assert output == [("complete output\n", "out"), ("complete error\n", "err")]
     assert attached.record.files == record.files
     assert manager.store.get(record.id) == attached.record
-    if local_copy:
-        assert path.read_bytes() == b"partial"
-    else:
-        assert not path.exists()
+    assert path.read_bytes() == b"partial"
+    assert not (local / "stderr").exists()
 
 
 @pytest.mark.parametrize("attach_after_exit", [False, True])
@@ -138,7 +132,8 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
     input_file = (workdir / "run.inp").open("w+b")
     input_file.write(b"input")
     input_file.seek(0)
-    output_file = workdir / "run.out"
+    output_file, error_file = workdir / "run.out", workdir / "run.err"
+    output_file.write_bytes(b"old local output")
     generated, cache = workdir / "generated.dat", workdir / "cache.dat"
     cache.write_text("before")
     release = remote_root / "calculation" / "release"
@@ -152,7 +147,7 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
         "print('done')\n"
     )
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", command),
-        input_file=input_file, output_file=output_file, directory=str(workdir),
+        input_file=input_file, output_file=output_file, error_file=error_file, directory=str(workdir),
         stdin=input_file, input_files=(input_file,), output_files=(output_file, generated),
         cache_files=(cache,), mapping=_launch(local_root, remote_root),
     )
@@ -195,11 +190,14 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
             attached_result = pool.submit(attached.wait)
             if not attach_after_exit:
                 assert attached_ready.wait(5)
-                assert not output_file.exists()
+                assert output_file.read_bytes() == b"old local output"
+                assert not error_file.exists()
+                assert (release.parent / "run.out").read_bytes() == b"ready\n"
                 original.stop_observation()
                 original_result.result(timeout=5)
                 assert original.state == RunState.UNKNOWN
-                assert not output_file.exists()
+                assert output_file.read_bytes() == b"old local output"
+                assert not error_file.exists()
         finally:
             release.parent.mkdir(parents=True, exist_ok=True)
             release.touch()
@@ -209,6 +207,7 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
     assert attached.state == RunState.FINISHED and result.return_code == 0
     assert "".join(text for text, kind in seen if kind == "out") == "ready\ndone\n"
     assert result.output == output_file.read_bytes() == b"ready\ndone\n"
+    assert result.error == error_file.read_bytes() == b""
     assert generated.read_text() == "generated"
     assert cache.read_text() == "after"
     status, = status_executions(run.execution)
