@@ -252,9 +252,9 @@ def reference_projector(manifest, *, remote, local_root=None):
     return project
 
 
-def file_references(entries, *, remote=False, manifest=None):
+def file_references(entries, *, remote=False, manifest=None, local_root=None):
     """Project all names on one filesystem without expanding declarations."""
-    project = reference_projector(manifest, remote=remote)
+    project = reference_projector(manifest, remote=remote, local_root=local_root)
     return frozenset(ref for entry in entries if (ref := project(entry)) is not None)
 
 
