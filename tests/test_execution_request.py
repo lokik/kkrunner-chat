@@ -503,7 +503,7 @@ def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch, home):
 
 def test_execution_spec_normalizes_default_directory(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert ExecutionSpec(("program",)).directory == str(tmp_path)
+    assert ExecutionSpec.from_declarations(("program",)).directory == str(tmp_path)
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])
@@ -724,15 +724,16 @@ def test_execution_spec_requires_nonempty_string_commands(tmp_path, argv, mpi_ar
         ExecutionSpec.from_declarations(argv, mpi_argv=mpi_argv, directory=tmp_path)
 
 
-def test_execution_specs_can_share_a_file_plan():
+def test_execution_specs_can_share_a_file_plan(tmp_path):
+    from dataclasses import replace
     from kkrunner import FileManifest
+    from kkrunner.execution import MpiSpec
 
-    plan = FileManifest.from_declarations(input_files="input.dat")
-    first = ExecutionSpec(("serial",), files=plan)
-    second = ExecutionSpec(("parallel",), files=plan, mpi=4)
+    directory = str(tmp_path)
+    plan = FileManifest.from_declarations(directory=directory, input_files="input.dat")
+    first = ExecutionSpec(("serial",), files=plan, directory=directory)
+    second = replace(first, argv=("parallel",), mpi=MpiSpec.from_value(4))
     assert first.files is second.files is plan
-    with pytest.raises(TypeError, match="files"):
-        ExecutionSpec(("program",), files={})
     with pytest.raises(TypeError, match="mapping"):
         ExecutionSpec.from_declarations(("true",),mapping={"local_root": "/local"})
 

@@ -113,7 +113,7 @@ class Run:
         default_detached = backend.implementation.default_detached
 
         if not isinstance(spec, ExecutionSpec):
-            spec = ExecutionSpec(spec)
+            spec = ExecutionSpec.from_declarations(spec)
 
         if isinstance(tracked, RunManager):
             manager = tracked

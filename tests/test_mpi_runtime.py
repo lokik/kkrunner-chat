@@ -65,7 +65,7 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
     with pytest.raises(ValueError, match="requires MPI"):
         MpiSpec(process_count=4)
     for value in (None, False, True, 4, "auto", "mpiexec", ("mpiexec", "-n", "4")):
-        assert ExecutionSpec("program", mpi=value).mpi == MpiSpec.from_value(value)
+        assert ExecutionSpec.from_declarations("program", mpi=value).mpi == MpiSpec.from_value(value)
 
 
 

@@ -464,7 +464,7 @@ def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
 
     store = MemoryRunStore()
     record = store.save(RunRecord.new(directory=tmp_path))
-    spec = ExecutionSpec((sys.executable, "-c", "raise SystemExit(99)"))
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "raise SystemExit(99)"))
     run = Run(record=record, spec=spec)
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         run.run()
