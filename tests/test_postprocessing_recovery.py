@@ -84,33 +84,21 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, monkeypat
     assert completed.file_failure_phase is None and completed.file_message is None
 
 
-@pytest.mark.parametrize("when, route", [("before", "retry"), ("during", "live")])
+@pytest.mark.parametrize("when, route", [("before", "retry"), ("during", "live"), ("during", "retry")])
 def test_processing_preserves_the_original_input_snapshot(tmp_path, when, route):
-    """A stale original input is omitted; an input offered to the parser must remain valid."""
     from kkrunner.runs.run import Run
 
     manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "result.out"
-    source = tmp_path / "original.inp"
-    output.write_bytes(b"captured result")
+    source, output = tmp_path / "original.inp", tmp_path / "result.out"
     source.write_bytes(b"original input")
-    files = FileManifest(input_declarations=None,
-        input_path=str(source),
-        input_members=(FileEntry(source, version=FileVersion.capture(source)),),
-        outputs=named_outputs(stdout=FileEntry(output)))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=files, processing_required=True,
-    ))
-    record = save_snapshot(
-        record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.READY, files=capture_output_fixture(files),
-        execution=record.execution.submitted("existing-backend"),
-    )
-    if route == "retry":
-        record = record.update_files(file_state=RunFileState.FAILED,
-                                     file_failure_phase=FailurePhase.POSTPROCESSING,
-                                     file_message="earlier failure")
-
+    output.write_bytes(b"captured result")
+    files = capture_output_fixture(FileManifest(input_declarations=None,
+        input_path=str(source), input_members=(FileEntry(source, version=FileVersion.capture(source)),),
+        outputs=named_outputs(stdout=FileEntry(output))))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        files=files, processing_required=True))
+    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+        file_state=RunFileState.READY, execution=record.execution.submitted("existing-backend"))
     seen = []
 
     def parse(outcome):
@@ -121,14 +109,12 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, when, route)
             source.write_bytes(b"replacement input")
         return output.read_bytes()
 
-    if route == "live":
-        run = Run(manager=manager, record=record, process_result=parse)
-
-        attempt = run.wait
+    if route == "retry":
+        record = record.update_files(file_state=RunFileState.FAILED,
+            file_failure_phase=FailurePhase.POSTPROCESSING, file_message="earlier failure")
+        attempt = lambda: manager.retry_postprocessing(record.id, parse)
     else:
-        def attempt():
-            return manager.retry_postprocessing(record.id, parse)
-
+        attempt = Run(manager=manager, record=record, process_result=parse).wait
     if when == "before":
         source.unlink()
         assert attempt() == b"captured result"
@@ -137,8 +123,7 @@ def test_processing_preserves_the_original_input_snapshot(tmp_path, when, route)
             attempt()
     assert len(seen) == 1
     current = manager.store.get(record.id)
-    assert current.state == RunState.FINISHED
-    assert current.files == record.files
+    assert current.state == RunState.FINISHED and current.files == record.files
     assert current.file_state == (RunFileState.POSTPROCESSED if when == "before" else RunFileState.FAILED)
     if when == "during":
         assert current.file_failure_phase == FailurePhase.POSTPROCESSING

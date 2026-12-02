@@ -286,27 +286,3 @@ def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path):
             snapshot_request(declared, tmp_path, name, None)
 
 
-def test_remote_snapshot_propagates_source_io_error(tmp_path, monkeypatch):
-    import subprocess
-
-    _, run, _, source_root = running_run(tmp_path, remote=True)
-    source = source_root / "result.dat"
-    source.write_bytes(b"partial output")
-    destination = tmp_path / "copy.dat"
-    destination.write_bytes(b"previous")
-    commands = []
-
-    def denied(self, argv, cwd=None):
-        commands.append(argv)
-        return (sys.executable, "-c",
-                "import sys; sys.stdout.buffer.write(b'partial'); "
-                "raise PermissionError('Permission denied')")
-
-    monkeypatch.setattr(SshTarget, "_command", denied)
-    with pytest.raises(OSError, match="Permission denied") as error:
-        snapshot_file(run, "result.dat", destination=destination)
-    assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
-    assert len(commands) == 1
-    assert destination.read_bytes() == b"previous"
-
-

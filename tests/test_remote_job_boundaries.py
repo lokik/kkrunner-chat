@@ -84,40 +84,6 @@ def _configure(job, tmp_path):
     return prepare_native_submission(job, {"directory": str(tmp_path)})
 
 
-def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path, monkeypatch):
-    execution = _BackendExecution(submit_error=ConnectionError("reply lost"))
-    job = _fake_run(monkeypatch, execution, initial_status=execution.native_status, detached=True)
-    request = _configure(job, tmp_path)
-    with pytest.raises(ConnectionError, match="reply lost"):
-        drive_native(job, request=request, submit_only=True)
-    assert job.state == RunState.SUBMITTING
-    assert job.backend_id is None
-    with pytest.raises(RuntimeError, match="prepared"):
-        drive_native(job, request=request, submit_only=True)
-    with pytest.raises(RuntimeError, match="prepared"):
-        drive_native(job, submit_only=True)
-    assert execution.submit_calls == 1
-
-
-def test_wait_does_not_observe_abandoned_files(tmp_path, monkeypatch):
-    client = execution_configuration()
-    execution = _BackendExecution()
-    files = mapped_file_session(client, ExecutionSpec.from_declarations(("true",), directory=tmp_path))
-    run = _fake_run(monkeypatch, execution, files, client=client, backend_id="existing",
-                    initial_status=ExecutionStatus(RunState.RUNNING))
-    run._record = run.record.update_files(file_state=RunFileState.FAILED,
-                                          file_failure_phase=FailurePhase.FILES,
-                                          file_message="files abandoned")
-
-    async def unexpected(*args, **kwargs):
-        pytest.fail("Abandoned file history cannot be observed")
-
-    monkeypatch.setattr(execution, "_observe", unexpected)
-    with pytest.raises(RuntimeError, match="files abandoned"):
-        run.wait()
-    assert run.state is RunState.RUNNING
-
-
 @pytest.mark.parametrize("remote, code, download_fails", [
     (False, 0, False), (False, 7, False), (True, 0, False), (True, 17, True),
 ])

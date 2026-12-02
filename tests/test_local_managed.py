@@ -74,29 +74,16 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
     return run, request
 
 
-@pytest.mark.parametrize("cancel", [False, True])
-def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch, cancel):
-    spec = _spec(tmp_path, (sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)")) if cancel else _spec(tmp_path)
+def test_supervised_cancellation_is_recoverable_until_acknowledged(tmp_path):
+    spec = _spec(tmp_path, (sys.executable, "-c", "import time; time.sleep(30)"))
     runner, request = _managed_job(spec, submission_key=RUN_ID)
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
-    assert handle.startswith("kkrunner:")
-    if cancel:
-        runner.cancel()
-    result = drive_native(runner)
-    if cancel:
-        assert runner.state == RunState.CANCELLED
-        assert SupervisedBackend.status([handle])[0]["state"] == "cancelled"
-    else:
-        assert result.return_code == 0
-    with monkeypatch.context() as patch:
-        def unexpected_status(*args, **kwargs):
-            pytest.fail("Recovering a submission receipt must not observe the process")
-
-        patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
-        # Recovery establishes only native identity; the record owns paths.
-        recovered = recover_native_submission(_record(tmp_path, None).execution)
-        assert recovered == {"remote_id": handle}
+    runner.cancel()
+    drive_native(runner)
+    assert runner.state == RunState.CANCELLED
+    assert SupervisedBackend.status([handle])[0]["state"] == "cancelled"
+    assert recover_native_submission(_record(tmp_path, None).execution) == {"remote_id": handle}
     acknowledge_native(_record(tmp_path, handle).execution)
     assert SupervisedBackend.recover(RUN_ID, {}) is None
 

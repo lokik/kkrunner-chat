@@ -307,33 +307,25 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
 
 
 def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
-    from kkrunner.projects import ProjectRepository
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    actual = local / "actual"
-    actual.mkdir(parents=True)
+    local, remote = paired_directories(tmp_path)
+    (local / "actual").mkdir()
     (local / "changed").mkdir()
     (local / "alias").symlink_to(local / "changed", target_is_directory=True)
-    (remote / "actual").mkdir(parents=True)
+    (remote / "actual").mkdir()
     for name in ("part-a.dat", "part-b.dat", "part-scratch.dat"):
         (remote / "actual" / name).write_text(name)
-    scratch = actual / "part-scratch.dat"
+    scratch = local / "actual/part-scratch.dat"
     scratch.write_text("local scratch")
-    projects = ProjectRepository(tmp_path / "projects")
-    manager = RunManager(project_repository=projects)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, project_id=projects.create("History").id,
-        target=SshTarget("loopback"), remote_directory=remote,
-        files=FileManifest(mapping=FileMapping(local, remote),
-            outputs=OutputFiles(declarations=(FileEntry(local / "alias/part-*.dat",
-                remote / "actual/part-*.dat", kind="pattern"),),
-                uncollected=(FileEntry(scratch, remote / "actual" / scratch.name),)))))
-    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
-        execution=record.execution.submitted("historical"), files=_freeze_historical_outputs(record))
+    files = FileManifest(mapping=FileMapping(local, remote),
+        outputs=OutputFiles(declarations=(FileEntry(local / "alias/part-*.dat",
+            remote / "actual/part-*.dat", kind="pattern"),),
+            uncollected=(FileEntry(scratch, remote / "actual" / scratch.name),)))
+    manager, record = _history(tmp_path, files, state=RunState.FAILED)
+    record = save_snapshot(record, files=_freeze_historical_outputs(record))
     (remote / "actual/part-later.dat").write_text("later")
     restored = manager.retrieve_result_files(record)
     assert restored.state == RunState.FAILED
-    assert {p.name: p.read_text() for p in actual.iterdir()} == {
+    assert {p.name: p.read_text() for p in (local / "actual").iterdir()} == {
         "part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat", scratch.name: "local scratch"}
     assert not tuple((local / "changed").iterdir())
 
