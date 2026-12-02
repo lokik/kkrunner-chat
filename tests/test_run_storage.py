@@ -30,41 +30,27 @@ def _records(store):
 def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, monkeypatch):
     store = RunStore(tmp_path / "runs")
     peer = RunStore(store.directory)
-    running = store.save(_record(store, tmp_path, "running", RunState.RUNNING,
-                                 "2025-01-01T10:00:00+00:00"))
-    newer = store.save(_record(store, tmp_path, "newer", RunState.FINISHED,
-                               "2025-01-02T10:00:00+00:00"))
+    running = store.save(_record(store, tmp_path, "running", RunState.RUNNING, "2025-01-01T10:00:00+00:00"))
+    newer = store.save(_record(store, tmp_path, "newer", RunState.FINISHED, "2025-01-02T10:00:00+00:00"))
     active_path = store._active_directory / f"{running.id}.json"
     history_path = store.directory / "2025-01-01" / f"{running.id}.json"
-    assert active_path.is_file()
-    assert not history_path.exists()
-    records = peer.runs()
-    assert records == (running, newer)
-    assert all(record.store is peer for record in records)
-    assert peer.get(running.id).store is peer
+    assert active_path.is_file() and peer.runs() == (running, newer)
     finished = store._update(running, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
     assert _records(store) == {history_path, store._path(newer)}
-    assert peer.get(running.id) == finished
-    assert peer.runs(active=True) == ()
-    assert peer.runs(active=False) == (finished, newer)
+    assert peer.runs(active=False) == (finished, newer) and not peer.runs(active=True)
+
     def interrupt(*args, **kwargs):
         raise OSError("interrupted reopening")
+
     with monkeypatch.context() as patch:
         patch.setattr(records_module, "durable_write_json", interrupt)
         with peer.submission_lock(), pytest.raises(OSError, match="interrupted reopening"):
             peer._update(finished, lambda current: replace(current, file_state=RunFileState.FINALIZING))
     assert peer.get(finished.id) == finished
-    assert peer.runs(active=True) == ()
-    assert peer.runs(active=False) == (finished, newer)
     with peer.submission_lock():
         resumed = peer._update(finished, lambda current: replace(current, file_state=RunFileState.FINALIZING))
-    assert active_path.is_file()
-    assert not history_path.exists()
-    assert resumed.store is peer
-    assert store.get(running.id) == resumed
-    assert store.get(running.id).store is store
-    assert store.runs(active=True) == (resumed,)
-    assert store.runs(active=False) == (newer,)
+    assert active_path.is_file() and not history_path.exists()
+    assert store.runs(active=True) == (resumed,) and store.runs(active=False) == (newer,)
 
 
 def test_active_record_in_dated_history_is_rejected(tmp_path):

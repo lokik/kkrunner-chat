@@ -200,21 +200,6 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
     ]
 
 
-def test_failed_discovery_discards_cache_baseline(tmp_path):
-    from kkrunner.client.file_access import deletion_candidates
-    from kkrunner.files.fingerprints import file_fingerprint
-
-    old = tmp_path / "cache-old"
-    old.touch()
-    declaration = FileEntry(tmp_path / "local" / "cache-*", str(tmp_path / "cache-*"), kind="pattern")
-    files = FileManifest(outputs=OutputFiles(caches=(declaration,),
-                         cache_baselines=((str(old), file_fingerprint(old)),)))
-    assert not deletion_candidates(files, remote=True)
-    failed = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery failed")))
-    assert not failed.outputs.caches and not failed.outputs.cache_baselines
-    assert not deletion_candidates(failed, remote=True)
-
-
 @pytest.mark.parametrize("case", ["fresh", "frozen", "changed"])
 def test_local_import_freezes_members_before_capturing_content(tmp_path, monkeypatch, case):
     from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest

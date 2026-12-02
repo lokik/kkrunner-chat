@@ -69,13 +69,22 @@ def test_cancel_during_remote_mapping_skips_staging(tmp_path, monkeypatch, metho
         assert not manager.store.runs()
 
 
-def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(tmp_path, monkeypatch):
+@pytest.mark.parametrize("root", [None, "/remote"])
+def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(tmp_path, monkeypatch, root):
     from kkrunner.runs import DuplicateSubmissionError
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     spec = ExecutionSpec.from_declarations(("ignored",), directory=tmp_path, output_file="out",
-                    mapping=FileMapping(local_root=tmp_path, remote_root="/remote"))
+                    mapping=FileMapping(local_root=tmp_path, remote_root=root))
     target = SshTarget("cluster")
+    calls = []
+
+    def home(self, command, **kwargs):
+        from types import SimpleNamespace
+        calls.append(command)
+        return SimpleNamespace(stdout=b"/remote\n")
+
+    monkeypatch.setattr(SshTarget, "run", home)
     owner = Run.create(spec, target=target, backend="kkrunner", tracked=manager)
     directory, files = file_session_module.map_submission(
         target, owner.record.files, owner.record.execution.directory, spec.mapping, owner._submission_root,
@@ -99,6 +108,9 @@ def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(t
     assert run.record.files.mapping is None
     assert run.record.files.outputs.stdout.remote_path is None
     assert run.record.files.outputs.stdout.availability_state == "skipped"
+    assert directory.remote == "/remote"
+    assert files.outputs.stdout.remote_path == "/remote/out"
+    assert len(calls) == int(root is None)
     assert manager.store.get(reserved.id) == reserved
     assert tuple(manager.store.runs()) == (reserved,)
 

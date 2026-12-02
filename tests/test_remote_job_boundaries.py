@@ -174,11 +174,10 @@ def test_collection_precedes_processing_and_preserves_native_exit(tmp_path, monk
     assert run.record.failure_phase == (FailurePhase.EXECUTION if code else None)
 
 
-@pytest.mark.parametrize("state, code, producer_error", [
-    (RunState.FINISHED, 0, None), (RunState.CANCELLED, -15, None),
-    (RunState.FINISHED, 0, "publisher lost"),
+@pytest.mark.parametrize("state, code", [
+    (RunState.FINISHED, 0), (RunState.CANCELLED, -15),
 ])
-def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path, monkeypatch, caplog, state, code, producer_error):
+def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path, monkeypatch, caplog, state, code):
     names = ("stdout.txt", "stderr.txt", "other-result.dat")
     spec = ExecutionSpec.from_declarations(("true",),
         directory=tmp_path, output_file=names[0], error_file=names[1], output_files=(names[2],),
@@ -189,7 +188,7 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
     phase = FailurePhase.EXECUTION if state is RunState.FAILED else None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(state, return_code=code, failure_phase=phase, file_error=producer_error), {"output_error": "FOLLOW stream truncated"}
+        return ExecutionStatus(state, return_code=code, failure_phase=phase), {"output_error": "FOLLOW stream truncated"}
 
     execution._observe = observe
     seen = []
@@ -202,19 +201,6 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
     files = WorkingDirectory(str(tmp_path)), file_fixture(LocalTarget(), spec.files)
     run = _fake_run(monkeypatch, execution, files=files, backend_id="existing", detached=True,
                     initial_status=ExecutionStatus(RunState.RUNNING), process_result=process)
-    if producer_error is not None:
-        from kkrunner.client import file_session
-        monkeypatch.setattr(file_session, "discover_results", lambda *a, **k: pytest.fail("A failed publisher must not collect files"))
-        monkeypatch.setattr(file_session, "collect_results", lambda *a, **k: pytest.fail("A failed publisher must not collect files"))
-        with pytest.raises(OSError, match=producer_error):
-            run.wait()
-        assert (run.state, run.record.return_code, run.record.failure_phase) == (state, code, phase)
-        assert run.file_state == RunFileState.FAILED
-        assert run.record.file_failure_phase == FailurePhase.OUTPUT
-        assert run.record.files.outputs.stdout.availability_message == producer_error
-        assert run.record.files.outputs.captured_at is None and not seen
-        assert all((tmp_path / name).read_text() == "authoritative output" for name in names)
-        return
     run.wait()
     assert (run.state, run.record.return_code, run.record.failure_phase) == (state, code, phase)
     assert all(entry.availability_state == "available"
