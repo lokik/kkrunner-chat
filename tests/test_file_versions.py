@@ -259,35 +259,27 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
     assert dict(files.outputs.cache_baselines) == baselines
 
 
-@pytest.mark.parametrize("last_state, first_receipt", [("available", False), ("skipped", True)])
-def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state, first_receipt):
+def test_final_capture_preserves_input_and_output_identity(tmp_path):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
 
     path = tmp_path / "out"
     path.write_text("original")
     original = FileVersion.capture(path)
-    path.write_text("old")
-    stale = FileVersion.capture(path, strict=True)
     path.write_text("published")
-    current = FileVersion.capture(path, strict=True)
+    current = FileVersion.capture(path)
     unused = tmp_path / "skipped"
     unused.write_text("not selected")
-    unused_version = FileVersion.capture(unused, strict=True)
+    unused_version = FileVersion.capture(unused)
     unused.unlink()
-    entries = (FileEntry(path, availability_state="available", version=stale if first_receipt else None),
-               FileEntry(path, availability_state=last_state, version=current),
-               FileEntry(unused, availability_state="skipped", version=unused_version))
     manifest = FileManifest(input_declarations=None, input_members=(FileEntry(path, version=original),),
-                            outputs=OutputFiles(declarations=None,members=entries))
-    versions = [entry.version for entry in manifest.versioned_entries() if entry.local_path == str(path)]
-    assert versions[:1] == [current]
-    assert versions[-1:] == [original]
-    assert [entry.version for entry in manifest.versioned_entries(original_input=True)] == [original]
+        outputs=OutputFiles(declarations=None, members=(
+            FileEntry(path, availability_state="available", version=current),
+            FileEntry(unused, availability_state="skipped", version=unused_version))))
     result = snapshot_result_files(manifest, sync=False)
-    assert ordinary_outputs(result.outputs)[0].version is ordinary_outputs(result.outputs)[1].version is current
-    assert ordinary_outputs(result.outputs)[2].version is None
-    assert ordinary_outputs(manifest.outputs)[2].version is unused_version
+    assert [entry.version for entry in result.versioned_entries()] == [current, original]
+    assert [entry.version for entry in result.versioned_entries(original_input=True)] == [original]
+    assert result.outputs.members[1].version is None
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):

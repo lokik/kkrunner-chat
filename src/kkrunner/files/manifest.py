@@ -144,7 +144,7 @@ class FileMapping:
 
 @dataclass(frozen=True)
 class OutputFiles:
-    """Typed output roles and cache membership, frozen by terminal discovery."""
+    """Disjoint output and cache names, frozen to unique members by discovery."""
 
     # Exactly one phase owns the collectable names. None means consumed;
     # an empty declaration tuple still requires a discovery checkpoint.
@@ -503,6 +503,10 @@ class FileManifest:
                     raise ValueError("File collection requires concrete result members")
             elif result.members or result.captured_at is not None:
                 raise ValueError("Final capture requires materialized outputs")
+            names = [(entry.local_path if entry.local_path is not None else (None, entry.remote_path),
+                      entry.is_pattern()) for entry in chain(result.entries, result.caches)]
+            if len(names) != len(set(names)):
+                raise ValueError("Duplicate recorded result member")
             indices = tuple(index for index in (result.stdout_index, result.stderr_index)
                             if index is not None)
             if (any(type(index) is not int for index in indices)
@@ -555,11 +559,11 @@ class FileManifest:
     def versioned_entries(self, *, original_input=False):
         """Yield recorded versions in selection order, without observing files.
 
-        The last output receipt supersedes earlier receipts and original inputs.
+        Output receipts supersede original inputs.
         Original-input reads deliberately exclude all output receipts.
         """
         entries = self.input_members if original_input else chain(
-            reversed(self.outputs.entries), self.input_members,
+            self.outputs.entries, self.input_members,
         )
         return (entry for entry in entries if entry.version is not None)
 

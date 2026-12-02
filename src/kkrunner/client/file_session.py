@@ -277,7 +277,7 @@ def validate_collection(target, files):
 
 
 def _collect_result_group(target, mapping, directories, transfers, *, policy, output,
-                          mark, version_at, baselines, digest_regular_files):
+                          mark, baselines, digest_regular_files):
     """Apply one role's policy to its prepared destinations."""
     directories = {entry.local_path: entry for entry in directories
                    if entry.availability_state != "available" or not os.path.isdir(entry.local_path)}
@@ -324,7 +324,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
             transfer = signature is not None and signature != baselines.get(remote)
         if output:
             for entry in aliases:
-                previous = version_at(entry.local_path)
+                previous = entry.version
                 if previous is not None and previous.digest is None and (
                         transfer or version is not None and not previous.matches(version)):
                     raise FileVersionCaptureError(f"Published output changed before capture: {entry.local_path}")
@@ -382,31 +382,24 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
     try:
         groups, claimed = [], set()
         for role, entries in manifest.outputs.result_groups(remote=True):
-            selected = {}
-            for entry in entries:
-                if entry.availability_state == "skipped":
-                    continue
-                path = entry.local_path
-                previous = selected.setdefault(path, entry)
-                if (previous.remote_path, previous.kind) != (entry.remote_path, entry.kind):
-                    raise ValueError(f"Conflicting result member: {path}")
+            selected = tuple(entry for entry in entries if entry.availability_state != "skipped")
             transfers, errors = plan_result_downloads(
                 manifest.mapping,
-                ((entry, False) for entry in selected.values() if entry.kind == "file"),
+                ((entry, False) for entry in selected if entry.kind == "file"),
                 version_at if role == "output" else None, overwrite=True,
             )
             if errors:
                 raise next(iter(errors.values()))
-            names = selected.keys() | transfers.keys()
+            names = {entry.local_path for entry in selected} | transfers.keys()
             if conflict := claimed & names:
                 raise ValueError(f"Conflicting result roles: {min(conflict)}")
             claimed.update(names)
-            groups.append((role, tuple(entry for entry in selected.values() if entry.kind == "directory"), transfers))
+            groups.append((role, tuple(entry for entry in selected if entry.kind == "directory"), transfers))
 
         for role, directories, transfers in groups:
             _collect_result_group(
                 target, manifest.mapping, directories, transfers, policy=policy, output=role == "output",
-                mark=partial(mark, capture=role == "output"), version_at=version_at,
+                mark=partial(mark, capture=role == "output"),
                 baselines=dict(manifest.outputs.cache_baselines) if role == "cache" else {},
                 digest_regular_files=digest_regular_files,
             )
