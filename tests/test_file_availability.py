@@ -210,7 +210,7 @@ def test_output_exclusions_use_literal_directory_identity(tmp_path, remote):
         stdin_path=str(tmp_path / "stdin.dat"),
         input_declarations=(entry("input.dat"), entry("additional.dat"), entry("stdin.dat")),
         outputs=OutputFiles(declarations=(entry("*.dat", kind="pattern"),), uncollected=(entry("scratch*.dat", kind="pattern"),), caches=(entry("cache[1]", kind="tree"),)))
-    excluded = output_exclusion(files, remote=remote)
+    excluded = output_exclusion(files, files.inputs, remote=remote)
     for name in ("input.dat", "stdin.dat", "additional.dat", "cache[1]",
                  "cache[1]/.hidden/data", "scratch-1.dat"):
         assert excluded(str(root / name))
@@ -227,7 +227,7 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     result.write_text("output data")
     files = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(tmp_path / "*.dat", kind="pattern"),), caches=(FileEntry(tmp_path / "cache-*.dat", kind="pattern"),)))
-    excluded = output_exclusion(files)
+    excluded = output_exclusion(files, files.inputs)
     assert excluded(link)
     assert not excluded(result)
     found, _ = discover_result_files(files)
@@ -386,16 +386,16 @@ def test_remote_cache_discovery_reuses_baselines_without_retaining_disappeared_m
         files, [("cache", declaration, [("/remote/cache", "directory"),
                                        ("/remote/cache/kept", kind),
                                        ("/remote/cache/new", "file")])],
-        remote_to_local=lambda path: local / path.rsplit("/", 1)[-1],
+        inputs=files.inputs, remote_to_local=lambda path: local / path.rsplit("/", 1)[-1],
     )
-    by_path = {entry.remote_path: entry for entry in result.outputs.caches}
-    assert len(result.outputs.caches) == len(by_path) == 4
+    by_path = {entry.remote_path: entry for entry in result.caches}
+    assert len(result.caches) == len(by_path) == 4
     assert by_path[exact.remote_path] == exact
     assert by_path[existing.remote_path].local_path == str(local / "kept")
     assert by_path[existing.remote_path].kind == kind
-    assert disappeared not in tuple(result.namespace_entries())
-    assert result.outputs.cache_baselines is baselines
-    assert "/remote/cache/new" not in dict(result.outputs.cache_baselines)
+    assert disappeared not in result.caches
+    assert result.cache_baselines is baselines
+    assert "/remote/cache/new" not in dict(result.cache_baselines)
 
 
 @pytest.mark.parametrize("matched", [False, True])
