@@ -443,6 +443,13 @@ async def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_pat
                         await subscription(False)
                     await streams.publish("out", named)
                     await streams.publish("err", missed)
+                    if not gap:
+                        from tests.test_remote_supervisor_stream import collect_socket
+                        from kkrunner.backends.contracts import ObservationUnavailable
+                        import io
+                        with pytest.raises(ObservationUnavailable):
+                            await collect_socket(streams.socket_path, {"out": 0, "err": 0},
+                                                 io.BytesIO(), io.BytesIO(), paths={"out": str(tmp_path / "out"), "err": None})
                     await subscription(True)
                     await streams.publish("err", live)
                     observed = [await asyncio.wait_for(anext(frames), 5) for _ in range(2)]

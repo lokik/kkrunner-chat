@@ -432,63 +432,114 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path,
     assert manager.store.get(record.id) == saved
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path, monkeypatch, tracked):
+@pytest.mark.parametrize("route", ["untracked", "remote", "refresh", "reattach", "commit_failure"])
+def test_observation_loss_preserves_delivered_results_and_defers_collection(tmp_path, monkeypatch, route):
     from kkrunner.backends.contracts import decode_reply
 
+    remote = route in ("untracked", "remote")
+    tracked = route != "untracked"
+    target = SshTarget("cluster") if remote else LocalTarget()
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     path = tmp_path / "out"
     path.write_text("previous output")
-    target = SshTarget("cluster")
-    files = FileManifest(outputs=named_outputs(stdout=FileEntry(path, "/remote/out"),
+    files = (FileManifest(outputs=named_outputs(stdout=FileEntry(path, "/remote/out"),
         stderr=FileEntry(remote_path="/remote/err")), mapping=FileMapping(tmp_path, "/remote"))
-    record = RunRecord.new(directory=tmp_path, remote_directory="/remote",
-        target=target, backend=execution_configuration(SupervisedBackend).backend, files=files, detached=True, processing_required=True)
-    record = replace(record, file_state=RunFileState.WAITING).update_native(
-        ExecutionStatus(RunState.RUNNING), backend_id="native")
-    calls, seen = [], []
+        if remote else FileManifest())
+    record = RunRecord.new(directory=tmp_path, remote_directory="/remote" if remote else None,
+        target=target, backend=execution_configuration(SupervisedBackend).backend,
+        files=files, detached=True, processing_required=remote)
+    if tracked:
+        record = manager.store.save(record)
+    record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
+    record = record.update_files(file_state=RunFileState.WAITING)
+    calls, seen, delivered, acknowledged = [], [], [], []
+    terminal = ({"state": "failed", "return_code": 7, "failure_phase": "execution", "error": "program failed"}
+                if route == "refresh" else {"state": "finished", "return_code": 0})
+    facts = (terminal if route == "commit_failure" else {"state": "unknown", "error": "observer disconnected",
+                **({"file_error": "output unavailable"} if route == "remote" else {})})
 
     def unexpected(*args, **kwargs):
         pytest.fail("Unknown or deferred remote results must not start collection")
 
     async def follow(target, operation, identity, receive, **options):
         assert operation.method == "follow" and identity == "native"
-        for role, name in (("stdout", "out"), ("stderr", "err")):
-            assert options[role + "_path"] == "/remote/" + name
-            assert options[role + "_offset"] == 0
-            receive(name.encode(), name)
         calls.append(identity)
-        return decode_reply({"state": "unknown", "error": "observer disconnected",
-                             **({"file_error": "output unavailable"} if tracked else {})})
+        if remote:
+            for role, name in (("stdout", "out"), ("stderr", "err")):
+                assert options[role + "_path"] == "/remote/" + name
+                assert options[role + "_offset"] == 0
+                receive(name.encode(), name)
+        return decode_reply(dict(facts, output_drained=True) if not remote else facts)
 
-    monkeypatch.setattr(SshTarget, "follow", follow)
-    monkeypatch.setattr(SshTarget, "call", unexpected)
-    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
-    monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    listener = lambda text, kind: seen.append((text, kind))
-    if tracked:
-        manager = RunManager(RunStore(tmp_path / "runs"))
-        record = manager.store.save(record)
-        run = manager.attach(record, output_listener=listener, process_result=unexpected)
-    else:
-        run = Run(record=record, output_listener=listener, process_result=unexpected)
+    def call(target, operation, identity):
+        assert not remote
+        if operation.method == "status":
+            assert identity == ["native"]
+            return [terminal]
+        assert operation.method == "acknowledge" and identity == "native"
+        acknowledged.append(identity)
+        return True
+
+    monkeypatch.setattr(type(target), "follow", follow)
+    monkeypatch.setattr(type(target), "call", unexpected if remote else call)
+    if remote:
+        monkeypatch.setattr(SshTarget, "call_stream", unexpected)
+        monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
+
+    options = dict(callback=lambda *pair: delivered.append(pair),
+                   output_listener=(lambda text, kind: seen.append((text, kind))) if remote else None,
+                   process_result=unexpected if remote else None)
+    run = manager.attach(record, **options) if tracked else Run(record=record, **options)
     assert run.record == record and not calls and not seen
-    outcome = run.wait()
-    assert outcome.state == RunState.UNKNOWN and outcome.files is None
-    assert outcome.return_code is None and outcome.input_file is outcome.output_file is outcome.error_file is None
-    assert run.result is outcome and run.record.message == "observer disconnected"
-    assert run.record.failure_phase is None
-    assert calls == ["native"] and seen == [("out", "out"), ("err", "err")]
-    assert run.record.files == files and path.read_text() == "previous output"
-    if tracked:
-        assert manager.store.get(record.id) == run.record
-        assert run.record.file_message == "output unavailable"
+    if route == "commit_failure":
+        attempted = []
+        def fail_commit(record, updater):
+            attempted.append(updater(record).state)
+            raise OSError("history unavailable")
+        monkeypatch.setattr(manager.store, "_update", fail_commit)
+        with pytest.raises(OSError, match="history unavailable"):
+            run.wait()
+        assert attempted == [RunState.FINISHED]
+        assert manager.store.get(record.id) == record and not acknowledged
         return
-    for status in (ExecutionStatus(RunState.RUNNING), ExecutionStatus(RunState.UNKNOWN),
-                   ExecutionStatus(RunState.FINISHED, return_code=0)):
-        monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *a: ((0, status),))
-        assert run.refresh() == status.state
-        assert run.record.files == files
-        assert path.read_text() == "previous output"
-    assert run.file_state == RunFileState.FINALIZING
-    assert run.record.return_code == 0
 
+    outcome = run.wait()
+    saved = run.record
+    assert (outcome.state, outcome.return_code, outcome.files) == (RunState.UNKNOWN, None, None)
+    assert outcome.input_file is outcome.output_file is outcome.error_file is None
+    assert run.result is outcome and saved.message == "observer disconnected"
+    assert saved.failure_phase is None and saved.files == files
+    assert saved.file_state == RunFileState.WAITING and saved.finished_at is None
+    assert calls == ["native"] and delivered == [(saved, outcome)] and not acknowledged
+    if remote:
+        assert seen == [("out", "out"), ("err", "err")] and path.read_text() == "previous output"
+    if tracked:
+        assert manager.store.get(record.id) == saved
+    if route == "remote":
+        assert saved.file_message == "output unavailable"
+    elif route == "untracked":
+        for status in (ExecutionStatus(RunState.RUNNING), ExecutionStatus(RunState.UNKNOWN),
+                       ExecutionStatus(RunState.FINISHED, return_code=0)):
+            monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *a: ((0, status),))
+            assert run.refresh() == status.state
+            assert run.record.files == files and path.read_text() == "previous output"
+        assert run.file_state == RunFileState.FINALIZING and run.record.return_code == 0
+    else:
+        facts = terminal
+        if route == "refresh":
+            run.refresh()
+            current = run.record
+        else:
+            second = manager.attach(saved, **options)
+            new_result = second.wait()
+            current = second.record
+        assert delivered == ([(saved, outcome)] if route == "refresh" else [(saved, outcome), (current, new_result)])
+        assert current == manager.store.get(record.id)
+        expected, _ = decode_reply(terminal)
+        assert (current.state, current.return_code, current.failure_phase, current.message) == (
+            expected.state, expected.return_code, expected.failure_phase, expected.message)
+        assert current.files.outputs.captured_at is not None and acknowledged == ["native"]
+        assert run.result is outcome and outcome.state == RunState.UNKNOWN
+        with pytest.raises(RuntimeError, match="observation already completed"):
+            run.wait()
+        assert (run if route == "refresh" else second).cancel() is None
