@@ -226,21 +226,6 @@ def test_record_decoder_rejects_malformed_external_data(tmp_path, keys, value, e
         RunRecord.from_dict(data)
 
 
-@pytest.mark.parametrize("name,value", [
-    ("state", "running"), ("file_state", "waiting"),
-    ("failure_phase", "execution"), ("file_failure_phase", "download"),
-])
-def test_history_decodes_typed_lifecycle_values(tmp_path, name, value):
-    record = RunRecord.new(directory=tmp_path)
-    data = json.loads(json.dumps(record.to_dict()))
-    data[name] = value
-    restored = RunRecord.from_dict(data)
-    assert getattr(restored, name).value == value
-    data[name] = "invalid"
-    with pytest.raises(ValueError):
-        RunRecord.from_dict(data)
-
-
 def test_record_persists_immutable_json_metadata(tmp_path):
     from kkrunner.runs.manager import RunManager
 

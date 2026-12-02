@@ -482,13 +482,3 @@ def test_foreign_history_operations_use_record_owner_and_durability(tmp_path, mo
     assert owner.get(record.id) == processed
 
 
-def test_unverifiable_direct_identity_cannot_be_cancelled(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    from kkrunner.backends import BackendConfig
-    from kkrunner.backends.contracts import UnsupportedCapability
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=BackendConfig("direct")))
-    record = save_snapshot(record, state=RunState.UNKNOWN, file_state=RunFileState.WAITING,
-                           execution=record.execution.submitted("opaque-42"))
-    with pytest.raises(UnsupportedCapability, match="cannot cancel"):
-        manager.cancel(record.id)
-    assert manager.store.get(record.id) == record

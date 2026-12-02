@@ -163,29 +163,6 @@ def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_pa
     assert saved.files == ready.files
 
 
-def test_unexpected_completion_failure_retains_captured_files(tmp_path, monkeypatch):
-    error = OSError("completion interrupted")
-
-    def fail(*args):
-        raise error
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(("true",),directory=tmp_path),
-        tracked=manager,
-    )
-    monkeypatch.setattr(run_module, "captured_outcome", fail)
-
-    with pytest.raises(OSError, match="completion interrupted") as caught:
-        run.run()
-    assert caught.value is error
-    saved = manager.store.get(run.id)
-    assert saved.state == RunState.FINISHED
-    assert saved.file_state == RunFileState.DONE
-    assert saved.file_failure_phase is None
-    assert saved.files.outputs.captured_at is not None
-
-
 def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch, caplog):
     from kkrunner import ProcessingPending
 

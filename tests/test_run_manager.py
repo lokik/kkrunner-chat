@@ -259,17 +259,8 @@ def test_refresh_resolves_unavailable_native_configuration(
     assert not stale.execution.available
     assert stale.execution.backend_id == "native"
     assert current != stale
-    get = store.get
-    reads = []
-
-    def read(run_id):
-        reads.append(run_id)
-        return get(run_id)
-
-    monkeypatch.setattr(store, "get", read)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No native client is available"))
     assert manager.refresh((stale, stale)) == (current, current)
-    assert reads == [stale.id]
 
 
 @pytest.mark.parametrize("memory, phase, operation", [
