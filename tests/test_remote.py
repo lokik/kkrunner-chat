@@ -247,65 +247,47 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path):
     assert entry.availability_state == "failed"
 
 
-def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log):
-    """Changes to cache metadata alone must trigger the selected synchronization."""
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    unchanged = workdir / "unchanged-cache.dat"
-    touched = workdir / "mtime-cache.dat"
-    replaced = workdir / "replaced-cache.dat"
-    replaced.write_text("old")
-    unchanged.write_text("same")
-    touched.write_text("same")
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        transport,
-        declared_cache_files=(unchanged, touched, replaced),
-        code="import os; from pathlib import Path; assert Path('unchanged-cache.dat').read_text()=='same'; touched=Path('mtime-cache.dat'); assert touched.read_text()=='same'; info=touched.stat(); os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns+1000000000)); old=Path('replaced-cache.dat'); info=old.stat(); new=Path('replacement.tmp'); new.write_text('new'); os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns)); new.replace(old); print('done')",
-    )
-    result = _processed_run(executor, spec).run()
-    remote_directory = remote_root / "calculation"
-    assert result.return_code == 0
-    assert unchanged.read_text() == "same"
-    assert touched.read_text() == "same"
-    assert replaced.read_text() == "new"
-    for path in (unchanged, touched, replaced):
-        remote_path = remote_directory / path.name
-        assert sum((dst == remote_path for _, dst in transfer_log.uploads)) == 1
-    for path in (touched, replaced):
-        remote_path = remote_directory / path.name
-        assert sum(((src, dst) == (remote_path, path) for src, dst in transfer_log.downloads)) == 1
-    assert all((src != remote_directory / unchanged.name for src, _ in transfer_log.downloads))
-
-
-@pytest.mark.parametrize("direction", ("input", "output"))
-def test_remote_cache_never_policy_skips_only_requested_direction(tmp_path, direction, transfer_log):
-    transport = _OperationLoopbackTransport()
-    cache = tmp_path / "local" / "calculation" / "cache.dat"
-    cache.parent.mkdir(parents=True)
-    cache.write_text("local")
-    kwargs = {"input_files": "never"} if direction == "input" else {"output_files": "never"}
-    executor, spec, _, remote_root = _text_run(
-        tmp_path,
-        transport,
-        declared_cache_files=(cache,),
-        code="from pathlib import Path; Path('cache.dat').write_text('remote'); print('done')",
-        **kwargs,
-    )
+@pytest.mark.parametrize("direction", [None, "input", "output"])
+def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log, direction):
+    """Only the requested synchronization direction is disabled."""
+    local, remote = (tmp_path / side / "calculation" for side in ("local", "remote"))
+    local.mkdir(parents=True)
+    names = ("unchanged-cache.dat", "mtime-cache.dat", "replaced-cache.dat")
+    for name in names:
+        (local / name).write_text("old" if name == names[2] else "same")
     if direction == "input":
-        _expose_shared_input(remote_root, "input.txt", b"hello")
-        _expose_shared_input(remote_root, "cache.dat", "local")
-    remote_cache = remote_root / "calculation" / "cache.dat"
-    result = _processed_run(executor, spec).run()
-    assert result.return_code == 0
-    if direction == "input":
-        assert all((dst != remote_cache for _, dst in transfer_log.uploads))
-        assert cache.read_text() == "remote"
-        assert (remote_cache, cache) in transfer_log.downloads
-    else:
-        assert cache.read_text() == "local"
-        assert all((src != remote_cache for src, _ in transfer_log.downloads))
+        remote.mkdir(parents=True)
+        for name in names:
+            (remote / name).write_text((local / name).read_text())
+        (remote / "input.txt").write_bytes(b"hello")
+    executor, spec, _, _ = _text_run(
+        tmp_path, declared_cache_files=names,
+        input_files="never" if direction == "input" else "changed",
+        output_files="never" if direction == "output" else "changed",
+        code="""
+import os
+from pathlib import Path
+assert Path('unchanged-cache.dat').read_text() == 'same'
+touched = Path('mtime-cache.dat')
+info = touched.stat()
+os.utime(touched, ns=(info.st_atime_ns, info.st_mtime_ns + 1000000000))
+old = Path('replaced-cache.dat')
+info = old.stat()
+new = Path('replacement.tmp')
+new.write_text('new')
+os.utime(new, ns=(info.st_atime_ns, info.st_mtime_ns))
+new.replace(old)
+print('done')
+""",
+    )
+    assert _processed_run(executor, spec).run().return_code == 0
+    assert [(local / name).read_text() for name in names] == [
+        "same", "same", "old" if direction == "output" else "new",
+    ]
+    for name in names:
+        assert transfer_log.uploads.count((local / name, remote / name)) == int(direction != "input")
+        assert transfer_log.downloads.count((remote / name, local / name)) == int(
+            direction != "output" and name != names[0])
 
 
 @pytest.mark.parametrize(
