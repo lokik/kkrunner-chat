@@ -380,25 +380,6 @@ for index, line in enumerate(sys.stdin):
     assert loopback.call(operation, rpc_timeout=5) != first
 
 
-import json
-import os
-import sys
-print("KKRUNNER_SESSION_1", flush=True)
-for index, line in enumerate(sys.stdin):
-    print({invalid!r} if index == 1 else json.dumps(
-        {{"version": 1, "result": os.getpid()}}
-    ), flush=True)
-""")
-    operation = Operation.standalone(_remote_pid)
-    try:
-        first = loopback.call(operation, rpc_timeout=5)
-        with pytest.raises(ConnectionError, match="Invalid remote Python session response"):
-            loopback.call(operation, rpc_timeout=5)
-        assert loopback.call(operation, rpc_timeout=5) != first
-    finally:
-        loopback.close()
-
-
 def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
     monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
     session = sessions._Session(LoopbackTransport())
