@@ -447,14 +447,14 @@ def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_fi
 
 
 @pytest.mark.parametrize("required", [True, False])
-def test_output_directory_members_have_individual_versions(tmp_path, transfer_log, required):
+def test_output_directory_members_have_individual_versions(tmp_path, transfer_log, monkeypatch, required):
     from kkrunner.files import FileEntry, FileManifest
-    from ._helpers import discover_fixture, collect_fixture
+    from ._helpers import collect_fixture
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (remote / "tree/empty").mkdir(parents=True)
     (local / "tree").mkdir(parents=True)
-    for root, content in ((local, b"old"), (remote, b"new")):
+    for root, content in ((local, b"old"), (remote, b"new content")):
         (root / "tree/.hidden").write_bytes(b"same")
         (root / "tree/changed").write_bytes(content)
     (local / "tree/extra").write_bytes(b"preserve")
@@ -463,12 +463,20 @@ def test_output_directory_members_have_individual_versions(tmp_path, transfer_lo
                                      ("tree", "tree", not required), ("tree/chang*", "pattern", not required)))
     files = FileManifest(outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote))
     session = file_fixture(_OperationLoopbackTransport(), files)
-    frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert {entry.local_path for entry in frozen.outputs.members} == {
-        str(local / "tree" / suffix) for suffix in ("", "empty", ".hidden", "changed")}
-    assert len(frozen.outputs.members) == 4
-    (remote / "tree/changed-later").write_text("not selected")
-    result = collect_fixture(session, sync=False)
+    from kkrunner.files import transport
+    from unittest.mock import Mock
+    query = Mock(wraps=transport.query_target_files)
+    monkeypatch.setattr(transport, "query_target_files", query)
+
+    def checkpoint(frozen):
+        assert {entry.local_path for entry in frozen.outputs.members} == {
+            str(local / "tree" / suffix) for suffix in ("", "empty", ".hidden", "changed")}
+        assert len(frozen.outputs.members) == 4
+        (remote / "tree/changed-later").write_text("not selected")
+        return frozen
+
+    result = collect_fixture(session, sync=False, checkpoint=checkpoint)
+    assert [call.args[1] for call in query.call_args_list] == [[str(remote / "tree/.hidden")]]
     assert {Path(path) for path in result.outputs.versions_by_path()} == {
         local / "tree/.hidden", local / "tree/changed"}
     assert (local / "tree/empty").is_dir()

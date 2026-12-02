@@ -415,8 +415,7 @@ def discover_result_files(files, *, remote_target=None, require_outputs=True):
     declarations, requests = result_discovery_plan(files.outputs, remote=remote_target is not None)
     mapping = files.mapping
     root = None if mapping is None else mapping.remote_root if remote_target is not None else mapping.local_root
-    evidence = observe_members(requests, target=remote_target, root=root,
-                               digest=False if remote_target is None else None)
+    evidence = observe_members(requests, target=remote_target, root=root, digest=False)
     remote_to_local = mapping.map_remote if remote_target is not None and mapping is not None else None
 
     return files.with_outputs(materialize_results(
@@ -503,17 +502,3 @@ def capture_local_manifest(files, *, versions=None, excluded=(), require_outputs
     outputs = outputs.publish_results(updates, captured_at=datetime.now(timezone.utc).isoformat())
     return replace(files, input_declarations=None, input_members=inputs, outputs=outputs)
 
-
-def snapshot_result_files(result_files, *, sync=True, digest_regular_files=True, observed=None):
-    """Capture resolved files without discovering declarations again."""
-    outputs = result_files.outputs
-    if outputs.captured_at is not None:
-        return result_files
-    if failure := outputs.first_failed_file:
-        raise OSError(failure.availability_message or "File collection failed")
-    if outputs.declarations is not None:
-        raise ValueError("File capture requires materialized output membership")
-    versions = capture_members(outputs.members, sync=sync, digest_regular_files=digest_regular_files, observed=observed,
-                               root=result_files.mapping.local_root if result_files.mapping is not None else None)
-    return result_files.with_outputs(outputs.publish_results({path: {"version": version} for path, version in versions.items()},
-                                                captured_at=datetime.now(timezone.utc).isoformat()))

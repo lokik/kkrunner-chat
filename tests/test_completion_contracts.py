@@ -486,7 +486,7 @@ def test_captured_directory_input_requires_current_members(tmp_path, change):
     assert outcome.input_file == (str(root) if change == "none" else None)
 
 
-@pytest.mark.parametrize("progress", ["unchanged", "changed", "available"])
+@pytest.mark.parametrize("progress", ["unchanged", "changed"])
 def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, progress):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
@@ -497,14 +497,18 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
     failure = KeyboardInterrupt("collection interrupted")
 
     def interrupt(target, files, **kwargs):
+        files, _ = discover_result_files(files)
+        files = kwargs["checkpoint"](files)
         if progress == "unchanged":
             monkeypatch.setattr(RunRecord, "update_files",
                                 lambda *a, **k: pytest.fail("No changed progress to publish"))
         else:
-            availability = ("failed", "partial transfer diagnostic") if progress == "changed" else ("available", None)
-            files = files.with_outputs(files.outputs.publish_results({str(output): {"availability": availability}}))
+            files = files.with_outputs(files.outputs.publish_results({
+                str(output): {"availability": ("failed", "partial transfer diagnostic")},
+            }))
         return files, failure
 
+    from kkrunner.files.availability import discover_result_files
     monkeypatch.setattr(file_session_module, "collect_results", interrupt)
     with pytest.raises(KeyboardInterrupt) as caught:
         manager.collect_files(record)
@@ -514,7 +518,7 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
     assert saved.files.outputs.declarations is None and saved.files.outputs.captured_at is None
     assert saved.file_failure_phase is None
     entry = saved.files.outputs.stdout
-    assert entry.availability_state == {"unchanged": "available", "changed": "failed", "available": "available"}[progress]
+    assert entry.availability_state == ("available" if progress == "unchanged" else "failed")
     assert entry.availability_message == ("partial transfer diagnostic" if progress == "changed" else None)
     with manager.store.observation_lock(saved):
         pass
@@ -625,12 +629,14 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         complete = run.wait
 
     if stage == "checkpoint":
-        monkeypatch.setattr(file_session_module, "collect_results",
-                            lambda *a, **k: pytest.fail("No collection before a confirmed checkpoint"))
+        monkeypatch.setattr("kkrunner.files.availability.capture_members",
+                            lambda *a, **k: pytest.fail("No capture before a confirmed checkpoint"))
     elif stage == "partial":
         import asyncio
 
         def interrupted(target, files, **kwargs):
+            from kkrunner.files.availability import discover_result_files
+            files = kwargs["checkpoint"](discover_result_files(files)[0])
             progress = files.with_outputs(files.outputs.publish_results({
                 str(output): {"availability": ("failed", "partial transfer diagnostic")},
             }))
@@ -640,7 +646,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     elif phase == RunFileState.FAILED:
         def fail(*args, **kwargs):
             raise collection_error
-        monkeypatch.setattr("kkrunner.files.availability.snapshot_result_files"
+        monkeypatch.setattr("kkrunner.files.availability.capture_members"
                             if stage == "collect_results" else "kkrunner.client.file_session.validate_collection", fail)
 
     write = records.durable_write_json
