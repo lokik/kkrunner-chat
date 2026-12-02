@@ -220,15 +220,13 @@ def test_file_and_tree_declarations_still_conflict(tmp_path, role):
 def test_availability_uses_all_role_entries(first, second, expected):
     files = FileManifest(outputs=OutputFiles(declarations=(FileEntry("/local/out", availability_state=first),
                                                 FileEntry("/local/err", availability_state=second)),
-                                               stdout_index=0, stderr_index=1))
+                                               stdout_index=0, stderr_index=1,
+                                               uncollected=(FileEntry("/local/scratch"),),
+                                               caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),)))
     assert files.outputs.availability_state == expected
+    if expected == "available":
+        assert files.outputs.availability_message is None
 
-
-def test_availability_ignores_remote_only_and_uncollected_entries():
-    files = FileManifest(
-        outputs=named_outputs(uncollected=(FileEntry("/local/scratch"),), caches=(FileEntry(remote_path="/remote/cache", availability_state="failed"),), stdout=FileEntry("/local/out", availability_state="available")))
-    assert files.outputs.availability_state == "available"
-    assert files.outputs.availability_message is None
 
 
 def test_result_declarations_share_collision_namespace_without_conflating_globs(tmp_path):
