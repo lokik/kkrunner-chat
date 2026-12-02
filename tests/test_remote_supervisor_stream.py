@@ -334,7 +334,7 @@ async def test_live_output_isolates_failed_followers_and_waits_only_for_owner(fa
 @async_test
 async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_path, named, _socket_path):
     from kkrunner.targets.contracts import Operation
-    from kkrunner.client.output import output_receiver
+    from kkrunner.client.output import output_receiver, OutputObservers
 
     path = tmp_path / "out" if named else None
     streams = _streams(path)
@@ -356,7 +356,9 @@ async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_p
 
     call = await LocalTarget().open_call(Operation.standalone(observe), client,
         output_receiver(receive, offsets), submitting=False, output=True)
-    waiter = asyncio.create_task(call.wait())
+    listener = lambda *_: None
+    subscription = OutputObservers(listener)
+    waiter = asyncio.create_task(call.wait(subscription))
     try:
         await streams.publish("out", b"before")
         await asyncio.wait_for(received.wait(), 2)
@@ -366,11 +368,16 @@ async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_p
                 await asyncio.sleep(0)
 
         await asyncio.wait_for(unsubscribed(), 2)
+        subscription.remove(listener)
+        subscription.add(listener)
+        await asyncio.sleep(0)
         await streams.publish("out", b"after")
-        await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
+        assert not follower.enabled and not streams.stop_requested.done()
+        await call.cancel()
+        assert await asyncio.wait_for(asyncio.shield(streams.stop_requested), 2)
+        await asyncio.wait_for(streams.finish({"state": "cancelled", "return_code": -15}), 2)
         assert await asyncio.wait_for(waiter, 2) == decode_reply(
-            {"state": "finished", "return_code": 0, "output_drained": False, "output_error": "receiver failed"})
-        assert not streams.stop_requested.done()
+            {"state": "cancelled", "return_code": -15, "output_drained": False, "output_error": "receiver failed"})
         assert offsets == dict(stdout_offset=0, stderr_offset=0)
         if named:
             assert path.read_bytes() == b"beforeafter"
