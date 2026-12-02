@@ -202,7 +202,7 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
                 raise ValueError(f"Conflicting result roles: {key}")
             yield key
 
-    diagnostics = []
+    diagnostics = {}
     for role, entries in (("output", outputs.entries), ("cache", outputs.caches)):
         for entry in entries:
             if entry.kind in ("pattern", "tree") and entry.local_path is None:
@@ -213,7 +213,7 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
                 if remote or entry.availability_state == "pending":
                     continue
                 if entry.availability_state == "failed":
-                    diagnostics.append(entry)
+                    diagnostics[entry] = None
                     continue
                 entry = replace(entry, kind="directory")
             required = not entry.optional and (role == "cache" or require_outputs)
@@ -225,19 +225,19 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
         path = declaration.local_path
         selected = members[role]
         required = role == "output" and require_outputs and not declaration.optional
-        if isinstance(matches, str):
-            failed = replace(declaration, availability_state="failed", availability_message=matches)
-            if declaration.kind in ("pattern", "tree"):
-                diagnostics.append(failed)
-            else:
-                selected[path] = replace(selected[path], availability_state="failed", availability_message=matches)
-            continue
-        if declaration.kind in ("file", "directory"):
-            entry = selected[path]
-            state, message = _result_availability(
+        literal = declaration.kind in ("file", "directory")
+        if literal or isinstance(matches, str):
+            entry = selected[path] if literal else declaration
+            state, message = ("failed", matches) if isinstance(matches, str) else _result_availability(
                 role, entry, "available" if matches else "skipped", require_outputs,
             )
-            selected[path] = replace(entry, availability_state=state, availability_message=message)
+            if state == "failed":
+                diagnostics[replace(entry, availability_state=state, availability_message=message, version=None)] = None
+                entry = replace(entry, availability_state="skipped", availability_message=None, version=None)
+            elif literal:
+                entry = replace(entry, availability_state=state, availability_message=message)
+            if literal:
+                selected[path] = entry
             continue
 
         tree = declaration.kind == "tree"
@@ -267,8 +267,8 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
                 require_outputs, remote=remote,
             )
         if result is not None and result[0] == "failed":
-            diagnostics.append(replace(declaration, availability_state="failed",
-                                       availability_message=result[1]))
+            diagnostics[replace(declaration, availability_state="failed",
+                                availability_message=result[1])] = None
         elif tree:
             required = not declaration.optional and (role == "cache" or require_outputs)
             if path not in selected:
@@ -284,12 +284,8 @@ def materialize_results(files, observations, *, inputs, remote_to_local=None, re
             selected[path] = replace(entry, optional=entry.optional and not required,
                                      availability_state=state, availability_message=message)
 
-    return replace(
-        outputs, declarations=None,
-        members=tuple(members["output"].values()),
-        caches=tuple(members["cache"].values()),
-        failed_declarations=(*outputs.failed_declarations, *diagnostics),
-    )
+    return outputs.materialized(tuple(members["output"].values()),
+                                tuple(members["cache"].values()), diagnostics)
 
 
 def observe_members(requests, *, target=None, root=None, reject_file_aliases=False, digest=None, partial=False):

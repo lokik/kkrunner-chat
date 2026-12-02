@@ -221,6 +221,12 @@ class OutputFiles:
         failed = self.first_failed_file
         return None if failed is None else failed.availability_message
 
+    def materialized(self, members, caches, diagnostics=(), *, abort=False):
+        """Close declarations once, preserving diagnostics and named member positions."""
+        return replace(self, declarations=None, members=members, caches=caches,
+                       failed_declarations=(*self.failed_declarations, *diagnostics),
+                       cache_baselines=() if abort else self.cache_baselines)
+
     def publish_results(self, updates=None, *, captured_at=None, pending=None, retry_failed=False):
         """Apply changed local facts and lifecycle decisions in one reconstruction.
 
@@ -275,21 +281,14 @@ class OutputFiles:
         caches = mapped_collection(self.caches, "cache")
         if unmatched:
             raise ValueError("An output version requires a concrete collected file")
-        if (captured_at is None and not settling and not diagnostics and entries is self.entries
-                and caches is self.caches):
+        if settling:
+            return self.materialized(entries, caches, diagnostics, abort=True)
+        if captured_at is None and entries is self.entries and caches is self.caches:
             return self
-        changes = dict(caches=caches)
-        if self.declarations is None or settling:
-            changes.update(declarations=None, members=entries)
-        else:
-            changes["declarations"] = entries
-        if settling or captured_at is not None:
-            changes["cache_baselines"] = ()
+        changes = {"caches": caches, "members" if self.declarations is None else "declarations": entries}
         if captured_at is not None:
-            changes["captured_at"] = captured_at
-        return replace(self, **changes,
-                       failed_declarations=(*self.failed_declarations, *diagnostics)
-                       if diagnostics else self.failed_declarations)
+            changes.update(captured_at=captured_at, cache_baselines=())
+        return replace(self, **changes)
 
     @property
     def state(self):
@@ -494,9 +493,9 @@ class FileManifest:
                     raise TypeError("Recorded cache baselines must be pathname/fingerprint arrays")
                 outputs["cache_baselines"] = tuple((path, FileFingerprint(*fingerprint)) for path, fingerprint in observations)
             result = OutputFiles(**outputs)
-            if any(entry.kind not in ("pattern", "tree") or entry.availability_state != "failed"
+            if any(entry.availability_state != "failed" or entry.version is not None
                    for entry in result.failed_declarations):
-                raise ValueError("Failed declarations require failed collectable expansions")
+                raise ValueError("Failed declarations require failed, uncaptured entries")
             if result.declarations is None:
                 if any(entry.kind not in ("file", "directory")
                        for entry in chain(result.members, result.caches)):

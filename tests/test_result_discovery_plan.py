@@ -259,14 +259,18 @@ def test_cache_expansion_cannot_reclassify_explicit_output(tmp_path, remote, kin
 
 @pytest.mark.parametrize("required_first", [False, True])
 def test_literal_result_requirement_does_not_depend_on_declaration_order(tmp_path, required_first):
+    from dataclasses import asdict
     from kkrunner.files.availability import discover_result_files
 
     path = tmp_path / "missing.dat"
     required, optional = FileEntry(path), FileEntry(path, optional=True)
     declarations = (required, optional) if required_first else (optional, required)
-    files = FileManifest(outputs=OutputFiles(declarations=declarations))
+    files = FileManifest(outputs=OutputFiles(declarations=declarations, stdout_index=0))
     resolved, _ = discover_result_files(files)
     entry, = resolved.outputs.members
-    assert not entry.optional
-    assert entry.availability_state == "failed"
-    assert resolved.outputs.first_failed_file is entry
+    diagnostic, = resolved.outputs.failed_declarations
+    assert resolved.outputs.stdout is entry and not entry.optional
+    assert entry.availability_state == "skipped" and entry.version is None
+    assert diagnostic.local_path == entry.local_path and diagnostic.availability_state == "failed"
+    assert resolved.outputs.first_failed_file is diagnostic
+    assert FileManifest.from_dict(asdict(resolved)) == resolved

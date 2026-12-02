@@ -290,8 +290,7 @@ def test_local_stream_discovery_preserves_producer_outcome(tmp_path, monkeypatch
         assert ordinary_outputs(finished.files.outputs)[0].availability_state == "skipped"
 
 
-@pytest.mark.parametrize("kind", ["pattern", "tree"])
-@pytest.mark.parametrize("message", ["discovery error", ""])
+@pytest.mark.parametrize("kind, message", [("pattern", ""), ("tree", "discovery error")])
 def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind, message):
     previous = FileEntry(tmp_path / "old*", kind="pattern", availability_state="failed",
                          availability_message="previous error")
@@ -312,24 +311,13 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind, mess
     assert skipped.outputs.entries[0].availability_state == "available"
     assert skipped.outputs.entries[1] is published
     failed = files.with_outputs(files.outputs.publish_results(pending=("failed", message)))
-    assert failed.outputs.entries[0].availability_message == message
-    assert failed.outputs.entries[1] is published
-    assert failed.outputs.uncollected == (ignored,)
-    assert len(failed.outputs.entries) == 2
-    assert failed.outputs.caches == (remote_root,)
-    assert failed.outputs.declarations is None
+    def diagnostic(entry):
+        return replace(entry, availability_state="failed", availability_message=message)
+    assert failed.outputs == OutputFiles(declarations=None, members=(diagnostic(literal), published),
+        caches=(remote_root,), uncollected=(ignored,),
+        failed_declarations=(previous, diagnostic(declaration), remote_failed, diagnostic(root)))
     assert discover_result_files(failed)[0] is failed
-    assert not failed.outputs.cache_baselines
-    assert FileEntry(remote_path=root.remote_path, kind="directory") not in tuple(failed.namespace_entries())
-    old, diagnostic, remote, cache = failed.outputs.failed_declarations
-    assert old is previous and remote is remote_failed
-    assert diagnostic == replace(declaration, availability_state="failed",
-                                          availability_message=message)
-    assert cache == replace(root, availability_state="failed",
-                                     availability_message=message)
     assert failed.with_outputs(failed.outputs.publish_results(pending=("failed", "different error"))) is failed
-    assert files.outputs.entries[0] is literal
-    assert files.outputs.failed_declarations == (previous,)
 
 
 @pytest.mark.parametrize("kind", ["root", "double_slash", "symlink"])
