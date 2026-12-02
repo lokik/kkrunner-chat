@@ -16,6 +16,7 @@ from kkrunner.files import OutputFiles
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+import os
 import sys
 
 import pytest
@@ -249,7 +250,7 @@ def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, 
     assert confirmed.files.outputs.stdout.availability_state == "failed"
 
 
-@pytest.mark.parametrize("mode", ["raw", "tracked", "processor", "validator"])
+@pytest.mark.parametrize("mode", ["raw", "tracked", "durable", "processor", "validator"])
 def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer(tmp_path, monkeypatch, mode):
     from pathlib import Path
     from kkrunner.files import versions
@@ -261,25 +262,47 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     tree.mkdir()
     member = tree / "data"
     member.write_text("payload")
-    original = versions.file_digest
-    hashed = []
+    if mode == "durable" and os.name != "posix":
+        pytest.skip("Durable directory synchronization requires POSIX")
+    manager = (RunManager(RunStore(tmp_path / "runs")) if mode == "durable" else
+               RunManager(MemoryRunStore()) if mode == "tracked" else False)
+    hashed, events = [], []
+    original = versions.observe_file_contents
 
-    def observe(path, **kwargs):
-        hashed.append(Path(path).name)
-        return original(path, **kwargs)
+    def observe(path, *args, **kwargs):
+        if kwargs.get("digest", True):
+            hashed.append(Path(path).name)
+        result = original(path, *args, **kwargs)
+        if kwargs.get("sync"):
+            events.append(("sync", Path(path)))
+        return result
 
-    monkeypatch.setattr(versions, "file_digest", observe)
-    manager = RunManager(MemoryRunStore()) if mode == "tracked" else False
+    monkeypatch.setattr(versions, "observe_file_contents", observe)
+    if manager:
+        update = manager.store._update
+
+        def tracked_update(current, updater):
+            def publish(latest):
+                updated = updater(latest)
+                if latest.files.outputs.captured_at is None and updated.files.outputs.captured_at is not None:
+                    events.append(("capture", output))
+                return updated
+            return update(current, publish)
+
+        monkeypatch.setattr(manager.store, "_update", tracked_update)
+
+    def preprocess():
+        assert not events, "Reservation must not synchronize file contents"
     run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec.from_declarations(
             (sys.executable, "-c", "from pathlib import Path; assert Path('tree/data').is_file(); print('output')"),
             directory=tmp_path, input_file=source, input_files=(FileSpec(tree, kind="directory"),), output_file=output),
-        tracked=manager, process_result=(lambda outcome: outcome) if mode == "processor" else None,
+        tracked=manager, preprocess=preprocess, process_result=(lambda outcome: outcome) if mode == "processor" else None,
     )
 
     def validate(files):
         assert input_version(files, source).digest is not None
-        assert input_version(files, member).digest == original(member)
+        assert input_version(files, member).digest == versions.file_digest(member)
 
     result = run.run(validate_inputs=validate if mode == "validator" else None)
     assert result.return_code == 0
@@ -290,14 +313,18 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     _path, _version = next(iter(run.record.files.outputs.versions_by_path().items()))
     assert _version.is_current(_path)
     expected = {"raw": [], "tracked": ["data", "input.dat", "out"],
-                "processor": [], "validator": ["data", "input.dat"]}[mode]
+                "durable": ["data", "input.dat", "out"], "processor": [], "validator": ["data", "input.dat"]}[mode]
     assert sorted(hashed) == expected
     assert input_version(run.record.files, tree) is None
     version = input_version(run.record.files, member)
     assert version.is_current(member)
-    assert version.digest == (original(member) if mode in ("tracked", "validator") else None)
-    assert (input_version(run.record.files, source).digest is not None) == (mode in ("tracked", "validator"))
-    assert (tuple(run.record.files.outputs.versions_by_path().values())[0].digest is not None) == (mode == "tracked")
+    assert version.digest == (versions.file_digest(member) if mode in ("tracked", "durable", "validator") else None)
+    assert (input_version(run.record.files, source).digest is not None) == (mode in ("tracked", "durable", "validator"))
+    assert (_version.digest is not None) == (mode in ("tracked", "durable"))
+    expected_sync = [("sync", path) for path in (source, member, output)] if mode == "durable" else []
+    assert events == expected_sync + ([("capture", output)] if manager else [])
+    assert run.record.durable is (mode == "durable")
+    assert output.read_text() == "output\n"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Direct status requires a verifiable process identity")

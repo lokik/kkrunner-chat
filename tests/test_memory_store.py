@@ -177,8 +177,19 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         replacement = manager.reserve(proposed)
     manager.forget(replacement, force=True)
     absent()
-    # A new terminal record with the same pathname can be forgotten without force.
-    stale = store.save(RunRecord.new(directory=tmp_path, files=record.files))
+    # Reusing a deleted identity must not permit the old snapshot to update the replacement.
+    stale = store.save(replace(RunRecord.new(directory=tmp_path, files=record.files, run_id=record.id),
+                               created_at=record.created_at[:10] + "T00:00:00+00:00"))
+    for operation in (lambda: store._update(record, lambda _: pytest.fail("Stale record reached updater")),
+                      lambda: manager.collect_files(record), lambda: store.forget(record, force=True)):
+        with pytest.raises(ValueError, match="different persistent identity"):
+            operation()
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get", lambda *_: pytest.fail("Validate identities before reading"))
+        patch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No backend query"))
+        with pytest.raises(ValueError, match="different persistent identity"):
+            manager.refresh((record, stale))
+    assert store.get(stale.id) == stale
     terminal = save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
 
     def unexpected(*args, **kwargs):
@@ -195,26 +206,6 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     assert manager.collect_files(stale) == manager.collect_files(stale.id) == terminal
     assert manager.forget(terminal.id) == terminal
     assert path.read_text() == "keep"
-
-
-def test_reused_id_rejects_stale_record(store, tmp_path, monkeypatch):
-    manager = RunManager(store)
-    old = store.save(RunRecord.new(store=manager.store, directory=tmp_path, run_id=dated_id("reused")))
-    store.forget(old, force=True)
-    new = store.save(replace(RunRecord.new(store=manager.store, directory=tmp_path, run_id=old.id),
-                             created_at=old.created_at[:10] + "T00:00:00+00:00"))
-    with pytest.raises(ValueError, match="different persistent identity"):
-        store._update(old, lambda current: pytest.fail("Stale record reached updater"))
-    with pytest.raises(ValueError, match="different persistent identity"):
-        manager.collect_files(old)
-    with pytest.raises(ValueError, match="different persistent identity"):
-        store.forget(old, force=True)
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "get", lambda *_: pytest.fail("Validate identities before reading"))
-        patch.setattr("kkrunner.client.backend_execution.status_executions", lambda *_: pytest.fail("No backend query"))
-        with pytest.raises(ValueError, match="different persistent identity"):
-            manager.refresh((old, new))
-    assert store.get(new.id) == new
 
 
 @pytest.mark.parametrize("memory", [False, True])
