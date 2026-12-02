@@ -149,7 +149,10 @@ async def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
     entered, release = Event(), Event()
     original_close = sessions._Session.close
 
-    first_pid = await target.call_async(Operation.standalone(_remote_pid))
+    # The retired worker deliberately ignores EOF; closing it must still reap it.
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions, "WORKER_SOURCE", sessions.WORKER_SOURCE + "\nimport time; time.sleep(30)\n")
+        first_pid = await target.call_async(Operation.standalone(_remote_pid))
     assert await replace(target).call_async(Operation.standalone(_remote_pid)) == first_pid
     with sessions._CHANGED:
         old_pool = sessions._POOLS[target]
@@ -220,19 +223,6 @@ for index, line in enumerate(sys.stdin):
     with pytest.raises(ConnectionError, match="SSH RPC failed"):
         loopback.call(operation, rpc_timeout=5)
     assert loopback.call(operation, rpc_timeout=5) != first
-
-
-def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
-    monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
-    session = sessions._Session(LoopbackSshTransport())
-    try:
-        session.close()
-        assert session.process.poll() is not None
-        assert session.closed and session.process.stdin.closed and session.process.stdout.closed
-    finally:
-        if session.process.poll() is None:
-            session.process.kill()
-            session.process.wait()
 
 
 @pytest.mark.parametrize("failure, error, message", [

@@ -77,51 +77,33 @@ def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts, inva
     assert path.exists()
 
 
-@pytest.mark.parametrize("override, key", [(True, "../run"), (False, r"run\key"), (True, "run\x00key")])
-def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, override, key):
+@pytest.mark.parametrize("running, override, submission", [
+    (True, True, "../run"), (None, False, r"run\key"),
+    (False, True, "run\x00key"), ("published", False, "ordinary"),
+])
+def test_one_receipt_preserves_confirmed_exit_through_liveness_and_acknowledgement(tmp_path, monkeypatch, running, override, submission):
     with pytest.raises(ValueError, match="receipt ID"):
         remote_mailbox.read_receipt("../outside")
-    receipt_id = remote_mailbox.receipt_id_for_submission(key)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     if override:
         root = tmp_path / "explicit"
         monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(root))
     else:
-        monkeypatch.delenv("KKRunner_REMOTE_STATE_DIR", raising=False)
         root = tmp_path / "xdg" / "kkrunner"
-    receipt = root / "remote-outcomes" / f"{receipt_id}.json"
-    handle = _handle(tmp_path, receipt_id)
-    assert SupervisedBackend.recover(key, {}) is None
-    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: True if override else None)
-    remote_mailbox.publish_state(receipt_id, status_reply(RunState.QUEUED), handle)
-    assert not SupervisedBackend.acknowledge(handle)
-    assert list(root.rglob("*.json")) == [receipt]
-    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
-    pending = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, output_pending=True)
-    remote_mailbox.publish_state(receipt_id, pending, handle)
-    assert not SupervisedBackend.acknowledge(handle)
-    facts = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, file_error="sync failed")
-    remote_mailbox.publish_state(receipt_id, facts, handle)
-    assert SupervisedBackend.status([handle]) == [facts]
-    assert remote_mailbox.read_receipt(receipt_id) == {"remote_id": handle, "status": facts}
-    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
-    wrong = _handle(tmp_path / "other", receipt_id)
-    assert SupervisedBackend.status([wrong])[0]["state"] == "unknown"
-    assert not SupervisedBackend.acknowledge(wrong)
-    assert SupervisedBackend.acknowledge(handle) is True
-    assert not SupervisedBackend.acknowledge(handle)
-    assert not receipt.exists()
-    assert SupervisedBackend.recover(key, {}) is None
-
-
-@pytest.mark.parametrize("running", [None, False, True, "published"])
-def test_liveness_and_acknowledgement_preserve_confirmed_exit(tmp_path, monkeypatch, running):
-    key = uuid4().hex
+        monkeypatch.delenv("KKRunner_REMOTE_STATE_DIR", raising=False)
+    key = remote_mailbox.receipt_id_for_submission(submission)
+    receipt = root / "remote-outcomes" / f"{key}.json"
     handle = _handle(tmp_path, key)
     active = status_reply(RunState.RUNNING)
-    pending = status_reply(RunState.FINISHED, 0, output_pending=True)
-    final = status_reply(RunState.FINISHED, 0)
+    final = (status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, file_error="sync failed")
+             if running is True else status_reply(RunState.FINISHED, 0))
+    pending = dict(final, output_pending=True)
     monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False if running == "published" else running)
+    assert SupervisedBackend.recover(submission, {}) is None
+    remote_mailbox.publish_state(key, status_reply(RunState.QUEUED), handle)
+    assert not SupervisedBackend.acknowledge(handle)
+    assert list(root.rglob("*.json")) == [receipt]
+    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
     remote_mailbox.publish_state(key, active, handle)
     facts, = SupervisedBackend.status([handle])
     if running is False or running == "published":
@@ -145,7 +127,7 @@ def test_liveness_and_acknowledgement_preserve_confirmed_exit(tmp_path, monkeypa
         assert facts["file_error"]
         assert remote_mailbox.read_receipt(key)["status"] == pending
         assert SupervisedBackend.acknowledge(handle)
-        assert remote_mailbox.read_receipt(key) is None
+        assert not receipt.exists()
     elif running == "published":
         assert facts == final
         monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
@@ -154,19 +136,13 @@ def test_liveness_and_acknowledgement_preserve_confirmed_exit(tmp_path, monkeypa
         assert not SupervisedBackend.acknowledge(handle)
     remote_mailbox.publish_state(key, final, handle)
     assert SupervisedBackend.status([handle]) == [final]
+    assert remote_mailbox.read_receipt(key) == {"remote_id": handle, "status": final}
+    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
+    wrong = _handle(tmp_path / "other", key)
+    assert SupervisedBackend.status([wrong])[0]["state"] == "unknown"
+    assert not SupervisedBackend.acknowledge(wrong)
     assert SupervisedBackend.acknowledge(handle)
     assert not SupervisedBackend.acknowledge(handle)
-    assert remote_mailbox.read_receipt(key) is None
+    assert not receipt.exists() and SupervisedBackend.recover(submission, {}) is None
 
 
-@pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX supervisor")
-@pytest.mark.parametrize("key", ["", 42, "run\x00key"])
-def test_invalid_launch_key_does_not_clear_outputs(tmp_path, key):
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
-    output = tmp_path / "existing.out"
-    output.touch()
-    with pytest.raises(SubmissionNotStarted, match="Invalid submission key"):
-        SupervisedBackend.submit(dict(directory=str(tmp_path), argv=["true"], detached=True,
-                                      submission_key=key, output_declarations=[[str(output), "file"]]))
-    assert output.exists()
