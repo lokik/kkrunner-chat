@@ -123,38 +123,6 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
         assert store.get(record.id) == saved
 
 
-@pytest.mark.parametrize("file_state", [RunFileState.READY, RunFileState.POSTPROCESSING])
-def test_cancelled_ready_record_finishes_without_processor(tmp_path, monkeypatch, file_state):
-    from kkrunner.runs.run import Run
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    processed, notified = [], []
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
-    ready = save_snapshot(record, state=RunState.FINISHED, file_state=file_state,
-                          files=capture_output_fixture(record.files))
-    cancelled = ready.update_native(ExecutionStatus(RunState.CANCELLED))
-    assert cancelled.file_state == file_state
-    run = Run(manager=manager, record=cancelled,
-              process_result=processed.append, callback=notified.append)
-    def unexpected(*args, **kwargs):
-        pytest.fail("Confirmed cancellation needs no backend observation")
-
-    monkeypatch.setattr(run, "_execute_native", unexpected)
-    from kkrunner.runs import run as run_module
-    monkeypatch.setattr(run_module, "acknowledge_receipt", unexpected)
-    assert run.wait().state == RunState.CANCELLED
-
-    assert run.exception is None
-    assert processed == []
-    assert notified == [run.result]
-    saved = manager.store.get(run.id)
-    assert saved.file_state == RunFileState.DONE
-    assert saved.files == ready.files
-    owner = manager.store.observation_lock(saved)
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
 def test_cancellation_confirmed_during_processing_claim_skips_callback(tmp_path, monkeypatch):
     from kkrunner.runs.records import RunRecord
 

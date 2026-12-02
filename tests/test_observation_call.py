@@ -75,24 +75,27 @@ async def emit_terminal(emit, terminal):
     await emit("terminal", await terminal)
 
 
-def test_failed_cancel_control_write_does_not_retire_invocation():
+@pytest.mark.parametrize("command", ["cancel", "complete"])
+def test_failed_control_write_does_not_retire_invocation(command):
+    from kkrunner.client.output import OutputObservers
+
     async def exercise():
-        release = asyncio.Event()
-        facts = {"state": "finished"}
-
-        async def invoke(emit):
-            await release.wait()
-            await emit("terminal", facts)
-
+        loop = asyncio.get_running_loop()
+        terminal = loop.create_future()
         send = AsyncMock(side_effect=OSError("closed"))
-        call = Call(invoke, send)
+        call = Call(lambda emit: emit_terminal(emit, terminal), send)
         try:
             with pytest.raises(OSError, match="closed"):
-                await call.cancel()
-            send.assert_awaited_once_with(b"cancel")
-            # A failed control write must not retire the invocation.
-            release.set()
-            assert await call.wait() == decode_reply(facts)
+                if command == "cancel":
+                    await call.cancel()
+                else:
+                    completion = loop.create_future()
+                    completion.set_result(None)
+                    await asyncio.wait_for(call.wait(
+                        OutputObservers(lambda *_: None), completion=completion), 1)
+            send.assert_awaited_once_with(command.encode())
+            terminal.set_result({"state": "finished"})
+            assert await call.wait() == decode_reply({"state": "finished"})
         finally:
             await call.close()
 
@@ -131,30 +134,6 @@ def test_completion_forwarding_survives_subscription_control_write(write_fails):
             assert await asyncio.wait_for(waiting, 1) == decode_reply({"state": "finished"})
             assert commands == [b"follow", b"complete"]
             assert write_fails or released.is_set()
-        finally:
-            await call.close()
-
-    asyncio.run(exercise())
-
-
-def test_completion_control_failure_does_not_cancel_invocation():
-    from kkrunner.client.output import OutputObservers
-
-    async def exercise():
-        loop = asyncio.get_running_loop()
-        terminal = loop.create_future()
-        facts = {"state": "finished"}
-        send = AsyncMock(side_effect=OSError("cannot send completion"))
-        call = Call(lambda emit: emit_terminal(emit, terminal), send)
-        try:
-            completion = loop.create_future()
-            completion.set_result(None)
-            with pytest.raises(OSError, match="cannot send completion"):
-                await asyncio.wait_for(call.wait(
-                    OutputObservers(lambda *_: None), completion=completion,
-                ), 1)
-            terminal.set_result(facts)
-            assert await call.wait() == decode_reply(facts)
         finally:
             await call.close()
 
