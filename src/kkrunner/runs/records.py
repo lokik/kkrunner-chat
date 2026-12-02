@@ -715,6 +715,13 @@ class RunStore:
             else:
                 yield record
 
+    def active_records(self, *, on_error=None):
+        """Enumerate active reservations without ordering or retaining history."""
+        if self.directory.is_dir():
+            self._ensure_layout()
+        return (record for record in self._records_in_directory(self._active_directory, on_error=on_error)
+                if record.is_active)
+
     def runs(self, *, active=None, limit=None, newest=False, on_error=None):
         """List run history.
 
@@ -727,13 +734,8 @@ class RunStore:
         if limit == 0:
             return ()
 
-        if active is True and self.directory.is_dir():
-            self._ensure_layout()
         if active is True:
-            return select_history(
-                self._records_in_directory(self._active_directory, on_error=on_error),
-                active=True, limit=limit, newest=newest,
-            )
+            return select_history(self.active_records(on_error=on_error), limit=limit, newest=newest)
 
         # Terminal entries can remain in active/ after an interrupted move.
         # Merge both namespaces by creation date, retaining the existing
