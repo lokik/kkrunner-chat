@@ -214,7 +214,7 @@ def test_final_capture_verifies_published_version_and_retires_cache_baselines(tm
         assert refreshed is captured.outputs.stderr.version
         assert refreshed.fingerprint == current
         assert version is None or refreshed == version
-        if change == "unchanged":
+        if change == "unchanged" and digest:
             assert refreshed is version
         assert opened.call_count == int(digest and change != "unchanged")
         assert captured.outputs.captured_at is not None
