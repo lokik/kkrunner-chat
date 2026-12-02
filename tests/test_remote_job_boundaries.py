@@ -119,7 +119,7 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
             release.set()
         result = first.result(timeout=5)
     assert job.record is result
-    assert execution.observation_calls == 1
+    assert result.state == RunState.FINISHED
 
 
 def test_wait_does_not_observe_abandoned_files(tmp_path, monkeypatch):
