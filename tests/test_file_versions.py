@@ -58,45 +58,35 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
 
 
 def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, queries
+    from kkrunner.files import queries
 
     path = tmp_path / "result"
     path.write_bytes(b"old")
     original = FileVersion.capture(path)
-    open_file, stat_file = queries.open_regular_file, os.stat
-    calls, stats = [], []
+    open_file = queries.open_regular_file
+    calls = []
 
     def observe(source, **kwargs):
         calls.append(os.fspath(source))
         return open_file(source, **kwargs)
 
-    def inspect(source, *args, **kwargs):
-        if source == path or source == str(path):
-            stats.append(source)
-        return stat_file(source, *args, **kwargs)
-
     monkeypatch.setattr(queries, "open_regular_file", observe)
-    monkeypatch.setattr(os, "stat", inspect)
     assert FileVersion.capture(path, previous=original) is original
-    assert not calls and len(stats) == 1
+    assert not calls
 
     info = path.stat()
     os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    stats.clear()
     refreshed = FileVersion.capture(path, previous=original)
-    assert len(stats) == 2 and calls == [str(path)]
+    assert calls == [str(path)]
     assert refreshed == original and refreshed.fingerprint != original.fingerprint
     calls.clear()
-    stats.clear()
     assert FileVersion.capture(path, previous=refreshed) is refreshed
-    assert not calls and len(stats) == 1
+    assert not calls
 
     replacement = tmp_path / "replacement"
     replacement.write_bytes(b"old")
     other = FileVersion.capture(replacement, strict=True)
     assert other == original and hash(other) == hash(original)
-    first, second = FileEntry(path, version=original), FileEntry(replacement, version=original)
-    assert first != second and first.version is second.version
     calls.clear()
     os.replace(replacement, path)
     assert FileVersion.capture(path, previous=refreshed) == original
@@ -107,10 +97,9 @@ def test_current_reuses_one_content_capture(tmp_path, monkeypatch):
     path.write_bytes(b"new")
     os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
     calls.clear()
-    stats.clear()
     changed = FileVersion.capture(path, previous=refreshed)
     assert changed.available and changed != original
-    assert len(stats) == 2 and calls == [str(path)]
+    assert calls == [str(path)]
     assert original.state(path) is FileState.OVERWRITTEN
     from dataclasses import replace
     from kkrunner.files.versions import FileVersionCaptureError

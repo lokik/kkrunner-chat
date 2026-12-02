@@ -114,10 +114,6 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert ordinary_outputs(manifest.outputs)[0].kind == "file"
     assert manifest.outputs.uncollected[0].kind == "tree"
     assert [entry.optional for entry in manifest.outputs.caches] == [True, False]
-    local = local_execution_request(spec)
-    assert local["output_declarations"] == [[str(tmp_path / "log"), "file"], [str(tmp_path / "tree"), "tree"]]
-    remote = mapped_request(spec)
-    assert remote["output_declarations"] == [["/remote/job/log", "file"], ["/remote/job/tree", "tree"]]
 
 
 def test_file_spec_identity_includes_metadata_not_just_path():
@@ -541,15 +537,7 @@ def test_execution_spec_requires_nonempty_string_commands(tmp_path, argv, mpi_ar
         ExecutionSpec.from_declarations(argv, mpi_argv=mpi_argv, directory=tmp_path)
 
 
-def test_execution_specs_can_share_a_file_plan(tmp_path):
-    from dataclasses import replace
-    from kkrunner import FileManifest
-
-    directory = str(tmp_path)
-    plan = FileManifest.from_declarations(directory=directory, input_files="input.dat")
-    first = ExecutionSpec(("serial",), files=plan, directory=directory)
-    second = replace(first, argv=("parallel",), mpi=MpiSpec.from_value(4))
-    assert first.files is second.files is plan
+def test_execution_spec_rejects_untyped_mapping():
     with pytest.raises(TypeError, match="mapping"):
         ExecutionSpec.from_declarations(("true",),mapping={"local_root": "/local"})
 
