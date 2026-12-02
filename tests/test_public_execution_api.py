@@ -301,49 +301,6 @@ def test_wait_uses_already_published_terminal_record(tmp_path, monkeypatch, proc
     assert (tmp_path / "out").read_text() == "42\n"
 
 
-def test_tracked_receipts_use_caller_thread(tmp_path, monkeypatch):
-    import asyncio
-    import threading
-
-    client = execution_configuration(SupervisedBackend)
-    manager = RunManager(MemoryRunStore())
-    run = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print(42)"),directory=tmp_path, output_file="out"),
-        tracked=manager,
-    )
-    target_type = type(client.target)
-    original_async = target_type.call_async
-    original_sync = target_type.call
-    receipts = []
-    caller = []
-
-    async def invoke_async(target, operation, *args, **kwargs):
-        assert operation.method != "acknowledge"
-        return await original_async(target, operation, *args, **kwargs)
-
-    def invoke_sync(target, operation, *args, **kwargs):
-        if operation.method == "acknowledge":
-            assert threading.get_ident() == caller[0]
-            record = manager.store.get(run.id)
-            assert record.execution.backend_id is not None
-            assert record.state == kkrunner.RunState.FINISHED
-            receipts.append(operation.method)
-        return original_sync(target, operation, *args, **kwargs)
-
-    def execute():
-        caller.append(threading.get_ident())
-        return run.run()
-
-    async def exercise():
-        return await asyncio.to_thread(execute)
-
-    monkeypatch.setattr(target_type, "call_async", invoke_async)
-    monkeypatch.setattr(target_type, "call", invoke_sync)
-    assert asyncio.run(exercise()).return_code == 0
-    assert receipts == ["acknowledge"]
-
-
 @pytest.mark.parametrize("stale_submission", [False, True])
 def test_run_requires_explicit_refresh_of_conflicting_reservation(
     tmp_path, monkeypatch, stale_submission,

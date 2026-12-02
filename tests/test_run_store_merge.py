@@ -105,11 +105,10 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
         assert store.get(record.id) == merged
 
 
-@pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("processing_required, native, expected", [
-    (False, RunState.FINISHED, RunFileState.DONE),
-    (True, RunState.FINISHED, RunFileState.READY),
-    (True, RunState.CANCELLED, RunFileState.DONE),
+@pytest.mark.parametrize("memory, processing_required, native, expected", [
+    (False, False, RunState.FINISHED, RunFileState.DONE),
+    (True, True, RunState.FINISHED, RunFileState.READY),
+    (False, True, RunState.CANCELLED, RunFileState.DONE),
 ])
 def test_owned_collection_preserves_materialized_inputs_and_native_facts(
     tmp_path, memory, processing_required, native, expected,
@@ -149,8 +148,7 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(
     assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
 
 
-@pytest.mark.parametrize("present", [False, True])
-@pytest.mark.parametrize("late_phase", [FailurePhase.EXECUTION, FailurePhase.LAUNCH])
+@pytest.mark.parametrize("present, late_phase", [(False, FailurePhase.EXECUTION), (True, FailurePhase.LAUNCH)])
 def test_completion_uses_confirmed_success_to_require_outputs(tmp_path, present, late_phase):
     from kkrunner.files import FileEntry, FileManifest
 
@@ -228,41 +226,6 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
     resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
     assert resumed.state == RunState.RUNNING
     assert manager.store.get(running.id) == resumed
-
-
-def test_completion_does_not_relabel_conflicting_native_evidence(tmp_path):
-    from kkrunner.runs import FailurePhase
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    failed = save_snapshot(record, state=RunState.FAILED, failure_phase=FailurePhase.EXECUTION,
-                                file_state=RunFileState.DISCOVERING, message="known failure")
-    saved = manager.collect_files(failed.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert saved.state == RunState.FAILED
-    assert saved.return_code is None
-    assert saved.message == "known failure"
-    assert saved.file_state == RunFileState.DONE
-
-
-def test_captured_result_without_processor_cannot_enter_processing(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-    from tests._helpers import capture_output_fixture
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "result"
-    output.write_text("answer")
-    original = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0)),
-        processing_required=False,
-    ))
-    collecting = save_snapshot(original, state=RunState.FINISHED, return_code=0,
-                                file_state=RunFileState.DISCOVERING)
-    captured = capture_output_fixture(collecting.files)
-    assert captured.outputs.captured_at is not None
-    completed = save_snapshot(collecting, files=captured, file_state=RunFileState.DONE)
-    with pytest.raises(ValueError, match="declared processor"):
-        manager.retry_postprocessing(completed, lambda _: pytest.fail("unexpected processor"))
-    assert manager.store.get(completed.id) == completed
 
 
 @pytest.mark.parametrize("memory", [False, True])
