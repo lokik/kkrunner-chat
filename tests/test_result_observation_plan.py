@@ -9,7 +9,7 @@ import kkrunner.client.file_session as file_session_module
 from kkrunner.client.file_session import _compare_file_pair
 from kkrunner.files.availability import materialize_inputs
 from kkrunner.files import transport
-from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
+from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy, OutputFiles
 from kkrunner.files.queries import query_files
 from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget, SshTarget
@@ -32,7 +32,6 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     from dataclasses import replace
-    from kkrunner.files.manifest import OutputFiles
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     directory = FileEntry(local / "dir", remote / "dir", kind="directory")
@@ -249,7 +248,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     session = file_fixture(_OperationLoopbackTransport(), files)
     plan, inputs, _ = materialize_inputs(files, remote_target=session.target, separate=True)
 
-    assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
+    assert tuple(plan) == inputs and set(plan) == {str(remote / "tree"), str(remote / "tree" / "common"),
                                    str(remote / "tree" / "remote-only")}
     assert not plan[str(remote / "tree")].optional
     assert not plan[str(remote / "tree" / "common")].optional
@@ -267,16 +266,15 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     target_pattern = remote / "part-*.dat"
     # The target namespace is authoritative even when a declaration's local
     # spelling differs from its mapped source.
-    declarations = (
-        FileEntry(local / "other-*.dat", target_pattern, kind="pattern", optional=True),
-        FileEntry(local / "another-*.dat", target_pattern, kind="pattern", write=True),
-    )
-    files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote))
+    declarations = (FileEntry(local / "other-*.dat", target_pattern, kind="pattern"),)
+    cache = FileEntry(local / "cache", remote / "cache")
+    files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote),
+        outputs=OutputFiles(caches=(FileEntry(local / "part-*.dat", target_pattern, kind="pattern", write=True), cache)))
     session = file_fixture(SshTarget("cluster"), files)
     plan, inputs, _ = materialize_inputs(files, remote_target=session.target, separate=True)
     target = str(remote / member.name)
-    assert list(plan) == [target]
-    assert inputs == {target}
+    assert list(plan) == [target, cache.remote_path]
+    assert inputs == (target,)
     assert plan[target].local_path == str(member)
     assert not plan[target].optional
     assert plan[target].write
@@ -303,7 +301,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
             return super().call(operation, *args, **kwargs)
 
     session = file_fixture(Target(), files)
-    captured = file_session_module._stage_inputs(session.target, files, plan, {first, second}, sync=False)
+    captured = file_session_module._stage_inputs(session.target, files, plan, (first, second), sync=False)
     assert calls == [query_files]
     assert [entry.remote_path for entry in captured.inputs] == [first, second]
     assert [entry.version.digest for entry in captured.inputs] == [
@@ -393,7 +391,6 @@ def test_shared_download_checks_alias_digest_and_partial_receipts(tmp_path, monk
 @pytest.mark.parametrize("case", ["separate", "aliases", "retained", "published", "conflict", "role-conflict", "role-alias"])
 def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
     from pathlib import Path
-    from kkrunner.files.manifest import OutputFiles
     from kkrunner.files.versions import FileVersion
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
@@ -477,7 +474,6 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
 @pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.MISSING])
 def test_collection_rejects_rewrite_between_publication_and_capture(tmp_path, monkeypatch, policy):
     from kkrunner.files import availability
-    from kkrunner.files.manifest import OutputFiles
     from .transfer_helpers import LoopbackFileTransfer
 
     local, remote = paired_directories(tmp_path)
