@@ -102,8 +102,10 @@ def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkey
         assert first.result(timeout=5).file_state == RunFileState.DONE
 
 
-@pytest.mark.parametrize("ack_error, tracked", [(OSError, True), (ValueError, False)])
-def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked):
+@pytest.mark.parametrize("ack_error, tracked, explicit_wait", [
+    (OSError, True, False), (ValueError, False, False), (None, False, True),
+])
+def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ack_error, tracked, explicit_wait):
     import sys
     from threading import get_ident
     caller = get_ident()
@@ -139,12 +141,19 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
 
     monkeypatch.setattr(type(client.target), "call", acknowledge)
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
-    argv = (sys.executable, "-c", "pass")
-    run = configured_run(client, ExecutionSpec.from_declarations(argv,directory=tmp_path),
-                         tracked=manager if tracked else False, process_result=(lambda outcome: outcome) if tracked else None)
-    result = run.run()
+    argv = (sys.executable, "-c", "print('finished')")
+    run = configured_run(client, ExecutionSpec.from_declarations(argv, directory=tmp_path, output_file="out.txt"),
+                         tracked=manager if tracked else False, detached=True,
+                         process_result=(lambda outcome: outcome) if tracked else None)
+    if explicit_wait:
+        run.submit()
+    result = run.wait() if explicit_wait else run.run()
     assert result.return_code == 0
     assert len(acknowledged) == 1
+    assert (tmp_path / "out.txt").read_text() == "finished\n"
+    assert SupervisedBackend.status([run.backend_id])[0]["return_code"] is None
+    if not tracked:
+        assert run.record.store is None and run.manager is None
     assert not list((tmp_path / "backend-state/remote-outcomes").glob("*.json"))
     if tracked:
         record, = manager.store.runs()
