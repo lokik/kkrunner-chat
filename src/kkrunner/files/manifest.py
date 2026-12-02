@@ -341,7 +341,9 @@ class FileManifest:
         from kkrunner.files.paths import file_path, has_file_magic
         from kkrunner.files.file_spec import FileSpec, sequence
 
-        directory = normalized_local_path(directory)
+        directory = os.fsdecode(directory)
+        if not os.path.isabs(directory):
+            directory = normalized_local_path(directory)
         input_files, output_files, cache_files = map(sequence, (input_files, output_files, cache_files))
 
         def declared_entry(value, *, required=False, stream=False, literal=False):

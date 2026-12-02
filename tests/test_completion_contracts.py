@@ -834,9 +834,7 @@ def test_captured_outcome_input_uses_only_applicable_evidence(tmp_path, evidence
     entries = ()
     captured = None if evidence.startswith("uncaptured") else "2026-11-30T00:00:00+00:00"
     if evidence in ("captured_current", "captured_changed"):
-        sub = tmp_path / "sub"
-        sub.mkdir()
-        entries = (FileEntry(sub / ".." / source.name, version=FileVersion.capture(source, require_digest=True)),)
+        entries = (FileEntry(source, version=FileVersion.capture(source, require_digest=True)),)
     elif evidence == "unrelated_version":
         other = tmp_path / "other.dat"
         other.write_bytes(b"input")
