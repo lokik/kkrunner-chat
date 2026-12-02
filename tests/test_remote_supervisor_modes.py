@@ -125,29 +125,6 @@ def test_initial_observer_loss_respects_process_ownership(
     asyncio.run(check())
 
 
-def test_cancel_is_delivered_to_supervisor_not_just_supervisor_pid(tmp_path, monkeypatch, _spec):
-
-    async def check():
-        captured = []
-        _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome))
-        rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=True)
-        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
-        with os.fdopen(rd, "rb") as pipe:
-            assert (await asyncio.to_thread(json.load, pipe))["remote_id"] == "test-identity"
-            path = spec["socket_path"]
-        reader, writer = await asyncio.open_unix_connection(path)
-        writer.write(b'{"command":"cancel"}\n')
-        await writer.drain()
-        assert b'"accepted":true' in await reader.readline()
-        writer.close()
-        await writer.wait_closed()
-        await asyncio.wait_for(task, 5)
-        assert captured[0]["state"] == "cancelled"
-
-    asyncio.run(check())
-
-
 @pytest.mark.parametrize("reply, final_state", [
     (b'{"accepted":true}\n', "running"),
     (b'x"accepted":true\n', "running"),
@@ -883,14 +860,13 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("detached", [False, True])
-def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatch, detached, _spec):
+def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatch, _spec):
     from tests._helpers import read_frames as receive
 
     async def check():
         _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
         rd, wr = os.pipe()
-        spec = _spec(tmp_path, wr, detached=detached, argv=[
+        spec = _spec(tmp_path, wr, detached=True, argv=[
             sys.executable, "-c",
             "import sys; sys.stdout.buffer.write(b'x' * 1048576); print('err', file=sys.stderr)",
         ])

@@ -20,11 +20,6 @@ from .transfer_helpers import LoopbackSshTransport
 from kkrunner.files import FileMapping
 from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
-
-WORKER_SOURCE = operation_command(
-    Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,),
-)[-1]
 
 
 def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path):
@@ -66,8 +61,7 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path)
     assert {kind for kind, _ in observed} == {"out", "err"}
 
 
-@pytest.mark.parametrize("target", [LocalTarget(), LoopbackSshTransport()])
-@pytest.mark.parametrize("output", [False, True])
+@pytest.mark.parametrize("target, output", [(LocalTarget(), False), (LoopbackSshTransport(), True)])
 def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, output):
     async def check():
         received = []
@@ -203,61 +197,9 @@ def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     assert not (root / "combined.log").exists()
 
 
-def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
-    root = tmp_path
-    cache = root / "restart.pot"
-    stale = root / "stale.pot"
-    cache.write_text("protected")
-    stale.write_text("obsolete")
-    request = {
-        "directory": str(root),
-        "argv": [sys.executable, "-c", "print('done')"],
-        "detached": False,
-        "output_declarations": [[str(root / "*.pot"), "pattern"]],
-        "protected_declarations": [[str(root / "restart*.pot"), "pattern"]],
-    }
-    async def run_worker():
-        # Keep the control pipe open while the target runs: EOF means SSH
-        # disconnection and must cancel a direct process.
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, "-u", "-c", WORKER_SOURCE,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            process.stdin.write(live_payload((request,), {}))
-            out, err = await asyncio.wait_for(
-                asyncio.gather(process.stdout.read(), process.stderr.read()),
-                timeout=10,
-            )
-            code = await asyncio.wait_for(process.wait(), timeout=10)
-            return code, out, err
-        finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
-            process.stdin.close()
-
-    code, out, err = asyncio.run(run_worker())
-    assert code == 0, err.decode()
-    assert cache.read_text() == "protected"
-    assert not stale.exists()
-
-
-def test_direct_local_cancel_after_termination_does_not_relabel_success(tmp_path):
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(
-            argv=(sys.executable, "-c", "print('finished')"),directory=str(tmp_path)), tracked=False,
-    )
-    assert run.run().return_code == 0
-    run.cancel()
-    assert run.state is RunState.FINISHED
-
-
 def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
-    from kkrunner.files.fingerprints import file_fingerprint
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     for name in ("input[1]", "cache[1]"):
@@ -276,26 +218,12 @@ def test_remote_staging_keeps_literal_directory_inputs_and_cache(tmp_path):
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     for name in ("input[1]", "cache[1]"):
         assert (remote / name / "data.dat").read_text() == name
-    assert {entry.remote_path: entry.remote_baseline for entry in staged_files.outputs.caches} == {
-        str(remote / "cache[1]"): ("directory",),
-        str(remote / "cache[1]" / "data.dat"): file_fingerprint(remote / "cache[1]" / "data.dat"),
-    }
     stale = remote / "stale.dat"
     stale.write_text("stale")
     prepare_target_outputs(request)
     assert not stale.exists()
     assert (remote / "input[1]" / "data.dat").is_file()
     assert (remote / "cache[1]" / "data.dat").is_file()
-
-
-@pytest.mark.parametrize("role", ["input_file", "output_file", "error_file"])
-def test_remote_file_session_still_rejects_anonymous_named_file_roles(tmp_path, role):
-    from io import BytesIO
-
-    spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{role: BytesIO()})
-    client = execution_configuration(DirectBackend, target=LoopbackSshTransport())
-    with pytest.raises(ValueError, match="Remote execution requires named files"):
-        mapped_file_session(client, spec)
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])

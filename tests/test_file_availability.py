@@ -83,10 +83,12 @@ def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
     stale = ("output.dat", "result-2.dat", "result-1.pot")
     for name in (*protected, *stale):
         (tmp_path / name).write_text(name)
+    stream = tmp_path / "stdout"
+    stream.write_text("old stream")
     _prepare_outputs(patterns=(tmp_path / "*.dat", tmp_path / "*.pot"),
                      protected_paths=tuple(tmp_path / name for name in protected[:2]),
-                     protected_patterns=(tmp_path / "restart-*.pot",))
-    assert {path.name: path.read_text() for path in tmp_path.iterdir()} == {name: name for name in protected}
+                     protected_patterns=(tmp_path / "restart-*.pot",), stdout=stream)
+    assert {path.name: path.read_text() for path in tmp_path.iterdir()} == ({name: name for name in protected} | {"stdout": "old stream"})
 
 
 def test_local_wildcard_discovery_uses_same_glob_semantics_as_transport(tmp_path):

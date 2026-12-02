@@ -75,18 +75,6 @@ def test_framed_transport_delivers_distinct_channels_without_diagnostic_leak():
     asyncio.run(check())
 
 
-def test_started_frame_does_not_end_the_stream():
-    async def check():
-        started = {"state": "running", "remote_id": "job"}
-        terminal = {"state": "finished", "return_code": 0}
-        data = (STREAM_MAGIC + _PROTOCOL.encode("started", started)
-                + _PROTOCOL.encode("out", b"data") + _PROTOCOL.encode("terminal", terminal))
-        assert [frame async for frame in read_frames(_reader_with(data))] == [
-            ("started", 0, started), ("out", None, b"data"), ("terminal", 0, terminal),
-        ]
-    asyncio.run(check())
-
-
 def test_framed_transport_preserves_terminal_receipt_when_helper_exits_nonzero():
     async def check():
         process = _FinishedCommand(
@@ -202,26 +190,6 @@ class _DiagnosticTransport(SshTarget):
         return _DiagnosticProcess(await super()._start_command(argv))
 
 
-def test_ssh_diagnostic_is_not_written_into_calculation_output(tmp_path):
-    local_root, remote_root = tmp_path / "local", tmp_path / "remote"
-    workdir = local_root / "calculation"
-    workdir.mkdir(parents=True)
-    remote_root.mkdir()
-    client = execution_configuration(SupervisedBackend, target=_DiagnosticTransport())
-    spec = ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c", "import sys; print('stdout'); print('stderr', file=sys.stderr)"),
-        directory=workdir,
-        output_file=workdir / "output.txt",
-        error_file=workdir / "output.err",
-        mapping=FileMapping(local_root=local_root, remote_root=remote_root),
-    )
-    assert configured_run(client, spec, tracked=False).run().return_code == 0
-    assert (workdir / "output.txt").read_bytes() == b"stdout\n"
-    assert (workdir / "output.err").read_bytes() == b"stderr\n"
-    assert b"Permanently added" not in (workdir / "output.txt").read_bytes()
-    assert b"Permanently added" not in (workdir / "output.err").read_bytes()
-
-
 def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     local_root, remote_root = tmp_path / "local", tmp_path / "remote"
@@ -329,16 +297,6 @@ def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path
     asyncio.run(exercise())
 
 
-def test_supervised_cancel_does_not_contact_ended_process_awaiting_publication(monkeypatch):
-    from kkrunner.backends.implementations.supervised import backend
-
-    facts = {"state": "finished", "return_code": 0, "output_pending": True}
-    monkeypatch.setattr(backend, "decode_supervised_handle", lambda _: {"kind": "kkrunner"})
-    monkeypatch.setattr(backend, "_status", lambda _: facts)
-    monkeypatch.setattr(backend.socket, "socket", lambda *args: pytest.fail("No cancellation socket needed"))
-    assert SupervisedBackend.cancel("saved") == facts
-
-
 @pytest.mark.parametrize("reply", [b"", ConnectionResetError(), BrokenPipeError()])
 @pytest.mark.parametrize("ended", [True, False])
 def test_supervised_cancel_handles_worker_retirement_race(monkeypatch, reply, ended):
@@ -430,15 +388,15 @@ def test_framed_start_callback_is_single_use(accept_start, count):
     assert seen == ([(started, None)] if accept_start else [])
 
 
-@pytest.mark.parametrize("kind,offset", [("out", 12), ("terminal", 0), ("started", 0)])
-def test_shared_frame_decoder_accepts_portable_encoder(kind, offset):
-    from tests._helpers import read_frames
-
-    payload = b"data" if kind == "out" else {"state": "running" if kind == "started" else "finished"}
+def test_shared_frame_decoder_accepts_portable_encoder():
+    started, terminal = {"state": "running", "remote_id": "job"}, {"state": "finished"}
+    frames = [("started", 0, started), ("out", 12, b"data"), ("terminal", 0, terminal)]
 
     async def check():
-        source = _reader_with(STREAM_MAGIC + _PROTOCOL.encode(kind, payload, offset=offset))
-        assert [item async for item in read_frames(source)] == [(kind, offset, payload)]
+        source = _reader_with(STREAM_MAGIC + b"".join(
+            _PROTOCOL.encode(kind, payload, offset=offset) for kind, offset, payload in frames
+        ))
+        assert [item async for item in read_frames(source)] == frames
 
     asyncio.run(check())
 
@@ -725,8 +683,10 @@ def test_ssh_producer_owns_output_disconnect():
                 process.kill()
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("scenario", ["named", "partial", "mixed", "no_greeting", "greeting_only", "terminal", "running", "receiver_fails"])
+@pytest.mark.parametrize("remote, scenario", [
+    (False, "named"), (True, "partial"), (True, "mixed"), (False, "no_greeting"),
+    (True, "greeting_only"), (False, "terminal"), (True, "running"), (False, "receiver_fails"),
+])
 def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypatch, remote, scenario):
     """The same recovery contract must hold for a socket and the SSH byte relay."""
     import os

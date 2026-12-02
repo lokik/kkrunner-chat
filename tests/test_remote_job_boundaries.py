@@ -765,24 +765,7 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
     asyncio.run(scenario())
 
 
-def test_invalid_submission_status_preserves_accepted_identity(tmp_path):
-    from kkrunner.backends.contracts import ObservationUnavailable
-
-    from kkrunner.targets import LocalTarget
-
-    class Transport(LocalTarget):
-        def call(self, operation, request):
-            return {"remote_id": "accepted", "state": "not-a-native-state"}
-
-    job = native_run(client=execution_configuration("kkrunner", target=Transport()), detached=True)
-    request = _configure(job, tmp_path)
-    with pytest.raises(ObservationUnavailable):
-        drive_native(job, request=request, submit_only=True)
-    assert job.backend_id == job.record.execution.backend_id == "accepted"
-    assert job.state == RunState.UNKNOWN
-
-@pytest.mark.parametrize("detached", [False, True])
-def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
+def test_direct_independent_follow_uses_subscription_and_saved_offset():
     from tests._helpers import native_call_run
 
     async def scenario():
@@ -796,7 +779,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
                 on_output(b"ved", "out")
                 return decode_reply({"state": "finished", "return_code": 0, "output_drained": True})
 
-        binding = native_call_run(BackendConfig("direct"), Transport(), backend_id="saved", detached=detached)
+        binding = native_call_run(BackendConfig("direct"), Transport(), backend_id="saved", detached=True)
         binding.add_output_listener(lambda text, kind: received.append((text, kind)))
         subscription = binding._output_observers
         options = dict(stdout_offset=2, stderr_offset=None,

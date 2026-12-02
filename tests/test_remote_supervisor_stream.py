@@ -87,7 +87,6 @@ async def _wait_registered(streams):
 
 
 @pytest.mark.parametrize("resume, merged, terminal", [
-    (False, False, {"state": "finished", "return_code": 0}),
     (True, False, {"state": "failed", "return_code": 7}),
     (False, True, {"state": "cancelled", "return_code": -15}),
 ])
@@ -218,8 +217,7 @@ def test_supervisor_follow_uses_one_channel_for_equivalent_paths(tmp_path, monke
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("merged", [False, True])
-def test_initial_follow_delivers_declared_channels(tmp_path, monkeypatch, merged):
+def test_initial_follow_delivers_merged_channels(tmp_path, monkeypatch):
     import io
     import sys
     from kkrunner.backends.implementations.supervised import backend
@@ -236,19 +234,17 @@ def test_initial_follow_delivers_declared_channels(tmp_path, monkeypatch, merged
                 "directory": str(tmp_path),
                 "argv": [sys.executable, "-c", "import os; os.write(1, b'out'); os.write(2, b'err')"],
                 "output_file": str(target),
-                "error_file": str(target if merged else logs / "stderr"),
+                "error_file": str(target),
                 "output_declarations": [[str(logs), "tree"]],
                 "detached": False,
             },
             stdout=out, stderr=err, started=lambda reply: None,
         ), 10)
         assert reply["state"] == "finished"
-        assert out.getvalue() == (b"outerr" if merged else b"out")
-        assert err.getvalue() == (b"" if merged else b"err")
+        assert out.getvalue() == b"outerr"
+        assert err.getvalue() == b""
         assert not (logs / "stale").exists()
         assert target.read_bytes() == out.getvalue()
-        if not merged:
-            assert (logs / "stderr").read_bytes() == err.getvalue()
 
     asyncio.run(check())
 

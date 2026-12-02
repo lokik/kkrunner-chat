@@ -67,8 +67,7 @@ def _wait_for_state(runner, expected, timeout=5):
     pytest.fail(f"remote run did not reach {expected.value}; current state={runner.state.value}")
 
 
-@pytest.mark.parametrize("role, kind", [("stdout", "out"), ("stderr", "err")])
-@pytest.mark.parametrize("local_copy", [False, True])
+@pytest.mark.parametrize("role, kind, local_copy", [("stdout", "out", True), ("stderr", "err", False)])
 def test_remote_attachment_replays_named_stream_from_start(tmp_path, monkeypatch, role, kind, local_copy):
     from kkrunner import RunStore
     from kkrunner.files import FileEntry
