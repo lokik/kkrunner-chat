@@ -82,7 +82,7 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
                 FileEntry(tree, tree, kind="tree"),
                 FileEntry(remote_path=wrong_directory, kind="directory"),
                 FileEntry(remote_path=pattern, kind="pattern")),
-                stdout=FileEntry(nested, nested), uncollected=(FileEntry(member, member),),
+                stdout=FileEntry(member, member), uncollected=(FileEntry(nested, nested),),
                 caches=(FileEntry(remote_path=external),))),
     )
     for path in (rogue, unlisted, pattern):
