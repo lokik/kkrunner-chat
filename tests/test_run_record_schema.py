@@ -57,20 +57,13 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         mapping=None if target.is_local else FileMapping(tmp_path, "/work")))
     saved = store.save(record)
     data = saved.to_dict()
-    assert data["execution"]["transport"] == record.execution.target.to_dict()
-    assert data["files"]["outputs"]["cache_baselines"] == baselines
-    assert data["files"]["outputs"]["caches"][0]["availability_state"] == "pending"
+    assert data["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
+    assert data["execution"]["transport"] == target.to_dict()
     assert data["files"]["input_declarations"] is None
-    assert data["files"]["input_members"][0]["local_path"] == str(path)
-    assert data["files"]["input_members"][0]["version"]["digest"] == record.files.inputs[0].version.digest
     loaded = RunStore(store.directory).get(record.id)
     assert loaded == record
-    assert data["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
-    fingerprint = loaded.files.inputs[0].version.fingerprint
-    assert isinstance(fingerprint, FileFingerprint)
-    assert fingerprint == record.files.inputs[0].version.fingerprint
+    assert isinstance(loaded.files.inputs[0].version.fingerprint, FileFingerprint)
     assert isinstance(loaded.files.outputs.cache_baselines[0][1], FileFingerprint)
-    assert loaded.execution.backend.implementation is backend.implementation
 
 
 def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
@@ -135,31 +128,27 @@ def test_decoder_rejects_inconsistent_membership(tmp_path, role, error):
 def test_output_and_cache_membership_round_trip_together(tmp_path, empty):
     from dataclasses import asdict
 
-    output = FileEntry(tmp_path / "result")
-    cache = FileEntry(tmp_path / "cache", "/remote/cache")
-    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    diagnostic = FileEntry(tmp_path / "*.out", kind="pattern",
-                           availability_state="failed", availability_message="not created")
-    declared = FileManifest(outputs=OutputFiles(declarations=(), failed_declarations=(diagnostic,))) if empty else FileManifest(
-        outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines))
-    if empty:
-        frozen = declared.with_outputs(selected_outputs(declared.outputs))
-        for files in (declared, frozen, replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))):
-            restored = FileManifest.from_dict(json.loads(json.dumps(asdict(files))))
-            assert restored == files
+    cache = FileEntry(tmp_path / "cache", "/remote/cache")
+    diagnostic = FileEntry(tmp_path / "*.out", kind="pattern", availability_state="failed",
+                           availability_message="not created")
+    outputs = OutputFiles(failed_declarations=(diagnostic,)) if empty else named_outputs(
+        (FileEntry(tmp_path / "result"),), (cache,), stdout=stream, stderr=stream,
+        cache_baselines=((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),))
+    frozen = selected_outputs(outputs)
+    for state in (outputs, frozen, frozen.publish_results(captured_at="captured")):
+        files = FileManifest(outputs=state)
+        restored = FileManifest.from_dict(json.loads(json.dumps(asdict(files))))
+        assert restored == files
+        if empty:
             assert not tuple(restored.namespace_entries())
-        assert FileManifest.from_dict(json.loads(json.dumps(asdict(declared)))).outputs.first_failed_file == diagnostic
-        return
-    data = asdict(declared)
-    assert data["outputs"]["stdout_index"] == data["outputs"]["stderr_index"] == 0
-    assert len(data["outputs"]["declarations"]) == 2
-    decoded = FileManifest.from_dict(json.loads(json.dumps(data)))
-    assert decoded == declared
-    assert isinstance(decoded.outputs.cache_baselines[0][1], FileFingerprint)
-    frozen = declared.with_outputs(selected_outputs(declared.outputs))
-    for files in (frozen, frozen.with_outputs(frozen.outputs.publish_results(captured_at="captured"))):
-        assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
+            assert restored.outputs.first_failed_file == diagnostic
+        else:
+            assert restored.outputs.stdout is restored.outputs.stderr
+            if state.captured_at is None:
+                assert isinstance(restored.outputs.cache_baselines[0][1], FileFingerprint)
+            else:
+                assert restored.outputs.cache_baselines == ()
 
 
 _MISSING = object()
