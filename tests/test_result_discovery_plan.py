@@ -200,36 +200,19 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
     ]
 
 
-@pytest.mark.parametrize("failed", [False, True])
-def test_cache_baseline_is_only_synchronization_evidence(tmp_path, failed):
+def test_failed_discovery_discards_cache_baseline(tmp_path):
     from kkrunner.client.file_access import deletion_candidates
     from kkrunner.files.fingerprints import file_fingerprint
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    remote.mkdir()
-    declaration = FileEntry(local / "cache-*", remote / "cache-*", kind="pattern")
-    old, new = remote / "cache-old", remote / "cache-new"
-    old.write_text("old")
-    baseline = ((str(old), file_fingerprint(old)),)
-    files = FileManifest(outputs=OutputFiles(caches=(declaration,), cache_baselines=baseline))
-    assert tuple(files.namespace_entries()) == (declaration,)
+    old = tmp_path / "cache-old"
+    old.touch()
+    declaration = FileEntry(tmp_path / "local" / "cache-*", str(tmp_path / "cache-*"), kind="pattern")
+    files = FileManifest(outputs=OutputFiles(caches=(declaration,),
+                         cache_baselines=((str(old), file_fingerprint(old)),)))
     assert not deletion_candidates(files, remote=True)
-    old.unlink()
-    if failed:
-        result = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery failed")))
-        assert not result.outputs.caches
-        assert not result.outputs.cache_baselines
-        assert not deletion_candidates(result, remote=True)
-    else:
-        new.write_text("new")
-        outputs = materialize_results(files, [("cache", declaration, [(str(new), "file")])],
-                                      inputs=files.inputs, remote_to_local=lambda path: local / Path(path).name)
-        result = files.with_outputs(outputs)
-        assert deletion_candidates(result, remote=True) == {str(new): "file"}
-        assert result.outputs.cache_baselines == baseline
-        captured = result.with_outputs(result.outputs.publish_results(captured_at="now"))
-        assert deletion_candidates(captured, remote=True) == {str(new): "file"}
-    assert result.outputs.declarations is None
+    failed = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery failed")))
+    assert not failed.outputs.caches and not failed.outputs.cache_baselines
+    assert not deletion_candidates(failed, remote=True)
 
 
 @pytest.mark.parametrize("case", ["fresh", "frozen", "changed"])

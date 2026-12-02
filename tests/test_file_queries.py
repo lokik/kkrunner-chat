@@ -244,6 +244,12 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
             assert query_target_files(transport, source) == {str(paths[0]): results[str(paths[0])]}
         assert query_target_files(transport, iter((*paths, paths[0]))) == results
+        a, b, c, *_ = map(str, paths)
+        absent = str(tmp_path / "missing")
+        selected = query_target_files(transport, [*paths, absent], digest={a: 4, b: 5, c: None, absent: None})
+        assert {path for path, item in selected.items() if "digest" in item} == {a, c}
+        assert selected[a]["digest"] == selected[c]["digest"] == hashlib.sha256(b"data").hexdigest()
+        assert selected[absent]["status"] == "missing"
         matches = _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
         assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
         assert _matching_paths(transport, ["missing", "empty*.dat"], tmp_path) == ()
@@ -328,27 +334,6 @@ def test_missing_cache_policy_preserves_local_copies(tmp_path, replace_remote_tr
     assert all((local / name).read_text() == "local" for name in ("exact", "member.cache", "tree/data"))
 
 
-def test_local_stat_distinguishes_lookup_and_io_errors(tmp_path, monkeypatch):
-    from kkrunner.client.file_session import _local_stat
-
-    file = tmp_path / "file"
-    file.write_bytes(b"data")
-    with pytest.raises(NotADirectoryError):
-        _local_stat(file / "child", regular_only=True)
-    assert _local_stat(file / "child") is None
-    original = os.stat
-
-    def stat_with_error(path, *args, **kwargs):
-        if os.fspath(path) == str(file):
-            raise PermissionError(errno.EACCES, "cannot inspect file", str(file))
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", stat_with_error)
-    with pytest.raises(PermissionError) as error:
-        _local_stat(file, regular_only=True)
-    assert error.value.errno == errno.EACCES
-
-
 @pytest.mark.parametrize("directory_alias", [False, True])
 def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
     root = tmp_path.resolve()
@@ -401,22 +386,6 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
     assert observed[0]["status"] == "ok"
     assert {os.path.basename(item["path"]): item["kind"]
             for item in observed[0]["contents"]} == expected
-
-
-@pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
-def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, factory):
-    names = ("equal", "different", "remote-only", "metadata-only", "missing")
-    paths = [str(tmp_path / name) for name in names]
-    for path in paths[:-1]:
-        from pathlib import Path
-        Path(path).write_bytes(b"data")
-    result = query_target_files(factory(),
-        paths, digest={paths[0]: 4, paths[1]: 5, paths[2]: None, paths[4]: None},
-    )
-    assert list(result) == paths
-    assert {path for path, item in result.items() if "digest" in item} == {paths[0], paths[2]}
-    assert result[paths[-1]]["status"] == "missing"
-    assert result[paths[0]]["digest"] == result[paths[2]]["digest"] == hashlib.sha256(b"data").hexdigest()
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])

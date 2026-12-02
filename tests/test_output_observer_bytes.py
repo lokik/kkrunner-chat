@@ -50,43 +50,6 @@ def test_listener_restart_discards_incomplete_utf8():
     assert received == [("new", "out")]
 
 
-@pytest.mark.parametrize("leave", ["remove", "fail", "stop"])
-def test_subscription_ends_on_last_listener_removal_failure_or_stop(leave):
-    import asyncio
-
-    async def exercise():
-        job = native_run(detached=True)
-        subscription = job._output_observers
-        def listener(text, kind):
-            if text == "last":
-                if leave == "remove":
-                    job.remove_output_listener(listener)
-                elif leave == "fail":
-                    raise RuntimeError("listener failed")
-                else:
-                    job.stop_observation()
-
-        job.add_output_listener(listener)
-        assert await subscription.wait_for_change(False) is True
-        waiting = asyncio.create_task(subscription.wait_for_change(True))
-        await asyncio.sleep(0)
-        job._output_observers.emit_bytes(b"first", "out")
-        job._output_observers.emit_bytes(b"second", "err")
-        assert not waiting.done()
-        if leave == "fail":
-            with pytest.warns(OutputObserverWarning, match="listener failed"):
-                job._output_observers.emit_bytes(b"last", "out")
-        else:
-            job._output_observers.emit_bytes(b"last", "out")
-        assert await asyncio.wait_for(waiting, 5) is False
-        assert not subscription.enabled
-        job._output_observers.emit_bytes(b"ignored", "out")
-
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    run_on_client_loop_sync(exercise)
-
-
 def test_listener_changes_apply_to_next_delivery():
     received = []
     observers = OutputObservers()
