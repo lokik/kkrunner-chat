@@ -85,54 +85,6 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
         owner.release()
 
 
-def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch):
-    from kkrunner import RunStore, RunState
-
-    manager = RunManager(RunStore(tmp_path / "history"))
-    entered, release = Event(), Event()
-    original = manager.store.save
-
-    def save(record):
-        saved = original(record)
-        entered.set()
-        assert release.wait(10)
-        return saved
-
-    def preprocess():
-        pytest.fail("A cancelled reservation must not enter preprocessing")
-
-    monkeypatch.setattr(manager.store, "save", save)
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('unexpected')"),directory=tmp_path, output_file="out"),
-        tracked=manager, preprocess=preprocess,
-    )
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(run.run))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            await asyncio.to_thread(run.cancel)
-            await asyncio.sleep(0)
-            assert not task.done()
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(task, 5)
-        record = manager.store.get(run.id)
-        assert not record.is_active
-        assert record.execution.backend_id is None
-        assert record.state == RunState.CANCELLED
-        assert run.record == record
-        assert run.record.store is manager.store
-        assert not (tmp_path / "out").exists()
-        owner = manager.store.observation_lock(record)
-        assert owner.acquire(blocking=False)
-        owner.release()
-
-    asyncio.run(scenario())
-
-
 def test_tracked_submission_does_not_wait_on_record_lock_in_client_loop(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunState

@@ -120,13 +120,17 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     assert not manager.conflicts(RunRecord.new(directory=tmp_path, files=spec.files))
 
 
-@pytest.mark.parametrize("committed, error_type", [(False, OSError), (True, KeyboardInterrupt)])
+@pytest.mark.parametrize("committed, error_type", [(False, OSError), (True, KeyboardInterrupt), (True, None)])
 def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeypatch, committed, error_type):
     from kkrunner import Run
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    import asyncio
 
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    failure = error_type("reservation interrupted")
+    failure = error_type("reservation interrupted") if error_type else None
+    entered, release = Event(), Event()
 
     def unexpected(*args, **kwargs):
         pytest.fail("A failed reservation cannot preprocess, stage or submit")
@@ -139,19 +143,36 @@ def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeyp
 
     def interrupted(record, **kwargs):
         if committed:
-            save(record, **kwargs)
-        raise failure
+            saved = save(record, **kwargs)
+        if failure is not None:
+            raise failure
+        entered.set()
+        assert release.wait(5)
+        return saved
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "save", interrupted)
         patch.setattr(file_session_module, "prepare_submission", unexpected)
         patch.setattr(run, "_submit_native", unexpected)
-        with pytest.raises(error_type) as caught:
-            run.submit()
-    assert caught.value is failure
-    assert run.state is RunState.NEW
-    assert run.file_state is RunFileState.FAILED
-    assert run.record.file_failure_phase is FailurePhase.PREPROCESSING
+        if error_type is not None:
+            with pytest.raises(error_type) as caught:
+                run.submit()
+            assert caught.value is failure
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(run.submit)
+                try:
+                    assert entered.wait(5)
+                    run.cancel()
+                    assert not pending.done()
+                finally:
+                    release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    pending.result(timeout=5)
+    assert run.state is (RunState.NEW if failure else RunState.CANCELLED)
+    assert run.file_state is (RunFileState.FAILED if failure else RunFileState.DONE)
+    assert run.record.file_failure_phase is (FailurePhase.PREPROCESSING if failure else None)
+    assert not (tmp_path / "out").exists()
     assert run.backend_id is None
     if committed:
         assert store.get(run.id) == run.record

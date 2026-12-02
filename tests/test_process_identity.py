@@ -16,12 +16,10 @@ from kkrunner.support.procfs import read_proc_stat
 
 def fake_process(monkeypatch, *, created=1_700_001_234.56, status=psutil.STATUS_RUNNING, running=True):
     monkeypatch.setattr(identity_module, "sys", SimpleNamespace(platform="darwin"))
-    instances = []
 
     class Process:
         def __init__(self, pid):
             self.pid = pid
-            instances.append(self)
 
         def create_time(self):
             return created() if callable(created) else created
@@ -33,7 +31,6 @@ def fake_process(monkeypatch, *, created=1_700_001_234.56, status=psutil.STATUS_
             return running() if callable(running) else running
 
     monkeypatch.setattr(psutil, "Process", Process)
-    return instances
 
 
 def test_epoch_recycled_pid_is_rejected(monkeypatch):
@@ -144,7 +141,7 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("ticks", [123456, 2**53])
-def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic_linux_proc, ticks):
+def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic_linux_proc, ticks, monkeypatch):
     write, boot_id = synthetic_linux_proc
     write(ticks=ticks)
     original = ProcessIdentity.read(42)
@@ -152,6 +149,9 @@ def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic
     assert original.is_running()
     assert ProcessIdentity.from_dict(json.loads(json.dumps(original.to_dict()))) == original
     write(ticks=ticks + 1)
+    assert original.is_running() is False
+    write(ticks=ticks)
+    monkeypatch.setattr(identity_module, "read_boot_id", lambda: "87654321-1234-4234-8234-123456789abc")
     assert original.is_running() is False
 
 
@@ -200,13 +200,6 @@ def test_missing_proc_stat_only_confirms_exit_if_pid_is_absent(synthetic_linux_p
 
         monkeypatch.setattr(os, "kill", denied)
         assert original.is_running() is None
-
-
-def test_linux_boot_mismatch_rejects_recycled_identity(synthetic_linux_proc, monkeypatch):
-    original = ProcessIdentity.read(42)
-    monkeypatch.setattr(identity_module, "read_boot_id",
-                        lambda: "87654321-1234-4234-8234-123456789abc")
-    assert original.is_running() is False
 
 
 @pytest.mark.parametrize("name", [b"normal", b"a name with spaces", b"name) with (parentheses)",

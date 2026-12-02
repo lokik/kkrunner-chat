@@ -45,7 +45,9 @@ def request_at(tmp_path, **kwargs):
 
 
 def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatch, tmp_path):
-    request = request_at(tmp_path, output_file="run%output", error_file="run.err")
+    request = local_execution_request(ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "import sys; assert sys.argv[1:] == ['argument with spaces', \"'quoted'\"]; sys.exit(7)",
+         "argument with spaces", "'quoted'"), directory=tmp_path, output_file="run%output", error_file="run.err"))
     request["submission_key"] = "run-123"
     request["backend_options"] = {"cluster": "test"}
     calls = []
@@ -54,8 +56,9 @@ def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatc
         calls.append((argv, kwargs))
         return SimpleNamespace(stdout="123;test\n")
 
-    monkeypatch.setattr(subprocess, "run", run)
-    reply = SlurmBackend.submit(request)
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", run)
+        reply = SlurmBackend.submit(request)
     argv, kwargs = calls[0]
     assert argv[:3] == ("sbatch", "-M", "test")
     assert "--parsable" in argv
@@ -64,21 +67,11 @@ def test_native_submit_passes_script_on_stdin_without_auxiliary_files(monkeypatc
     assert "--job-name=" + name() in argv
     assert "--output=" + str(tmp_path / "run%%output") in argv
     assert "--error=" + str(tmp_path / "run.err") in argv
-    assert shlex.split(kwargs["input"].splitlines()[1]) == [
-        "exec", "program", "argument with spaces", "'quoted'",
-    ]
+    assert shlex.split(kwargs["input"].splitlines()[1]) == ["exec", *request["argv"]]
+    assert subprocess.run(["/bin/sh"], input=kwargs["input"], text=True).returncode == 7
     assert decode_slurm_handle(reply["remote_id"]) == ("test", ("123", name()))
     assert reply["state"] == "queued"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["run%output", "run.err"]
-
-
-def test_slurm_script_propagates_application_exit_code(monkeypatch, tmp_path):
-    from kkrunner.backends.implementations.slurm.backend import _submission
-
-    request = local_execution_request(ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "import sys; sys.exit(7)"),directory=tmp_path))
-    _, script = _submission(request, {"cluster": None}, "kkrunner:test")
-    assert subprocess.run(["/bin/sh"], input=script, text=True).returncode == 7
 
 
 @pytest.mark.parametrize("reverse", [False, True])

@@ -138,6 +138,9 @@ async def test_initial_observer_loss_respects_process_ownership(
     (b'{"accepted":true}\n', "running"),
     (b'x"accepted":true\n', "running"),
     (b'x"accepted":true\n', "finished"),
+    (b"", "running"), (b"", "finished"),
+    (ConnectionResetError, "running"), (ConnectionResetError, "finished"),
+    (BrokenPipeError, "running"), (BrokenPipeError, "finished"),
 ])
 @async_test
 async def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, reply, final_state):
@@ -145,18 +148,29 @@ async def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeyp
 
     path = str(tmp_path / "socket")
     statuses = iter([{"state": final_state}])
-    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: {"socket_path": path})
+    monkeypatch.setattr(backend, "decode_supervised_handle", lambda _: {"socket_path": path})
     monkeypatch.setattr(backend, "_status", lambda handle, remote_id: next(statuses))
     closed = asyncio.Event()
+    error = reply if isinstance(reply, type) else RuntimeError if reply != b'{"accepted":true}\n' else None
+    if isinstance(reply, type):
+        sendall = socket.socket.sendall
+
+        def fail_dispatch(conn, data, *args, **kwargs):
+            if data == b'{"command":"cancel"}\n':
+                raise reply("worker retired")
+            return sendall(conn, data, *args, **kwargs)
+
+        monkeypatch.setattr(socket.socket, "sendall", fail_dispatch)
 
     async def respond(reader, writer):
         try:
-            assert await reader.readline() == b'{"command":"cancel"}\n'
-            writer.write(reply[:5])
-            await writer.drain()
-            await asyncio.sleep(.02)
-            writer.write(reply[5:])
-            await writer.drain()
+            assert await reader.readline() == (b"" if isinstance(reply, type) else b'{"command":"cancel"}\n')
+            if isinstance(reply, bytes) and reply:
+                writer.write(reply[:5])
+                await writer.drain()
+                await asyncio.sleep(.02)
+                writer.write(reply[5:])
+                await writer.drain()
         finally:
             writer.close()
             await writer.wait_closed()
@@ -164,8 +178,8 @@ async def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeyp
 
     async with await asyncio.start_unix_server(respond, path):
         cancellation = asyncio.to_thread(backend.SupervisedBackend.cancel, "unused")
-        if reply.startswith(b"x") and final_state == "running":
-            with pytest.raises(RuntimeError, match="rejected cancellation"):
+        if error is not None and final_state == "running":
+            with pytest.raises(error):
                 await cancellation
         else:
             assert await cancellation == {"state": final_state}
