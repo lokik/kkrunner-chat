@@ -477,7 +477,7 @@ def test_shared_download_checks_alias_digest_before_publication(tmp_path, overwr
     def mark(path, state, message=None, *, version=None):
         results[path] = state, message, version
 
-    with (pytest.raises(OSError, match="overwritten") if overwrite and changed else nullcontext()):
+    with (pytest.raises(OSError, match="expected digest") if overwrite and changed else nullcontext()):
         download_result_files(
             _OperationLoopbackTransport(), transfers,
             source_directory=remote, destination_directory=local,
@@ -495,35 +495,48 @@ def test_shared_download_checks_alias_digest_before_publication(tmp_path, overwr
         else:
             assert results[str(first)] == results[str(alias)]
             assert results[str(alias)][0] == "failed"
-            assert "overwritten" in results[str(alias)][1]
+            assert "expected digest" in results[str(alias)][1]
     else:
         assert first.read_text() == "original"
         assert results[str(first)] == results[str(alias)]
         assert results[str(alias)][2].digest == version.digest
 
 
-@pytest.mark.parametrize("aliases", [False, True])
-def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, aliases):
+@pytest.mark.parametrize("case", ["separate", "aliases", "retained", "published", "conflict"])
+def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path, monkeypatch, case):
     from pathlib import Path
-    from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import OutputFiles
+    from kkrunner.files.versions import FileVersion
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (local / "actual").mkdir(parents=True)
     remote.mkdir()
     second_dir = local / "alias"
-    if aliases:
-        second_dir.symlink_to(local / "actual", target_is_directory=True)
-    else:
+    if case == "separate":
         second_dir.mkdir()
+    else:
+        second_dir.symlink_to(local / "actual", target_is_directory=True)
     source = remote / "file[1]"
     source.write_text("result")
     first = local / "actual" / source.name
     second = second_dir / source.name
+    if case in ("retained", "published", "conflict"):
+        first.write_text("result")
+        inode = first.stat().st_ino
+    previous = FileVersion.capture(first, require_digest=True) if case == "published" else None
+    other_source = source
+    if case == "conflict":
+        other_source = remote / "other"
+        other_source.write_text("result")
     files = FileManifest(
-        outputs=OutputFiles(declarations=None,members=tuple(FileEntry(path, source) for path in (first, second))),
-        mapping=FileMapping(local, remote), output_sync="always")
+        outputs=OutputFiles(declarations=None, members=(
+            FileEntry(first, source, version=previous,
+                      availability_state="available" if previous else "pending"),
+            FileEntry(second, other_source),
+        )), mapping=FileMapping(local, remote),
+        output_sync="changed" if case in ("retained", "conflict") else "always",
+    )
     original = transport.query_target_files
     calls = []
 
@@ -539,18 +552,35 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         receipts.update(result)
         return result
 
+    compared = []
+    original_hash = file_session_module.observe_file_contents
+
+    def compare(path, *args, **kwargs):
+        compared.append(path)
+        return original_hash(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_session_module, "observe_file_contents", compare)
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "get_files", download)
     collected, error = file_session_module.collect_results(
         _OperationLoopbackTransport(), files, sync=False,
     )
+    if case == "conflict":
+        assert isinstance(error, ValueError) and "Different result sources" in str(error)
+        assert not calls and not receipts
+        assert first.stat().st_ino == inode
+        return
     assert error is None
-    assert calls == [(str(source),)]
+    assert calls == ([] if case == "published" else [(str(source),)])
     for entry in ordinary_outputs(collected.outputs):
         assert entry.availability_state == "available"
         assert entry.version.is_current(entry.local_path)
         assert Path(entry.local_path).read_text() == "result"
         if entry.local_path in receipts:
             assert entry.version is receipts[entry.local_path]
-    assert set(receipts) == ({str(first)} if aliases else {str(first), str(second)})
-
+    if case in ("retained", "published"):
+        assert not receipts
+        assert first.stat().st_ino == inode
+        assert compared == ([str(first)] if case == "retained" else [])
+    else:
+        assert set(receipts) == ({str(first), str(second)} if case == "separate" else {str(first)})
