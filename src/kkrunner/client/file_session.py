@@ -40,26 +40,24 @@ def _local_stat(path, *, regular_only=False):
     return info if not regular_only or stat.S_ISREG(info.st_mode) else None
 
 
-def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=()):
+def _observe_file_pairs(target, pairs, *, local_observe=None, digest_paths=()):
     """Observe concrete remote paths and optionally compare their local copies.
 
     A digest is needed only for a possible content match or independent
     identity consumption. The observed paths and metadata select one batch;
     later changes do not reopen comparison.
     """
-    if not entries:
-        return {}, {}
-    sources = dict.fromkeys(entry.remote_path for entry in entries)
-
-    local_info, digest = {}, {}
-    if local_observe is not None:
-        local_info = {path: local_observe(path)
-                      for path in dict.fromkeys(entry.local_path for entry in entries)}
-        for entry in entries:
-            if (info := local_info[entry.local_path]) is not None and stat.S_ISREG(info.st_mode):
-                remote = entry.remote_path
+    sources, local_info, digest = {}, {}, {}
+    for local, remote in pairs:
+        sources[remote] = None
+        if local_observe is not None:
+            if local not in local_info:
+                local_info[local] = local_observe(local)
+            if (info := local_info[local]) is not None and stat.S_ISREG(info.st_mode):
                 size = info.st_size
                 digest[remote] = size if digest.get(remote, size) == size else None
+    if not sources:
+        return {}, {}
     for remote in digest_paths:
         if remote in sources:
             digest.setdefault(remote, None)
@@ -131,7 +129,7 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
         candidates[target] = entry
 
     observed, local_info = _observe_file_pairs(
-        endpoint, candidates.values(),
+        endpoint, ((entry.local_path, path) for path, entry in candidates.items()),
         local_observe=partial(_local_stat, regular_only=True) if policy == FileSyncPolicy.CHANGED else None,
         digest_paths=digests,
     )
@@ -317,21 +315,13 @@ def validate_collection(target, files):
         files.mapping.check_local_root()
 
 
-def _published_locally(entry):
-    """A previous collection already published this concrete file."""
-    return entry.availability_state == "available" and (
-        os.path.isdir(entry.local_path) if entry.kind == "directory"
-        else os.path.isfile(entry.local_path)
-    )
-
-
 def _collect_result_group(target, mapping, entries, *, policy, kind,
                           mark, version_at, baselines, digest_regular_files):
     """Select, observe and publish one role's materialized results."""
     output = kind == "output"
     regular, directories = {}, {}
     for entry in entries:
-        if entry.availability_state == "skipped" or _published_locally(entry):
+        if entry.availability_state == "skipped":
             continue
         path = entry.local_path
         previous = regular.get(path) or directories.get(path)
@@ -339,36 +329,75 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
             if previous.remote_path != entry.remote_path or previous.kind != entry.kind:
                 raise ValueError(f"Conflicting result member: {path}")
             continue
-        (regular if entry.kind == "file" else directories)[path] = entry
-        mark(path, "pending")
+        if entry.kind == "file":
+            regular[path] = entry
+        elif entry.availability_state != "available" or not os.path.isdir(path):
+            directories[path] = entry
+            mark(path, "pending")
 
-    if policy == FileSyncPolicy.NEVER or kind == "cache" and policy == FileSyncPolicy.MISSING:
-        for path, entry in tuple(regular.items()):
-            local = entry.local_path
-            skip = (not os.path.exists(local) if policy == FileSyncPolicy.NEVER
-                    else _local_stat(local, regular_only=True) is not None)
-            if skip:
-                mark(local, "skipped")
-                del regular[path]
+    transfers, errors = plan_result_downloads(
+        mapping, {path: entry.remote_path for path, entry in regular.items()},
+        version_at if output else None, overwrite=True,
+    )
+    if errors:
+        raise next(iter(errors.values()))
+    for destination, (_, _, aliases) in tuple(transfers.items()):
+        # A previous publication covers all aliases; capture still verifies their identities.
+        if any(regular[path].availability_state == "available" for path in aliases) and os.path.isfile(destination):
+            state = "available"
+        elif (policy == FileSyncPolicy.NEVER and not os.path.exists(destination)
+                or not output and policy == FileSyncPolicy.MISSING
+                and _local_stat(destination, regular_only=True) is not None):
+            state = "skipped"
+        else:
+            state = "pending"
+        for path in aliases:
+            mark(path, state)
+        if state != "pending":
+            del transfers[destination]
 
-    if not regular and not directories:
+    if not transfers and not directories:
         return
     compare = output or policy == FileSyncPolicy.NEVER
     observed, local_info = _observe_file_pairs(
-        target, regular.values(),
+        target, ((path, remote) for path, (remote, _, _) in transfers.items()),
         local_observe=_local_stat if compare and policy != FileSyncPolicy.ALWAYS else None,
     )
-    if output and policy != FileSyncPolicy.NEVER:
-        failure = None
-        for entry in regular.values():
-            item = observed.get(entry.remote_path)
-            if (not entry.optional and item is not None
-                    and (item["status"] != "ok" or not stat.S_ISREG(item["fingerprint"].mode))):
-                message = f"Declared remote output file was not created or disappeared: {entry.remote_path}"
-                mark(entry.local_path, "failed", message)
+    failure = None
+    for destination, (remote, expected, aliases) in tuple(transfers.items()):
+        item = observed.get(remote)
+        if item is None:
+            del transfers[destination]
+            continue
+        version = None
+        if compare:
+            local_exists, remote_exists, version = _compare_file_pair(destination, item, local_info.get(destination))
+            transfer = policy.should_transfer(remote_exists, local_exists, same_content=version is not None)
+        else:
+            signature = (item["fingerprint"]
+                         if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
+            transfer = signature is not None and signature != baselines.get(remote)
+        if output:
+            for path in aliases:
+                previous = version_at(path)
+                if previous is not None and previous.digest is None and (
+                        transfer or version is not None and not previous.matches(version)):
+                    raise FileVersionCaptureError(f"Published output changed before capture: {path}")
+            if not transfer and version is not None and expected is not None and version.digest != expected:
+                raise FileVersionCaptureError(f"Published output changed before capture: {destination}")
+        if not transfer:
+            del transfers[destination]
+            message = None
+            if output and policy != FileSyncPolicy.NEVER and not remote_exists and any(
+                    not regular[path].optional for path in aliases):
+                message = f"Declared remote output file was not created or disappeared: {remote}"
                 failure = failure or message
-        if failure is not None:
-            raise FileNotFoundError(failure)
+            state = "failed" if message else "available" if version is not None else "skipped"
+            for path in aliases:
+                mark(path, state, message, version=version)
+
+    if failure is not None:
+        raise FileNotFoundError(failure)
 
     root = Path(mapping.local_root)
     synchronize = policy != FileSyncPolicy.NEVER
@@ -380,38 +409,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
                       if entry.remote_path not in baselines or not stat.S_ISDIR(baselines[entry.remote_path].mode)]
         existing = ensure_directories(directories, root=root, create=create)
 
-    downloads = {}
-    for entry in regular.values():
-        local, remote = entry.local_path, entry.remote_path
-        item = observed.get(remote)
-        if item is None:
-            continue
-        version = None
-        if compare:
-            local_exists, remote_exists, version = _compare_file_pair(local, item, local_info.get(local))
-            transfer = policy.should_transfer(remote_exists, local_exists, same_content=version is not None)
-            available = transfer or version is not None
-        else:
-            signature = (item["fingerprint"]
-                         if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
-            available = transfer = signature is not None and signature != baselines.get(remote)
-        if output and (previous := version_at(local)) is not None:
-            # Publication can preserve a digest, not a local object identity.
-            if (transfer and previous.digest is None) or (
-                    not transfer and version is not None and not previous.matches(version)):
-                raise FileVersionCaptureError(f"Published output changed before capture: {local}")
-        if transfer:
-            downloads[local] = remote
-        else:
-            mark(local, "available" if available else "skipped",
-                 version=version)
-
-    if downloads:
-        transfers, errors = plan_result_downloads(
-            mapping, downloads, version_at if output else None, overwrite=True,
-        )
-        if errors:
-            raise next(iter(errors.values()))
+    if transfers:
         download_result_files(
             target, transfers, source_directory=mapping.remote_root,
             destination_directory=root, overwrite=policy != FileSyncPolicy.MISSING,
@@ -429,10 +427,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
 def _collect_remote_results(target, manifest, *, policy, digest_regular_files=True):
     """Observe and transfer concrete results once per role."""
     updates = {}
-    previous_versions = manifest.outputs.versions_by_path()
-
-    def version_at(path):
-        return updates.get(path, {}).get("version", previous_versions.get(path))
+    version_at = manifest.outputs.versions_by_path().get
 
     def mark(local, state, message=None, *, version=None, capture=True):
         if version is not None and capture:
