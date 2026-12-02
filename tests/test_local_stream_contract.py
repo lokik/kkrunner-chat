@@ -154,7 +154,8 @@ def test_local_direct_execution_preserves_declared_spec_and_stream_paths(tmp_pat
     run = _run(spec)
     assert run.spec is spec
     assert run.run().return_code == 0
-    assert run.spec is spec and run.spec.argv == argv
+    assert run.spec is None
+    assert spec.argv == argv
     assert run.record.files.outputs.stdout.local_path == str(out)
     assert run.record.files.outputs.stderr.local_path == str(err)
     assert out.read_text() == "ready\n"

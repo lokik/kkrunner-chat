@@ -468,7 +468,7 @@ def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode
         initial = b"A" * (65536 * 3) if reuse else b"first"
         path.write_bytes(initial)
         control = asyncio.StreamReader()
-        completed, delivered, release, stopped = (asyncio.Event() for _ in range(4))
+        completed, delivered, release, stopped, restarted = (asyncio.Event() for _ in range(5))
         starts = []
 
         async def completion():
@@ -477,6 +477,8 @@ def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode
 
         async def reader(*args, **kwargs):
             starts.append(True)
+            if len(starts) == 2:
+                restarted.set()
             try:
                 return await follow_growing_files(*args, **kwargs)
             finally:
@@ -523,9 +525,8 @@ def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode
             if paused:
                 delivered.clear()
                 control.feed_data(b"follow\n")
-                if reuse:
-                    await asyncio.sleep(.05)
-                else:
+                await asyncio.wait_for(restarted.wait(), 2)
+                if not reuse:
                     await asyncio.wait_for(delivered.wait(), 2)
             completed.set()
             release.set()
