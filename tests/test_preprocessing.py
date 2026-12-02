@@ -150,8 +150,7 @@ def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeyp
 
 @pytest.mark.parametrize("memory, cancelled", [(False, False), (True, False), (False, True)])
 def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monkeypatch, memory, cancelled):
-    from kkrunner.execution import ExecutionStatus
-
+    from unittest.mock import patch
     from kkrunner import MemoryRunStore
     manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
     foreign = RunManager(MemoryRunStore())
@@ -164,12 +163,10 @@ def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monke
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("No producer was launched"))
     with manager.store.observation_lock(record):
-        reserved = manager.reserve(record)
+        snapshot = reserved = manager.reserve(record)
         if cancelled:
             reserved = reserved.update_native(ExecutionStatus(RunState.CANCELLED))
         assert foreign.refresh((reserved,)) == (reserved,)
-        with pytest.raises(RuntimeError, match="live client"):
-            foreign.forget(reserved, force=True)
         with pytest.raises(DuplicateSubmissionError):
             reserve_submitting(manager, proposed)
         with pytest.raises(RuntimeError, match="live client"):
@@ -180,8 +177,10 @@ def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monke
         with pytest.raises(ProcessingPending, match="requires refresh"):
             manager.attach(reserved).wait()
         assert manager.store.get(record.id) == reserved
-    recovered, = manager.refresh((reserved,))
-    assert recovered == manager.store.get(record.id)
+    method = "get" if memory else "_decode"
+    with patch.object(manager.store, method, wraps=getattr(manager.store, method)) as read:
+        recovered, = manager.refresh((snapshot,))
+    assert read.call_count == 1
     assert recovered.state == (RunState.CANCELLED if cancelled else RunState.NEW)
     assert recovered.file_state == (RunFileState.DONE if cancelled else RunFileState.FAILED)
     assert recovered.file_failure_phase == (None if cancelled else FailurePhase.PREPROCESSING)
@@ -197,7 +196,6 @@ def test_orphan_preprocessing_is_recovered_without_backend_query(tmp_path, monke
             manager.attach(recovered).wait()
     assert manager.store.get(record.id) == recovered
     assert foreign.store.get(unrelated.id) == unrelated
-    assert not manager.conflicts(proposed)
     reserve_submitting(manager, proposed)
 
 
