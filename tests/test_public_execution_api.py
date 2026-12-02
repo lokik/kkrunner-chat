@@ -683,8 +683,6 @@ def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
 
 
 def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
-    import sys
-
     manager = RunManager(RunStore(tmp_path / "runs"))
     processed = []
     run = configured_run(execution_configuration(SupervisedBackend), 
@@ -700,7 +698,7 @@ def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
     assert run.result == 42
     assert len(processed) == 1
     completed = manager.store.get(run.id)
-    assert completed.state == RunState.FINISHED
+    assert completed.state == kkrunner.RunState.FINISHED
     assert completed.file_state is RunFileState.POSTPROCESSED
 
 

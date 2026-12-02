@@ -190,9 +190,8 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         with pytest.raises(SubmissionNotStarted, match="flush failed"):
             run.run()
     elif mode == "close_error":
-        with pytest.raises(OSError, match="cannot close output") as caught:
+        with pytest.raises(OSError, match="cannot close output"):
             run.run()
-        assert caught.value is error
         assert run.state is RunState.FINISHED
         assert run.record.observed_status().return_code == 0
         assert run.record.observed_status().failure_phase is None

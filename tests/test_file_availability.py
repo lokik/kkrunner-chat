@@ -1121,6 +1121,7 @@ def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, 
     with pytest.raises(ValueError, match="working directory" if kind == "root" else "symbolic link"):
         prepare_target_outputs({
             "directory": str(tmp_path), "protected_declarations": [],
+            "stdin": None, "output_file": None, "error_file": None,
             "output_declarations": [[str(directory), "tree"]],
         })
     assert marker.read_text() == "safe"

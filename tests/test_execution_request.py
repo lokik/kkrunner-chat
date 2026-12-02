@@ -748,7 +748,7 @@ def test_execution_spec_requires_nonempty_string_commands(tmp_path, argv, mpi_ar
 
 
 def test_execution_specs_can_share_a_file_plan():
-    from kkrunner import ExecutionSpec, FileMapping, FileManifest
+    from kkrunner import FileManifest
 
     plan = FileManifest.from_declarations(input_files="input.dat")
     first = ExecutionSpec(("serial",), files=plan)
