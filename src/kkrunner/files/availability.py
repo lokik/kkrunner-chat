@@ -16,13 +16,13 @@ from functools import cache, partial
 
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import sync_directories, sync_file_data
-from kkrunner.files.paths import discovered_paths, local_path_identities, mapped_member_path
+from kkrunner.files.paths import discovered_paths, local_path_identities
 from kkrunner.files.queries import checked_files, discover_members, expand_file_patterns
 from kkrunner.support.decorators import depends_on, portable
 
 
 def output_exclusion(files, *, remote=False):
-    """Resolve protected names once for output discovery or snapshot selection."""
+    """Resolve protected names once for matching prepared discovery candidates."""
     from kkrunner.files.paths import file_references, local_references
 
     protected = file_references(chain(files.inputs, files.outputs.caches, files.outputs.uncollected),
@@ -35,7 +35,7 @@ def output_exclusion(files, *, remote=False):
     def excluded(path):
         if not protected:
             return False
-        candidates = (os.path.normpath(path),) if remote else local_path_identities(path)
+        candidates = (path,) if remote else local_path_identities(path)
         return not exact.isdisjoint(candidates) or any(
             ref.matches(candidate) for ref in other for candidate in candidates
         )
@@ -191,8 +191,7 @@ def materialize_results(files, observations, *, remote_to_local=None, require_ou
     remote = remote_to_local is not None
     map_other = remote_to_local
     if not remote and files.shared_filesystem:
-        map_other = partial(mapped_member_path, local_root=files.mapping.local_root,
-                            remote_root=files.mapping.remote_root)
+        map_other = partial(files.mapping.map_local, resolve=False)
     if map_other is not None:
         map_other = cache(map_other)
 
@@ -293,8 +292,7 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
         reply = target.call(Operation.standalone(discover_members), list(requests), root=root, **options)
     observations, evidence = (reply, None) if digest is None else reply
     if target is not None:
-        from kkrunner.files.paths import FileReference
-        from posixpath import isabs, normpath
+        from kkrunner.files.paths import FileReference, is_canonical_path
 
         # A reply cannot acquire access outside the declarations that were
         # reserved. Check the existing lexical reference semantics, not the
@@ -302,7 +300,7 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
         for (path, syntax), members in zip(requests, observations, strict=True):
             reference = FileReference(path, syntax == "pattern", syntax == "tree",
                                       root if syntax == "pattern" else None)
-            if any(not isabs(name) or normpath(name) != name or not reference.matches(name)
+            if any(not is_canonical_path(name, remote=True) or not reference.matches(name)
                    or kind not in (("file", "directory") if syntax == "tree" else
                                    ("file",) if syntax == "pattern" else (syntax,))
                    for name, kind in members):
@@ -355,9 +353,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
                                or manifest.output_sync == FileSyncPolicy.NEVER))
     observe_members(remote, target=remote_target, root=remote_root)
 
-    map_other = None if is_local else cache(partial(
-        mapped_member_path, local_root=local_root, remote_root=remote_root,
-    ))
+    map_other = None if is_local else cache(partial(manifest.mapping.map_local, resolve=False))
 
     plan = {}
     input_targets = set()

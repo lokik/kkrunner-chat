@@ -74,13 +74,12 @@ def _file_kind(mode):
 
 @portable
 @depends_on(quote_pattern_root)
-def expand_file_patterns(sources, *, root=None):
-    """Expand glob syntax, keeping an optional mapping root literal."""
+def expand_file_patterns(sources, *, boundary=None):
+    """Expand glob syntax against an optional prepared lexical root."""
     import glob
     import os
     from pathlib import Path
 
-    boundary = None if root is None else Path(os.path.abspath(os.path.expanduser(os.fspath(root))))
     expanded = {}
     groups = {}
     for source in sources:
@@ -94,9 +93,9 @@ def expand_file_patterns(sources, *, root=None):
             try:
                 relative = os.path.relpath(pattern, boundary)
             except ValueError as exc:
-                raise ValueError(f"File pattern {source!r} is outside source root {root}") from exc
+                raise ValueError(f"File pattern {source!r} is outside source root {boundary}") from exc
             if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-                raise ValueError(f"File pattern {source!r} is outside source root {root}")
+                raise ValueError(f"File pattern {source!r} is outside source root {boundary}")
             rooted_pattern = quote_pattern_root(pattern, boundary)
         if pattern not in expanded:
             expanded[pattern] = (tuple(dict.fromkeys(os.path.abspath(match) for match in
@@ -170,21 +169,18 @@ def directory_entries(root):
 
 @portable
 @depends_on(directory_entries)
-def directory_members(paths, *, root=None, observe=None):
-    """Discover each outermost literal tree once, preserving requested membership."""
+def _directory_members(paths, *, boundary, real_root, observe):
+    """Discover prepared trees once, preserving requested membership."""
     import errno
     import os
     import stat
     from pathlib import Path
 
-    boundary = None if root is None else Path(root).absolute()
-    resolved_boundary = None if boundary is None else boundary.resolve()
-    requested = {value: Path(value).absolute() for value in dict.fromkeys(paths)}
-    for path in requested.values():
-        if boundary is not None:
+    requested = {value: Path(value) for value in paths}
+    if boundary is not None:
+        for path in requested.values():
             if ".." in path.relative_to(boundary).parts:
                 raise ValueError(f"Directory outside source root: {path}")
-            path.resolve().relative_to(resolved_boundary)
 
     # A containing declaration already supplies the complete observation
     # of its descendants. Preserve lexical paths: aliases are not merged.
@@ -201,6 +197,8 @@ def directory_members(paths, *, root=None, observe=None):
                                    for member, kind in outer):
                 raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), os.fspath(path))
         else:
+            if real_root is not None:
+                path.resolve().relative_to(real_root)
             try:
                 info = path.lstat()
             except FileNotFoundError:
@@ -209,15 +207,13 @@ def directory_members(paths, *, root=None, observe=None):
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError(f"Declared directory is not a directory: {path}")
             members = [(path, "directory")]
-            if observe is not None:
-                observe(os.fspath(path), "directory", info)
+            observe(os.fspath(path), "directory", info)
             for relative, kind, info in directory_entries(path):
                 member = path / relative
                 if kind not in ("file", "directory"):
                     raise ValueError(f"Invalid directory member: {member}")
                 members.append((member, kind))
-                if observe is not None:
-                    observe(os.fspath(member), kind, info)
+                observe(os.fspath(member), kind, info)
         trees[path] = members
 
     return {value: [(os.fspath(member), kind) for member, kind in trees[path]]
@@ -225,7 +221,7 @@ def directory_members(paths, *, root=None, observe=None):
 
 
 @portable
-@depends_on(directory_members, expand_file_patterns, _file_kind, file_observation)
+@depends_on(_directory_members, expand_file_patterns, _file_kind, file_observation)
 def discover_members(declarations, *, root=None, reject_file_aliases=False, digest=None):
     """Resolve typed declarations into ordered lists of (absolute path, kind).
 
@@ -262,12 +258,13 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     def remember(path, kind, info):
         observed[path] = kind if digest is None else info
 
-    trees = directory_members(
-        (literal(path) for path, kind in declarations if kind == "tree"), root=boundary, observe=remember,
+    trees = _directory_members(
+        (literal(path) for path, kind in declarations if kind == "tree"),
+        boundary=boundary, real_root=real_root, observe=remember,
     )
     observed.update((path, None) for path, members in trees.items() if not members)
     expanded = expand_file_patterns(
-        (path for path, kind in declarations if kind == "pattern"), root=boundary,
+        (path for path, kind in declarations if kind == "pattern"), boundary=boundary,
     )
     followed = {}
 
