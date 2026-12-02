@@ -97,7 +97,8 @@ def _async_call(function):
                 finally:
                     # On cancellation discard a partial pending write rather
                     # than waiting for a peer which has stopped reading.
-                    transport.abort()
+                    if not writer.is_closing():
+                        transport.abort()
                     # A write error already belongs to the producer.
                     with suppress(OSError):
                         await writer.wait_closed()
