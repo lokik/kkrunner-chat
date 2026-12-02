@@ -183,18 +183,15 @@ def _conflicting_accesses(first, second, namespace, prepare):
     ):
         if not paths1 or not paths2:
             continue
-        paths1, _ = prepare(paths1, namespace)
-        paths2, special = prepare(paths2, namespace)
-        # Exact names use set membership; only special references need pairwise tests.
-        for ref1 in paths1:
-            if ref1.pattern or ref1.directory:
-                candidates = paths2
-            else:
-                if ref1 in paths2:
-                    yield FileConflict(namespace, ref1.path, access1, ref1.path, access2)
-                candidates = special
+        paths1, special1 = prepare(paths1, namespace)
+        paths2, special2 = prepare(paths2, namespace)
+        # Equal references overlap; only unequal special pairs need geometric tests.
+        for ref in paths1 & paths2:
+            yield FileConflict(namespace, ref.path, access1, ref.path, access2)
+        for ref1 in paths1 if special2 else special1:
+            candidates = paths2 if ref1.pattern or ref1.directory else special2
             for ref2 in candidates:
-                if ref1.overlaps(ref2):
+                if ref1 != ref2 and ref1.overlaps(ref2):
                     yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
 
