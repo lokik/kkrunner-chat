@@ -72,57 +72,6 @@ def test_atomic_conflicts_between_stores(tmp_path):
     assert len(disk.runs(active=True)) + len(memory.runs(active=True)) == 1
 
 
-@pytest.mark.parametrize("first_memory", [False, True])
-def test_explicit_conflict_refresh_uses_foreign_store(tmp_path, monkeypatch, first_memory):
-    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    a = RunManager(disk, conflict_stores=[memory])
-    b = RunManager(memory, conflict_stores=[disk])
-    first, second = (b, a) if first_memory else (a, b)
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(tmp_path / "out")),), stdout_index=0))
-    from kkrunner.backends import SupervisedBackend
-
-    client = execution_configuration(SupervisedBackend)
-    old = reserve_submitting(first, RunRecord.new(store=first.store,
-        directory=tmp_path, files=files, backend=client.backend,
-        target=client.target, submission_key="old-submission",
-    ))
-    (tmp_path / "out").write_text("completed")
-    operations = []
-    original = type(client.target).call
-
-    def invoke(target, operation, *args, **kwargs):
-        name = operation.method
-        if name not in ("recover", "status", "acknowledge"):
-            return original(target, operation, *args, **kwargs)
-        identity = args[0]
-        operations.append(name)
-        if name == "recover":
-            assert identity == "old-submission"
-            return {"remote_id": "old-job", "directory": str(tmp_path)}
-        if name == "status":
-            assert identity == ["old-job"]
-            return [{"state": "finished", "return_code": 0}]
-        assert name == "acknowledge"
-        assert identity == "old-job"
-        return True
-
-    monkeypatch.setattr(type(client.target), "call", invoke)
-    proposed = RunRecord.new(store=second.store, directory=tmp_path, files=files)
-    with pytest.raises(DuplicateSubmissionError) as error:
-        reserve_submitting(second, proposed)
-    assert operations == []
-    assert first.store.get(old.id) == old
-    second.refresh(error.value.conflicts)
-    new = reserve_submitting(second, proposed)
-    assert new.store is second.store
-    recovered = first.store.get(old.id)
-    assert recovered.state == RunState.FINISHED
-    assert recovered.file_state == RunFileState.DONE
-    assert recovered.execution.backend_id == "old-job"
-    assert operations == ["recover", "status", "acknowledge"]
-    assert second.store.get(new.id).state == RunState.SUBMITTING
-
-
 @pytest.fixture(params=["disk", "memory"])
 def store(request, tmp_path):
     return RunStore(tmp_path / "store") if request.param == "disk" else MemoryRunStore()

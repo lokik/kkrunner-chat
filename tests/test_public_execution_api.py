@@ -215,20 +215,23 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
 
 
 
-@pytest.mark.parametrize("stale_submission", [False, True])
+@pytest.mark.parametrize("old_store", ["same", "disk", "memory"])
 def test_run_requires_explicit_refresh_of_conflicting_reservation(
-    tmp_path, monkeypatch, stale_submission,
+    tmp_path, monkeypatch, old_store,
 ):
-    from kkrunner.files import FileManifest
     from kkrunner.runs import DuplicateSubmissionError
 
+    stale_submission = old_store != "same"
     backend = SupervisedBackend if stale_submission else DirectBackend
     client = execution_configuration(backend)
-    manager = RunManager(MemoryRunStore())
+    disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
+    owner, store = (disk, memory) if old_store == "disk" else (memory, disk if stale_submission else memory)
+    manager = RunManager(store, conflict_stores=(owner,) if owner is not store else ())
+    previous = RunManager(owner, conflict_stores=(store,) if owner is not store else ())
     spec = ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('new')"),directory=tmp_path, output_file="out")
     (tmp_path / "out").write_text("previous result\n")
-    old = reserve_submitting(manager, RunRecord.new(store=manager.store,
+    old = reserve_submitting(previous, RunRecord.new(store=owner,
         directory=tmp_path, target=client.target, backend=client.backend,
         files=spec.files, submission_key="old-submission",
     ))
@@ -248,7 +251,7 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
             return {"remote_id": "old-native"}
         if name == "status" and args[0] == ["old-native"]:
             operations.append(name)
-            return [{"state": "finished", "return_code": None}]
+            return [{"state": "finished", "return_code": 0 if stale_submission else None}]
         if name == "acknowledge" and args[0] == "old-native":
             operations.append(name)
             return True
@@ -258,12 +261,17 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     with pytest.raises(DuplicateSubmissionError) as error:
         run.run()
     assert operations == []
-    assert manager.store.get(old.id) == old
+    assert owner.get(old.id) == old
     assert (tmp_path / "out").read_text() == "previous result\n"
+    assert error.value.conflicts == (old,)
     manager.refresh(error.value.conflicts)
     run = configured_run(client, spec, tracked=manager)
     assert run.run().return_code == 0
-    assert manager.store.get(old.id).state is kkrunner.RunState.FINISHED
+    recovered = owner.get(old.id)
+    assert recovered.state is kkrunner.RunState.FINISHED
+    assert recovered.file_state is kkrunner.RunFileState.DONE
+    assert recovered.execution.backend_id == "old-native"
+    assert run.record.store is store
     assert manager.store.get(run.id).state is kkrunner.RunState.FINISHED
     assert (tmp_path / "out").read_text() == "new\n"
     if stale_submission:

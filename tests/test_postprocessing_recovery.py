@@ -164,6 +164,15 @@ def test_historical_retry_releases_global_locks_before_file_validation(tmp_path,
         files=capture_output_fixture(record.files),
     )
 
+    active = other.reserve(RunRecord.new(store=memory, directory=tmp_path, files=manifest))
+    monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
+    with memory.observation_lock(active):
+        with pytest.raises(DuplicateSubmissionError) as error:
+            manager.retry_postprocessing(failed, lambda _: pytest.fail("Conflicting retry started"))
+        assert error.value.conflicts == (active,)
+        assert disk.get(failed.id) == failed and memory.get(active.id) == active
+    other.forget(active, force=True)
+
     validating, release = Event(), Event()
     original_state = FileVersion.state
 
