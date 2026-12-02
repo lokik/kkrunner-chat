@@ -144,7 +144,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
         assert outputs[name].availability_state == "available"
         assert (local / name).read_text() == "original"
     for name, message in (("missing.dat", "not retrieved"), ("denied.dos", "cannot retrieve auxiliary"),
-                          ("verified.dat", "overwritten")):
+                          ("verified.dat", "expected digest")):
         assert outputs[name].availability_state == "failed"
         assert message in outputs[name].availability_message
         assert not (local / name).exists()
@@ -450,7 +450,7 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     if not valid:
         assert first.availability_message == second.availability_message
         if remote_content == "changed":
-            assert "overwritten" in first.availability_message
+            assert "expected digest" in first.availability_message
 
     if valid:
         assert version.is_current(path)
@@ -1321,7 +1321,7 @@ def test_collection_checks_previous_identity_before_and_after_publication(tmp_pa
     assert outputs.stdout.availability_state == "failed"
     assert outputs.stdout.version is original
     if transport == "real":
-        assert isinstance(error, OSError) and "overwritten" in str(error)
+        assert isinstance(error, OSError) and "expected digest" in str(error)
         assert not first.exists()
     else:
         assert confirmed.file_state is RunFileState.FAILED

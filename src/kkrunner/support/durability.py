@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from uuid import uuid4
+from kkrunner.files.staging import atomic_writer
 
 
 def fsync_directory(directory):
@@ -94,29 +94,16 @@ def durable_write_text(path, text):
     path = Path(path)
     if not path.is_file():
         durable_mkdir(path.parent)
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    descriptor = os.open(temporary, flags, 0o600)
-    try:
-        # Private creation mode prevents a wider-permission window before chmod.
+    with atomic_writer(path, mode=0o600) as stream:
         # Keep chmod best effort for filesystems that do not support it.
         try:
-            os.chmod(temporary, 0o600)
+            os.chmod(stream.name, 0o600)
         except OSError:
             pass
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            descriptor = None
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        if descriptor is not None:
-            os.close(descriptor)
-        temporary.unlink(missing_ok=True)
-        raise
-    # Replacement consumed the temporary name. A directory barrier failure
-    # must propagate without attempting to clean that name.
+        stream.write(text.encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
+    # Publication is complete; directory barrier errors must still propagate.
     fsync_directory(path.parent)
 
 

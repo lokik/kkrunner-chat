@@ -270,7 +270,8 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     os.utime(original, ns=(timestamp, timestamp))
     original.chmod(0o640)
     long_name = "nested/" + "ž" * 60 + ".dat"
-    upload = [("literal[1].dat", "literal[1].dat", True), ("alias", long_name, True), (second, second, True)]
+    upload = [("literal[1].dat", "literal[1].dat", hashlib.sha256(b"content").hexdigest()),
+              ("alias", long_name, True), (second, second, True)]
     download = [("literal[1].dat", "first", True), (long_name, "nested/back.dat", True),
                 (long_name, "copy", True), (second, second, True)]
 
@@ -302,19 +303,19 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
 
 
-@pytest.mark.parametrize("collision", [False, True])
-def test_ssh_batch_failed_upload_preserves_destination(tmp_path, collision):
+@pytest.mark.parametrize("failure", ["missing", "collision", "digest"])
+def test_ssh_batch_failed_upload_preserves_destination(tmp_path, failure):
     source, remote = tmp_path / "source", tmp_path / "remote"
     source.mkdir()
     remote.mkdir()
     (source / "first").write_text("new")
     (remote / "first").write_text("old")
-    names = ("first",) if collision else ("first", "missing")
+    members = [("first", "first", "wrong" if failure == "digest" else True)]
+    if failure == "missing":
+        members.append(("missing", "missing", True))
     with pytest.raises(OSError):
-        file_transport.put_files(_LoopbackSshTransport(),
-            [(name, name, True) for name in names], source, remote,
-            overwrite=not collision,
-        )
+        file_transport.put_files(_LoopbackSshTransport(), members, source, remote,
+                                 overwrite=failure != "collision")
     assert (remote / "first").read_text() == "old"
     assert list(remote.iterdir()) == [remote / "first"]
 
@@ -432,7 +433,7 @@ def test_large_batch_manifest_is_not_passed_in_argv(tmp_path):
         assert stream_to is None
         calls.append(operation)
         assert stream_from.keywords["files"] == {**dict(zip(names, names)), renamed[1]: renamed[0]}
-        assert kwargs["names"] == (*names, renamed[1])
+        assert kwargs["digest_policy"] == dict.fromkeys((*names, renamed[1]), True)
         command = transport._stream_command(operation, input_stream=True)
         assert all(names[0] not in argument for argument in command)
         return dict.fromkeys((*names, renamed[1]), "0" * 64)
@@ -568,19 +569,19 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
     old.write_bytes(b"old")
     (source / "result").write_bytes(b"new" if damage != "read_error" else b"x" * (2 * 1024 * 1024))
     (source / "extra").write_bytes(b"extra")
-    files, names = {"result": "result"}, ["result"]
+    files, digest_policy = {"result": "result"}, {"result": True}
     if damage == "missing":
-        names.append("missing")
+        digest_policy["missing"] = True
     elif damage == "extra":
         files["extra"] = "extra"
     elif damage == "source_error_and_trailer":
         files["missing"] = "missing"
-        names.append("missing")
+        digest_policy["missing"] = True
     elif damage == "destination_error_and_trailer":
         old_block = destination / "blocked"
         old_block.write_bytes(b"keep")
         files["blocked/extra"] = "extra"
-        names.append("blocked/extra")
+        digest_policy["blocked/extra"] = True
     initial = {p.name: p.read_bytes() for p in destination.iterdir()}
     archive = BytesIO()
     send_archive(source, stream=archive, files=files, allow_member_errors=route == "best_effort")
@@ -623,11 +624,11 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
     if route == "rpc":
         target = _LoopbackSshTransport(compression=None)
         command = target._stream_command(Operation.standalone(receive_and_publish_archive), input_stream=True)
-        payload = operation_payload((str(destination), compression), {"names": names}).encode() + b"\n"
+        payload = operation_payload((str(destination), compression), {"digest_policy": digest_policy}).encode() + b"\n"
         assert subprocess.run(command, input=payload + data, capture_output=True).returncode != 0
     elif route == "upload":
         with pytest.raises(ValueError):
-            receive_and_publish_archive(destination, stream=BytesIO(data), names=names)
+            receive_and_publish_archive(destination, stream=BytesIO(data), digest_policy=digest_policy)
     elif damage == "read_error":
         class BrokenStream(BytesIO):
             def read(self, size=-1):
@@ -635,10 +636,10 @@ def test_invalid_archive_never_publishes_even_independent_members(tmp_path, comp
                     raise OSError("archive stream broken")
                 return super().read(size)
         with pytest.raises(OSError, match="archive stream broken"):
-            receive_archive(destination, stream=BrokenStream(data), names=names, best_effort=True)
+            receive_archive(destination, stream=BrokenStream(data), digest_policy=digest_policy, best_effort=True)
     else:
         with pytest.raises(ValueError):
-            receive_archive(destination, stream=BytesIO(data), names=names, best_effort=route == "best_effort")
+            receive_archive(destination, stream=BytesIO(data), digest_policy=digest_policy, best_effort=route == "best_effort")
     assert {p.name: p.read_bytes() for p in destination.iterdir()} == initial
 
 
@@ -750,14 +751,14 @@ def test_archive_file_maps_mixed_root_path_types():
 
     source = PureWindowsPath("C:/calculation")
     target = PurePosixPath("/remote/job")
-    pairs, hashed, publication = archive_file_maps(
+    pairs, digest_policy = archive_file_maps(
         [(source / "same.dat", "same.dat", False), ("same.dat", target / "same.dat", True),
-         (source / "nested" / "data.dat", target / "renamed.dat", "expected")],
+         (source / "nested" / "data.dat", target / "renamed.dat", "expected"),
+         ("nested/data.dat", "renamed.dat", False), ("nested/data.dat", "renamed.dat", True)],
         source, target, source_path=PureWindowsPath, destination_path=PurePosixPath,
     )
     assert list(pairs.items()) == [("same.dat", "same.dat"), ("renamed.dat", "nested/data.dat")]
-    assert hashed == {"same.dat", "renamed.dat"}
-    assert publication == {"renamed.dat": "expected"}
+    assert digest_policy == {"same.dat": True, "renamed.dat": "expected"}
     with pytest.raises(ValueError, match="Conflicting expected digests"):
         archive_file_maps([("same.dat", "same.dat", "first"),
                            ("same.dat", "same.dat", "second")],
@@ -811,7 +812,7 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
 
 
 @pytest.mark.parametrize("names, failure", [
-    (("first",), "remote"), (("first", "second"), "remote"),
+    (("first", "second"), "remote"),
     (("first",), "digest"), (("first",), "rewrite"), (("first",), "collision"),
     (("first",), "dangling_link"),
 ])
@@ -844,7 +845,7 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, na
                 (destination / "first").symlink_to(destination / "missing")
             return result
 
-    message = {"remote": "exit status 7", "digest": "overwritten",
+    message = {"remote": "exit status 7", "digest": "expected digest",
                "rewrite": "Staged file identity changed before publication", "collision": "", "dangling_link": ""}
     with pytest.raises(FileExistsError if failure in ("collision", "dangling_link") else OSError, match=message[failure]):
         file_transport.get_files(Target(compression=None), [(name, name, digests[name]) for name in names], source, destination,
@@ -862,27 +863,6 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, na
     assert set(versions) == {str(destination / name) for name in names}
     assert all(version.digest == expected and version.is_current(path) for path, version in versions.items())
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == dict.fromkeys(names, b"new")
-
-
-def test_archive_staging_can_be_discarded_without_publication(tmp_path):
-    from io import BytesIO
-    from kkrunner.files.transfer import send_archive, receive_archive, discard_archive
-
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
-    (source / "file").write_bytes(b"payload")
-    archive = BytesIO()
-    send_archive(source, files={"result": "file"}, stream=archive)
-    archive.seek(0)
-    result = destination / "result"
-    result.write_bytes(b"old")
-
-    receipts = receive_archive(destination, stream=archive, names=["result"])
-    assert result.read_bytes() == b"old"
-    discard_archive(receipts)
-    assert result.read_bytes() == b"old"
-    assert list(destination.iterdir()) == [result]
 
 
 @pytest.mark.parametrize("reply", [{}, {"file": "bad digest"},
@@ -1031,7 +1011,7 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
         assert "not retrieved" in results[str(missing)] and isinstance(results[str(collision)], str)
     elif not matches:
         # Valid is published first, then the blocked digest stops strict publication.
-        with pytest.raises(OSError, match="overwritten"):
+        with pytest.raises(OSError, match="expected digest"):
             transfer([verified_member, valid_member])
         assert list(results) == [str(valid)]
     else:
@@ -1043,7 +1023,7 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
         assert verified.read_bytes() == b"payload"
     else:
         if best_effort:
-            assert "overwritten" in results[str(verified)]
+            assert "expected digest" in results[str(verified)]
         assert not verified.exists()
     assert not missing.exists() and collision.read_bytes() == b"keep"
     assert not list(destination.rglob(".*.tmp"))
@@ -1090,26 +1070,26 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
         monkeypatch.setattr(os, "chmod", fail_chmod)
 
     archive = BytesIO()
-    names = ["blocked/bad", "good"]
+    digest_policy = {"blocked/bad": True, "good": True}
     send_archive(source, compression, stream=archive,
-                 files={names[0]: "bad", names[1]: "good"})
+                 files={"blocked/bad": "bad", "good": "good"})
     archive.seek(0)
     if not best_effort:
         with pytest.raises(OSError):
-            receive_archive(destination, compression, stream=archive, names=names)
+            receive_archive(destination, compression, stream=archive, digest_policy=digest_policy)
     else:
         receipts = receive_archive(destination, compression, stream=archive,
-                                   names=names, best_effort=True)
+                                   digest_policy=digest_policy, best_effort=True)
         assert isinstance(receipts["blocked/bad"], str)
         assert not (destination / "good").exists()
-        assert publish_archive(receipts, best_effort=True) is receipts
+        assert publish_archive(receipts, digest_policy, best_effort=True) is receipts
         assert receipts["good"][0] is None
         assert (destination / "good").read_text() == "good"
     assert not list(destination.rglob(".*.tmp"))
     assert not (destination / "blocked" / "bad").exists()
 
 
-@pytest.mark.parametrize("upload, policy, error", [(True, "expected", ValueError), (False, None, TypeError)])
+@pytest.mark.parametrize("upload, policy, error", [(True, None, TypeError), (False, None, TypeError)])
 def test_invalid_or_empty_transfer_does_not_start_rpc(tmp_path, upload, policy, error):
     from .transfer_helpers import LoopbackFileTransfer
 

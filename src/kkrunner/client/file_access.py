@@ -46,7 +46,7 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, e
         previous, digest, aliases = transfers.get(destination, (remote, None, []))
         if previous != remote:
             raise ValueError(f"Different result sources map to {destination}")
-        for key in (path, destination):
+        for key in (path,) if path == destination else (path, destination):
             version = version_at(key) if version_at is not None else None
             if version is None or version.digest is None:
                 continue

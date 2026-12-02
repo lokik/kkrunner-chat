@@ -54,27 +54,23 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
     source_root, destination_root = (local, remote) if upload else (remote, local)
     source_path, destination_path = (Path, PurePosixPath) if upload else (PurePosixPath, Path)
-    members, hashed, publication = archive_file_maps(
+    members, digest_policy = archive_file_maps(
         files, source_root, destination_root,
         source_path=source_path, destination_path=destination_path,
     )
-    expected = members.keys()
-    if upload and publication:
-        raise ValueError("Expected digests apply to download publication only")
     if not members:
         return {} if results is None else results
-    selection = True if hashed == expected else sorted(hashed)
     compression = archive_compression(target)
     if upload:
         digests = target.call_stream(
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
-            names=tuple(members), digest=selection, overwrite=overwrite,
+            digest_policy=digest_policy, overwrite=overwrite,
             stream_from=partial(send_archive, source_root, compression=compression, files=members),
         )
-        if not isinstance(digests, dict) or digests.keys() != expected:
+        if not isinstance(digests, dict) or digests.keys() != digest_policy.keys():
             raise OSError("Incomplete file transfer receipt")
         for name, value in digests.items():
-            if name in hashed:
+            if digest_policy[name] is not False:
                 if (not isinstance(value, str) or len(value) != 64
                         or any(ch not in "0123456789abcdef" for ch in value)):
                     raise OSError("Invalid file transfer digest")
@@ -90,7 +86,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         nonlocal receipts
         # Keep ownership even if the RPC fails after the callback returns.
         receipts = receive_archive(destination_root, compression, stream=stream,
-                                   names=members, digest=selection, best_effort=best_effort)
+                                   digest_policy=digest_policy, best_effort=best_effort)
 
     try:
         target.call_stream(
@@ -101,7 +97,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
         discard_archive(receipts)
         raise
     try:
-        publish_archive(receipts, overwrite=overwrite, expected_digests=publication, best_effort=best_effort)
+        publish_archive(receipts, digest_policy, overwrite=overwrite, best_effort=best_effort)
     finally:
         for name in members:
             if name not in receipts:
@@ -117,7 +113,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
 
 
 def put_files(target, files, source_directory, destination_directory, *, overwrite=True):
-    """Upload (source, destination, hash contents: bool) members."""
+    """Upload exact members with the same digest policy as downloads."""
     return _transfer_files(target, files, source_directory, destination_directory,
                            upload=True, overwrite=overwrite)
 
@@ -153,6 +149,9 @@ def snapshot_file(target, source, *, destination=None, source_directory=None, sh
     def read(*, stream):
         return stream.read()
 
+    if destination is not None:
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
     with (nullcontext(None) if destination is None else atomic_writer(destination)) as output:
         if target.is_local or shared_filesystem:
             result = stream_snapshot(source, source_directory, stream=output)
@@ -162,4 +161,4 @@ def snapshot_file(target, source, *, destination=None, source_directory=None, sh
                 None if source_directory is None else os.fsdecode(source_directory),
                 stream_to=read if output is None else lambda *, stream: shutil.copyfileobj(stream, output),
             )
-        return result if destination is None else Path(destination)
+        return result if destination is None else destination
