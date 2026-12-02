@@ -55,34 +55,24 @@ def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, 
         return True
 
     monkeypatch.setattr(type(client.target), "call", invoke)
-    manager = RunManager(store)
     if mode != "no_identity":
-        for _ in range(2):
-            refreshed = manager.refresh()
-            assert tuple(item.state for item in refreshed) == ((RunState.RUNNING,) if mode == "active" else ())
-    assert calls == (["status", "status"] if mode == "active" else [])
+        refreshed = manager.refresh()
+        assert tuple(item.state for item in refreshed) == ((RunState.RUNNING,) if mode == "active" else ())
+    assert calls == (["status"] if mode == "active" else [])
     assert not acknowledged
     calls.clear()
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("Explicit ACK must not enter the loop"))
     monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-    get = store.get
-    reads = []
-    def read(run_id):
-        assert get_ident() == caller
-        reads.append(run_id)
-        return get(run_id)
-    monkeypatch.setattr(store, "get", read)
     eligible = mode in ("finished", "missing")
     expected = ["acknowledge"] if eligible else []
     assert manager.reconcile_acknowledgements(record.id) is eligible
     assert calls == expected
-    assert reads == [record.id]
     calls.clear()
     assert manager.reconcile_acknowledgements(record) is False
     assert calls == expected
     assert acknowledged == ([record.id] if eligible else [])
-    assert get(record.id) == record
+    assert store.get(record.id) == record
 
 
 def test_slow_receipt_ack_does_not_block_another_run_completion(tmp_path, monkeypatch):

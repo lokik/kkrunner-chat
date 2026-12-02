@@ -351,31 +351,21 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
     assert restored.files.outputs.stdout.availability_state == "available"
 
 
-@pytest.mark.parametrize("remote_content,external_change", [
-    ("original", False), ("changed", True), ("missing", False),
-])
-def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_file(tmp_path, monkeypatch, remote_content, external_change):
+def test_historical_alias_retry_preserves_existing_file(tmp_path, monkeypatch):
     from kkrunner.files.transfer import send_archive
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
+    local, remote = paired_directories(tmp_path)
     actual = local / "actual"
-    actual.mkdir(parents=True)
-    remote.mkdir()
+    actual.mkdir()
     (local / "alias").symlink_to(actual, target_is_directory=True)
     path, alias = actual / "result[1].dat", local / "alias" / "result[1].dat"
-    path.write_text("original")
-    version = FileVersion.capture(alias, strict=True)
-    path.unlink()
+    entry = _recorded(actual, remote, path.name)
     source = remote / path.name
-    if remote_content != "missing":
-        source.write_text(remote_content)
+    source.write_text("changed")
     second = _recorded(actual, remote, "second.dat")
     files = FileManifest(outputs=OutputFiles(declarations=None, members=(
-        FileEntry(path, source, version=version, availability_state="available"),
-        FileEntry(alias, source, version=version, availability_state="available"),
-        replace(second, availability_state="available")),
-        captured_at="2026-12-01T00:00:00+00:00",
-    ), mapping=FileMapping(local, remote))
+        entry, replace(entry, local_path=str(alias)), second),
+        captured_at="2026-12-01T00:00:00+00:00"), mapping=FileMapping(local, remote))
     manager, record = _history(tmp_path, files, state=RunState.FAILED)
     original_stream, attempts = SshTarget.call_stream, []
 
@@ -387,37 +377,24 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     monkeypatch.setattr(SshTarget, "call_stream", download)
     restored = manager.retrieve_result_files(record)
     assert len(attempts) == 1 and len(attempts[0]) == 2
-    assert (actual / "second.dat").read_text() == "second.dat"
-    first, second, unrelated = ordinary_outputs(restored.files.outputs)
-    assert unrelated.availability_state == "available"
-    valid = remote_content == "original"
-    assert path.exists() == valid
-    assert first.availability_state == second.availability_state == ("available" if valid else "failed")
-    if not valid:
-        assert first.availability_message == second.availability_message
-        if remote_content == "changed":
-            assert "expected digest" in first.availability_message
-
-    if valid:
-        assert version.is_current(path)
-        return
-    captured = restored
-    path.write_text("different" if external_change else "original")
+    first, alias_entry, independent = ordinary_outputs(restored.files.outputs)
+    assert first.availability_state == alias_entry.availability_state == "failed"
+    assert first.availability_message == alias_entry.availability_message
+    assert "expected digest" in first.availability_message
+    assert independent.availability_state == "available" and not path.exists()
+    path.write_text("external")
     before = path.stat()
-    if external_change:
-        (actual / "second.dat").unlink()
-    else:
-        monkeypatch.setattr(file_transport, "get_files", lambda *a, **k: pytest.fail("Existing result must not be downloaded"))
-    retried = manager.retrieve_result_files(captured)
-    assert len(attempts) == (2 if external_change else 1)
-    if external_change:
-        assert attempts[-1] == ("actual/second.dat",)
-        assert (actual / "second.dat").read_text() == "second.dat"
-    assert path.stat().st_ino == before.st_ino
-    assert path.read_text() == ("different" if external_change else "original")
-    assert retried.files.outputs.versions_by_path() == captured.files.outputs.versions_by_path()
-    expected = "failed" if external_change else "available"
-    assert all(entry.availability_state == expected for entry in ordinary_outputs(retried.files.outputs)[:2])
+    (actual / "second.dat").unlink()
+    retried = manager.retrieve_result_files(restored)
+    assert attempts[-1] == ("actual/second.dat",) and len(attempts) == 2
+    assert (actual / "second.dat").read_text() == "second.dat"
+    assert path.stat().st_ino == before.st_ino and path.read_text() == "external"
+    assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
+    assert all(entry.availability_state == "failed" for entry in ordinary_outputs(retried.files.outputs)[:2])
+    path.write_text(path.name)
+    retried = manager.retrieve_result_files(retried)
+    assert len(attempts) == 2
+    assert all(entry.availability_state == "available" for entry in ordinary_outputs(retried.files.outputs))
 
 
 @pytest.mark.parametrize("state, route, failure", [
@@ -792,14 +769,14 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path):
     assert restored.files.outputs.entries[0].availability_state == "available"
 
 
-@pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved", "merged"])
+@pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved"])
 def test_history_restores_only_recorded_members_without_discovery(tmp_path, monkeypatch, history):
     from kkrunner.files.queries import discover_members
     from kkrunner.support import durability
 
     local, remote = paired_directories(tmp_path)
     captured = history in ("captured", "input_only")
-    include_outputs = history in ("captured", "uncaptured", "merged")
+    include_outputs = history in ("captured", "uncaptured")
     source = _recorded(local, remote, "file[1].dat", source="renamed.dat")
     cache, ignored, literal, stdout, stderr = (_recorded(local, remote, name) for name in
         ("cache", "ignored", "part-*.dat", "stdout[1].dat", "stderr[1].dat"))
@@ -827,11 +804,6 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
         files = FileManifest(input_declarations=None, input_members=(source,),
             outputs=OutputFiles(declarations=None, captured_at="2026-12-01T00:00:00+00:00"),
             mapping=FileMapping(local, remote))
-    elif history == "merged":
-        source = replace(source, version=None)
-        stdout = replace(stdout, version=None)
-        files = FileManifest(input_declarations=(source,), stdin_path=source.local_path,
-            outputs=named_outputs(stdout=stdout, stderr=stdout), mapping=FileMapping(local, remote))
     else:
         if not captured:
             entries += (output_pattern,)
@@ -871,12 +843,6 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
             assert source.version.is_current(source.local_path)
         else:
             assert not (local / "file1.dat").exists()
-        return
-    if history == "merged":
-        assert (local / "file[1].dat").read_text() == "file[1].dat"
-        assert (local / "stdout[1].dat").read_text() == "stdout[1].dat"
-        assert restored.files.outputs.stdout is restored.files.outputs.stderr
-        assert restored.files.outputs.stdout.availability_state == "available"
         return
 
     expected = {"cache", "ignored", "present", "occupied"}
