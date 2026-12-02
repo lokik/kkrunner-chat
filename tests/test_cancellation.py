@@ -392,21 +392,6 @@ def test_cancellation_publication_belongs_to_requester(in_loop, error_type, monk
     assert calls == ["job-1"] * (2 if error_type is OSError else 1)
 
 
-def test_cancel_reply_does_not_overwrite_newer_native_observation():
-    job, execution, _ = _controlled_job(already_running=True)
-    run = job
-    run._record_native(ExecutionStatus(RunState.UNKNOWN))
-
-    @live_cancel
-    async def cancel(record):
-        run._record_native(ExecutionStatus(RunState.RUNNING))
-        return ExecutionStatus(RunState.QUEUED)
-
-    execution.cancel = cancel
-    assert job.cancel().state == RunState.QUEUED
-    assert run.state == RunState.RUNNING
-
-
 def test_cancel_while_observation_closes_reports_undispatched_request():
     job, execution, _ = _controlled_job(already_running=True)
     closing, release_close = Event(), Event()

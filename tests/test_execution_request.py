@@ -398,6 +398,12 @@ def test_execution_request_is_json_native_with_explicit_mpi_launcher(tmp_path, b
         validate_request(dict(request, mpi=dict(request["mpi"], required=False)))
 
 
+
+    request["mpi"]["launcher"].append("extra")
+    assert spec.mpi.launcher == ("mpiexec", "-n", "4")
+    assert spec.argv == ("program", "arg")
+
+
 @pytest.mark.parametrize("field", ["protected_declarations", "output_declarations"])
 def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(tmp_path, field):
     from kkrunner.backends.support.messages import validate_request

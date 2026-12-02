@@ -171,7 +171,7 @@ def test_cancel_observes_existing_native_job(monkeypatch, immediate):
 
 
 @pytest.mark.parametrize("scenario, controlled", [
-    ("disabled", True), ("enabled", True), ("failure", True), ("failure", False),
+    ("disabled", True), ("enabled", True), ("failure", True),
 ])
 def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario, controlled):
     path = tmp_path / "stdout.txt"

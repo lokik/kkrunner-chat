@@ -38,13 +38,16 @@ def test_local_direct_merged_named_output_replaces_artifact_once(tmp_path, detac
     path = tmp_path / "nested" / "out"
     path.parent.mkdir()
     path.write_bytes(b"old\n")
+    alias = tmp_path / "previous"
+    alias.hardlink_to(path)
     spec = ExecutionSpec.from_declarations(
         [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],directory=tmp_path, output_file=path, error_file="nested/out")
     with path.open("rb") as previous:
         run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         assert run.run().return_code == 0
         assert sorted(path.read_bytes().splitlines()) == [b"err", b"out"]
-        assert previous.read() == b"old\n"
+        assert previous.read() == alias.read_bytes() == b"old\n"
+        assert not path.samefile(alias)
 
 
 @pytest.mark.parametrize("detached", [False, True])
