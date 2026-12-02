@@ -135,22 +135,10 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
         published = owned.update_files(files=captured, file_state=RunFileState.DONE)
         assert published.return_code == 7
         assert published.files == captured
+        assert owned.update_native(ExecutionStatus(RunState.RUNNING)).files == captured
         assert input_versions(published.files)[0].fingerprint == baseline.fingerprint
         assert input_versions(published.files)[0].digest == baseline.digest
     assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
-
-
-def test_stale_native_reply_preserves_captured_history(tmp_path):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    output.write_bytes(b"historical contents")
-    original = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0)),
-        processing_required=True))
-    running = save_snapshot(original, state=RunState.RUNNING)
-    completed = manager.collect_files(running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert completed.files.outputs.captured_at is not None
-    assert running.update_native(ExecutionStatus(RunState.RUNNING)).files == completed.files
 
 
 @pytest.mark.parametrize("present", [False, True])

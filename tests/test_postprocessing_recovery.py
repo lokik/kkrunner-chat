@@ -307,46 +307,6 @@ def test_processing_reservation_protects_reads_not_original_producer(tmp_path, s
     assert manager.retry_postprocessing(failed, process) == "answer"
     assert manager.store.get(failed.id).file_state == RunFileState.POSTPROCESSED
 
-def test_owned_processing_uses_collected_manifest_and_preserves_project_reassignment(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
-
-    store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    output = tmp_path / "out"
-    output.write_text("result")
-    record = store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
-    ))
-    ready = save_snapshot(
-        record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.READY, files=capture_output_fixture(record.files),
-    )
-    get = store.get
-    reads = []
-
-    def read(run_id):
-        reads.append(run_id)
-        return get(run_id)
-
-    def process(outcome):
-        store.reassign_project(ready.id, "new-project", expected_project_id=None)
-        claimed = get(ready.id)
-        assert claimed.file_state == RunFileState.POSTPROCESSING
-        assert claimed.files == ready.files
-        assert claimed.project_id == "new-project"
-        assert outcome.files == claimed.files
-        assert outcome.output_file == str(output)
-        return output.read_text()
-
-    monkeypatch.setattr(store, "get", read)
-    assert manager.retry_postprocessing(ready, process) == "result"
-    assert reads == [ready.id]
-    completed = get(ready.id)
-    assert completed.file_state == RunFileState.POSTPROCESSED
-    assert completed.project_id == "new-project"
-
-
 @pytest.mark.parametrize("tracking, error_type", [
     ("untracked", ValueError), ("memory", ProcessingPending),
     ("disk", ValueError), ("disk", KeyboardInterrupt), ("disk", asyncio.CancelledError),

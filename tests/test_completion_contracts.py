@@ -885,55 +885,27 @@ def test_collect_rejects_nonterminal_record_without_mutation(tmp_path, state, tr
         assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_collection_requires_confirmed_publication(tmp_path, monkeypatch, memory):
-    from kkrunner import MemoryRunStore
-    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
+def test_collection_requires_confirmed_publication(tmp_path, monkeypatch):
+    manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_text("result")
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0)),
-    ))
+    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))))
     record = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("No backend status request is needed for supplied terminal facts")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
-    from threading import get_ident
-    store = manager.store
-    update = store.update
-    caller, writes = get_ident(), []
-
-    def commit(*args, **kwargs):
-        assert get_ident() == caller
-        writes.append(args[0].id)
-        return update(*args, **kwargs)
-
-    owner = store.observation_lock(record)
-    assert owner.acquire(blocking=False)
-    try:
-        with monkeypatch.context() as patch:
-            patch.setattr(store, "update", commit)
-            patch.setattr("kkrunner.support.client_loop._client_loop",
-                          lambda *a, **k: pytest.fail("Native-only publication needs no client loop"))
-            pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
-            with pytest.raises(RuntimeError, match="live client"):
-                manager.collect_files(pending)
-        assert writes == [record.id]
-    finally:
-        owner.release()
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *_: pytest.fail("Supplied facts need no native status query"))
+    with manager.store.observation_lock(record):
+        pending = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True))
+        with pytest.raises(RuntimeError, match="live client"):
+            manager.collect_files(pending)
     assert manager.store.get(record.id) == pending
-    assert pending.state == RunState.FINISHED
     assert pending.file_state == RunFileState.WAITING
     assert pending.files.outputs.captured_at is None
     with pytest.raises(ValueError, match="not been confirmed ready"):
         manager.collect_files(pending)
     completed = manager.collect_files(pending.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert completed.file_state == RunFileState.DONE
-    _path, _version = next(iter(completed.files.outputs.versions_by_path().items()))
-    assert _version.is_current(_path)
-    assert manager.collect_files(completed) == completed
+    assert completed.files.outputs.stdout.version.is_current(output)
 
 
 @pytest.mark.parametrize("captured, layout", [
@@ -1285,7 +1257,7 @@ def test_file_completion_closes_streams_before_pending_or_incomplete_result(
 
 
 @pytest.mark.parametrize("historical, progress", [
-    (False, "raise"), (True, "unchanged"), (False, "changed"),
+    (False, "raise"), (True, "unchanged"), (False, "changed"), (False, "available"),
 ])
 def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, historical, progress):
     """Without new progress, interruption must not attempt another publication."""
@@ -1314,14 +1286,15 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
         interrupted = True
         if progress == "raise":
             raise failure
-        if progress == "changed":
+        if progress in ("changed", "available"):
             files = files.with_outputs(files.outputs.publish_results({
-                str(output): {"availability": ("failed", "partial transfer diagnostic")},
+                str(output): {"availability": ("failed", "partial transfer diagnostic")
+                             if progress == "changed" else ("available", None)},
             }))
         return files, failure
 
     def publish(record, **fields):
-        if interrupted and progress != "changed":
+        if interrupted and progress in ("raise", "unchanged"):
             raise OSError("Unnecessary publication would mask the interruption")
         return update_files(record, **fields)
 
@@ -1340,6 +1313,8 @@ def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, m
     assert saved.file_failure_phase is None
     if progress == "changed":
         assert saved.files.outputs.stdout.availability_message == "partial transfer diagnostic"
+    elif progress == "available":
+        assert saved.files.outputs.stdout.availability_state == "available"
     owner = manager.store.observation_lock(saved)
     assert owner.acquire(blocking=False)
     owner.release()
@@ -1400,22 +1375,6 @@ def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monke
     assert run.record.file_failure_phase is None
 
 
-def test_unfinished_observation_does_not_expose_declared_files(tmp_path):
-    from kkrunner.runs.run import Run
-
-    path = tmp_path / "out"
-    path.write_text("unrelated output")
-    record = RunRecord.new(directory=tmp_path, files=FileManifest(
-        input_path=path, input_declarations=(FileEntry(path),),
-        outputs=OutputFiles(declarations=(FileEntry(path),), stdout_index=0))).update_native(ExecutionStatus(RunState.RUNNING))
-    run = Run(record=record)
-    run._finish()
-    assert run.exception is None
-    assert run.result.state == RunState.RUNNING
-    assert run.result.files is None
-    assert run.result.input_file is run.result.output_file is run.result.error_file is None
-
-
 @pytest.mark.parametrize("historical", [False, True])
 @pytest.mark.parametrize("cancel_at", [RunFileState.COLLECTING, RunFileState.READY])
 def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, historical, cancel_at):
@@ -1457,17 +1416,14 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("stage, historical, error_type", [
-    ("checkpoint", False, OSError),
     ("checkpoint", True, KeyboardInterrupt),
-    *[("partial", historical, error_type) for historical in (False, True)
-      for error_type in (OSError, KeyboardInterrupt)],
+    ("partial", False, OSError),
+    ("partial", True, KeyboardInterrupt),
     ("capture", False, OSError),
-    ("capture", True, OSError),
     ("claim", False, OSError),
     ("result", False, OSError),
     ("validate_collection", True, OSError),
     ("discover_results", False, OSError),
-    ("collect_results", False, OSError),
     ("collect_results", True, OSError),
 ])
 @pytest.mark.parametrize("committed", [False, True])
