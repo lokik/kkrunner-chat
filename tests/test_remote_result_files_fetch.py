@@ -570,12 +570,13 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
         (remote / second.name).unlink()
     (remote / "second-later.dat").write_text("not selected")
     if scenario == "required":
-        for _ in range(2):
+        for retry in (False, True):
+            if retry:
+                session.files = session.files.with_outputs(session.files.outputs.publish_results(retry_failed=True))
             with pytest.raises(FileNotFoundError, match="disappeared"):
                 collect_fixture(session, sync=False)
             assert session.files.outputs.captured_at is None
             assert all(entry.availability_state == "failed" for entry in session.files.outputs.entries)
-            session.files = session.files.with_outputs(session.files.outputs.publish_results(retry_failed=True))
     elif scenario == "changed" and role == "output":
         with pytest.raises(FileVersionCaptureError):
             collect_fixture(session, sync=False)
@@ -587,8 +588,11 @@ def test_frozen_collection_preserves_published_members_and_requirements(tmp_path
             assert all(entry.availability_state == "available" for entry in completed.outputs.caches)
         else:
             assert [entry.availability_state for entry in completed.outputs.entries] == ["available", "skipped"]
+    versions = session.files.outputs.versions_by_path()
     if version is not None:
-        assert session.files.outputs.versions_by_path() == {str(first): version}
+        assert versions[str(first)] == version
+    if scenario != "changed":
+        assert versions == ({str(first): version} if version is not None else {})
     if scenario == "changed":
         assert first.read_text() == "another producer"
         assert second.read_text() == second.name
