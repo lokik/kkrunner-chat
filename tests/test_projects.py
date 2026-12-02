@@ -36,26 +36,11 @@ def _save_while_locked(directory, project_id, started, finished):
     finished.set()
 
 
-def test_relative_repository_keeps_projects_and_run_store_in_same_namespace(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    repository = ProjectRepository("projects")
-    project = repository.create("Original")
-    other = tmp_path / "other"
-    other.mkdir()
-    monkeypatch.chdir(other)
-
-    assert repository.project(project.id) == project
-    saved = repository.save(project.modify(name="Updated"))
-    assert ProjectRepository(tmp_path / "projects").project(project.id) == saved
-    assert repository.run_store.directory == tmp_path.resolve() / "projects_runs"
-    assert not (other / "projects").exists()
-
-
-
-def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
+def test_repository_validates_parent_and_persists_declared_schema(tmp_path, monkeypatch):
     from uuid import UUID
 
-    repository = ProjectRepository(tmp_path / "projects")
+    monkeypatch.chdir(tmp_path)
+    repository = ProjectRepository("projects")
     assert repository.projects() == () and not repository.directory.exists()
     parent = repository.create("Parent", directory=tmp_path / "parent")
     (tmp_path / "child").symlink_to(tmp_path / "physical", target_is_directory=True)
@@ -74,7 +59,14 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
                                     ({"directory": 123}, TypeError, "directory")):
         with pytest.raises(error, match=message):
             child.modify(**changes)
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    assert repository.project(parent.id) == parent
     saved = repository.save(parent.modify(name="Renamed", directory=None))
+    assert ProjectRepository(tmp_path / "projects").project(parent.id) == saved
+    assert repository.run_store.directory == tmp_path.resolve() / "projects_runs"
+    assert not (other / "projects").exists()
     assert set(repository.projects()) == {saved, child}
     records = {path.stem: json.loads(path.read_text()) for path in repository.directory.glob("*.json")}
     assert records == {
