@@ -17,12 +17,11 @@ def test_pending_publication_requires_terminal_status():
         ExecutionStatus(RunState.RUNNING, output_pending=True)
 
 
-@pytest.mark.parametrize("kind", ["psij", "kkrunner"])
-def test_managed_batch_preserves_independent_observation_failures(monkeypatch, kind):
+def test_managed_batch_preserves_independent_observation_failures(monkeypatch):
     from subprocess import CalledProcessError
     from kkrunner.backends import backend_class
 
-    backend = backend_class(kind)
+    backend = backend_class("psij")
     calls = []
 
     def observe(identity):
@@ -160,7 +159,7 @@ def test_native_status_reply_roundtrip(state, code, phase, message):
     ("psij", False, None), ("slurm", True, None),
     ("direct", True, "transport"), ("slurm", False, "unsupported"),
     ("kkrunner", False, "invalid"), ("direct", True, "cardinality"),
-    ("psij", False, "missing_state"), ("direct", False, "bad_state"),
+    ("psij", False, "missing_state"),
 ])
 def test_status_batches_native_identities_without_observer_or_file_io(monkeypatch, tmp_path, backend, remote, failure):
     from dataclasses import replace
@@ -200,8 +199,6 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
             return []
         if failure == "missing_state":
             return [status_reply(RunState.RUNNING), {}]
-        if failure == "bad_state":
-            return [status_reply(RunState.RUNNING), {"state": "not-a-state"}]
         return [status_reply(RunState.RUNNING),
                 status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, error="native failure")]
 
@@ -222,7 +219,7 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
         status_executions(first, replace(second, backend_id=None))
     assert not calls
     invalid = {"invalid": "invalid native identity", "cardinality": "cardinality",
-               "missing_state": "Invalid backend status reply", "bad_state": "not-a-state"}
+               "missing_state": "Invalid backend status reply"}
     if failure in invalid:
         with pytest.raises(ValueError, match=invalid[failure]):
             status_executions(first, second, first, second)

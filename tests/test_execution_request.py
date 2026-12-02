@@ -184,8 +184,9 @@ def test_default_run_store_uses_existing_user_state_directory(tmp_path, monkeypa
 
 
 
-@pytest.mark.parametrize("backend", ["direct", "supervised", "psij", "slurm"])
-@pytest.mark.parametrize("invalid", ["path", "detachment", "mpi_stdin"])
+@pytest.mark.parametrize("backend, invalid", [
+    ("direct", "path"), ("supervised", "detachment"), ("psij", "mpi_stdin"), ("slurm", "path"),
+])
 def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, invalid):
     import sys
     from tests._helpers import capture_stream

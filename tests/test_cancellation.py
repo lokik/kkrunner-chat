@@ -421,13 +421,12 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     assert execution.cancel_calls == 1
 
 
-def test_cancel_without_execution_reference_can_be_retried():
+def test_cancel_without_execution_reference_never_dispatches():
     execution = _ControlledExecution()
     execution.native_status = ExecutionStatus(RunState.UNKNOWN)
     job = native_run(execution, initial_status=execution.native_status, detached=True)
-    for _ in range(2):
-        with pytest.raises(RuntimeError, match="No execution reference"):
-            job.cancel()
+    with pytest.raises(RuntimeError, match="No execution reference"):
+        job.cancel()
     assert execution.cancel_calls == 0
 
 

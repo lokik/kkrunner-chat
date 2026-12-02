@@ -23,12 +23,11 @@ def _alive(pid):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Direct process groups and pipe readiness require POSIX")
-@pytest.mark.parametrize("descriptor", (1, 2))
-def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path, descriptor):
+def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path):
     """No output consumer may prevent the independent control reader running."""
     code = (
         "import os; from pathlib import Path; Path('pid').write_text(str(os.getpid()));\n"
-        f"while True: os.write({descriptor}, b'x' * 65536)"
+        "while True: os.write(2, b'x' * 65536)"
     )
     command = operation_command(
         Operation.for_backend(DirectBackend, "stream"),

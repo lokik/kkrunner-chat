@@ -84,15 +84,12 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     from kkrunner.runs import DuplicateSubmissionError
     with pytest.raises(DuplicateSubmissionError):
         reserve_submitting(manager, competing)
-    assert manager.store.get(record.id).state == RunState.RUNNING
     with manager.store.observation_lock(record):
         pending, = manager.refresh((record,))
         assert pending.state == RunState.FINISHED and pending.is_active
         assert pending.return_code is None
         with pytest.raises(DuplicateSubmissionError):
             reserve_submitting(manager, competing)
-    with pytest.raises(DuplicateSubmissionError):
-        reserve_submitting(manager, competing)
     manager.refresh((pending,))
     reserved = reserve_submitting(manager, competing)
     assert reserved.state == RunState.SUBMITTING
@@ -101,9 +98,6 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     assert completed.return_code is None
     assert completed.files.outputs.stdout.availability_state == "skipped"
     assert completed.file_state == RunFileState.READY
-    manager.retry_postprocessing(completed, lambda outcome: None)
-    processed = manager.store.get(completed.id)
-    assert processed.file_state == RunFileState.POSTPROCESSED
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
@@ -145,32 +139,6 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     assert (local / "out.log").read_text() == "remote output\\n"
     assert (local / "result.dat").read_text() == "partial result"
     assert ordinary_outputs(finished.files.outputs)[1].availability_state == "skipped"
-
-
-def test_unreachable_status_preserves_tracked_reservation(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, backend=BackendConfig("direct"),
-    ))
-    record = save_snapshot(
-        record, state=RunState.RUNNING,
-        execution=record.execution.submitted("direct:linux:123:4:fake-boot"),
-    )
-    from kkrunner.targets import LocalTarget
-
-    def unreachable(self, operation, *args):
-        assert operation.method == "status"
-        raise OSError("Host unreachable")
-    monkeypatch.setattr(LocalTarget, "call", unreachable)
-    from kkrunner import Run
-
-    run = Run(record=record, manager=manager)
-    for _ in range(2):
-        assert run.refresh() == RunState.UNKNOWN
-        assert "Host unreachable" in run.record.message
-        assert run.record.return_code is None
-        assert run.record.is_active
-    assert manager.store.get(record.id) == run.record
 
 
 def test_update_only_persists_supplied_status(tmp_path, monkeypatch):

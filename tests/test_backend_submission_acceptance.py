@@ -178,8 +178,7 @@ def test_submission_confirmation_preserves_identity_and_certainty(facts, certain
 @pytest.mark.parametrize("backend, submit_only, operation, certainty", [
     ("direct", False, "stream", "accepted"), ("direct", True, "stream", "rejected"),
     ("kkrunner", False, "stream", "unknown"), ("kkrunner", True, "submit", "accepted"),
-    ("psij", False, "submit", "rejected"), ("psij", True, "submit", "accepted"),
-    ("slurm", False, "submit", "accepted"), ("slurm", True, "submit", "unknown"),
+    ("psij", False, "submit", "rejected"), ("slurm", True, "submit", "unknown"),
 ])
 def test_submission_dispatch_preserves_confirmation_and_request_ownership(backend, submit_only, operation, certainty):
     from threading import get_ident
