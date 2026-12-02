@@ -131,81 +131,58 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
     assert (tmp_path / "out.txt").read_text() == "finished\n"
 
 
-def test_detached_direct_can_stop_observing_without_stopping_process(tmp_path):
+@pytest.mark.parametrize("backend, detached", [(DirectBackend, True), (DirectBackend, False), (SupervisedBackend, False)])
+def test_stop_observation_respects_detachment(tmp_path, monkeypatch, backend, detached):
     from kkrunner import MemoryRunStore
-    marker = tmp_path / "completed"
-    gate = tmp_path / "continue"
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c",
-         "import pathlib,time; gate=pathlib.Path(%r); "
-         "deadline=time.monotonic()+5; "
-         "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
-         "pathlib.Path(%r).write_text('done')" % (str(gate), str(marker))),directory=str(tmp_path), output_file=str(tmp_path / "out.txt"))
-    manager = RunManager(MemoryRunStore())
-    run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager, detached=True)
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    accepted = Event()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.run, on_submitted=lambda _: accepted.set())
-        try:
-            assert accepted.wait(5)
-            run.stop_observation()
-            assert future.result(timeout=5).return_code is None
-        finally:
-            run.stop_observation()
-    try:
-        assert run.result.return_code is None
-        assert run.state == RunState.UNKNOWN
-        before = manager.store.get(run.id)
-        assert before.execution.backend_id
-        run.close()
-        assert manager.store.get(run.id) == before
-        assert not marker.exists()
-    finally:
-        gate.touch()
-    assert _eventually_exists(marker)
 
-
-@pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
-def test_attached_stops_listeners_but_drains_output(tmp_path, backend, monkeypatch):
-    from threading import Event
-
-    gate = tmp_path / "continue"
+    gate, marker = tmp_path / "continue", tmp_path / "completed"
     spec = ExecutionSpec.from_declarations(
         (sys.executable, "-u", "-c",
-         "import pathlib,time; print('ready', flush=True); "
-         "gate=pathlib.Path(%r); deadline=time.monotonic()+5; "
-         "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
-         "print('finished', flush=True)" % str(gate)),directory=str(tmp_path), output_file=str(tmp_path / "out.txt"))
+         "from pathlib import Path; import time\n"
+         "print('ready', flush=True)\n"
+         "deadline=time.monotonic()+10\n"
+         "while not Path('continue').exists() and time.monotonic()<deadline: time.sleep(.02)\n"
+         "Path('completed').touch(); print('finished', flush=True)"),
+        directory=tmp_path, output_file="out.txt")
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    run = configured_run(execution_configuration(backend), spec, detached=False, tracked=False)
-    ready = Event()
-    received = []
+    manager = RunManager(MemoryRunStore()) if detached else None
+    ready, received = Event(), []
 
     def listener(data, kind):
         received.append(data)
         if "ready" in data:
             ready.set()
 
-    from concurrent.futures import ThreadPoolExecutor
-    run.add_output_listener(listener)
+    run = configured_run(execution_configuration(backend), spec, detached=detached,
+                         tracked=manager if detached else False, output_listener=listener)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(run.run)
         try:
             assert ready.wait(5)
             run.stop_observation()
             run.stop_observation()
+            if detached:
+                assert future.result(timeout=5).return_code is None
+                assert run.state == RunState.UNKNOWN
+                before = manager.store.get(run.id)
+                assert before.execution.backend_id
+                run.close()
+                assert manager.store.get(run.id) == before
+                assert not marker.exists()
         finally:
             gate.touch()
-        assert future.result(timeout=5).return_code == 0
-    assert run.state == RunState.FINISHED
-    assert "finished" not in "".join(received)
-    assert (tmp_path / "out.txt").read_text() == "ready\nfinished\n"
+        if not detached:
+            assert future.result(timeout=5).return_code == 0
+            assert run.state == RunState.FINISHED
+            assert "finished" not in "".join(received)
+            assert (tmp_path / "out.txt").read_text() == "ready\nfinished\n"
+    assert _eventually_exists(marker)
 
 
-@pytest.mark.parametrize("use_pidfd", [False, True])
-def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeypatch, use_pidfd):
+@pytest.mark.parametrize("use_pidfd, cancel", [(False, False), (True, False), (False, True), (True, True)])
+def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeypatch, use_pidfd, cancel):
     import asyncio
     from kkrunner.backends.implementations.direct.process import wait_detached_process
 
@@ -221,7 +198,8 @@ def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeyp
         monkeypatch.delattr(os, "pidfd_open", raising=False)
 
     async def exercise():
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(.2); raise SystemExit(7)"])
+        child = subprocess.Popen([sys.executable, "-c",
+            "import time; time.sleep(10)" if cancel else "import time; time.sleep(.2); raise SystemExit(7)"])
         try:
             if use_pidfd:
                 loop = asyncio.get_running_loop()
@@ -233,7 +211,15 @@ def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeyp
                     return original(fd, *args)
 
                 monkeypatch.setattr(loop, "add_reader", add_reader)
-            assert await asyncio.wait_for(wait_detached_process(child), 5) == 7
+            waiter = asyncio.create_task(wait_detached_process(child))
+            if cancel:
+                await asyncio.sleep(0)
+                waiter.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await waiter
+                assert child.poll() is None
+            else:
+                assert await asyncio.wait_for(waiter, 5) == 7
             if use_pidfd:
                 assert len(readers) == 1
                 with pytest.raises(OSError):
@@ -242,26 +228,6 @@ def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeyp
             if child.poll() is None:
                 child.kill()
                 child.wait()
-
-    asyncio.run(exercise())
-
-
-def test_detached_native_wait_cancellation_releases_only_observation():
-    import asyncio
-    from kkrunner.backends.implementations.direct.process import wait_detached_process
-
-    async def exercise():
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
-        try:
-            waiter = asyncio.create_task(wait_detached_process(child))
-            await asyncio.sleep(0)
-            waiter.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await waiter
-            assert child.poll() is None
-        finally:
-            child.kill()
-            child.wait()
 
     asyncio.run(exercise())
 
