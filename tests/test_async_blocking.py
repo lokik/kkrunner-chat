@@ -11,94 +11,124 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
 
-@pytest.mark.parametrize("stage", ["preprocess", "submitted", "process"])
-def test_slow_callback_does_not_block_another_run(tmp_path, stage):
-    entered, release = Event(), Event()
+@pytest.mark.parametrize("stage, durable", [
+    ("preprocess", False), ("submitted", False), ("process", False),
+    ("completion", False), ("files", True), ("files", False),
+    ("capture", False), ("accepted", False), ("terminal", False),
+    ("input", False), ("discovery", False), ("output", False),
+])
+def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, caplog, stage, durable):
+    from concurrent.futures import ThreadPoolExecutor
+    from kkrunner import RunStore
+    from kkrunner.files import availability
+    from kkrunner.runs import run as run_module
+    from kkrunner.runs.records import RunRecord
 
-    def slow(*args):
-        entered.set()
-        assert release.wait(10)
-        return args[0] if args else None
-
+    manager = RunManager(RunStore(tmp_path / "history") if durable else MemoryRunStore())
     client = execution_configuration(DirectBackend)
-    options = {
-        "preprocess": {"preprocess": slow},
-        "process": {"process_result": slow},
-        "complete": {"callback": slow},
-    }.get(stage, {})
-    kwargs = {
-        "validate": {"validate_inputs": slow},
-        "submitted": {"on_submitted": slow},
-    }.get(stage, {})
-    first = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('first')"),directory=tmp_path, output_file="first.out"),
-        **options,
-    )
-    second = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('second')"),directory=tmp_path, output_file="second.out"),
-    )
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(first.run, **kwargs))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            result = await asyncio.wait_for(asyncio.to_thread(second.run), 5)
-            assert result.return_code == 0
-            assert not task.done()
-            assert not release.is_set()
-        finally:
-            release.set()
-            await asyncio.wait_for(task, 5)
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("stage", ["preprocess", "process"])
-def test_run_keeps_file_ownership_until_callback_returns(tmp_path, stage):
     entered, release = Event(), Event()
-    manager = RunManager(MemoryRunStore())
 
-    def work(*args):
+    def pause(*args):
         entered.set()
         assert release.wait(10)
+        if stage == "completion":
+            raise ValueError("callback failed")
         return args[0] if args else None
 
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('result')"),directory=tmp_path, output_file="out")
-    run = configured_run(execution_configuration(DirectBackend), 
-        spec, tracked=manager,
-        **({"preprocess": work} if stage == "preprocess" else {"process_result": work}),
-    )
+    source = tmp_path / "input"
+    source.write_text("data")
+    options = {
+        "preprocess": {"preprocess": pause},
+        "process": {"process_result": pause},
+        "completion": {"callback": pause},
+    }.get(stage, {})
+    first = configured_run(client, ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('first')"), directory=tmp_path,
+        input_file=source, output_file="first.out"), tracked=manager, **options)
+    second = configured_run(client, ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('second')"), directory=tmp_path,
+        output_file="second.out"))
+    if stage == "files":
+        update = RunRecord.update_files
 
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(run.run))
+        def publish(record, **fields):
+            if record.id == first.id and fields.get("file_state") == RunFileState.DONE:
+                pause()
+            return update(record, **fields)
+
+        monkeypatch.setattr(RunRecord, "update_files", publish)
+    elif stage == "capture":
+        capture = run_module.captured_outcome
+
+        def outcome(record):
+            if record.id == first.id:
+                pause()
+            return capture(record)
+
+        monkeypatch.setattr(run_module, "captured_outcome", outcome)
+    elif stage in ("accepted", "terminal"):
+        update = RunRecord.update_native
+
+        def publish(record, status, **fields):
+            accepted = fields.get("backend_id") is not None
+            if record.id == first.id and (accepted if stage == "accepted" else
+                                          status.state.is_terminal and not accepted):
+                pause()
+            return update(record, status, **fields)
+
+        monkeypatch.setattr(RunRecord, "update_native", publish)
+    elif stage in ("input", "discovery", "output"):
+        name = {"input": "snapshot_paths", "discovery": "local_manifest",
+                "output": "snapshot_result_files"}[stage]
+        original = getattr(availability, name)
+
+        def observe(*args, **kwargs):
+            if not entered.is_set():
+                pause()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(availability, name, observe)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        task = pool.submit(first.run, **({"on_submitted": pause} if stage == "submitted" else {}))
+        owner = None
         try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            owner = manager.store.observation_lock(run.record)
-            await asyncio.to_thread(run.cancel)
+            assert entered.wait(5)
+            if stage in ("preprocess", "process", "files", "capture"):
+                owner = manager.store.observation_lock(first.record)
+                assert not owner.acquire(blocking=False)
+            if stage in ("accepted", "terminal"):
+                first.stop_observation()
+            assert pool.submit(second.run).result(timeout=5).return_code == 0
+            if stage in ("preprocess", "process"):
+                pool.submit(first.cancel).result(timeout=5)
             assert not task.done()
-            assert not owner.acquire(blocking=False)
+            if owner is not None:
+                assert not owner.acquire(blocking=False)
         finally:
             release.set()
         if stage == "preprocess":
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(task, 5)
+                task.result(timeout=5)
         else:
-            assert (await asyncio.wait_for(task, 5)).return_code == 0
+            assert task.result(timeout=5).return_code == 0
+    record = manager.store.get(first.id)
+    assert record.state == (RunState.CANCELLED if stage == "preprocess" else RunState.FINISHED)
+    assert record.file_state == (RunFileState.POSTPROCESSED if stage == "process" else RunFileState.DONE)
+    assert not record.is_active
+    assert (tmp_path / "second.out").read_text() == "second\n"
+    if stage == "preprocess":
+        assert first.backend_id is None
+        assert not (tmp_path / "first.out").exists()
+    else:
+        assert (tmp_path / "first.out").read_text() == "first\n"
+        assert first.result.return_code == 0
+        assert first.exception is None
+    if stage == "completion":
+        assert "Completion observer failed" in caplog.text
+    if owner is not None:
         assert owner.acquire(blocking=False)
         owner.release()
-        record = manager.store.get(run.id)
-        if stage == "process":
-            assert record.file_state == RunFileState.POSTPROCESSED
-            assert run.result.return_code == 0
-        else:
-            assert record.state.value == "cancelled"
-            assert not record.is_active
-            assert run.backend_id is None
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -146,90 +176,6 @@ def test_cancel_during_reservation_adopts_committed_record(tmp_path, monkeypatch
         owner = manager.store.observation_lock(record)
         assert owner.acquire(blocking=False)
         owner.release()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("stage, memory", [
-    ("files", False), ("files", True), ("capture", True),
-    ("accepted", True), ("terminal", True),
-])
-def test_slow_publication_keeps_independent_run_responsive(tmp_path, monkeypatch, stage, memory):
-    from kkrunner import RunStore
-    from kkrunner.runs import run as run_module
-
-    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "history"))
-    client = execution_configuration(DirectBackend)
-    first = configured_run(client,
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('first')"),directory=tmp_path, output_file="first.out"),
-        tracked=manager,
-    )
-    second = configured_run(client,
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('second')"),directory=tmp_path, output_file="second.out"),
-    )
-    entered, release = Event(), Event()
-
-    def pause():
-        entered.set()
-        assert release.wait(10)
-
-    if stage == "files":
-        original = first._set_file_state
-
-        def publish(file_state, **fields):
-            if file_state == RunFileState.DONE:
-                pause()
-            return original(file_state, **fields)
-
-        monkeypatch.setattr(first, "_set_file_state", publish)
-    elif stage == "capture":
-        original = run_module.captured_outcome
-
-        def capture(record):
-            if record.id == first.id:
-                pause()
-            return original(record)
-
-        monkeypatch.setattr(run_module, "captured_outcome", capture)
-    else:
-        original = first._record_native
-
-        def publish(status, **kwargs):
-            block = (kwargs.get("backend_id") is not None if stage == "accepted"
-                     else status.state.is_terminal and kwargs.get("backend_id") is None)
-            if block:
-                with first._lock:
-                    pause()
-                    return original(status, **kwargs)
-            return original(status, **kwargs)
-
-        monkeypatch.setattr(first, "_record_native", publish)
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(first.run))
-        owner = None
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            if stage in ("files", "capture"):
-                owner = manager.store.observation_lock(first.record)
-                assert not owner.acquire(blocking=False)
-            else:
-                first.stop_observation()
-            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
-            assert not task.done()
-            if owner is not None:
-                assert not owner.acquire(blocking=False)
-        finally:
-            release.set()
-        assert (await asyncio.wait_for(task, 5)).return_code == 0
-        assert first.state == RunState.FINISHED
-        if owner is not None:
-            assert manager.store.get(first.id).file_state == RunFileState.DONE
-            assert first.result.return_code == 0
-            assert owner.acquire(blocking=False)
-            owner.release()
 
     asyncio.run(scenario())
 
@@ -285,50 +231,6 @@ def test_queued_cancel_during_submission_commit_does_not_block_other_run(tmp_pat
         owner = manager.store.observation_lock(record)
         assert owner.acquire(blocking=False)
         owner.release()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("stage", ["input", "discovery", "output"])
-def test_slow_local_file_observation_keeps_independent_run_responsive(tmp_path, monkeypatch, stage):
-    from kkrunner.files import availability
-
-    manager = RunManager(MemoryRunStore())
-    client = execution_configuration(DirectBackend)
-    source = tmp_path / "input"
-    source.write_text("data")
-    first = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('first')"),directory=tmp_path, input_file=source, output_file="first.out"),
-        tracked=manager,
-    )
-    second = configured_run(client, 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('second')"),directory=tmp_path, output_file="second.out"),
-    )
-    entered, release = Event(), Event()
-    name = {"input": "snapshot_paths", "discovery": "local_manifest",
-            "output": "snapshot_result_files"}[stage]
-    original = getattr(availability, name)
-
-    def slow(*args, **kwargs):
-        if not entered.is_set():
-            entered.set()
-            assert release.wait(10)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(availability, name, slow)
-
-    async def scenario():
-        task = asyncio.create_task(asyncio.to_thread(first.run))
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert (await asyncio.wait_for(asyncio.to_thread(second.run), 5)).return_code == 0
-            assert not task.done()
-        finally:
-            release.set()
-        assert (await asyncio.wait_for(task, 5)).return_code == 0
-        assert first.file_state == RunFileState.DONE
 
     asyncio.run(scenario())
 
