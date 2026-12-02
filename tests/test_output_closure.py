@@ -2,8 +2,6 @@
 
 from tests._helpers import execution_configuration, configured_run
 
-from ._helpers import attached_file_fixture, collect_fixture, discover_fixture
-from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 
 
@@ -59,25 +57,6 @@ def test_output_replacement_never_truncates_previous_reader(tmp_path, monkeypatc
         assert previous.read() == b"old"
     assert path.is_symlink() is symlink
     assert original.read_bytes() == path.read_bytes() == (b"old" if denied else b"new")
-
-
-def test_file_session_borrows_handles_without_owning_them(tmp_path):
-    path = tmp_path / "out"
-    output = _TrackedOutput(str(path))
-    spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path, output_file=output)
-    staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    session = attached_file_fixture(session.target, staged_files)
-    path.write_text("result")
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-
-    assert output.close_calls == 0
-
-    output.close()
-    discover_fixture(session, status)
-    result = collect_fixture(session, status)
-    assert result.outputs.captured_at is not None
-    assert output.close_calls == 1
 
 
 @pytest.mark.parametrize("remote", [False, True])

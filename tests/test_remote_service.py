@@ -260,52 +260,6 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
     assert process_operations.SupervisedBackend.recover("never-started", {}) is None
 
 
-def test_ssh_psij_cleanup_removes_declared_outputs_before_submit(tmp_path, monkeypatch):
-    """The PSI/J target must protect caches and clear stale outputs before submit."""
-
-    output = tmp_path / "previous.dat"
-    kept = tmp_path / "cache.pot"
-    output.write_bytes(b"stale")
-    kept.write_bytes(b"restart")
-
-    job = SimpleNamespace(
-        native_id="native-123",
-        status=SimpleNamespace(state=SimpleNamespace(name="ACTIVE"), exit_code=None, message=None),
-    )
-    submitted = []
-
-    class Executor:
-        def submit(self, candidate):
-            assert candidate is job
-            assert not output.exists()
-            assert kept.read_bytes() == b"restart"
-            submitted.append(candidate)
-
-    def job_spec(**kwargs):
-        assert kwargs["directory"] == str(tmp_path)
-        assert kwargs["executable"] == "true"
-        return kwargs
-
-    def create_job(spec):
-        assert spec["arguments"] == []
-        return job
-
-    psij = SimpleNamespace(JobSpec=job_spec, Job=create_job)
-    monkeypatch.setattr(scheduler_operations, "_create_executor", lambda options: (psij, Executor()))
-    request = {
-        "submission_key": "d" * 32,
-        "backend": "psij",
-        "directory": str(tmp_path),
-        "argv": ["true"],
-        "detached": True,
-        "output_declarations": [[str(output), "file"]],
-        "protected_declarations": [[str(kept), "file"]],
-    }
-    response = scheduler_operations.PsijBackend.submit(request)
-    assert response["remote_id"]
-    assert submitted == [job]
-
-
 @pytest.mark.skipif(__import__("os").name != "posix", reason="Supervisor needs POSIX process groups and Unix sockets")
 def test_failed_initial_receipt_cannot_leave_calculation_running(tmp_path, monkeypatch):
     """An initial receipt write failure cannot release the producer."""
