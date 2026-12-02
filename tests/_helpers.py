@@ -326,12 +326,14 @@ async def capture_stream(operation, argument, stdout=None, stderr=None, *, start
         await call.close()
 
 
-async def read_frames(source):
-    """Expose the actual wire decoder's messages for protocol tests."""
-    from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK
+async def read_frames(source, *, inherited=False):
+    """Decode a stream or the inherited body of an already started stream."""
+    from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK, STREAM_MAGIC
     from kkrunner.targets.calls import validate_message
 
     decoder = FrameDecoder(None)
+    if inherited:
+        list(decoder.feed(STREAM_MAGIC))
     while chunk := await source.read(MAX_CHUNK):
         for kind, offset, data in decoder.feed(chunk):
             validate_message(kind, data)
