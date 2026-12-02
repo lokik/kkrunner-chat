@@ -56,8 +56,6 @@ def process():
 
 
 def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
     manager = RunManager(RunStore(tmp_path / "runs"))
     local = tmp_path / "local"
     remote = tmp_path / "remote"

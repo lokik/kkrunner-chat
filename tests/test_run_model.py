@@ -1,3 +1,5 @@
+from kkrunner import ExecutionSpec
+from kkrunner import ExecutionSpec, FileSpec
 from kkrunner.runs.base import RunState
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
@@ -102,8 +104,6 @@ def test_file_models_reject_unknown_sync_policies(name):
     ),
 )
 def test_manifest_rejects_duplicate_file_roles(tmp_path, input_files, output_files, cache_files):
-    from kkrunner import ExecutionSpec
-
     with pytest.raises(ValueError, match="Duplicate file declaration"):
         ExecutionSpec.from_declarations(
             argv=("unused",),
@@ -120,8 +120,6 @@ def test_manifest_rejects_duplicate_file_roles(tmp_path, input_files, output_fil
 @pytest.mark.parametrize("colliding_role", ["stdout", "stderr", "output", "cache"])
 @pytest.mark.parametrize("taskfile", [False, True])
 def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role, taskfile):
-    from kkrunner import ExecutionSpec, FileSpec
-
     with pytest.raises(ValueError, match="Duplicate file declaration"):
         ExecutionSpec.from_declarations(
             argv=("unused",),
@@ -137,8 +135,6 @@ def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role,
 
 
 def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(tmp_path):
-    from kkrunner import ExecutionSpec, FileSpec
-
     spec = ExecutionSpec.from_declarations(
         ("unused",),
         directory=tmp_path,
@@ -160,8 +156,6 @@ def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(
 
 @pytest.mark.parametrize("case", ["primary-optional", "primary-alias", "optional-first", "required-first"])
 def test_input_declarations_cannot_disagree_on_requiredness(tmp_path, case):
-    from kkrunner import ExecutionSpec, FileSpec
-
     required = tmp_path / "main.inp"
     optional = FileSpec(required, optional=True)
     primary, inputs = {
@@ -179,8 +173,6 @@ def test_input_declarations_cannot_disagree_on_requiredness(tmp_path, case):
 @pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
 @pytest.mark.parametrize("invalid", [object(), 1])
 def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
-    from kkrunner import ExecutionSpec
-
     with pytest.raises(ValueError, match="named file or path"):
         ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{role: (invalid,)})
 
@@ -201,8 +193,6 @@ def test_working_directory_owns_local_normalization(tmp_path, monkeypatch):
 
 
 def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch):
-    from kkrunner import ExecutionSpec
-
     from kkrunner.files import FileMapping
 
     first = tmp_path / "first"
@@ -242,8 +232,6 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
     ("input_files", "inputs"), ("output_files", "outputs"), ("cache_files", "caches"),
 ])
 def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, group):
-    from kkrunner import ExecutionSpec, FileSpec
-
     literal = FileSpec("result[1].dat")
     pattern = FileSpec("result[1].dat", kind="pattern", optional=True)
     spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path / "work[1]", **{role: (
@@ -256,30 +244,14 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
     assert entries[0].local_path == entries[1].local_path
 
 
-@pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
+@pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files", "output_file"])
 def test_file_and_tree_declarations_still_conflict(tmp_path, role):
-    from kkrunner import ExecutionSpec, FileSpec
-
-    with pytest.raises(ValueError, match="Duplicate file declaration|Conflicting file kinds"):
-        ExecutionSpec.from_declarations(
-            ("true",),
-            directory=tmp_path,
-            **{role: (
-            FileSpec("same"), FileSpec("same", kind="directory"),
-        )},
-        )
-
-
-def test_directory_output_conflicts_with_named_stream(tmp_path):
-    from kkrunner import ExecutionSpec, FileSpec
-
-    with pytest.raises(ValueError, match="output stream collision"):
-        ExecutionSpec.from_declarations(
-            ("true",),
-            directory=tmp_path,
-            output_file="same",
-            output_files=(FileSpec("same", kind="directory"),),
-        )
+    tree = FileSpec("same", kind="directory")
+    declarations = {"output_file": "same", "output_files": (tree,)} if role == "output_file" else {
+        role: (FileSpec("same"), tree)}
+    match = "output stream collision" if role == "output_file" else "Duplicate file declaration|Conflicting file kinds"
+    with pytest.raises(ValueError, match=match):
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path, **declarations)
 
 
 @pytest.mark.parametrize("first,second,expected", [
