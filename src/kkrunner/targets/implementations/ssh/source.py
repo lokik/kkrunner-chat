@@ -82,17 +82,11 @@ def portable_bundle(*functions):
         if name in definitions:
             raise TypeError(f"Conflicting remote dependency identity: {fn.__module__}.{fn.__qualname__}")
         node = _function_node(fn, name=name)
-        aliases = [
-            ast.Assign(
-                targets=[ast.Name(id=binding, ctx=ast.Store())],
-                value=ast.Name(id=target, ctx=ast.Load()),
-            )
-            for binding, target in bindings.items()
-        ]
-        if aliases:
+        if bindings:
             index = int(ast.get_docstring(node, clean=False) is not None)
-            node.body[index:index] = aliases
-            ast.fix_missing_locations(node)
+            node.body[index:index] = ast.parse(
+                "\n".join(f"{binding} = {target}" for binding, target in bindings.items())
+            ).body
         definitions[name] = ast.unparse(node) + "\n"
         compiled[fn] = name
         return name
