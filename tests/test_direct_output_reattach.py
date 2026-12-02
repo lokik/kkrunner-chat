@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+from kkrunner.backends.implementations.direct.process import direct_identity
+
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets import LocalTarget, SshTarget
@@ -18,14 +20,6 @@ from .transfer_helpers import LoopbackSshTransport
 from kkrunner.targets.contracts import Operation
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
-
-
-def linux_identity(pid):
-    with open(f"/proc/{pid}/stat", encoding="ascii") as source:
-        ticks = int(source.read().rsplit(")", 1)[1].split()[19])
-    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
-        boot = source.read().strip()
-    return f"direct:linux:{pid}:{ticks}:{boot}"
 
 
 def test_direct_output_attachment_does_not_submit(tmp_path, monkeypatch):
@@ -63,7 +57,7 @@ def test_direct_follow_local_and_portable_ssh(tmp_path, remote, offset):
     )
     child = subprocess.Popen((sys.executable, "-c", script), start_new_session=True)
     try:
-        token = linux_identity(child.pid)
+        token = direct_identity(child.pid)
         transport = LoopbackSshTransport() if remote else LocalTarget()
         received = []
 
@@ -95,7 +89,7 @@ def test_stopping_direct_follow_does_not_cancel_calculation(tmp_path):
         start_new_session=True,
     )
     try:
-        token = linux_identity(child.pid)
+        token = direct_identity(child.pid)
         transport = LoopbackSshTransport()
 
         async def observe():
@@ -126,7 +120,7 @@ def test_direct_follow_waits_for_process_group(tmp_path):
     leader_code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child_code!r}])"
     leader = subprocess.Popen((sys.executable, "-c", leader_code), start_new_session=True)
     try:
-        token = linux_identity(leader.pid)
+        token = direct_identity(leader.pid)
         received = []
         result = asyncio.run(asyncio.wait_for(LocalTarget().follow(
             Operation.for_backend(DirectBackend, "follow"), token,

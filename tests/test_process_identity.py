@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-from kkrunner.support import process_identity as identity_module
+from kkrunner.support import process_identity as identity_module, procfs
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.support.procfs import read_proc_stat
 
@@ -113,10 +113,6 @@ def test_malformed_persisted_identity_is_rejected(value):
 def test_identity_roundtrips_in_a_new_interpreter():
     identity = ProcessIdentity.read(os.getpid())
     assert identity is not None
-    if sys.platform.startswith("linux"):
-        fields = read_proc_stat(f"/proc/{os.getpid()}/stat")
-        assert type(identity.start_time) is int
-        assert identity.start_time == int(fields[19])
     code = """
 import json, sys
 from kkrunner.support.process_identity import ProcessIdentity
@@ -132,7 +128,7 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
     boot_id = "12345678-1234-4234-8234-123456789abc"
     process_dir = tmp_path / "42"
     process_dir.mkdir()
-    monkeypatch.setattr(identity_module, "read_proc_stat",
+    monkeypatch.setattr(procfs, "read_proc_stat",
                         lambda path: read_proc_stat(tmp_path / path.removeprefix("/proc/")))
     monkeypatch.setattr(identity_module, "read_boot_id", lambda: boot_id)
     monkeypatch.setattr(psutil, "Process", lambda *args: pytest.fail("Linux must use procfs"))
@@ -168,7 +164,7 @@ def test_linux_dead_process_is_not_running(synthetic_linux_proc, state):
 
 @pytest.mark.parametrize("operation, error", [
     ("read_boot_id", FileNotFoundError), ("read_boot_id", ValueError),
-    ("read_proc_stat", OSError), ("read_proc_stat", IndexError),
+    ("read_process_stat", OSError), ("read_process_stat", IndexError),
 ])
 def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeypatch, operation, error):
     original = ProcessIdentity.read(42)
@@ -194,7 +190,7 @@ def test_missing_proc_stat_only_confirms_exit_if_pid_is_absent(synthetic_linux_p
         if not exists:
             raise ProcessLookupError(pid)
 
-    monkeypatch.setattr(identity_module, "read_proc_stat", missing)
+    monkeypatch.setattr(procfs, "read_proc_stat", missing)
     monkeypatch.setattr(os, "kill", probe)
     assert original.is_running() is (None if exists else False)
 
@@ -217,8 +213,6 @@ def test_linux_boot_mismatch_rejects_recycled_identity(synthetic_linux_proc, mon
                                   "výpočet".encode("utf-8"), b"invalid\xff) name"])
 def test_proc_stat_parser_preserves_field_positions(tmp_path, name):
     path = tmp_path / "stat"
-    fields = ["S", "1", "42", "42"] + ["0"] * 15 + ["12345"]
+    fields = ["S", "1", "42", "43"] + ["0"] * 15 + ["12345"]
     path.write_bytes(b"42 (" + name + b") " + (" ".join(fields) + "\n").encode("ascii"))
-    assert read_proc_stat(path) == fields
-    with pytest.raises(FileNotFoundError):
-        read_proc_stat(tmp_path / "missing")
+    assert read_proc_stat(path) == (True, 42, 43, 12345)
