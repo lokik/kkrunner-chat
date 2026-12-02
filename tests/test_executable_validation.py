@@ -50,17 +50,13 @@ def test_relative_executable_uses_target_cwd_and_path(monkeypatch, tmp_path, rel
     target.parent.mkdir(exist_ok=True)
     target.write_text("#!/bin/sh\nexit 0\n")
     target.chmod(0o755)
+    if relative == "program":
+        monkeypatch.setenv("PATH", str(tmp_path / "elsewhere"))
+        with pytest.raises(FileNotFoundError, match="Executable not found"):
+            validate_executable(relative, directory=tmp_path)
     monkeypatch.setenv("PATH", ".")
     validate_executable(relative, directory=tmp_path)
 
-
-def test_bare_command_is_not_implicitly_searched_in_working_directory(monkeypatch, tmp_path):
-    target = tmp_path / "program"
-    target.write_text("program")
-    target.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path / "elsewhere"))
-    with pytest.raises(FileNotFoundError, match="Executable not found"):
-        validate_executable("program", directory=tmp_path)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX executable permissions")

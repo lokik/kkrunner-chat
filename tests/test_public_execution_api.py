@@ -44,6 +44,11 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
         assert run.record.execution.target is client.target
         assert run.record.execution.backend == client.backend
         assert run.record.store is None
+        from kkrunner.backends.contracts import UnsupportedCapability
+
+        with pytest.raises(UnsupportedCapability, match="requires run"):
+            run.submit()
+        assert run.state == kkrunner.RunState.NEW
         with pytest.raises(RuntimeError, match="Run has not been submitted"):
             run.wait()
         assert run.state == kkrunner.RunState.NEW
@@ -223,17 +228,6 @@ def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
     assert threads['process'] is caller
     assert threads['output'] is not threads['process']
 
-
-def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
-    from kkrunner.backends.contracts import UnsupportedCapability
-
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"),directory=tmp_path),
-    )
-    with pytest.raises(UnsupportedCapability, match="requires run"):
-        run.submit()
-    assert run.state is kkrunner.RunState.NEW
-    assert run.run().return_code == 0
 
 
 @pytest.mark.parametrize("stale_submission", [False, True])
