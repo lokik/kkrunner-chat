@@ -317,21 +317,19 @@ def test_file_publication_decision_controls_ownership(tmp_path, monkeypatch, sta
             raise OSError("file ownership unavailable")
         return acquire(run)
 
+    from contextlib import nullcontext
+
+    get = store.get
     monkeypatch.setattr(store, "observation_lock", observation_lock)
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "get", lambda *_: pytest.fail("Native merge already reads the owned record"))
-        if claim == "failure":
-            with pytest.raises(OSError, match="file ownership unavailable"):
-                run_observation.apply_file_observation(record, status=status)
-        else:
-            run_observation.apply_file_observation(record, status=status)
+    monkeypatch.setattr(store, "get", lambda *_: pytest.fail("Native merge already reads the owned record"))
+    with (pytest.raises(OSError, match="file ownership unavailable") if claim == "failure" else nullcontext()):
+        run_observation.apply_file_observation(record, status=status)
     assert calls == ([record.id] if claim else [])
-    confirmed = store.get(record.id)
+    confirmed = get(record.id)
     assert confirmed.state == state
-    if claim is True:
-        monkeypatch.setattr("kkrunner.runs.records.durable_write_json",
-                            lambda *_a, **_kw: pytest.fail("Unchanged manifest must not rewrite history"))
-        assert confirmed.update_files(files=confirmed.files).updated_at == confirmed.updated_at
+    monkeypatch.setattr("kkrunner.runs.records.durable_write_json",
+                        lambda *_a, **_kw: pytest.fail("Unchanged manifest must not rewrite history"))
+    assert confirmed.update_files(files=confirmed.files).updated_at == confirmed.updated_at
     lock = acquire(record)
     assert lock.acquire(blocking=False)
     lock.release()
