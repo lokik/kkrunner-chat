@@ -145,7 +145,7 @@ def test_native_status_rejects_non_integer_exit_code(code):
         psij_status(NativeStatus("COMPLETED", code))
 
 
-@pytest.mark.parametrize("scenario", ["disabled", "failure"])
+@pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure"])
 def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario):
     path = tmp_path / "stdout.txt"
     path.write_bytes(b"hello\n")
@@ -183,9 +183,9 @@ def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp
                             error="native failure" if failed else None)
     if failed:
         expected["output_error"] = "receiver unavailable"
-    expected["output_drained"] = False
+    expected["output_drained"] = scenario == "enabled"
     assert asyncio.run(observe()) == expected
-    assert not out.getvalue()
+    assert out.getvalue() == (b"hello\n" if scenario == "enabled" else b"")
     assert err.getvalue() == b"" and attachments == [identity]
 
 
