@@ -10,8 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from kkrunner.remote.stream import STREAM_MAGIC
-
 from kkrunner.backends.implementations.supervised import worker as remote_process_worker
 
 
@@ -60,8 +58,6 @@ def _initial_connection(spec):
     (True, True, True, True, False),
     (False, True, True, False, True),
     (True, True, True, False, True),
-    (False, True, True, True, True),
-    (True, True, True, True, True),
 ])
 def test_initial_observer_loss_respects_process_ownership(
     tmp_path, monkeypatch, detached, output, live_only, write_failure, before_start, _spec,
@@ -69,15 +65,8 @@ def test_initial_observer_loss_respects_process_ownership(
     async def check():
         if write_failure:
             write = asyncio.StreamWriter.write
-            initial_writer = None
-
             def fail_output(writer, data):
-                nonlocal initial_writer
-                if data == STREAM_MAGIC:
-                    if before_start:
-                        raise BrokenPipeError("lost initial observer")
-                    initial_writer = writer
-                elif writer is initial_writer:
+                if data[:1] in (b"O", b"E"):
                     raise BrokenPipeError("lost output connection")
                 return write(writer, data)
 
@@ -106,7 +95,6 @@ def test_initial_observer_loss_respects_process_ownership(
             if not before_start:
                 reader, writer = await asyncio.open_unix_connection(sock=connection)
                 try:
-                    assert await reader.readexactly(8) == STREAM_MAGIC
                     if write_failure:
                         assert await asyncio.wait_for(reader.read(), 5) == b""
                     else:
@@ -530,7 +518,7 @@ def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_path, own
 
                 await asyncio.wait_for(changed(), 5)
 
-            frames = receive(reader)
+            frames = receive(reader, inherited=True)
             try:
                 await streams.publish("out", b"saved")
                 await streams.publish("err", b"missed")
@@ -626,7 +614,7 @@ def test_cancel_attached_job_with_backpressured_live_output(tmp_path, monkeypatc
             try:
                 async def drain():
                     count = 0
-                    async for kind, offset, data in receive(reader):
+                    async for kind, offset, data in receive(reader, inherited=True):
                         if kind == "terminal":
                             outcome = mailbox.read_state(spec["receipt_id"])
                             assert outcome["state"] == "cancelled"
@@ -693,7 +681,7 @@ def test_natural_exit_remains_observable_during_attached_backpressure(tmp_path, 
             try:
                 async def drain():
                     count = 0
-                    async for kind, offset, data in receive(reader):
+                    async for kind, offset, data in receive(reader, inherited=True):
                         if kind == "terminal":
                             assert data["return_code"] == 0
                             return count
@@ -873,7 +861,7 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
             try:
                 async def drain():
                     count = 0
-                    async for kind, offset, data in receive(reader):
+                    async for kind, offset, data in receive(reader, inherited=True):
                         if kind == "terminal":
                             assert data["return_code"] == 0
                             return count

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from kkrunner.files.streams import _close_distinct, deliver_output, open_new_out
 from kkrunner.support.durability import fsync_directory
 from kkrunner.support.growing_file_tail import read_output_chunks
 from kkrunner.remote.stream import (
-    MAX_CHUNK as _CHUNK, STREAM_MAGIC, encode_frame, read_magic,
+    MAX_CHUNK as _CHUNK, STREAM_MAGIC, encode_frame,
 )
 
 CANCEL_ACK = b'{"accepted":true}\n'
@@ -130,31 +131,31 @@ class SupervisorStreams:
                     raise ValueError("Offset is beyond the spool")
                 cursors[kind] = offset
         connection.writer.transport.set_write_buffer_limits(high=_HIGH, low=_LOW)
-        connection.writer.write(STREAM_MAGIC)
         connection.offsets = cursors
         connection.enabled = output
 
     async def attach_initial(self, connection, *, owner, output=True):
         """Install the inherited connection before the calculation can launch."""
+        try:
+            # Before handing the socket to asyncio, detect a peer that has
+            # already gone away without waiting for a read-ready callback.
+            if not connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT):
+                raise BrokenPipeError()
+        except BlockingIOError:
+            pass
+        except OSError:
+            connection.close()
+            if owner:
+                self.request_stop()
+            return
         reader, writer = await asyncio.open_unix_connection(sock=connection)
         follower = _Connection(writer, owner=owner)
         try:
-            self._register_follower(
-                follower, dict.fromkeys(self.channels, 0), output=output,
-            )
-        except OSError:
-            # Losing the initial socket is observer loss, not launch failure.
-            pass
+            self._register_follower(follower, dict.fromkeys(self.channels, 0), output=output)
+            self._start_connection(reader, writer, connection=follower)
         except BaseException:
-            writer.close()
+            writer.transport.abort()
             raise
-        else:
-            if not reader.at_eof() and not writer.is_closing():
-                self._start_connection(reader, writer, connection=follower)
-                return
-        writer.transport.abort()
-        if owner:
-            self.request_stop()
 
     def _start_connection(self, reader, writer, *, connection=None):
         # A connection accepted just before server.close() can arrive here
@@ -201,6 +202,7 @@ class SupervisorStreams:
                 if command != "observe" or type(output) is not bool:
                     raise ValueError("Invalid supervisor observation request")
                 self._register_follower(follower, request.get("offsets"), output=output)
+                writer.write(STREAM_MAGIC)
             # Detached clients can disconnect while a calculation is silent.
             # Observe EOF for *every* follower so an idle socket does not
             # remain registered until the next output or terminal event.
@@ -316,10 +318,6 @@ async def relay_observation(path, offsets, write, *, connection=None, output=Tru
                 finally:
                     writer.close()
             relay = asyncio.create_task(forward_control())
-        # An inherited connection follows the initial acceptance message,
-        # so only that socket's greeting has already been sent to the caller.
-        if connection is not None:
-            await read_magic(reader)
         while chunk := await reader.read(_CHUNK):
             await write(chunk)
     except (asyncio.IncompleteReadError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):

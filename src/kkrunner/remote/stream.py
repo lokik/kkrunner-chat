@@ -76,18 +76,6 @@ class StreamProtocolError(RuntimeError):
     """Malformed or unsupported remote stream protocol data."""
 
 
-async def read_magic(source):
-    """Read the connection greeting, not any execution message."""
-    try:
-        magic = await source.readexactly(len(STREAM_MAGIC))
-    except asyncio.IncompleteReadError as exc:
-        if not STREAM_MAGIC.startswith(exc.partial):
-            raise StreamProtocolError("Remote stream has an unknown protocol header") from exc
-        raise
-    if magic != STREAM_MAGIC:
-        raise StreamProtocolError("Remote stream has an unknown protocol header")
-
-
 class FrameDecoder:
     """Incrementally decode a single invocation, independent of read boundaries."""
 
