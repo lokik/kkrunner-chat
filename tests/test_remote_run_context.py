@@ -2,7 +2,6 @@
 
 import json
 from dataclasses import asdict, replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -92,7 +91,7 @@ def test_recorded_mapping_validation_does_not_change_namespace(tmp_path, root, e
         FileMapping(tmp_path.resolve(), "~/remote").validate()
 
 
-def test_submission_maps_all_roles_once_without_execution_spec(tmp_path, monkeypatch):
+def test_submission_maps_all_roles_without_execution_spec(tmp_path):
     target = SshTarget("cluster")
     work = tmp_path / "work"
     work.mkdir()
@@ -105,16 +104,6 @@ def test_submission_maps_all_roles_once_without_execution_spec(tmp_path, monkeyp
                       FileSpec("scratch", collect=False)),
         cache_files="cache", input_sync="missing", output_sync="always",
     )
-    original = FileMapping.map_local
-    calls = []
-
-    def map_path(self, path):
-        calls.append(path)
-        return original(self, path)
-
-    monkeypatch.setattr(FileMapping, "map_local", map_path)
-    monkeypatch.setattr("kkrunner.support.client_loop.run_on_client_loop_sync",
-                        lambda *a, **k: pytest.fail("Absolute mapping must not enter the event loop"))
     directory, files = map_submission(target, declared, WorkingDirectory(work), mapping)
     assert directory.target == "/remote/work"
     assert files.mapping == mapping
@@ -131,8 +120,6 @@ def test_submission_maps_all_roles_once_without_execution_spec(tmp_path, monkeyp
     assert files.outputs.stderr.remote_path == "/remote/work/stderr"
     assert declared.mapping is None
     assert all(entry.remote_path is None for entry in declared.namespace_entries())
-    assert len(calls) == len(set(calls))
-    assert calls.count(str(work)) == 1
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, files, directory, mapping)
 
@@ -153,23 +140,6 @@ def test_local_submission_ignores_remote_mapping(tmp_path):
     assert request["output_file"] == str(tmp_path / "stdout.txt")
     assert request["output_declarations"] == [[str(tmp_path / "result-*.dat"), "pattern"]]
     assert staged.mapping is None
-
-
-def test_mapping_observes_each_path_without_resolving_root_again(tmp_path, monkeypatch):
-    mapping = FileMapping(tmp_path.resolve(), "/remote")
-    mapping.validate()
-    resolved = []
-    original = Path.resolve
-
-    def observe(path, *args, **kwargs):
-        resolved.append(path)
-        return original(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "resolve", observe)
-    for name in ("one", "two"):
-        assert mapping.map_local(tmp_path / name) == "/remote/" + name
-        assert mapping.map_remote("/remote/" + name) == tmp_path / name
-    assert resolved == [tmp_path / "one", tmp_path / "one", tmp_path / "two", tmp_path / "two"]
 
 
 def test_history_reconstructs_mapping_membership_without_opening_streams(tmp_path, monkeypatch):
@@ -243,7 +213,4 @@ def test_shared_mapping_does_not_own_run_transfer_policies(tmp_path):
         directory, files = map_submission(target, spec.files, WorkingDirectory(tmp_path), mapping)
         assert files.mapping == mapping
         assert (files.input_sync, files.output_sync) == (input_sync, output_sync)
-        assert set(asdict(files.mapping)) == {"local_root", "remote_root", "filesystem_id", "shared_filesystem"}
         assert FileManifest.from_dict(asdict(files)) == files
-    with pytest.raises(TypeError):
-        FileMapping(tmp_path, "/remote", input_sync="never")

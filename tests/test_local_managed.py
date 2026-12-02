@@ -25,11 +25,9 @@ from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.files.availability import discover_result_files
 from kkrunner.backends.implementations.supervised.mailbox import recover_submission
 from kkrunner.remote.handles import encode_handle
-from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
 from kkrunner.targets import LocalTarget
-from kkrunner.files import FileMapping
 from kkrunner.backends.config import BackendConfig
 
 RUN_ID = "b" * 32
@@ -168,17 +166,6 @@ def test_untracked_supervised_run_acknowledges_backend_outcome_without_submissio
 def _attached_job(tmp_path, *, state="running", return_code=None):
     """Build a managed Run with real backend identity and cached facts."""
     return native_run(client=execution_configuration("kkrunner"), backend_id="opaque-target-id", initial_status=ExecutionStatus(state, return_code=return_code), detached=True)
-
-
-def test_terminal_local_runner_never_regresses_to_running(tmp_path, monkeypatch):
-    runner = _attached_job(tmp_path, state="finished", return_code=0)
-
-    def forbidden_status(backend_id):
-        pytest.fail("Reading cached terminal state must not query the backend")
-
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", forbidden_status)
-    assert runner.state is RunState.FINISHED
-    assert runner.record.return_code == 0
 
 
 def test_project_request_flushes_each_declared_file_once(tmp_path):

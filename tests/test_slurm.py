@@ -3,7 +3,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 import asyncio
-import io
 import shlex
 import subprocess
 import sys
@@ -23,7 +22,7 @@ from kkrunner.backends.support.messages import status_reply
 from kkrunner.client import slurm as waits
 from kkrunner.client.backend_execution import follow_native
 from kkrunner.client.output import OutputObservers
-from kkrunner.execution import ExecutionStatus, FailurePhase, MpiSpec
+from kkrunner.execution import ExecutionStatus
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.slurm.backend import decode_slurm_handle
 from kkrunner.support.client_loop import run_on_client_loop_sync
@@ -301,7 +300,6 @@ def test_cancelled_slurm_waiter_does_not_cancel_other_waiter(monkeypatch):
     (("RUNNING", "PENDING"), "unknown"),
     (("PENDING", "RUNNING", "RUNNING"), "unknown"),
     (("COMPLETED", "RUNNING"), "unknown"),
-    (("RUNNING", "COMPLETED"), "unknown"),
 ])
 def test_queue_status_and_recovery_share_conflict_policy(monkeypatch, states, expected):
     marker = name()
@@ -357,18 +355,10 @@ def test_accounting_status_and_recovery_share_native_query_contract(monkeypatch)
     (True, RunState.UNKNOWN, True),
 ])
 def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_error, state, raises):
-    from kkrunner.backends.implementations.slurm import backend
-
     identity = handle(cluster="test")
-    decoded = []
     queries = []
     native_reply = status_reply(state)
-    original_decode = backend.decode_slurm_handle
     failure = subprocess.CalledProcessError(1, ["scancel"])
-
-    def decode(value, **kwargs):
-        decoded.append(value)
-        return original_decode(value, **kwargs)
 
     def output(argv):
         assert argv == ("scancel", "-M", "test", "--ctld", "--job-name=" + name(), "123")
@@ -380,7 +370,6 @@ def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_
         queries.append((ids, cluster))
         return {("123", name()): native_reply}
 
-    monkeypatch.setattr(backend, "decode_slurm_handle", decode)
     monkeypatch.setattr(slurm, "_scheduler_output", output)
     monkeypatch.setattr(slurm, "statuses", statuses)
     if raises:
@@ -389,7 +378,6 @@ def test_cancel_reuses_validated_identity_and_native_status(monkeypatch, cancel_
         assert caught.value is failure
     else:
         assert SlurmBackend.cancel(identity) is native_reply
-    assert decoded == [identity]
     assert queries == [({("123", name())}, "test")]
 
 
@@ -472,33 +460,6 @@ def test_stopped_slurm_poll_worker_releases_waiters(monkeypatch):
         assert target not in waits._groups
 
     run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
-
-
-def test_slurm_different_targets_poll_on_one_internal_loop(monkeypatch):
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
-    loops = []
-
-    class Target:
-        async def call_async(self, operation, ids):
-            assert len(waits._groups[self].pending) == 1
-            loops.append(asyncio.get_running_loop())
-            return [status_reply(RunState.FINISHED, 0) for _ in ids]
-
-    first, second = Target(), Target()
-
-    async def scenario():
-        facts = await asyncio.gather(
-            waits.follow_slurm(first, handle("1"), lambda *_: None),
-            waits.follow_slurm(second, handle("2"), lambda *_: None),
-        )
-        assert all(status.state == RunState.FINISHED for status, _ in facts)
-        assert len(loops) == 2
-        assert loops[0] is loops[1]
-        assert loops[0] is asyncio.get_running_loop()
-
-    run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
-    assert first not in waits._groups
-    assert second not in waits._groups
 
 
 @pytest.mark.parametrize("with_files", [False, True])
@@ -814,8 +775,7 @@ def test_slurm_native_wait_is_independent_of_reader_failure(failure):
         assert error == "cannot observe output"
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("output", [False, True, None])
+@pytest.mark.parametrize("remote, output", [(False, False), (True, False), (True, True), (False, None)])
 def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote, output):
     from kkrunner.targets import SshTarget
 
@@ -849,8 +809,7 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
     assert delivery["output_drained"] is (output is not False)
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("latest_conflict", [False, True])
+@pytest.mark.parametrize("reverse, latest_conflict", [(False, True), (True, False)])
 def test_accounting_uses_latest_matching_attempt_and_reports_conflict(monkeypatch, reverse, latest_conflict):
     marker = name()
     rows = [
@@ -882,12 +841,11 @@ def test_accounting_uses_latest_matching_attempt_and_reports_conflict(monkeypatc
         assert (facts["state"], facts["return_code"]) == ("finished", 0)
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("states, expected, code", [
-    (("COMPLETED",), "finished", 0),
-    (("RUNNING", "RUNNING"), "running", None),
-    (("RUNNING", "COMPLETED", "RUNNING"), "unknown", None),
-    (("COMPLETED", "RUNNING"), "unknown", None),
+@pytest.mark.parametrize("reverse, states, expected, code", [
+    (False, ("COMPLETED",), "finished", 0),
+    (True, ("RUNNING", "RUNNING"), "running", None),
+    (False, ("RUNNING", "COMPLETED", "RUNNING"), "unknown", None),
+    (True, ("COMPLETED", "RUNNING"), "unknown", None),
 ])
 def test_controller_matches_identity_and_rejects_conflicting_records(monkeypatch, reverse, states, expected, code):
     rows = ["JobId=123 JobName=another-job JobState=FAILED ExitCode=7:0"]

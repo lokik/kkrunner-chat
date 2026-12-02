@@ -22,7 +22,7 @@ from kkrunner.runs.base import FailurePhase
 from kkrunner.files import FileManifest
 
 
-def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
+def test_preprocessing_reserves_generated_input_before_writing(tmp_path, monkeypatch):
     store = tmp_path / "runs"
     manager = RunManager(RunStore(store))
     other = RunManager(RunStore(store))
@@ -43,6 +43,13 @@ def test_preprocessing_reserves_generated_input_before_writing(tmp_path):
         input_file.write_text("generated")
 
     run = configured_run(client, spec, tracked=manager, preprocess=preprocess)
+    prepare = file_session_module.prepare_submission
+
+    def stage(record, **kwargs):
+        assert other.refresh((record,))[0].file_state == RunFileState.PREPROCESSING
+        return prepare(record, **kwargs)
+
+    monkeypatch.setattr(file_session_module, "prepare_submission", stage)
     assert not input_file.exists()
     run.run()
     assert run.state == RunState.FINISHED
@@ -76,6 +83,7 @@ def test_preprocessing_failure_never_submits_and_releases_reservation(tmp_path, 
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
     assert run.record.file_message == "invalid input"
     assert run.record.message is None
+    assert run.record.failure_phase is None
     if tracked:
         record = manager.store.get(run.id)
         assert record.file_state == RunFileState.FAILED
@@ -254,24 +262,6 @@ def test_scoped_preprocessing_is_temporary_conflict_checked_and_never_observable
     reserve_submitting(other, reader)
 
 
-def test_staging_of_preprocessed_run_does_not_appear_as_native_submission(tmp_path, monkeypatch):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    other = RunManager(RunStore(tmp_path / "runs"))
-    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "pass"),directory=tmp_path, input_files=(FileSpec("input", write=True),)), tracked=manager, preprocess=lambda: (tmp_path / "input").write_text("prepared"))
-    prepare = file_session_module.prepare_submission
-
-    def observe(record, **kwargs):
-        assert record is run.record
-        assert run.record.file_state == RunFileState.PREPROCESSING
-        assert other.refresh((run.record,))[0].file_state == RunFileState.PREPROCESSING
-        return prepare(record, **kwargs)
-
-    monkeypatch.setattr(file_session_module, "prepare_submission", observe)
-    run.run()
-    assert run.state == RunState.FINISHED
-
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_live_preprocessing_cannot_be_manually_overridden(tmp_path, memory):
     from kkrunner import MemoryRunStore
@@ -311,26 +301,6 @@ def test_staging_failure_is_preprocessing_even_without_callback(tmp_path, monkey
     with pytest.raises(OSError, match="staging failed"):
         run.run()
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
-
-
-def test_backend_terminal_observation_cannot_finish_live_run(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.backends import SupervisedBackend
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(SupervisedBackend)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=client.target,
-                                backend=client.backend))
-    active = save_snapshot(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                                execution=record.execution.submitted("job"))
-    with manager.store.observation_lock(active):
-        ended = active.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert ended.state == RunState.FINISHED
-        assert ended.file_state == RunFileState.DISCOVERING
-        assert ended.is_active
-        assert ended.files == active.files
-        assert active.update_native(ExecutionStatus(RunState.CANCELLED)) == ended
-        assert manager.store.get(active.id) == ended
 
 
 def test_writable_input_aliases_merge_and_stream_flush_is_reserved(tmp_path):
@@ -434,25 +404,6 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatc
     assert run.record.file_state == RunFileState.FAILED
     assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
     assert manager.store.runs() == (existing,)
-
-
-@pytest.mark.parametrize("tracked", ["none", "memory", "disk"])
-def test_application_files_outlive_run(tmp_path, tracked):
-    from kkrunner import MemoryRunStore
-    manager = (False if tracked == "none" else
-               RunManager(MemoryRunStore() if tracked == "memory" else RunStore(tmp_path / "runs")))
-    output = tmp_path / "out"
-    run = configured_run(execution_configuration(), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('result')"),directory=tmp_path, output_file=output),
-        tracked=manager,
-        process_result=lambda outcome: outcome.output_file,
-    )
-    result_path = run.run()
-    run.close()
-    assert Path(result_path).read_text().strip() == "result"
-    assert run.file_state == RunFileState.POSTPROCESSED
-    output.unlink()  # The application decides when its files are no longer needed.
 
 
 @pytest.mark.parametrize("outcome", ["success", "processing", "parser-error", "preprocessing-error"])

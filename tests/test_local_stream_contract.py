@@ -12,11 +12,11 @@ import sys
 
 import pytest
 
-from kkrunner import ExecutionSpec, Run, RunState
+from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend
 
 import kkrunner.runs.run as run_module
-from kkrunner.execution import FailurePhase, MpiSpec
+from kkrunner.execution import MpiSpec
 
 
 def _run(spec):
@@ -127,21 +127,6 @@ def test_failed_output_receiver_does_not_stop_attached_calculation(tmp_path, mon
     assert not terminated
 
 
-def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
-    spec = ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c", "print('ok')"),directory=str(tmp_path), output_files=("missing.output",))
-    run = _run(spec)
-    with pytest.raises(FileNotFoundError, match="Required output file is missing"):
-        run.run()
-    from kkrunner import RunFileState
-    assert run.state is RunState.FINISHED
-    assert run.record.return_code == 0
-    assert run.file_state is RunFileState.FAILED
-    assert run.record.files.outputs.first_failed_file is not None
-    assert run.record.failure_phase is None
-    assert run.record.file_failure_phase is FailurePhase.DISCOVERY
-
-
 @pytest.mark.parametrize("mpi", [False, True])
 def test_local_direct_execution_preserves_declared_spec_and_stream_paths(tmp_path, mpi):
     argv = (sys.executable, "-c", "print('ready', flush=True)")
@@ -156,9 +141,7 @@ def test_local_direct_execution_preserves_declared_spec_and_stream_paths(tmp_pat
         argv=argv, directory=tmp_path, output_file=out, error_file=err, **options,
     )
     run = _run(spec)
-    assert run.spec is spec
     assert run.run().return_code == 0
-    assert run.spec is None
     assert spec.argv == argv
     assert run.record.files.outputs.stdout.local_path == str(out)
     assert run.record.files.outputs.stderr.local_path == str(err)

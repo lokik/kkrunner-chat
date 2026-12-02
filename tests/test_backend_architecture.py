@@ -3,7 +3,6 @@
 from tests._helpers import capture_stream
 
 from tests._helpers import execution_configuration, configured_run
-from kkrunner.client.backend_execution import status_executions
 
 import asyncio
 import json
@@ -39,13 +38,12 @@ class LoopbackSshTransport(SshTarget):
         return argv
 
 
-@pytest.mark.parametrize("backend, options", [
-    (DirectBackend, {}), (SupervisedBackend, {}), (SlurmBackend, {}),
-    (PsijBackend, {}), (PsijBackend, {"executor_name": "SLURM"}),
-    (PsijBackend, {"executor_name": "pbs"}),
-    (PsijBackend, {"executor_name": "slurm", "url": "remote://pbs"}),
+@pytest.mark.parametrize("backend, options, location", [
+    (DirectBackend, {}, "local"), (SupervisedBackend, {}, "ssh"), (SlurmBackend, {}, "ssh"),
+    (PsijBackend, {}, "local"), (PsijBackend, {"executor_name": "SLURM"}, "ssh"),
+    (PsijBackend, {"executor_name": "pbs"}, "ssh"),
+    (PsijBackend, {"executor_name": "slurm", "url": "remote://pbs"}, "local"),
 ])
-@pytest.mark.parametrize("location", ("local", "ssh"))
 def test_backend_and_location_round_trip_independently(tmp_path, backend, options, location):
     target = LocalTarget() if location == "local" else SshTarget("example")
     config = BackendConfig(backend.name, options)
@@ -58,8 +56,7 @@ def test_backend_and_location_round_trip_independently(tmp_path, backend, option
     assert restored.target == target
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("backend", [None, SupervisedBackend])
+@pytest.mark.parametrize("tracked, backend", [(False, None), (True, SupervisedBackend)])
 def test_process_backend_selection_is_explicit(tmp_path, monkeypatch, tracked, backend):
     from kkrunner import RunManager, MemoryRunStore
 

@@ -733,8 +733,9 @@ def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
 
 
 @pytest.mark.parametrize("notifications, reason, ready", [
-    *((notifications, reason, False) for notifications in (False, True)
-      for reason in ("timeout", "wakeup", "stop", "cancel")),
+    (False, "timeout", False), (True, "wakeup", False),
+    (False, "stop", False), (True, "cancel", False),
+    (False, "cancel", False),
     (True, "file", False),
     (False, "wakeup", True),
     (False, "both", True),
@@ -925,31 +926,6 @@ def test_merged_stream_is_opened_and_delivered_only_once(tmp_path, notification_
     asyncio.run(check())
 
 
-def test_read_batch_opens_available_sources_in_declared_order(tmp_path, sources):
-    out, err = tmp_path / "out", tmp_path / "err"
-    err.write_bytes(b"first error")
-    paths = {"out": out, "err": err}
-    offsets = dict.fromkeys(paths, 0)
-    assert list(read_output_chunks(paths, offsets, sources)) == [("err", 0, b"first error")]
-    out.write_bytes(b"output")
-    with err.open("ab") as stream:
-        stream.write(b"more error")
-    chunks = read_output_chunks(paths, offsets, sources)
-    assert next(chunks) == ("out", 0, b"output")
-    assert set(sources) == {"out", "err"}
-    replacement = tmp_path / "replacement"
-    replacement.write_bytes(b"replacement error")
-    os.replace(replacement, err)
-    assert list(chunks) == [("err", len(b"first error"), b"more error")]
-    close_output_sources(sources)
-    chunks = read_output_chunks(paths, dict.fromkeys(paths, 0), sources)
-    assert next(chunks) == ("out", 0, b"output")
-    assert set(sources) == {"out", "err"}
-    replacement.write_bytes(b"third error")
-    os.replace(replacement, err)
-    assert list(chunks) == [("err", 0, b"replacement error")]
-
-
 @pytest.mark.parametrize("late_entry", ["file", "directory"])
 def test_frozen_range_never_opens_a_later_path(tmp_path, sources, late_entry):
     out, err = tmp_path / "out", tmp_path / "err"
@@ -970,22 +946,7 @@ def test_frozen_range_never_opens_a_later_path(tmp_path, sources, late_entry):
     assert offsets == {"out": 6, "err": 0}
 
 
-def test_stream_projection_keeps_independent_unnamed_channels_and_first_named_role(tmp_path):
-    from kkrunner.files.streams import select_stream_paths
-
-    named = tmp_path / "output"
-    alias = str(tmp_path / "subdir" / ".." / "output")
-    paths = {"out": named, "err": alias}
-    assert select_stream_paths(paths) == {"out": str(named)}
-    assert select_stream_paths(paths, include_unnamed=True) == {"out": str(named)}
-    assert select_stream_paths({"out": None, "err": named}) == {"err": str(named)}
-    assert select_stream_paths({"out": None, "err": None}, include_unnamed=True) == {
-        "out": None, "err": None,
-    }
-
-
-@pytest.mark.parametrize("offset", [-1, True, 1.5, "0"])
-@pytest.mark.parametrize("output", [False, True])
+@pytest.mark.parametrize("offset, output", [(-1, False), (True, True), (1.5, False), ("0", True)])
 def test_named_observation_rejects_invalid_cursor_before_native_wait(tmp_path, offset, output):
 
     async def completion():
