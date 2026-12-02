@@ -217,14 +217,8 @@ class ProjectRepository:
             self._write(project)
         return project
 
-    def save(
-        self,
-        project: Project,
-        *,
-        expected_generation: int,
-        overwrite: bool = False,
-    ) -> Project:
-        """Persist an edited project snapshot using optimistic concurrency.
+    def save(self, project: Project, *, overwrite: bool = False) -> Project:
+        """Persist an edited snapshot using its own generation for optimistic concurrency.
 
         ``overwrite`` means exactly that: the supplied snapshot replaces newer
         persisted values after validating it against the current project forest.
@@ -237,7 +231,7 @@ class ProjectRepository:
             current = self._read_path(self._json_path(project.id))
             self._check_generation(
                 current,
-                expected_generation=expected_generation,
+                expected_generation=project.generation,
                 overwrite=overwrite,
             )
             if project.parent_id != current.parent_id:

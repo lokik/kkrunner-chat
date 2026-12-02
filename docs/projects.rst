@@ -42,7 +42,7 @@ Explicitly supplied stores are shared across projects; file reservations still
 prevent conflicting runs in different projects.
 
 Project snapshots are immutable. ``project.modify(...)`` returns an edited
-snapshot; persist it using ``repository.save(..., expected_generation=...)``.
+snapshot; persist it using ``repository.save(edited)``. Its generation is the expected generation.
 Stale generations raise :class:`~kkrunner.projects.ProjectConflictError`. Deleting a root,
 a project with children, or a project with active runs raises
 :class:`~kkrunner.projects.ProjectDeleteError`. Read ``projects()`` to obtain the
