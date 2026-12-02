@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 from threading import Event
-from concurrent.futures import ThreadPoolExecutor
 import asyncio
 import json
 from tests._helpers import async_test
@@ -69,7 +68,7 @@ def _registered(target):
 @portable
 def _wait_for_file(started, release):
     from pathlib import Path
-    Path(started).touch()
+    Path(started).write_text(str(os.getpid()))
     deadline = time.monotonic() + 15
     while not Path(release).exists():
         if time.monotonic() > deadline:
@@ -78,47 +77,79 @@ def _wait_for_file(started, release):
     return 42
 
 
-@pytest.mark.parametrize("action", ["expire", "close"])
+@pytest.mark.parametrize("action", ["expire", "close", "cancel", "timeout"])
 @async_test
-async def test_queued_requests_keep_pool_alive_until_expiry_or_explicit_close(loopback, tmp_path, action):
+async def test_queued_requests_preserve_pool_ownership(loopback, tmp_path, action):
     target = replace(loopback, pool_size=1, pool_idle_seconds=1)
     other = replace(loopback, host="other-loopback", pool_idle_seconds=30)
     started, release = tmp_path / "started", tmp_path / "release"
     operation = Operation.standalone(_remote_pid)
-
+    blocked = Operation.standalone(_wait_for_file)
+    args = (blocked, str(started), str(release))
     other_pid = await other.call_async(operation) if action == "close" else None
-    first = asyncio.create_task(target.call_async(
-        Operation.standalone(_wait_for_file), str(started), str(release),
-    ))
+    first = asyncio.create_task(asyncio.to_thread(target.call, *args, rpc_timeout=2)
+                                if action == "timeout" else target.call_async(*args))
     queued = None
     try:
-        await _until(started.exists)
+        await _until(lambda: started.exists() and bool(started.read_text()))
+        child = int(started.read_text())
         old_pool = _registered(target)
-        queued = asyncio.create_task(target.call_async(operation))
-
-        def enqueued():
-            with sessions._CHANGED:
-                return len(old_pool._pending) == 2
-
-        await _until(enqueued)
-        if action == "expire":
-            await asyncio.sleep(1.2)
-            assert _registered(target) is old_pool and not queued.done()
-            release.touch()
-            assert await asyncio.wait_for(first, 5) == 42
-            assert isinstance(await asyncio.wait_for(queued, 5), int)
-            await _until(lambda: _registered(target) is None)
+        if action == "timeout":
+            with pytest.raises(TimeoutError):
+                await asyncio.to_thread(target.call, operation, rpc_timeout=.1)
+            assert not first.done()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(first, 5)
         else:
-            target.close()
-            results = await asyncio.wait_for(asyncio.gather(first, queued, return_exceptions=True), 5)
-            assert isinstance(results[0], ConnectionError)
-            assert isinstance(results[1], asyncio.CancelledError)
-            assert await other.call_async(operation) == other_pid
-            assert isinstance(await target.call_async(operation), int)
-            assert _registered(target) is not old_pool
+            queued = asyncio.create_task(target.call_async(operation))
+
+            def enqueued():
+                with sessions._CHANGED:
+                    return len(old_pool._pending) == 2
+
+            await _until(enqueued)
+            if action == "expire":
+                await asyncio.sleep(1.2)
+                assert _registered(target) is old_pool and not queued.done()
+                release.touch()
+                assert await asyncio.wait_for(first, 5) == 42
+                assert await asyncio.wait_for(queued, 5) == child
+                await _until(lambda: _registered(target) is None)
+            elif action == "close":
+                target.close()
+                results = await asyncio.wait_for(asyncio.gather(first, queued, return_exceptions=True), 5)
+                assert isinstance(results[0], ConnectionError)
+                assert isinstance(results[1], asyncio.CancelledError)
+                assert await other.call_async(operation) == other_pid
+                assert isinstance(await target.call_async(operation), int)
+                assert _registered(target) is not old_pool
+            else:
+                queued.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await queued
+                assert not first.done()
+                first.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(first, 5)
+        if action in ("cancel", "timeout"):
+            def reaped():
+                if os.name != "posix":
+                    return True
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    return True
+                return False
+
+            await _until(reaped)
+            await _until(lambda: _registered(target) is None)
+            assert await target.call_async(operation) != child
     finally:
         release.touch()
         await asyncio.gather(first, *(task for task in (queued,) if task is not None), return_exceptions=True)
+        target.close()
+        if action == "close":
+            other.close()
 
 
 @pytest.mark.parametrize("active_request", [False, True])
@@ -309,72 +340,5 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
         second = target.call(pid)
         assert second != first
 
-    finally:
-        target.close()
-
-
-@portable
-def _blocked_rpc(marker):
-    with open(marker, "a") as source:
-        source.write(str(os.getpid()) + "\n")
-    time.sleep(30)
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_interrupting_queued_then_active_rpc_preserves_pool_ownership(loopback, tmp_path, asynchronous):
-    target = replace(loopback, pool_size=1)
-    marker = tmp_path / "started"
-    operation, pid = Operation.standalone(_blocked_rpc), Operation.standalone(_remote_pid)
-
-    def started():
-        return marker.exists() and bool(marker.read_text().strip())
-
-    def queued():
-        with sessions._CHANGED:
-            return len(sessions._POOLS[target]._pending) == 2
-
-    async def interrupt():
-        active = asyncio.create_task(target.call_async(operation, str(marker)))
-        try:
-            await _until(started)
-            pending = asyncio.create_task(target.call_async(pid))
-            try:
-                await _until(queued)
-            finally:
-                pending.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await pending
-            assert not active.done()
-        finally:
-            active.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(active, 5)
-
-    def reaped():
-        if os.name != "posix":
-            return True
-        child, = map(int, marker.read_text().splitlines())
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            return True
-        return False
-
-    try:
-        if asynchronous:
-            asyncio.run(interrupt())
-        else:
-            with ThreadPoolExecutor(max_workers=1) as callers:
-                active = callers.submit(target.call, operation, str(marker), rpc_timeout=2)
-                asyncio.run(_until(started))
-                with pytest.raises(TimeoutError):
-                    target.call(pid, rpc_timeout=.1)
-                assert not active.done()
-                with pytest.raises(TimeoutError):
-                    active.result(timeout=5)
-        asyncio.run(_until(reaped))
-        asyncio.run(_until(lambda: _registered(target) is None))
-        child, = map(int, marker.read_text().splitlines())
-        assert target.call(pid, rpc_timeout=5) != child
     finally:
         target.close()
