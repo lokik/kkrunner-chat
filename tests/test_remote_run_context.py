@@ -103,7 +103,7 @@ def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path, 
     assert files.input.remote_path == "/remote/first"
     alias.unlink()
     alias.symlink_to(second)
-    _, remapped = map_submission(target, declared, directory, mapping, tmp_path.resolve())
+    _, remapped = map_submission(target, declared, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
     assert remapped.input.remote_path == remapped.stdin.remote_path == "/remote/second"
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, files, directory, mapping, tmp_path.resolve())
