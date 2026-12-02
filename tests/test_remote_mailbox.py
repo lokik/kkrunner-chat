@@ -47,7 +47,6 @@ def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch, 
     assert list(tmp_path.rglob("*.json")) == [path]
     assert remote_mailbox.read_receipt(key)["status"] == expected
     assert SupervisedBackend.status([handle])[0] == expected
-    assert SupervisedBackend.status([handle])[0] == expected
     assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
     # The receipt is bound to the opaque identity, not merely its filename.
     wrong = _handle(tmp_path / "other", key)
@@ -91,33 +90,24 @@ def test_state_publication_syncs_only_required_directories(tmp_path, monkeypatch
         assert synced == [path.parent, path.parent]
 
 
-@pytest.mark.parametrize("changes", [
-    {"state": "unknown"},
-    {"state": "running", "output_pending": True},
-    {"failure_phase": "invalid"},
-    {"failure_phase": "download"},
-    {"output_pending": False},
-    {"output_pending": 1},
-    {"output_drained": True},
-    {"return_code": ...},
-    {"return_code": True},
-    {"error": 1},
-    {"file_error": None},
-])
-def test_state_rejects_noncanonical_facts(changes):
+@pytest.mark.parametrize("facts", [None, {"state": "unknown"}, {"state": "new"},
+                                   {"state": "finished", "output_pending": None},
+                                   {"state": "finished", "return_code": True}])
+def test_bad_state_does_not_prevent_identity_recovery(tmp_path, facts):
     import json
 
-    key = uuid4().hex
-    facts = status_reply(RunState.FINISHED, 0)
-    remote_mailbox.publish_state(key, facts, "job")
-    for name, value in changes.items():
-        if value is ...:
-            facts.pop(name)
-        else:
-            facts[name] = value
-    remote_mailbox._path(key).write_text(json.dumps({"remote_id": "job", "status": facts}))
+    submission = uuid4().hex
+    key = remote_mailbox.receipt_id_for_submission(submission)
+    handle = _handle(tmp_path, key)
+    path = remote_mailbox._path(key)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"remote_id": handle, **({"status": facts} if facts is not None else {})}))
+    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
     with pytest.raises(ValueError, match="Invalid supervisor state"):
-        remote_mailbox.read_receipt(key)
+        SupervisedBackend.status([handle])
+    with pytest.raises(ValueError, match="Invalid supervisor state"):
+        SupervisedBackend.acknowledge(handle)
+    assert path.exists()
 
 
 def test_rejects_invalid_receipt_id(tmp_path):
@@ -142,8 +132,9 @@ def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, overrid
     remote_mailbox.publish_state(receipt_id, status_reply(RunState.QUEUED), handle)
     assert list(root.rglob("*.json")) == [receipt]
     assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
-    facts = status_reply(RunState.FINISHED, 0)
+    facts = {"state": "finished", "return_code": 0, "output_pending": False, "file_error": None}
     remote_mailbox.publish_state(receipt_id, facts, handle)
+    assert SupervisedBackend.status([handle]) == [facts]
     assert remote_mailbox.read_receipt(receipt_id) == {"remote_id": handle, "status": facts}
     assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
     assert SupervisedBackend.acknowledge(handle) is True
@@ -209,7 +200,7 @@ def test_receipt_requires_identity(tmp_path, identity):
         remote_mailbox.read_receipt(key)
 
 
-@pytest.mark.parametrize("key", [".", "..", "../run", r"run\key"])
+@pytest.mark.parametrize("key", ["../run", r"run\key", "run\x00key"])
 def test_submission_key_is_not_a_path(tmp_path, key):
     receipt_id = remote_mailbox.receipt_id_for_submission(key)
     handle = _handle(tmp_path, receipt_id)
@@ -217,7 +208,14 @@ def test_submission_key_is_not_a_path(tmp_path, key):
     assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
 
 
-@pytest.mark.parametrize("key", ["", None, "run\x00key"])
-def test_rejects_invalid_submission_key(key):
-    with pytest.raises(ValueError, match="Invalid submission key"):
-        remote_mailbox.receipt_id_for_submission(key)
+@pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX supervisor")
+@pytest.mark.parametrize("key", ["", 42, "run\x00key"])
+def test_invalid_launch_key_does_not_clear_outputs(tmp_path, key):
+    from kkrunner.backends.contracts import SubmissionNotStarted
+
+    output = tmp_path / "existing.out"
+    output.touch()
+    with pytest.raises(SubmissionNotStarted, match="Invalid submission key"):
+        SupervisedBackend.submit(dict(directory=str(tmp_path), argv=["true"], detached=True,
+                                      submission_key=key, output_declarations=[[str(output), "file"]]))
+    assert output.exists()

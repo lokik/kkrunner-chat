@@ -14,6 +14,7 @@ from uuid import uuid4
 from kkrunner.backends.contracts import (
     Backend,
     SubmissionNotStarted,
+    decode_job_status,
 )
 from kkrunner.backends.implementations.supervised import mailbox
 from kkrunner.backends.implementations.supervised.streams import (
@@ -182,9 +183,15 @@ def _status(handle, remote_id) -> StatusReply:
     receipt = mailbox.read_receipt(handle["receipt_id"])
     error = "Supervisor exited without an available output receipt" if running is False else None
     if receipt is not None and receipt["remote_id"] == remote_id:
-        facts = receipt["status"]
-        if RunState(facts["state"]).is_terminal:
-            if error is not None and facts.get("output_pending"):
+        facts = receipt.get("status")
+        try:
+            status = decode_job_status(facts)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid supervisor state") from exc
+        if status.state in (RunState.NEW, RunState.UNKNOWN) or status.output_pending is None:
+            raise ValueError("Invalid supervisor state")
+        if status.state.is_terminal:
+            if error is not None and status.output_pending:
                 return dict(facts, output_pending=False, file_error=error)
             return facts
         if running is True:
@@ -205,6 +212,10 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
     try:
         SupervisedBackend.validate_options(**(request.get("backend_options") or {}))
         validate_request(request)
+        submission_key = request.get("submission_key")
+        receipt_id = uuid4().hex if submission_key is None else mailbox.receipt_id_for_submission(submission_key)
+        if submission_key is not None and "\x00" in submission_key:
+            raise ValueError("Invalid submission key")
         if not request["detached"] and initial_follower is None:
             raise ValueError("Attached supervisor requires an initial observer")
         argv, use_stdin, warning = prepare_mpi(request)
@@ -226,20 +237,19 @@ def _submit(request: ExecutionRequest, *, initial_follower=None, initial_output=
         # Pre-launch validation and filesystem failures are known non-submissions.
         raise SubmissionNotStarted(str(exc)) from exc
 
-    submission_key = request.get("submission_key")
     worker_spec = {
         "argv": argv,
         "directory": os.fspath(directory),
         "stdin": request.get("stdin") if use_stdin else None,
         "channels": channels,
         "detached": request["detached"],
-        "submission_key": submission_key,
+        "receipt_id": receipt_id,
     }
     if initial_follower is not None:
         worker_spec["initial_follower_fd"] = initial_follower.fileno()
         worker_spec["initial_output"] = initial_output
     env = os.environ.copy()
-    env["KKRunner_RUN_ID"] = str(submission_key or uuid4().hex)
+    env["KKRunner_RUN_ID"] = submission_key or receipt_id
     try:
         read_fd, write_fd = os.pipe()
     except OSError as exc:

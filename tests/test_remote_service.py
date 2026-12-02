@@ -196,14 +196,14 @@ def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("tracked", [False, True])
-def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, tracked):
+def test_supervisor_publishes_its_own_process_identity(tmp_path, monkeypatch, tracked):
     import os
     from pathlib import Path
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     rd, wr = os.pipe()
     key = "launch-key" if tracked else None
-    spec = {"handshake_fd": wr, "submission_key": key}
+    spec = {"handshake_fd": wr, "receipt_id": remote_mailbox.receipt_id_for_submission(key) if tracked else "a" * 32}
     captured = []
 
     async def run(received, remote_id):
@@ -246,7 +246,7 @@ def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, d
         "argv": [sys.executable, "-c", "from pathlib import Path; Path('completed').touch()"],
         "directory": str(tmp_path),
         "channels": {"out": None, "err": None},
-        "submission_key": "released-run",
+        "receipt_id": remote_mailbox.receipt_id_for_submission("released-run"),
         "handshake_fd": wr,
         "detached": detached,
     }
@@ -275,7 +275,7 @@ def test_supervisor_rejects_submission_before_start(tmp_path, monkeypatch, failu
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     rd, wr = os.pipe()
     monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps({
-        "handshake_fd": wr, "submission_key": "never-started",
+        "handshake_fd": wr, "receipt_id": remote_mailbox.receipt_id_for_submission("never-started"),
     }))
     monkeypatch.setattr(remote_process_worker, "_run", lambda *_: pytest.fail("worker must not start"))
     if failure == "identity":
@@ -643,7 +643,8 @@ def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached
         inherited.extend(kwargs["pass_fds"])
         assert len(inherited) == (2 if attached else 1)
         spec = json.loads(kwargs["env"][remote_process_worker._SPEC_ENV])
-        assert spec["submission_key"] == "launch-key"
+        assert spec["receipt_id"] == remote_mailbox.receipt_id_for_submission("launch-key")
+        assert kwargs["env"]["KKRunner_RUN_ID"] == "launch-key"
         assert kwargs["start_new_session"] is True
         os.write(inherited[0], wire)
 
