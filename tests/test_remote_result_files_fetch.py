@@ -456,47 +456,8 @@ def test_restore_input_does_not_create_output_artifact(tmp_path, captured, remot
     assert manager.store.get(record.id) == record
 
 
-def test_history_write_failure_is_not_a_transfer_failure(tmp_path, monkeypatch):
-    from kkrunner import RunStore
-    from kkrunner.runs.manager import RunManager
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    output = local / "output.dat"
-    (remote / output.name).write_text("result")
-    client = execution_configuration(target=SshTarget("loopback"))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend,
-        files=FileManifest(
-            outputs=OutputFiles(declarations=(FileEntry(str(output), str(remote / output.name)),)),
-            mapping=FileMapping(str(local), str(remote))),
-    ))
-    record = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        execution=record.execution.submitted("historical"),
-        file_state=RunFileState.DONE,
-    )
-    update = manager.store.update
-
-    def fail_history_write(candidate, updater):
-        if candidate.id == record.id:
-            updated = updater(candidate)
-            assert ordinary_outputs(updated.files.outputs)[0].availability_state == "available"
-            raise OSError("history is read-only")
-        return update(candidate, updater)
-
-    monkeypatch.setattr(manager.store, "update", fail_history_write)
-    with pytest.raises(OSError, match="history is read-only"):
-        manager.retrieve_result_files(record)
-    assert output.read_text() == "result"
-
-
-@pytest.mark.parametrize("default_store", [True, False])
-def test_restore_results_without_original_execution_backend(tmp_path, monkeypatch, default_store):
+@pytest.mark.parametrize("default_store, fail_write", [(True, False), (False, False), (True, True)])
+def test_restore_results_without_original_execution_backend(tmp_path, monkeypatch, default_store, fail_write):
     from kkrunner import RunStore
     from kkrunner.backends.config import BackendConfig
     from kkrunner.runs.manager import RunManager
@@ -520,6 +481,20 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
     assert not record.execution.available
     reader = manager if default_store else RunManager()
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *args: pytest.fail("File retrieval must not reconstruct a backend"))
+    if fail_write:
+        def fail_history_write(candidate, updater):
+            updated = updater(candidate)
+            assert updated.files.outputs.stdout.availability_state == "available"
+            raise OSError("history is read-only")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(manager.store, "update", fail_history_write)
+            with pytest.raises(OSError, match="history is read-only"):
+                reader.retrieve_result_files(record)
+        assert path.read_text() == "historical result"
+        assert manager.store.get(record.id) == record
+        # A retry cannot invent a new receipt from a file already present.
+        path.unlink()
     restored = reader.retrieve_result_files(record)
     assert manager.store.get(record.id) == restored
     assert path.read_text() == "historical result"
@@ -1187,49 +1162,55 @@ def test_never_sync_compares_only_existing_local_pattern_members(tmp_path, monke
     assert not (local / "absent.dat").exists()
 
 
-@pytest.mark.parametrize("role, captured, identity", [
-    ("input", True, True), ("output", True, True), ("output", True, False),
-    ("output", False, True), ("stdin", False, True), ("stdout", False, True),
-    ("stderr", False, True), ("merged", False, True),
-])
-def test_historical_restore_treats_concrete_names_literally_for_every_role(tmp_path, role, captured, identity):
+@pytest.mark.parametrize("captured, identity", [(False, True), (True, True), (True, False)])
+def test_historical_restore_treats_concrete_names_literally_for_every_role(tmp_path, captured, identity):
     from kkrunner import RunStore, RunManager
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
-    path = local / "result[1].dat"
-    path.write_text("original")
-    version = FileVersion.capture(path, require_digest=True)
-    path.unlink()
-    (local / "result1.dat").write_text("keep local")
-    (remote / "result1.dat").write_text("unrelated remote")
-    (remote / path.name).write_text("original")
-    entry = FileEntry(path, remote / path.name, version=version if captured else None)
-    files = FileManifest(
-        input_declarations=None if captured else (entry,) if role == "stdin" else (),
-        input_members=(entry,) if captured and role == "input" else (),
-        stdin_path=path if role == "stdin" else None,
-        outputs=named_outputs((entry,) if role == "output" else (),
-            stdout=entry if role in ("stdout", "merged") else None,
-            stderr=entry if role in ("stderr", "merged") else None,
-            captured_at="2026-10-13T08:00:00+00:00" if captured else None, concrete=captured),
-        mapping=FileMapping(local, remote))
+
+    def literal(role):
+        path = local / (role + "[1].dat")
+        path.write_text(role)
+        version = FileVersion.capture(path, require_digest=True)
+        path.unlink()
+        (local / (role + "1.dat")).write_text("keep local")
+        (remote / (role + "1.dat")).write_text("unrelated remote")
+        (remote / path.name).write_text(role)
+        return FileEntry(path, remote / path.name, version=version if captured else None)
+
+    source = literal("input" if captured else "stdin")
+    out, stdout, stderr, merged = map(literal, ("output", "stdout", "stderr", "merged"))
     manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"), files=files))
-    record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
-        execution=record.execution.submitted("historical") if identity else record.execution)
-    restored = manager.retrieve_result_files(record)
-    assert path.read_text() == "original"
-    assert (local / "result1.dat").read_text() == "keep local"
-    assert restored.files.inputs == files.inputs
-    assert restored.files.outputs.versions_by_path() == files.outputs.versions_by_path()
-    if role in ("input", "stdin"):
-        assert restored == record
-    else:
+
+    # Two distinct streams and a merged stream are different layouts, but
+    # ordinary and input members need only be restored once per checkpoint.
+    for combined in (False, True) if not captured else (False,):
+        streams = (merged, merged) if combined else (stdout, stderr)
+        files = FileManifest(
+            input_declarations=None if captured else () if combined else (source,),
+            input_members=(source,) if captured else (),
+            stdin_path=source.local_path if not captured and not combined else None,
+            outputs=named_outputs(() if combined else (out,), stdout=streams[0], stderr=streams[1],
+                captured_at="2026-10-13T08:00:00+00:00" if captured else None, concrete=captured),
+            mapping=FileMapping(local, remote),
+        )
+        record = manager.store.save(RunRecord.new(directory=local, remote_directory=remote,
+                                                  target=SshTarget("loopback"), files=files))
+        record = save_snapshot(record, state=RunState.FAILED, file_state=RunFileState.DONE,
+            execution=record.execution.submitted("historical") if identity else record.execution)
+        restored = manager.retrieve_result_files(record)
+        selected = (merged,) if combined else (source, out, stdout, stderr)
+        for entry in selected:
+            path = Path(entry.local_path)
+            assert path.read_text() == path.name.split("[")[0]
+            assert path.with_name(path.name.replace("[1]", "1")).read_text() == "keep local"
+        assert restored.files.inputs == files.inputs
+        assert restored.files.outputs.versions_by_path() == files.outputs.versions_by_path()
         assert all(entry.availability_state == "available" for entry in restored.files.outputs.entries)
-        if role == "merged":
-            assert restored.files.outputs.stdout == restored.files.outputs.stderr
+        assert (restored.files.outputs.stdout is restored.files.outputs.stderr) == combined
+        assert manager.store.get(record.id) == restored
 
 
 @pytest.mark.parametrize("operation", ["mapping", "download"])
