@@ -67,7 +67,7 @@ def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(
 
 @pytest.mark.parametrize("stage, existing", [
     ("file_fsync", True), ("replace", True),
-    ("directory_fsync", True), ("directory_fsync", False),
+    ("directory_fsync", True), ("directory_fsync", False), ("collision", False),
 ])
 def test_durable_write_propagates_failure_at_publication_boundary(tmp_path, monkeypatch, stage, existing):
     path = tmp_path / "state.json"
@@ -84,6 +84,16 @@ def test_durable_write_propagates_failure_at_publication_boundary(tmp_path, monk
         raise OSError(stage + " failed")
 
     monkeypatch.setattr(Path, "unlink", remove)
+    if stage == "collision":
+        from uuid import UUID
+        identity = UUID(int=1)
+        monkeypatch.setattr("uuid.uuid4", lambda: identity)
+        temporary = path.with_name(f".{path.name}.{identity.hex}.tmp")
+        temporary.write_text("another writer's data")
+        with pytest.raises(FileExistsError):
+            durability.durable_write_text(path, "new")
+        assert temporary.read_text() == "another writer's data" and not path.exists()
+        return
     if stage == "file_fsync":
         monkeypatch.setattr(durability.os, "fsync", fail)
     elif stage == "replace":
@@ -269,15 +279,3 @@ def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when
     assert len(synced) == (1 if when == "during" else 0)
 
 
-def test_durable_write_does_not_remove_unowned_temporary_file(tmp_path, monkeypatch):
-    from uuid import UUID
-
-    identity = UUID(int=1)
-    monkeypatch.setattr("uuid.uuid4", lambda: identity)
-    path = tmp_path / "state.json"
-    temporary = path.with_name(f".{path.name}.{identity.hex}.tmp")
-    temporary.write_text("another writer's data")
-    with pytest.raises(FileExistsError):
-        durability.durable_write_text(path, "new")
-    assert temporary.read_text() == "another writer's data"
-    assert not path.exists()
