@@ -40,10 +40,10 @@ def _historical_files(files, *, include_outputs=True):
     captured = files.outputs.captured_at is not None
     restore_captured = captured and include_outputs
     paths, versions, result_paths, directories = {}, {}, {}, {}
-
+    for entry in files.versioned_entries():
+        versions.setdefault(entry.local_path, entry.version)
     for entry in files.input_members:
         if entry.version is not None:
-            versions.setdefault(entry.local_path, entry.version)
             paths.setdefault(entry.local_path, (entry, False))
     if not captured and not paths:
         paths.update((entry.local_path, (entry, True))
@@ -51,15 +51,12 @@ def _historical_files(files, *, include_outputs=True):
 
     outputs = (entry for entry in files.outputs.entries if entry.local_path is not None)
     if restore_captured:
-        # Keep inputs in their original positions; append outputs in path order.
         outputs = sorted(outputs, key=lambda entry: Path(entry.local_path))
     for entry in outputs:
         path = entry.local_path
         unconfirmed = entry.availability_state in ("pending", "failed")
         if entry.kind == "file":
             result_paths[path] = restore_captured and unconfirmed
-            if entry.version is not None:
-                versions[path] = entry.version
             if include_outputs and (not captured or entry.version is not None):
                 paths[path] = entry, not captured
         elif entry.kind == "directory" and restore_captured and (

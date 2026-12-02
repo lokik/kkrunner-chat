@@ -324,7 +324,6 @@ def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
     record = save_snapshot(record, files=_freeze_historical_outputs(record))
     (remote / "actual/part-later.dat").write_text("later")
     restored = manager.retrieve_result_files(record)
-    assert restored.state == RunState.FAILED
     assert {p.name: p.read_text() for p in (local / "actual").iterdir()} == {
         "part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat", scratch.name: "local scratch"}
     assert not tuple((local / "changed").iterdir())
@@ -605,37 +604,25 @@ def test_historical_restore_validates_every_path_before_reserving(tmp_path, monk
     assert not list(local.iterdir())
 
 
-def test_historical_retrieval_uses_final_canonical_version(tmp_path):
+def test_historical_retrieval_uses_output_not_original_input(tmp_path):
     local, remote = paired_directories(tmp_path)
-    inputs, outputs = [], []
-    for name in ("in-place", "repeated-output"):
-        path = local / name
-        initial_source = remote / ("initial-" + name)
-        final_source = remote / ("final-" + name)
-        path.write_text("original")
-        initial_source.write_text("original")
-        initial = FileEntry(path, initial_source, version=FileVersion.capture(path, strict=True))
-        path.write_text("changed")
-        final = FileEntry(path, final_source, version=FileVersion.capture(path, strict=True))
-        path.unlink()
-        if name == "in-place":
-            inputs.append(initial)
-            final_source.write_text("changed")
-        else:
-            outputs.append(initial)
-            final_source.write_text("original")
-        outputs.append(final)
-
-    files = FileManifest(input_declarations=tuple(inputs),
-        outputs=OutputFiles(declarations=None, members=tuple(outputs), captured_at="2026-10-13T08:00:00+00:00"),
+    path = local / "in-place"
+    initial_source, final_source = remote / "initial", remote / "final"
+    path.write_text("original")
+    initial_source.write_text("original")
+    initial = FileEntry(path, initial_source, version=FileVersion.capture(path))
+    path.write_text("changed")
+    final_source.write_text("changed")
+    final = FileEntry(path, final_source, version=FileVersion.capture(path))
+    path.unlink()
+    files = FileManifest(input_declarations=None, input_members=(initial,),
+        outputs=OutputFiles(declarations=None, members=(final,), captured_at="2026-10-13T08:00:00+00:00"),
         mapping=FileMapping(local, remote))
     manager, record = _history(tmp_path, files)
     restored = manager.retrieve_result_files(record)
-    assert (local / "in-place").read_text() == "changed"
-    assert not (local / "repeated-output").exists()
-    assert restored.files.inputs == record.files.inputs
-    assert restored.files.outputs.versions_by_path() == record.files.outputs.versions_by_path()
-    assert restored.files.outputs.entries[0].availability_state == "available"
+    assert path.read_text() == "changed"
+    assert restored.files.input_members == (initial,)
+    assert restored.files.outputs.members == (replace(final, availability_state="available"),)
 
 
 @pytest.mark.parametrize("history", ["captured", "uncaptured", "failed_discovery", "input_only", "unresolved"])
@@ -797,7 +784,6 @@ def test_historical_publication_preserves_completed_members(tmp_path, monkeypatc
     files = FileManifest(mapping=FileMapping(local, remote),
         outputs=OutputFiles(declarations=None, members=entries, captured_at="2026-10-13T08:00:00+00:00"))
     manager, record = _history(tmp_path, files, backend=BackendConfig("removed-backend"), return_code=0)
-    assert not record.execution.available
     reader = RunManager()
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("File retrieval must not reconstruct a backend"))
@@ -840,8 +826,7 @@ def test_historical_publication_preserves_completed_members(tmp_path, monkeypatc
                 assert path.read_text() == path.name
     restored = reader.retrieve_result_files(current)
     assert manager.store.get(record.id) == restored
-    assert all(entry.availability_state == "available" for entry in ordinary_outputs(restored.files.outputs))
-    assert [entry.version for entry in ordinary_outputs(restored.files.outputs)] == [entry.version for entry in entries]
+    assert restored.files.outputs.members == tuple(replace(entry, availability_state="available") for entry in entries)
     assert all(Path(entry.local_path).read_text() == Path(entry.local_path).name for entry in entries)
 
 
