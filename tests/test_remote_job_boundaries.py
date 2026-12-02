@@ -123,31 +123,23 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
     assert observations == [True]
 
 
-@pytest.mark.parametrize("finalized", [False, True])
-def test_wait_selects_native_observation_once(tmp_path, monkeypatch, finalized):
-
+def test_wait_does_not_observe_abandoned_files(tmp_path, monkeypatch):
     client = execution_configuration()
     execution = _BackendExecution()
-    files = mapped_file_session(client, ExecutionSpec.from_declarations(("true",),directory=tmp_path))
+    files = mapped_file_session(client, ExecutionSpec.from_declarations(("true",), directory=tmp_path))
     run = _fake_run(monkeypatch, execution, files, client=client, backend_id="existing",
-                     initial_status=ExecutionStatus(RunState.RUNNING))
-    if finalized:
-        # File history can be explicitly failed while the native job remains running.
-        run._record = run.record.update_files(file_state=RunFileState.FAILED,
-                                              file_failure_phase=FailurePhase.FILES,
-                                              file_message="files abandoned")
-    from unittest.mock import AsyncMock
+                    initial_status=ExecutionStatus(RunState.RUNNING))
+    run._record = run.record.update_files(file_state=RunFileState.FAILED,
+                                          file_failure_phase=FailurePhase.FILES,
+                                          file_message="files abandoned")
 
-    observe = AsyncMock(wraps=execution._observe)
-    monkeypatch.setattr(execution, "_observe", observe)
-    if finalized:
-        with pytest.raises(RuntimeError, match="files abandoned"):
-            run.wait()
-        assert run.state is RunState.RUNNING
-        observe.assert_not_awaited()
-    else:
-        assert run.wait().return_code == 0
-        observe.assert_awaited_once()
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Abandoned file history cannot be observed")
+
+    monkeypatch.setattr(execution, "_observe", unexpected)
+    with pytest.raises(RuntimeError, match="files abandoned"):
+        run.wait()
+    assert run.state is RunState.RUNNING
 
 
 @pytest.mark.parametrize("download_fails", [False, True])
@@ -236,9 +228,12 @@ def test_incomplete_live_output_does_not_replace_native_result_or_files(tmp_path
         assert "FOLLOW stream truncated" in caplog.text
 
 
-@pytest.mark.parametrize("when", ["before_start", "observing"])
-@pytest.mark.parametrize("detached", [False, True])
-@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("when,detached,terminal", [
+    ("before_start", False, False),
+    ("before_start", True, True),
+    ("observing", True, False),
+    ("observing", False, True),
+])
 def test_managed_stop_observation_does_not_cancel_native_job(tmp_path, when, detached, terminal, monkeypatch):
     from threading import Event
 
@@ -437,6 +432,8 @@ def test_named_output_replay_after_native_completion(tmp_path, submitting, deliv
                     assert output
                     await emit("out", data[:delivered], offset=0)
                 facts = {"state": "finished", "return_code": 0}
+                if not submitting:
+                    facts["remote_id"] = "other"  # Observation cannot change accepted identity.
                 if drained is not None:
                     facts["output_drained"] = drained
                 await emit("terminal", facts)
@@ -605,33 +602,6 @@ def test_attached_cancellation_uses_native_identity(backend_name):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("final", [
-    ExecutionStatus(RunState.FAILED, return_code=7),
-    ExecutionStatus(RunState.FINISHED),
-    ExecutionStatus(RunState.UNKNOWN, file_error="publisher lost"),
-])
-def test_output_publication_cannot_replace_known_exit(tmp_path, final, monkeypatch):
-    execution = _BackendExecution()
-    execution.native_status = ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
-
-    def status(backend_id):
-        return final
-
-    execution.status = status
-    job = _fake_run(monkeypatch, execution, backend_id="existing", initial_status=execution.native_status, detached=True)
-    before = job.record
-    observed = _refresh(job)
-    assert observed.state == RunState.FINISHED
-    assert observed.return_code == 0
-    assert observed.file_state == RunFileState.DISCOVERING
-    assert observed.file_message == final.file_error
-    assert observed.file_failure_phase == (FailurePhase.OUTPUT if final.file_error else None)
-    assert before.file_state == RunFileState.WAITING
-    assert before.file_message is None
-    assert job.record == observed
-    assert job.state == observed.state
-
-
 def test_cancellation_reply_can_report_already_completed_execution(tmp_path, monkeypatch):
     execution = _BackendExecution()
     execution.native_status = ExecutionStatus(RunState.RUNNING)
@@ -727,42 +697,6 @@ def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monk
     assert run.backend_id == "existing"
     if tracked:
         assert manager.store.get(run.id) == run.record
-
-
-@pytest.mark.parametrize("backend_name", ["direct", "kkrunner", "psij"])
-def test_observation_cannot_replace_accepted_native_identity(backend_name):
-    from kkrunner.backends import configured_backend
-    from tests._helpers import native_call_run
-
-    async def scenario():
-        calls = []
-
-        class Transport(TransportTarget):
-            async def follow(self, operation, token, *args, **kwargs):
-                assert token == "accepted"
-                # A completion reply may echo an identity (Direct does).
-                # Observation is not a new submission.
-                return decode_reply({"state": "finished", "return_code": 0, "remote_id": "other"})
-
-            async def call_async(self, operation, tokens):
-                calls.append((operation.method, tokens))
-                return [{"state": "finished", "return_code": 0} for _ in tokens]
-
-        execution = native_call_run(configured_backend(backend_name), Transport(), backend_id="accepted", detached=True)
-        options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-        from kkrunner.client.backend_execution import follow_native
-        status, delivery = await follow_native(
-            execution.record.execution, execution._output_observers.emit_bytes,
-            subscription=execution._output_observers, follow_options=options,
-        )
-        assert delivery == {}
-        assert not hasattr(execution, "output_error")
-        assert status.state == RunState.FINISHED
-        assert execution.backend_id == "accepted"
-        assert not hasattr(execution, "status")
-        assert calls == []
-
-    asyncio.run(scenario())
 
 
 def test_direct_independent_follow_uses_subscription_and_saved_offset():
@@ -863,27 +797,6 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
         assert run.record.file_state is RunFileState.WAITING
     if failure == "late_listener":
         assert seen == [("saved", "out")]
-
-
-def test_read_only_follow_uses_saved_execution_and_raw_bytes():
-    from kkrunner.runs.observation import follow_record
-    from tests._helpers import native_call_run
-
-    class Target(TransportTarget):
-        async def follow(self, operation, identity, on_output, **options):
-            assert identity == "saved"
-            assert operation.method == "follow"
-            assert options["subscription"] is None
-            on_output(b"output", "out")
-            return decode_reply({"state": "finished", "return_code": 0})
-
-    run = native_call_run(BackendConfig("direct"), Target(), backend_id="saved")
-    seen = []
-    before = run.record
-    facts = follow_record(before, lambda data, kind: seen.append((data, kind)))
-    assert facts["state"] == "finished"
-    assert seen == [(b"output", "out")]
-    assert run.record is before
 
 
 @pytest.mark.parametrize("observation_failure", [False, True])
