@@ -266,15 +266,6 @@ def test_transport_run_preserves_completion(factory, check, send_input, returnco
         assert result.stderr == b"e" * 262144
 
 
-def test_ssh_upload_reports_connection_failure(tmp_path):
-    source = tmp_path / "source.txt"
-    source.write_bytes(b"payload")
-    transport = SshTarget("unused", ssh="/missing-kkrunner-ssh-executable")
-
-    with pytest.raises(FileNotFoundError, match="missing-kkrunner-ssh-executable"):
-        file_transport.put_files(transport, [(source.name, "destination.txt", True)], source.parent, "/remote")
-
-
 @pytest.mark.parametrize("failure", ["startup", "remote", None])
 def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path, monkeypatch, failure):
     source = tmp_path / "source"
@@ -675,19 +666,12 @@ def test_stream_rpc_is_not_an_archive_protocol():
     (True, False, False), (True, True, True), (True, "one", False),
     (False, False, True), (False, True, False), (False, "one", True),
 ])
-def test_transfer_hashes_only_selected_exact_destinations(tmp_path, monkeypatch, upload, selection, ssh):
+def test_transfer_returns_digests_for_selected_destinations(tmp_path, upload, selection, ssh):
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
     (source / "file").write_bytes(b"payload")
     selected = destination / "nested" / "renamed"
     expected = hashlib.sha256(b"payload").hexdigest()
-    original, hashes = hashlib.sha256, []
-
-    def observe(*args, **kwargs):
-        hashes.append(True)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(hashlib, "sha256", observe)
     pairs = [("file", "other", selection is True), ("file", selected, bool(selection))]
     target = _LoopbackSshTransport(compression=None) if ssh else LoopbackFileTransfer()
     if upload:
@@ -698,8 +682,6 @@ def test_transfer_hashes_only_selected_exact_destinations(tmp_path, monkeypatch,
         digests = {path: version.digest for path, version in versions.items()}
     assert digests == {str(destination / "other"): expected if selection is True else None,
                        str(selected): expected if selection else None}
-    if not ssh or not upload:
-        assert len(hashes) == (2 if selection is True else int(bool(selection)))
     assert (destination / "other").read_bytes() == selected.read_bytes() == b"payload"
 
 

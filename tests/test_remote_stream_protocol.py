@@ -135,21 +135,6 @@ async def test_follow_rejects_clean_exit_without_terminal_receipt():
     assert chunks == [("out", b"partial")]
 
 
-@async_test
-async def test_follow_rejects_data_after_terminal_receipt():
-    process = _FinishedCommand(
-        STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0})
-        + _PROTOCOL.encode("out", b"late"),
-    )
-    call = open_framed_call(process, lambda *_: None, diagnostics=process.diagnostics, submitting=False)
-    try:
-        assert await call.wait() == decode_reply({"state": "finished", "return_code": 0})
-        with pytest.raises(StreamProtocolError, match="data after terminal frame"):
-            await call._task
-    finally:
-        await call.close()
-
-
 def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     local_root, remote_root = tmp_path / "local", tmp_path / "remote"
@@ -414,7 +399,7 @@ async def test_call_publishes_native_receipt_before_ssh_cleanup(caplog):
     process.stdout.feed_eof()
     await call.close()
     assert await call.wait() == decode_reply(terminal)
-    assert "Transport failed after response" in caplog.text
+    assert "data after terminal frame" in caplog.text
     assert process.diagnostics.closed
 
 

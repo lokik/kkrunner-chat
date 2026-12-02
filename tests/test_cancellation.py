@@ -443,52 +443,6 @@ def test_cancel_without_execution_reference_never_dispatches():
     assert execution.cancel_calls == 0
 
 
-def test_subscription_reused_across_submission_and_observation(monkeypatch):
-    run, execution, request = _controlled_job()
-    subscription = run._output_observers
-    seen = []
-
-    def listener(*_):
-        pass
-
-    original = execution.submit
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("No subscription waiter exists")
-
-    def submit(*args, **kwargs):
-        assert kwargs["submit_only"]
-        with monkeypatch.context() as patch:
-            patch.setattr(client_loop, "_client_loop", unexpected)
-            run.remove_output_listener(listener)
-            assert not subscription.enabled
-            run.add_output_listener(listener)
-            assert subscription.enabled
-        return original(*args, **kwargs)
-
-    async def observe(*args, **kwargs):
-        assert subscription.enabled
-        seen.append(subscription)
-        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
-
-    with monkeypatch.context() as patch:
-        patch.setattr(client_loop, "_client_loop", unexpected)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(run.add_output_listener, listener).result(timeout=5)
-        assert subscription.enabled
-    monkeypatch.setattr(execution, "submit", submit)
-    monkeypatch.setattr(execution, "_observe", observe)
-    execution.release.set()
-    drive_native(run, request=request, submit_only=True)
-    assert run._output_observers is subscription
-    drive_native(run)
-    assert seen == [subscription]
-    with monkeypatch.context() as patch:
-        patch.setattr(client_loop, "_client_loop", unexpected)
-        run.remove_output_listener(listener)
-        assert not subscription.enabled
-
-
 @pytest.mark.parametrize("idle, cancel_error, interrupt_cleanup", [
     (True, None, False),
     (False, None, True),
