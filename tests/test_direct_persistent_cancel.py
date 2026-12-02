@@ -8,6 +8,8 @@ import time
 
 import pytest
 
+from kkrunner.backends.implementations.direct.process import direct_identity
+
 from ._helpers import save_snapshot
 
 from kkrunner.backends.implementations.direct.backend import DirectBackend
@@ -21,23 +23,6 @@ from .transfer_helpers import LoopbackSshTransport
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="Direct process identity uses Linux procfs"
 )
-
-
-def _start_child():
-    return subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(30)"],
-        start_new_session=True,
-    )
-
-
-def _identity(pid):
-    with open(f"/proc/{pid}/stat", encoding="ascii") as source:
-        fields = source.read().rsplit(")", 1)[1].split()
-    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as source:
-        boot = source.read().strip()
-    assert int(fields[2]) == pid
-    assert int(fields[3]) == pid
-    return f"direct:linux:{pid}:{int(fields[19])}:{boot}"
 
 
 @pytest.mark.parametrize("remote, leader_already_exited", [(False, False), (True, True)])
@@ -56,7 +41,7 @@ def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, lead
     )
     try:
         descendant_pid = int(leader.stdout.readline())
-        identity = _identity(leader.pid)
+        identity = direct_identity(leader.pid)
         if leader_already_exited:
             leader.terminate()
             leader.wait(timeout=5)
@@ -73,12 +58,13 @@ def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, lead
             time.sleep(0.01)
         assert DirectBackend.status([identity])[0]["state"] == "finished"
         try:
-            with open(f"/proc/{descendant_pid}/stat") as source:
-                state = source.read().rsplit(")", 1)[1].split()[0]
+            from kkrunner.support.procfs import read_proc_stat
+
+            alive, _, _, _ = read_proc_stat(f"/proc/{descendant_pid}/stat")
         except FileNotFoundError:
             pass
         else:
-            assert state in ("Z", "X", "x")
+            assert not alive
     finally:
         try:
             os.killpg(leader.pid, signal.SIGKILL)
@@ -89,28 +75,56 @@ def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, lead
 
 
 def test_direct_cancel_does_not_signal_reused_pid(monkeypatch):
-    child = _start_child()
-    try:
-        identity = _identity(child.pid)
-        from uuid import uuid4
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from kkrunner.backends.implementations.direct import process
 
-        seen = []
-        monkeypatch.setattr(os, "killpg", lambda pid, signum: seen.append((pid, signum)))
-        for index, replacement in ((3, str(int(identity.split(":")[3]) + 1)), (4, str(uuid4()))):
-            components = identity.split(":")
-            components[index] = replacement
-            wrong_identity = ":".join(components)
-            assert DirectBackend.status([wrong_identity])[0]["state"] == "finished"
-            assert DirectBackend.cancel(wrong_identity)["state"] == "finished"
-        assert not seen
-        assert child.poll() is None
-    finally:
-        child.terminate()
-        child.wait()
+    boot = "00000000-0000-0000-0000-000000000000"
+    identity = f"direct:linux:42:100:{boot}"
+    monkeypatch.setattr(process, "read_boot_id", Mock(return_value=boot))
+    oversized, reserved = (f"direct:linux:{pid}:100:{boot}" for pid in (2**100, 1))
+    other_boot = identity.replace(boot, "10000000-0000-0000-0000-000000000000")
+    assert [reply["state"] for reply in DirectBackend.status([oversized, reserved, other_boot])] == [
+        "unknown", "unknown", "finished",
+    ]
+    with pytest.raises(ValueError):
+        DirectBackend.cancel(reserved)
+    signals = Mock()
+    monkeypatch.setattr(os, "killpg", signals)
+    # Reject a reused leader both directly and after finding a group member.
+    for reference, leaders, members, expected in (
+        (identity.replace(":100:", ":99:"), [(True, 42, 42, 100)], (), "finished"),
+        (other_boot, [], (), "finished"),
+        (identity, [None], (42, 43), "finished"),
+        (identity, [None, (True, 42, 42, 200)], (43, 42), "finished"),
+        (identity, [FileNotFoundError("unavailable procfs")], (), "unknown"),
+    ):
+        monkeypatch.setattr(process, "read_process_stat", Mock(side_effect=leaders))
+        # A member found first must not authorize signalling a recycled group.
+        monkeypatch.setattr(process, "read_proc_stat", lambda path: (True, 42, 42, 200))
+        monkeypatch.setattr(os, "scandir", lambda path: nullcontext(
+            [SimpleNamespace(name=str(pid), path=f"/proc/{pid}") for pid in members]))
+        assert DirectBackend.cancel(reference)["state"] == expected
+    assert all(call.args[1] == 0 for call in signals.call_args_list)
+
+    signals.side_effect = ProcessLookupError
+    monkeypatch.setattr(os, "scandir", lambda path: pytest.fail("Absent group must not be scanned"))
+    monkeypatch.setattr(process, "read_process_stat", lambda pid: None)
+    assert DirectBackend.cancel(identity)["state"] == "finished"
+
+    # The shared observer checks boot only once across repeated group reads.
+    process.read_boot_id.reset_mock()
+    monkeypatch.setattr(process, "read_process_stat", Mock(side_effect=[
+        (True, 42, 42, 100), (True, 42, 42, 100), (True, 42, 42, 200)]))
+    assert [state for state, _ in process.observe_process(identity)] == ["running", "running", "finished"]
+    process.read_boot_id.assert_called_once_with()
 
 
 def test_restart_manager_cancels_saved_direct_job(tmp_path):
-    child = _start_child()
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True,
+    )
     try:
         manager = RunManager(RunStore(tmp_path / "runs"))
         record = manager.store.save(RunRecord.new(store=manager.store,
@@ -121,7 +135,7 @@ def test_restart_manager_cancels_saved_direct_job(tmp_path):
         record = save_snapshot(
             record,
             state=RunState.RUNNING,
-            execution=record.execution.submitted(_identity(child.pid)),
+            execution=record.execution.submitted(direct_identity(child.pid)),
         )
         restarted = RunManager(RunStore(tmp_path / "runs"))
         identity = record.execution.backend_id

@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+from kkrunner.backends.implementations.direct.process import direct_identity
+
 from ._helpers import save_snapshot
 
 from kkrunner.execution import ExecutionStatus
@@ -36,14 +38,6 @@ def ssh_loopback(monkeypatch):
 
     monkeypatch.setattr(SshTarget, "_command", command)
     return SshTarget("loopback", python_command=(sys.executable,))
-
-
-def _linux_ref(pid):
-    with open(f"/proc/{pid}/stat", encoding="ascii") as stream:
-        fields = stream.read().rsplit(")", 1)[1].split()
-    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as stream:
-        boot = stream.read().strip()
-    return f"direct:linux:{pid}:{fields[19]}:{boot}"
 
 
 @pytest.fixture
@@ -72,7 +66,7 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING,
-        execution=record.execution.submitted(_linux_ref(process.pid)),
+        execution=record.execution.submitted(direct_identity(process.pid)),
     )
     assert manager.refresh((record,))[0].state == RunState.RUNNING
     process.terminate()
@@ -124,7 +118,7 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING,
-        execution=record.execution.submitted(_linux_ref(process.pid)),
+        execution=record.execution.submitted(direct_identity(process.pid)),
     )
     process.terminate()
     process.wait(timeout=5)
@@ -197,7 +191,7 @@ def test_direct_status_recovers_liveness_but_not_exit_code(process, tmp_path, ss
     from dataclasses import replace
     from kkrunner.targets import LocalTarget
 
-    ref = _linux_ref(process.pid)
+    ref = direct_identity(process.pid)
     target = ssh_loopback if remote else LocalTarget()
     execution = ExecutionMetadata(target, WorkingDirectory(str(tmp_path), str(tmp_path) if remote else None),
                                   ref, backend=BackendConfig("direct"))

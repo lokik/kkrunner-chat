@@ -12,9 +12,7 @@ from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files
 
-from kkrunner.support.procfs import read_boot_id, read_proc_stat
-
-from .process import direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process
+from .process import cancel_process, cancel_unavailable_reason, direct_identity, direct_status, observe_process, wait_detached_process
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
@@ -33,13 +31,13 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(direct_status, collect_statuses)
+    @depends_on(direct_status, observe_process, collect_statuses)
     def status(remote_ids):
-        return collect_statuses(direct_status, remote_ids)
+        return collect_statuses(lambda identity: direct_status(*next(observe_process(identity))), remote_ids)
 
     @staticmethod
     @portable
-    @depends_on(direct_status, controlled_named_files)
+    @depends_on(direct_status, observe_process, controlled_named_files)
     async def follow(
         remote_id, *, emit,
         stdout_offset=0, stderr_offset=0, poll_interval=0.2,
@@ -56,10 +54,9 @@ class DirectBackend(Backend):
         import asyncio
 
         async def completion():
-            while True:
-                facts = direct_status(remote_id)
-                if facts["state"] != "running":
-                    return facts
+            for state, error in observe_process(remote_id):
+                if state != "running":
+                    return direct_status(state, error)
                 await asyncio.sleep(poll_interval)
 
         facts = await controlled_named_files(
@@ -75,77 +72,12 @@ class DirectBackend(Backend):
             return "Direct execution has no saved output or error file to monitor."
         return None
 
-    @classmethod
-    def cancel_unavailable_reason(cls, backend_id):
-        try:
-            parse_cancel_identity(backend_id)
-        except NotImplementedError:
-            return "This direct run has no verified PID/start-time identity."
-        except ValueError as exc:
-            return str(exc)
-        return None
+    cancel_unavailable_reason = staticmethod(cancel_unavailable_reason)
+    cancel = staticmethod(cancel_process)
 
     @staticmethod
     @portable
-    @depends_on(observe_linux_process, parse_cancel_identity, status_reply)
-    def cancel(remote_id: str, *, timeout: float = 1.0):
-        """Signal the original direct process group using a verified Linux identity.
-
-        This operation is source-portable: it requires only the target's Python
-        standard library, not a target-side KKRunner installation. A legacy
-        random session ID cannot prove a PID and must not be used for killing.
-        """
-        import os
-        import signal
-        import time
-        pid, start, boot = parse_cancel_identity(remote_id)
-        if type(timeout) not in (int, float) or not 0 <= timeout <= 30:
-            raise ValueError("Cancellation timeout must be between 0 and 30 seconds")
-
-        current, error = observe_linux_process(pid, start, boot)
-        if current == "finished":
-            return status_reply("finished", error="The original process is no longer running; exit status unavailable", output_pending=None)
-        if current != "running":
-            return status_reply("unknown", error=error)
-
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return status_reply("finished", error="Process exited before cancellation; exit status unavailable", output_pending=None)
-
-        def wait_for_exit(duration):
-            deadline = time.monotonic() + duration
-            while True:
-                current, error = observe_linux_process(pid, start, boot)
-                remaining = deadline - time.monotonic()
-                if current != "running" or remaining <= 0:
-                    return current, error
-                time.sleep(min(0.05, remaining))
-
-        current, error = wait_for_exit(timeout)
-
-        if current == "running":
-            # Observation also verifies surviving descendants after leader exit.
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                current = "finished"
-            else:
-                # SIGKILL delivery is asynchronous too. Confirm termination
-                # before persisting cancellation, with a bounded extra wait.
-                current, error = wait_for_exit(min(1.0, max(0.1, timeout)))
-
-        if current == "finished":
-            return status_reply("cancelled", output_pending=None)
-        return status_reply(
-            "running" if current == "running" else "unknown",
-            error="Cancellation signal sent; termination not yet verified"
-            if current == "running" else error,
-        )
-
-    @staticmethod
-    @portable
-    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, validate_request, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
+    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, validate_request, prepare_mpi, direct_identity, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         emit: Callable[..., Awaitable[None]],
@@ -171,8 +103,6 @@ class DirectBackend(Backend):
         import inspect
         import os
         import subprocess
-        import sys
-        from uuid import uuid4
         from contextlib import ExitStack
 
         child = facts = output_error = None
@@ -276,36 +206,8 @@ class DirectBackend(Backend):
                     finally:
                         child.stdin.close()
 
-                session_id = "direct:session:" + uuid4().hex
-
                 async def accept():
-                    identity = session_id
-                    # A verified Linux process-group leader can be cancelled
-                    # after the original SSH/client session has disappeared.
-                    # Do not require KKRunner or psutil on the target host.
-                    try:
-                        fields = read_proc_stat(f"/proc/{child.pid}/stat")
-                        boot_id = read_boot_id()
-                        if int(fields[2]) == child.pid and int(fields[3]) == child.pid:
-                            identity = f"direct:linux:{child.pid}:{int(fields[19])}:{boot_id}"
-                    except (OSError, IndexError, ValueError):
-                        pass  # Retain an opaque live-session reference.
-                    if identity == session_id and sys.platform == "darwin":
-                        # There is no /proc on macOS. This start-time identity
-                        # permits observation, not cancellation by an old client.
-                        try:
-                            probe = subprocess.run(
-                                ("ps", "-p", str(child.pid), "-o", "lstart=", "-o", "pgid="),
-                                capture_output=True, text=True, check=True,
-                                env={**os.environ, "LC_ALL": "C"},
-                            )
-                            fields = probe.stdout.split()
-                            if len(fields) >= 6 and int(fields[-1]) == child.pid:
-                                started_at = "_".join(fields[:-1]).replace(":", "-")
-                                identity = f"direct:ps:{child.pid}:{started_at}:{child.pid}"
-                        except (OSError, ValueError, subprocess.CalledProcessError):
-                            pass
-                    acceptance["remote_id"] = identity
+                    acceptance["remote_id"] = direct_identity(child.pid)
                     launch_resources.close()
                     await emit("started", dict(status_reply("running"), **acceptance))
                     acceptance.clear()

@@ -3,143 +3,232 @@
 
 from kkrunner.backends.support.messages import status_reply
 from kkrunner.support.decorators import depends_on, portable
-from kkrunner.support.procfs import read_boot_id, read_proc_stat
+from kkrunner.support.procfs import read_boot_id, read_proc_stat, read_process_stat
 
 
 @portable
-def parse_cancel_identity(remote_id):
-    """Parse a verifiable Linux identity without contacting or signalling a process."""
-    from uuid import UUID
-
-    parts = remote_id.split(":") if isinstance(remote_id, str) else ()
-    if len(parts) != 5 or parts[:2] != ["direct", "linux"]:
-        raise NotImplementedError(
-            "This direct run has no persistent PID/start-time identity; "
-            "independent cancellation requires a verified Linux process identity."
-        )
-    try:
-        pid = int(parts[2])
-        started = int(parts[3])
-        boot = str(UUID(parts[4]))
-        if pid <= 0 or started < 0 or boot != parts[4]:
-            raise ValueError("Invalid direct process reference")
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("Invalid direct process reference") from exc
-    return pid, started, boot
-
-
-@portable
-@depends_on(read_proc_stat, read_boot_id)
-def observe_linux_process(pid, start, boot):
-    """Observe the original group using a parsed Linux process identity."""
-    import os
-    import sys
-
-    if not sys.platform.startswith("linux"):
-        return "unknown", "Linux process identity cannot be verified on this host"
-    try:
-        current_boot = read_boot_id()
-        if current_boot != boot:
-            return "finished", "Process belongs to an earlier boot; exit code unavailable"
-        try:
-            fields = read_proc_stat(f"/proc/{pid}/stat")
-            if int(fields[19]) != start:
-                return "finished", "Original process identity ended; exit code unavailable"
-            if int(fields[2]) != pid or int(fields[3]) != pid:
-                return "unknown", "Original process group cannot be verified"
-            if fields[0] not in ("Z", "X", "x"):
-                return "running", None
-        except FileNotFoundError:
-            pass  # Its children can retain the original group and session.
-
-        with os.scandir("/proc") as entries:
-            for entry in entries:
-                if not entry.name.isdecimal():
-                    continue
-                try:
-                    fields = read_proc_stat(entry.path + "/stat")
-                except FileNotFoundError:
-                    continue
-                if int(fields[2]) != pid or fields[0] in ("Z", "X", "x"):
-                    continue
-                if int(fields[3]) != pid or int(fields[19]) < start:
-                    return "unknown", "Original process group cannot be verified"
-                return "running", None
-    except (OSError, ValueError, IndexError) as exc:
-        return "unknown", f"Cannot verify process identity or group: {exc}"
-    return "finished", "Process ended; exit code unavailable"
-
-
-@portable
-@depends_on(parse_cancel_identity, observe_linux_process)
-def observe_process(remote_id):
-    """Return (state, explanation), including descendants of an ended leader.
-
-    A Linux group is identified by its leader's PID/start ticks and boot UUID.
-    Unknown observations never authorize signalling. No KKRunner installation
-    or third-party module is required on the target.
-    """
-    if isinstance(remote_id, str) and remote_id.startswith("direct:linux:"):
-        try:
-            pid, start, boot = parse_cancel_identity(remote_id)
-        except NotImplementedError:
-            return "unknown", "A verifiable direct process identity is unavailable"
-        except ValueError:
-            return "unknown", "Invalid direct process identity"
-        return observe_linux_process(pid, start, boot)
-
-    parts = remote_id.split(":") if isinstance(remote_id, str) else ()
-    if len(parts) != 5 or parts[:2] != ["direct", "ps"]:
-        return "unknown", "A verifiable direct process identity is unavailable"
-    import sys
-    try:
-        pid = int(parts[2])
-        if pid <= 0:
-            raise ValueError("Invalid PID")
-    except ValueError:
-        return "unknown", "Invalid direct process identity"
-    if sys.platform.startswith("linux"):
-        return "unknown", "Non-Linux process identity cannot be verified on this host"
-    if parts[4] != str(pid):
-        return "unknown", "Invalid process group identity"
+def read_ps_process(pid):
+    """Read the process start string, group and liveness in one ps invocation."""
     import os
     import subprocess
 
-    env = {**os.environ, "LC_ALL": "C"}
-    try:
-        probe = subprocess.run(
-            ("ps", "-p", str(pid), "-o", "lstart=", "-o", "stat="),
-            capture_output=True, text=True, check=False,
-            env=env,
-        )
-        if probe.returncode not in (0, 1):
-            return "unknown", probe.stderr.strip() or "Process query failed"
-        fields = probe.stdout.split()
-        if fields and "_".join(fields[:-1]).replace(":", "-") != parts[3]:
-            return "finished", "Original process identity ended; exit code unavailable"
-        if fields and fields[-1][0] not in ("Z", "X"):
-            return "running", None
-        probe = subprocess.run(
-            ("ps", "-e", "-o", "pgid=,stat="),
-            capture_output=True, text=True, check=True,
-            env=env,
-        )
-        for line in probe.stdout.splitlines():
-            fields = line.split()
-            if (len(fields) >= 2 and fields[0].isdigit()
-                    and int(fields[0]) == pid and fields[1][0] not in ("Z", "X")):
-                return "running", None
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown", "Cannot verify process-group members"
-    return "finished", "Process ended; exit code unavailable"
+    probe = subprocess.run(
+        ("ps", "-p", str(pid), "-o", "lstart=", "-o", "pgid=", "-o", "stat="),
+        capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"},
+    )
+    if probe.returncode not in (0, 1):
+        raise OSError(probe.stderr.strip() or "Process query failed")
+    fields = probe.stdout.split()
+    if fields:
+        _, _, _, _, _, group, state = fields
+        return state[0] not in ("Z", "X"), int(group), None, "_".join(fields[:-2]).replace(":", "-")
 
 
 @portable
-@depends_on(observe_process, status_reply)
-def direct_status(remote_id: str):
-    """Observe termination of the whole job, without asserting success."""
-    state, error = observe_process(remote_id)
-    return status_reply(state, error=error, output_pending=None if state == "finished" else False)
+@depends_on(read_proc_stat, read_boot_id, read_ps_process)
+def direct_identity(pid):
+    """Identify a newly launched group, or retain an opaque live-session identity."""
+    import sys
+    from uuid import uuid4
+
+    try:
+        if sys.platform.startswith("linux"):
+            _, group, session, ticks = read_proc_stat(f"/proc/{pid}/stat")
+            if group == session == pid:
+                return f"direct:linux:{pid}:{ticks}:{read_boot_id()}"
+        elif sys.platform == "darwin":
+            observed = read_ps_process(pid)
+            if observed is not None and observed[1] == pid:
+                return f"direct:ps:{pid}:{observed[3]}:{pid}"
+    except (OSError, ValueError, IndexError):
+        pass
+    return "direct:session:" + uuid4().hex
+
+
+@portable
+def parse_direct_identity(remote_id, kinds=("linux", "ps")):
+    """Decode and validate a supported identity format, without target I/O."""
+    parts = remote_id.split(":") if isinstance(remote_id, str) else ()
+    if len(parts) != 5 or parts[0] != "direct" or parts[1] not in kinds:
+        raise NotImplementedError("This direct run has no persistent PID/start-time identity; "
+                                  "independent cancellation requires a verified Linux process identity.")
+    try:
+        pid = int(parts[2])
+        if pid > 1:  # killpg(1, ...) is not a single-group operation on POSIX.
+            if parts[1] == "ps":
+                if parts[4] == str(pid) and parts[3]:
+                    return pid, parts[3], None
+            else:
+                from uuid import UUID
+
+                start = int(parts[3])
+                if start >= 0 and str(UUID(parts[4])) == parts[4]:
+                    return pid, start, parts[4]
+    except ValueError:
+        pass
+    raise ValueError("Invalid direct process reference")
+
+
+def cancel_unavailable_reason(backend_id):
+    try:
+        parse_direct_identity(backend_id, ("linux",))
+    except (NotImplementedError, ValueError) as exc:
+        return str(exc)
+    return None
+
+
+@portable
+def leader_state(observed, pid, start):
+    """Interpret a leader observation; absent/dead leaders require a group scan."""
+    if observed is None:
+        return None
+    alive, group, session, ticks = observed
+    if ticks != start:
+        return "finished", "Original process identity ended; exit code unavailable"
+    if group != pid or session not in (None, pid):
+        return "unknown", "Original process group cannot be verified"
+    if alive:
+        return "running", None
+
+
+@portable
+@depends_on(read_proc_stat, leader_state)
+def linux_group_state(pid, start):
+    """Observe visible group members; requires a procfs view of the entire group."""
+    import os
+
+    # No signal is sent. An absent group needs no procfs enumeration.
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return None
+
+    with os.scandir("/proc") as entries:
+        for entry in entries:
+            if not entry.name.isdecimal():
+                continue
+            try:
+                observed = read_proc_stat(entry.path + "/stat")
+            except FileNotFoundError:
+                continue
+            if entry.name == str(pid):
+                result = leader_state(observed, pid, start)
+                if result is not None:
+                    return result
+                continue
+            alive, group, session, ticks = observed
+            if group == pid and alive:
+                if session != pid or ticks < start:
+                    return "unknown", "Original process group cannot be verified"
+                return "running", None
+
+
+@portable
+def ps_group_state(pid):
+    import os
+    import subprocess
+
+    probe = subprocess.run(
+        ("ps", "-e", "-o", "pgid=,stat="),
+        capture_output=True, text=True, check=True,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if any(len(fields) >= 2 and fields[0] == str(pid) and fields[1][0] not in ("Z", "X")
+           for fields in map(str.split, probe.stdout.splitlines())):
+        return "running", None
+
+
+@portable
+@depends_on(read_boot_id, read_process_stat, read_ps_process, leader_state, linux_group_state, ps_group_state)
+def observe_group(pid, start, boot):
+    """Observe the group best effort, assuming its members are visible to us.
+
+    This does not make identity verification and signalling atomic.
+    """
+    import sys
+    from subprocess import SubprocessError
+
+    linux = boot is not None
+    if linux != sys.platform.startswith("linux"):
+        yield "unknown", ("Linux process identity cannot be verified on this host" if linux
+                          else "Non-Linux process identity cannot be verified on this host")
+        return
+    read = read_process_stat if linux else read_ps_process
+    try:
+        if linux and read_boot_id() != boot:
+            yield "finished", "Process belongs to an earlier boot; exit code unavailable"
+            return
+        while True:
+            result = leader_state(read(pid), pid, start)
+            if result is None:
+                result = (linux_group_state(pid, start) if linux else ps_group_state(pid))
+                if result and result[0] == "running":
+                    # Recheck the leader after member discovery.
+                    result = leader_state(read(pid), pid, start) or result
+                result = result or ("finished", "Process ended; exit code unavailable")
+            yield result
+            if result[0] != "running":
+                return
+    except (OSError, ValueError, IndexError, SubprocessError) as exc:
+        yield "unknown", f"Cannot verify process identity or group: {exc}"
+
+
+@portable
+@depends_on(parse_direct_identity, observe_group)
+def observe_process(remote_id):
+    """Decode once, then observe only dynamic group facts."""
+    try:
+        identity = parse_direct_identity(remote_id)
+    except NotImplementedError:
+        yield "unknown", "A verifiable direct process identity is unavailable"
+    except ValueError:
+        yield "unknown", "Invalid direct process identity"
+    else:
+        yield from observe_group(*identity)
+
+
+@portable
+@depends_on(status_reply)
+def direct_status(state, error):
+    """Encode the current group observation."""
+    return status_reply(state, error=error, output_pending=None if state in ("finished", "cancelled") else False)
+
+
+@portable
+@depends_on(observe_group, parse_direct_identity, direct_status)
+def cancel_process(remote_id, *, timeout=1.0):
+    """Stop the verified original Linux group, including surviving descendants."""
+    import os
+    import signal
+    import time
+
+    pid, start, boot = parse_direct_identity(remote_id, ("linux",))
+    if type(timeout) not in (int, float) or not 0 <= timeout <= 30:
+        raise ValueError("Cancellation timeout must be between 0 and 30 seconds")
+    observations = observe_group(pid, start, boot)
+    state, error = next(observations)
+    if state != "running":
+        return direct_status(state, error)
+
+    for signum, duration in ((signal.SIGTERM, timeout), (signal.SIGKILL, min(1.0, max(0.1, timeout)))):
+        try:
+            os.killpg(pid, signum)
+        except ProcessLookupError:
+            if signum == signal.SIGTERM:
+                return direct_status("finished", "Process exited before cancellation; exit status unavailable")
+            return direct_status("cancelled", None)
+        deadline = time.monotonic() + duration
+        for state, error in observations:
+            remaining = deadline - time.monotonic()
+            if state != "running" or remaining <= 0:
+                break
+            time.sleep(min(0.05, remaining))
+        if state != "running":
+            break
+    if state == "finished":
+        return direct_status("cancelled", None)
+    return direct_status(state, "Cancellation signal sent; termination not yet verified"
+                         if state == "running" else error)
 
 
 @portable
