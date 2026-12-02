@@ -41,7 +41,7 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(tmp_path
     client = execution_configuration(SupervisedBackend)
     store = manager.store
     record = store.save(RunRecord.new(store=store, directory=tmp_path, target=client.target,
-        backend=client.backend, submission_key="b" * 32))
+        backend=client.backend, submission_key=None if ack_error is CalledProcessError else "b" * 32))
     record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="receipt")
     record = record.update_files(file_state=RunFileState.WAITING)
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -59,7 +59,7 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(tmp_path
         calls.append(identity)
         if len(calls) == 1:
             raise ack_error(255, ["ssh"]) if ack_error is CalledProcessError else ack_error("temporarily disconnected")
-        return True
+        return len(calls) == 2
 
     if release_fails:
         class InterruptedRelease:
@@ -83,8 +83,12 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(tmp_path
     else:
         saved = manager.collect_files(record)
         assert calls == ["receipt"]
-        assert manager.reconcile_acknowledgements(saved)
-        assert calls == ["receipt", "receipt"]
+        assert manager.refresh() == ()
+        assert calls == ["receipt"]
+        monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
+        assert manager.reconcile_acknowledgements(saved.id)
+        assert not manager.reconcile_acknowledgements(saved)
+        assert calls == ["receipt"] * 3
     assert store.get(record.id).file_state == RunFileState.DONE
 
 

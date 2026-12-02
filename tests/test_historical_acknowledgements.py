@@ -24,13 +24,13 @@ from kkrunner.execution import ExecutionStatus
 from kkrunner.runs.manager import RunManager
 
 
-@pytest.mark.parametrize("mode", ["active", "finished", "missing", "no_identity", "direct"])
+@pytest.mark.parametrize("mode", ["active", "no_identity", "direct"])
 def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, monkeypatch, mode):
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
     client = execution_configuration("direct" if mode == "direct" else SupervisedBackend)
     record = store.save(RunRecord.new(store=store, directory=tmp_path, target=client.target,
-        backend=client.backend, submission_key=None if mode in ("missing", "no_identity") else "a" * 32))
+        backend=client.backend, submission_key=None if mode == "no_identity" else "a" * 32))
     if mode == "no_identity":
         record = save_snapshot(record, state=RunState.SUBMITTING, file_state=RunFileState.WAITING)
     else:
@@ -41,20 +41,17 @@ def test_receipt_reconciliation_is_explicit_and_needs_no_history_scan(tmp_path, 
 
     def invoke(target, operation, identity):
         calls.append(operation.method)
-        if operation.method == "status":
-            return [{"state": "running"}]
-        assert operation.method == "acknowledge" and identity == record.execution.backend_id
-        return calls.count("acknowledge") == 1
+        assert operation.method == "status" and mode == "active"
+        return [{"state": "running"}]
 
     monkeypatch.setattr(type(client.target), "call", invoke)
     if mode != "no_identity":
         manager.refresh()
     assert calls == (["status"] if mode == "active" else [])
     monkeypatch.setattr(store, "runs", lambda *a, **k: pytest.fail("Selected receipt needs no history scan"))
-    eligible = mode in ("finished", "missing")
-    assert manager.reconcile_acknowledgements(record.id) is eligible
+    assert not manager.reconcile_acknowledgements(record.id)
     assert not manager.reconcile_acknowledgements(record)
-    assert calls.count("acknowledge") == (2 if eligible else 0)
+    assert calls == (["status"] if mode == "active" else [])
     assert store.get(record.id) == record
 
 
