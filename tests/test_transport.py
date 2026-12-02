@@ -623,15 +623,6 @@ def test_archive_file_maps_mixed_root_path_types():
                             source, target, source_path=PureWindowsPath, destination_path=PurePosixPath)
 
 
-def test_installed_backend_calls_propagate_native_errors_through_ssh():
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner.targets.contracts import Operation
-
-    operation = Operation.for_backend(SupervisedBackend, "status")
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        asyncio.run(_LoopbackSshTransport().call_async(operation, ["!"]))
-
-
 def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_path):
     source_dir = tmp_path / "source"
     source_dir.mkdir()

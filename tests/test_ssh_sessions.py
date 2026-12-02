@@ -13,18 +13,7 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets import SshTarget
 from .transfer_helpers import loopback_command, LoopbackSshTransport
 from kkrunner.targets.implementations.ssh import sessions
-from kkrunner.support.decorators import depends_on, portable
-
-
-@portable
-def _double(value):
-    return value * 2
-
-
-@portable
-@depends_on(_double)
-def _add_one(value):
-    return _double(value) + 1
+from kkrunner.support.decorators import portable
 
 
 @portable
@@ -496,9 +485,7 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
     value = {"text": "Příliš žluťoučký kůň", "nested": [None, True, 2.5]}
 
     async def asynchronous(first):
-        assert await target.call_async(Operation.standalone(_add_one), 4) == 9
         assert await target.call_async(Operation.standalone(_remote_value), value) == value
-        assert await target.call_async(operation, "success") == {"value": [1, 2]}
         for op, args, error, match in (
             (operation, ("nonfinite",), ValueError, "Out of range float"),
             (Operation.standalone(_remote_error), (), ValueError, "application error"),

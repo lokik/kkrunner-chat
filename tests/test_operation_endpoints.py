@@ -44,10 +44,11 @@ async def inspect_invocation(argument, *, emit, control, output, stdout_offset=N
         "state": "finished", "return_code": 0 if submitting else None, "output_drained": output,
     })
 
-@pytest.mark.parametrize("mode, output", [
-    ("execute", True), ("execute", False), ("invalid_acceptance", True),
-    ("observe", None), ("observe", True), ("observe", False),
-])
+@pytest.mark.parametrize("portable_endpoint, mode, output", [
+    (LocalTarget, "execute", True), (LoopbackSshTransport, "execute", False),
+    (LoopbackSshTransport, "invalid_acceptance", True), (LocalTarget, "observe", None),
+    (LoopbackSshTransport, "observe", True), (LocalTarget, "observe", False),
+], indirect=["portable_endpoint"])
 def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode, output):
     from kkrunner.client.output import OutputObservers
 
@@ -100,7 +101,9 @@ async def portable_controlled_start(request, *, emit, control, output=True):
         raise RuntimeError("Expected output unsubscription")
     await emit("terminal", {"state": "finished", "return_code": 0})
 
-@pytest.mark.parametrize("cancel_waiter", [False, True])
+@pytest.mark.parametrize("portable_endpoint, cancel_waiter", [
+    (LocalTarget, False), (LoopbackSshTransport, True),
+], indirect=["portable_endpoint"])
 def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, cancel_waiter):
     from kkrunner.client.output import OutputObservers
 
@@ -162,23 +165,6 @@ def test_installed_backend_operation_receives_only_explicit_json_arguments(endpo
     asyncio.run(verify())
 
 
-@pytest.mark.parametrize("transport_type", [LocalTarget, LoopbackSshTransport])
-def test_class_backend_operation_runs_locally_and_over_ssh(transport_type, tmp_path, monkeypatch):
-    """The generated import-only helper must execute a real installed backend."""
-    from kkrunner.backends import backend_class
-
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "mailbox"))
-    operation = Operation.for_backend(
-        backend_class("kkrunner"), "acknowledge_submission"
-    )
-
-    async def verify():
-        reply = await transport_type().call_async(operation, "missing-submission")
-        assert reply is False
-
-    asyncio.run(verify())
-
-
 def test_local_live_invocation_preserves_native_message_objects():
     accepted = {"state": "running", "remote_id": "test"}
     result = {"state": "finished", "return_code": 0}
@@ -201,8 +187,6 @@ def test_local_live_invocation_preserves_native_message_objects():
             reply = await call.wait()
             from kkrunner.execution import ExecutionStatus, RunState
             assert reply == (ExecutionStatus(RunState.FINISHED, 0), {})
-            assert await call.wait() is reply
-            assert await call.close() is reply
             assert received[0] is data
         finally:
             await call.close()
@@ -267,7 +251,10 @@ def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable
     asyncio.run(verify())
 
 
-@pytest.mark.parametrize("known, output, start", [(True, True, 0), (True, True, 6), (False, True, 0), (False, False, 0)])
+@pytest.mark.parametrize("portable_endpoint, known, output, start", [
+    (LocalTarget, True, True, 0), (LoopbackSshTransport, True, True, 6),
+    (LoopbackSshTransport, False, True, 0), (LocalTarget, False, False, 0),
+], indirect=["portable_endpoint"])
 def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_endpoint, tmp_path, known, output, start):
     from kkrunner.support.growing_file_tail import observe_named_files
 

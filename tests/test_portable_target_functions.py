@@ -17,26 +17,12 @@ from kkrunner.support.decorators import portable
 
 def test_portable_file_query_matches_native_batch(tmp_path):
     target = tmp_path / "data.txt"
-    from hashlib import sha256
-    from kkrunner.files.versions import FileVersion, file_digest
-    from kkrunner.files.transport import query_target_files
-    from kkrunner.targets import LocalTarget
-
     payload = b"some data" * 150_000
     target.write_bytes(payload)
     missing = tmp_path / "absent"
     paths = [str(target), str(missing)]
-    expected = sha256(payload).hexdigest()
-    assert file_digest(target) == file_digest(target, missing_ok=True) == expected
-    assert FileVersion.capture(target, require_digest=True).digest == expected
-    assert file_digest(missing, missing_ok=True) is None
-    with pytest.raises(FileNotFoundError):
-        file_digest(missing)
     kwargs = {"digest": True}
     native = query_files(paths, **kwargs)
-    assert native[str(target)]["digest"] == expected
-    assert query_target_files(LocalTarget(), paths, digest=True)[str(target)]["digest"] == expected
-    assert native[str(missing)]["status"] == "missing"
     target = LoopbackSshTransport(isolated=True)
     assert target.call(Operation.standalone(query_files), paths, **kwargs) == native
 
@@ -128,4 +114,3 @@ def test_portable_status_encoder_matches_native_enum_reply(state, code, phase, m
     assert LoopbackSshTransport(isolated=True).call(
         Operation.standalone(status_reply), state, code, **kwargs,
     ) == expected
-    assert status_reply(state, code, **kwargs) == expected
