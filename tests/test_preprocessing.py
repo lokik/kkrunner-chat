@@ -303,49 +303,6 @@ def test_untracked_preprocessing_and_completion_never_register_history(tmp_path,
     assert source.read_text() == "prepared" and output.read_text().strip() == "prepared"
 
 
-@pytest.mark.parametrize("outcome", ["success", "parser-error"])
-def test_completion_publishes_files_before_releasing_reservation(tmp_path, outcome):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    other = RunManager(RunStore(tmp_path / "runs"))
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('result')"),directory=tmp_path, output_file="out")
-    proposed = RunRecord.new(store=other.store, directory=tmp_path, files=spec.files)
-    seen = []
-
-    def preprocess():
-        current = manager.store.get(run.id)
-        assert current.is_active
-        assert other.conflicts(proposed) == (current,)
-
-    def process(result):
-        current = manager.store.get(run.id)
-        assert current.is_active
-        assert other.conflicts(proposed) == (current,)
-        assert (tmp_path / "out").read_text().strip() == "result"
-        if outcome == "parser-error":
-            raise ValueError("parser error")
-        return result
-
-    def completed(result):
-        current = manager.store.get(run.id)
-        seen.append(current.file_state)
-
-    run = configured_run(execution_configuration(), spec, tracked=manager, preprocess=preprocess,
-        process_result=process if outcome == "parser-error" else None,
-        callback=completed,
-    )
-    if outcome.endswith("-error"):
-        with pytest.raises(ValueError, match="error"):
-            run.run()
-    else:
-        run.run()
-    current = manager.store.get(run.id)
-    assert current.file_state == (RunFileState.FAILED if outcome == "parser-error" else RunFileState.DONE)
-    assert not other.conflicts(proposed)
-    assert seen == [current.file_state]
-    assert (tmp_path / "out").exists()
-
-
 @pytest.mark.parametrize("memory", [False, True])
 def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, monkeypatch, memory):
     from contextlib import contextmanager

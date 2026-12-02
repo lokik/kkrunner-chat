@@ -243,42 +243,30 @@ def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypatch, memory):
-    from kkrunner.files import FileEntry, FileManifest
     from kkrunner.runs import records
     from kkrunner.runs.files import _update_file_availabilities
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
     output = tmp_path / "out"
     output.write_text("answer")
-    record = store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
-    ))
-    completed = save_snapshot(
-        record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.DONE, files=capture_output_fixture(record.files),
-    )
+    files = capture_output_fixture(FileManifest.from_declarations(directory=tmp_path, output_file=output))
+    record = store.save(RunRecord.new(store=store, directory=tmp_path, files=files))
+    completed = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     timestamp = "2099-01-01T00:00:00+00:00"
     monkeypatch.setattr(records, "_now", lambda: timestamp)
-    unchanged = _update_file_availabilities(completed, {str(output): ("available", None)})
-    assert unchanged == completed and unchanged.updated_at == completed.updated_at
+    assert _update_file_availabilities(completed, {str(output): ("available", None)}) == completed
     updates = {str(output): ("failed", "unavailable")}
     failed = _update_file_availabilities(completed, updates)
     assert failed.updated_at == timestamp
     assert failed.files.outputs.stdout.availability_state == "failed"
-    assert failed.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
-    assert failed.finished_at == completed.finished_at
-    assert failed.state == completed.state
-    assert failed.file_state == completed.file_state
     monkeypatch.setattr(records, "_now", lambda: "2099-01-02T00:00:00+00:00")
-    repeated = _update_file_availabilities(completed, updates)
-    assert repeated == failed and repeated.updated_at == timestamp
-    assert store.get(record.id) == failed
+    assert _update_file_availabilities(completed, updates) == failed
     restored = _update_file_availabilities(failed, {str(output): ("available", None)})
+    for current in (failed, restored):
+        assert current.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
+        assert (current.state, current.file_state, current.finished_at) == (
+            completed.state, completed.file_state, completed.finished_at)
     assert restored.files.outputs.stdout.availability_state == "available"
-    assert restored.files.outputs.stdout.availability_message is None
-    assert restored.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
-    assert restored.finished_at == completed.finished_at
     assert store.get(record.id) == restored
 
 

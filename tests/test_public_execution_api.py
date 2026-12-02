@@ -69,11 +69,16 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     notified_records = []
     captured = []
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
+    output = tmp_path / "out"
+    candidate = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
+        directory=tmp_path, output_file=output))
     error = ValueError("parser failed")
 
     def process(outcome):
         current = manager.store.get(run.id) if tracked else run.record
         assert current.files.outputs.captured_at is not None
+        if manager:
+            assert manager.conflicts(candidate) == (current,)
         captured.append(current.files)
         if kind == "error":
             raise error
@@ -83,6 +88,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         delivered.append(result)
         if manager is not None:
             notified_records.append(manager.store.get(run.id))
+            assert not manager.conflicts(candidate)
         # A completion callback cannot accidentally enter observation again.
         with pytest.raises(RuntimeError, match="observation already completed"):
             run.wait()
@@ -90,7 +96,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
             raise RuntimeError("completion callback failed")
 
     run = Run.create(
-        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
+        ExecutionSpec.from_declarations((sys.executable, "-c", "print('result')"), directory=tmp_path, output_file=output),
         tracked=manager if tracked else False,
         process_result=None if kind == "raw" else process,
         callback=completed,

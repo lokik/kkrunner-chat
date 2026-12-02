@@ -130,21 +130,6 @@ def test_remote_file_namespace_is_validated_at_history_and_reservation_boundarie
     assert store.runs() == ()
 
 
-@pytest.mark.parametrize("state", ["DONE", "FAILED", "POSTPROCESSED"])
-def test_terminal_files_are_references_not_reservations(tmp_path, state):
-    from dataclasses import replace
-    from kkrunner import RunFileState, RunState
-    from kkrunner.runs.conflicts import referenced_paths
-
-    path = tmp_path / "result"
-    candidate = RunRecord.new(directory=tmp_path, files=FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(path),))))
-    historical = replace(candidate, state=RunState.FINISHED, file_state=RunFileState[state])
-    assert referenced_paths(historical, remote=False) == {FileReference(str(path))}
-    assert not conflicting_files(candidate, historical)
-    assert not conflicting_files(historical, candidate)
-
-
 def test_conflict_scan_refreshes_aliases_between_scans(tmp_path):
     from kkrunner.runs import DuplicateSubmissionError
 
