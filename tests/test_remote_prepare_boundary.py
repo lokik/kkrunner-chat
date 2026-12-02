@@ -190,15 +190,17 @@ def test_rejected_preflight_preserves_error_without_observation(tmp_path, monkey
 
 
 @pytest.mark.parametrize("method", ("submit", "run"))
-def test_cancel_during_untracked_remote_mapping_skips_staging(tmp_path, monkeypatch, method):
+@pytest.mark.parametrize("tracked", (False, True))
+def test_cancel_during_remote_mapping_skips_staging(tmp_path, monkeypatch, method, tracked):
     from kkrunner import RunFileState
 
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
     run = Run.create(
         ExecutionSpec.from_declarations(("ignored",),
             directory=tmp_path, output_file="out",
             mapping=FileMapping(local_root=tmp_path, remote_root="~"),
         ),
-        target=SshTarget("cluster"), backend="kkrunner",
+        target=SshTarget("cluster"), backend="kkrunner", tracked=manager,
     )
 
     def resolve(self, path):
@@ -216,9 +218,12 @@ def test_cancel_during_untracked_remote_mapping_skips_staging(tmp_path, monkeypa
     assert run.state is RunState.CANCELLED
     assert run.file_state is RunFileState.DONE
     assert run.backend_id is None
-    assert run.record.execution.directory.remote == "/remote"
-    assert run.record.files.outputs.stdout.remote_path == "/remote/out"
+    assert run.record.execution.directory.remote == (None if tracked else "/remote")
+    assert run.record.files.outputs.stdout.remote_path == (None if tracked else "/remote/out")
     assert run.record.files.outputs.stdout.availability_state == "skipped"
+    if tracked:
+        assert run.record.store is None
+        assert not manager.store.runs()
 
 
 def test_rejected_remote_reservation_keeps_uncommitted_namespace_out_of_record(tmp_path, monkeypatch):

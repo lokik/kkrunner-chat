@@ -342,24 +342,10 @@ class Run:
         try:
             if self.state == RunState.CANCELLED:
                 raise asyncio.CancelledError("Run was cancelled before submission")
-            from kkrunner.client.file_session import map_submission, prepare_submission
+            from kkrunner.client.file_session import prepare_submission
 
             if manager is not None:
-                directory, files = map_submission(
-                    record.execution.target, record.files, record.execution.directory, mapping,
-                )
-                record = self._record
-                if record.state == RunState.CANCELLED:
-                    raise asyncio.CancelledError("Run was cancelled before reservation")
-                # The prospective mapping is not a committed RunRecord.
-                # Adopt it only after the store has accepted the reservation.
-                proposed = replace(
-                    record, files=files,
-                    execution=replace(record.execution, directory=directory),
-                )
-                # Keep staging ownership from the instant the reservation becomes visible.
-                self._claim_observation()
-                self._reserve_submission(proposed)
+                self._adopt_submission_namespace(mapping)
             else:
                 self._set_file_state(RunFileState.PREPROCESSING)
             if self.state == RunState.CANCELLED:
@@ -375,18 +361,7 @@ class Run:
             )
             record = self._record
             if manager is None and not record.execution.target.is_local and record.execution.directory.remote is None:
-                try:
-                    directory, files = map_submission(
-                        record.execution.target, record.files, record.execution.directory, mapping,
-                    )
-                except Exception as exc:
-                    raise SubmissionNotStarted(str(exc)) from exc
-                # Publish the resolved namespace together, even if staging fails.
-                with self._lock:
-                    self._record = replace(
-                        self._record, files=files,
-                        execution=replace(self._record.execution, directory=directory),
-                    )
+                self._adopt_submission_namespace(mapping)
                 if self.state == RunState.CANCELLED:
                     raise asyncio.CancelledError("Run was cancelled before staging")
             # Stage exclusively from the adopted namespace, not the proposal.
@@ -446,8 +421,33 @@ class Run:
             if accepted and not submit_only:
                 self._finish(handles=handles, error=error)
 
-    def _reserve_submission(self, proposed):
-        """Reserve and adopt the resulting record in the same blocking operation."""
+    def _adopt_submission_namespace(self, mapping):
+        """Resolve the namespace once and adopt it with the required reservation."""
+        from kkrunner.client.file_session import map_submission
+
+        record = self._record
+        try:
+            directory, files = map_submission(
+                record.execution.target, record.files, record.execution.directory, mapping,
+            )
+        except Exception as exc:
+            if isinstance(exc, SubmissionNotStarted) or record.execution.target.is_local:
+                raise
+            raise SubmissionNotStarted(str(exc)) from exc
+
+        with self._lock:
+            record = self._record
+            if self.manager is not None and record.state == RunState.CANCELLED:
+                raise asyncio.CancelledError("Run was cancelled before reservation")
+            proposed = record if record.execution.target.is_local else replace(
+                record, files=files, execution=replace(record.execution, directory=directory),
+            )
+            if self.manager is None:
+                # The resolved namespace is authoritative even if staging is cancelled.
+                self._record = proposed
+                return
+        # The prospective namespace is not authoritative until reservation commits.
+        self._claim_observation()
         reserved = None
         try:
             reserved = self.manager.reserve(proposed)
@@ -545,6 +545,7 @@ class Run:
         self._exception = None
         error = None
         try:
+            record = self._record
             # An existing execution needs native observation only when its
             # outcome is pending or named output is explicitly requested.
             if record.is_active and (
