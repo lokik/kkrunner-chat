@@ -2,8 +2,9 @@
 
 import sys
 from kkrunner.runs.records import RunRecord
+from kkrunner.execution import ExecutionStatus
 from tests._helpers import named_outputs, ordinary_outputs
-from tests._helpers import execution_configuration, configured_run
+from tests._helpers import execution_configuration, configured_run, capture_output_fixture
 
 from dataclasses import replace
 
@@ -127,6 +128,7 @@ def test_snapshot_live_record_without_history_dependency(tmp_path):
     record = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     assert snapshot_file(record, "stdout.txt") == b"done\n"
     historical = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
+        files=capture_output_fixture(record.files),
         execution=replace(record.execution, backend=BackendConfig("removed-backend"), backend_id=None))
     assert snapshot_file(historical, "stdout.txt") == b"done\n"
 
