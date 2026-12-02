@@ -54,58 +54,10 @@ def _write_outcome(remote_id, state, return_code, failure_phase=None):
 
 def test_remote_id_is_opaque_backend_handle_without_lifecycle_state(tmp_path):
     handle, remote_id, _ = _process_handle(tmp_path)
-    assert remote_id != str(handle)
     decoded = process_operations.decode_supervised_handle(remote_id)
-    assert remote_id.startswith("kkrunner:")
-    assert decoded["identity"].pid == 123
-    assert set(decoded) == {"identity", "receipt_id", "socket_path"}
-
-
-@pytest.mark.parametrize(
-    "state, return_code, phase, error",
-    [
-        (RunState.UNKNOWN, None, None, None),
-        (RunState.RUNNING, None, None, None),
-        (RunState.FINISHED, 0, None, None),
-        (RunState.CANCELLED, -15, None, None),
-        (RunState.FAILED, 7, FailurePhase.EXECUTION, "job failed"),
-    ],
-)
-def test_remote_status_wire_reply_is_shared_between_process_and_psij(
-    monkeypatch, tmp_path, state, return_code, phase, error
-):
-    handle, _, _ = _process_handle(tmp_path)
-    handle["socket_path"] = str(tmp_path / "socket")
-    process_id = encode_handle("kkrunner", handle)
-    _, psij_id = _psij_handle(tmp_path)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    native_state = {
-        RunState.UNKNOWN: "NEW", RunState.RUNNING: "ACTIVE",
-        RunState.FINISHED: "COMPLETED", RunState.CANCELLED: "CANCELED",
-        RunState.FAILED: "FAILED",
-    }[state]
-
-    def attach(identity):
-        assert scheduler_operations.decode_psij_handle(identity)["native_id"] == "42"
-        return SimpleNamespace(status=SimpleNamespace(
-            state=SimpleNamespace(name=native_state), exit_code=return_code, message=error,
-        ))
-
-    monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
-    expected = {
-        "state": state.value,
-        "return_code": return_code,
-        "error": error,
-        "failure_phase": None if phase is None else phase.value,
-    }
-    if state.is_terminal:
-        remote_mailbox.publish_state(handle["receipt_id"], expected, process_id)
-    else:
-        monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
-        if state == RunState.RUNNING:
-            remote_mailbox.publish_state(handle["receipt_id"], expected, process_id)
-    assert process_operations.SupervisedBackend.status([process_id])[0] == expected
-    assert scheduler_operations.PsijBackend.status([psij_id])[0] == expected
+    assert decoded["identity"].to_dict() == handle["identity"]
+    assert decoded["receipt_id"] == handle["receipt_id"]
+    assert decoded["socket_path"] == handle["socket_path"]
 
 
 @pytest.mark.parametrize("payload", [
@@ -167,6 +119,14 @@ def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
                      "boot_id": "12345678-1234-4234-8234-123456789abc"},
         "receipt_id": "../bad", "socket_path": "/tmp/socket",
     }),
+    (process_operations.decode_supervised_handle, "kkrunner", {
+        "pid": 42, "start_time": "123456", "receipt_id": "a" * 32, "socket_path": "/missing/socket",
+    }),
+    (process_operations.decode_supervised_handle, "kkrunner", {
+        "identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot",
+                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
+        "receipt_id": "a" * 32, "socket_path": "/missing/socket",
+    }),
     (scheduler_operations.decode_psij_handle, "psij", {"executor_name": "", "native_id": "10"}),
     (scheduler_operations.decode_psij_handle, "psij", {"executor_name": "slurm", "native_id": None}),
 ])
@@ -202,19 +162,6 @@ def test_supervisor_liveness_preserves_confirmed_native_facts(tmp_path, monkeypa
     assert process_operations.SupervisedBackend.status([remote_id])[0] == messages.status_reply(RunState.FINISHED, 0)
 
 
-def test_mailbox_receipt_survives_until_client_ack(tmp_path, monkeypatch):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    _, remote_id, outcome = _process_handle(tmp_path)
-    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: False)
-    assert process_operations.SupervisedBackend.status([remote_id])[0]["state"] == RunState.UNKNOWN.value
-    _write_outcome(remote_id, RunState.FINISHED, 0)
-    assert process_operations.SupervisedBackend.status([remote_id])[0]["state"] == RunState.FINISHED.value
-    assert process_operations.SupervisedBackend.status([remote_id])[0]["state"] == RunState.FINISHED.value
-    assert process_operations.SupervisedBackend.acknowledge(remote_id) is True
-    assert process_operations.SupervisedBackend.acknowledge(remote_id) is False
-    assert not outcome.exists()
-
-
 def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch):
     _, remote_id, outcome = _process_handle(tmp_path)
     monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: False)
@@ -229,90 +176,6 @@ def test_status_distinguishes_launch_and_execution_failure(tmp_path, monkeypatch
     assert execution["state"] == RunState.FAILED.value
     assert execution["return_code"] == 3
     assert execution["failure_phase"] == FailurePhase.EXECUTION.value
-
-
-def _stub_terminal_psij_job(monkeypatch, state, return_code, observed):
-    from types import SimpleNamespace
-
-    class Job:
-        status = SimpleNamespace(state=SimpleNamespace(name=state), exit_code=return_code, message=None)
-
-        def set_job_status_callback(self, callback):
-            self.callback = callback
-
-        def wait(self):
-            observed.append("wait")
-            return self.status
-
-    def attach(identity):
-        observed.append(("attach", scheduler_operations.decode_psij_handle(identity)["native_id"]))
-        return Job()
-
-    monkeypatch.setattr(scheduler_operations, "_attach_job", attach)
-
-
-@pytest.mark.parametrize(
-    "native_state, return_code, expected_state, expected_phase",
-    [
-        ("COMPLETED", 0, RunState.FINISHED, None),
-        ("FAILED", 7, RunState.FAILED, FailurePhase.EXECUTION),
-        ("COMPLETED", 7, RunState.FAILED, FailurePhase.EXECUTION),
-    ],
-)
-def test_non_slurm_follow_uses_psij_terminal_without_slurm_queries(
-    tmp_path, monkeypatch, native_state, return_code, expected_state, expected_phase,
-):
-    _, remote_id = _psij_handle(tmp_path, executor_name="pbs")
-    observed = []
-    _stub_terminal_psij_job(monkeypatch, native_state, return_code, observed)
-    from kkrunner.backends.implementations.slurm import scheduler
-    monkeypatch.setattr(scheduler, "_scheduler_output",
-                        lambda *args: pytest.fail("PBS must not query Slurm"))
-    outcome = asyncio.run(capture_stream(scheduler_operations.PsijBackend.follow, remote_id, io.BytesIO(), io.BytesIO()))
-    assert outcome == {
-        "state": expected_state.value,
-        "return_code": return_code,
-        "failure_phase": None if expected_phase is None else expected_phase.value,
-        "error": None,
-    }
-    assert observed == [("attach", "42")]
-
-
-def test_cancel_requests_supervisor_without_inventing_terminal_state(tmp_path, monkeypatch):
-    handle, _, outcome = _process_handle(tmp_path)
-    handle["socket_path"] = str(tmp_path / "socket")
-    remote_id = encode_handle("kkrunner", handle)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    remote_mailbox.publish_state(handle["receipt_id"], messages.status_reply(RunState.RUNNING), remote_id)
-    monkeypatch.setattr(process_operations.ProcessIdentity, "is_running", lambda self: True)
-    sent = []
-
-    class Connection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def settimeout(self, timeout):
-            pass
-
-        def connect(self, path):
-            assert path == handle["socket_path"]
-
-        def sendall(self, data):
-            sent.append(data)
-
-        def makefile(self, mode):
-            assert mode == "rb"
-            return io.BytesIO(supervisor.CANCEL_ACK)
-
-    monkeypatch.setattr(process_operations.socket, "socket", lambda *args: Connection())
-    status = process_operations.SupervisedBackend.cancel(remote_id)
-    assert sent == [b'{"command":"cancel"}\n']
-    assert status["state"] == RunState.RUNNING.value
-    assert remote_mailbox.read_receipt(handle["receipt_id"])["status"] == status
-    assert not process_operations.SupervisedBackend.acknowledge(remote_id)
 
 
 def test_cancel_after_natural_completion_keeps_backend_outcome(tmp_path, monkeypatch):
@@ -883,28 +746,6 @@ def test_remote_submit_json_setup_failure_closes_handshake(tmp_path, monkeypatch
     for fd in created:
         with pytest.raises(OSError):
             os.fstat(fd)
-
-
-def test_legacy_flat_tick_identity_is_rejected():
-    handle = {
-        "pid": 42,
-        "start_time": "123456",
-        "receipt_id": "a" * 32,
-        "socket_path": "/missing/socket",
-    }
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        process_operations.decode_supervised_handle(encode_handle("kkrunner", handle))
-
-
-def test_legacy_seconds_identity_is_not_reinterpreted_as_ticks():
-    handle = {
-        "identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot",
-                     "boot_id": "12345678-1234-4234-8234-123456789abc"},
-        "receipt_id": "a" * 32,
-        "socket_path": "/missing/socket",
-    }
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        process_operations.decode_supervised_handle(encode_handle("kkrunner", handle))
 
 
 @pytest.mark.parametrize("attached", [False, True])

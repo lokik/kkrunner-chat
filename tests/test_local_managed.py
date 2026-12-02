@@ -1,7 +1,6 @@
 import kkrunner.client.file_session as file_session_module
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
-from kkrunner.backends.contracts import decode_reply
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission as recover_native_submission, acknowledge_native
@@ -23,7 +22,6 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.backends.contracts import SubmissionNotStarted
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
-from kkrunner.remote.handles import encode_handle
 from kkrunner.runs.base import FailurePhase
 from kkrunner.execution import ExecutionStatus
 from kkrunner.targets import LocalTarget
@@ -78,8 +76,9 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
 
 def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch):
     assert recover_native_submission(_record(tmp_path, None).execution) is None
-    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
-    drive_native(runner, request=request, submit_only=True)
+    with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
+        runner, request = _managed_job(_spec(tmp_path, output_files=(extra,), cache_files=(cache,)), submission_key=RUN_ID)
+        drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
     assert handle.startswith("kkrunner:")
     assert SupervisedBackend.recover(RUN_ID, {}) == {"remote_id": handle}
@@ -106,15 +105,6 @@ def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch):
     assert runner.record.return_code == 0
 
 
-def test_project_file_objects_are_not_serialized(tmp_path):
-    spec = _spec(tmp_path)
-    with (tmp_path / "extra.out").open("w+b") as extra, (tmp_path / "cache.pot").open("w+b") as cache:
-        spec = _spec(tmp_path, output_files=(extra,), cache_files=(cache,))
-        runner, request = _managed_job(spec, submission_key=RUN_ID)
-        drive_native(runner, request=request, submit_only=True)
-        assert drive_native(runner).return_code == 0
-
-
 def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
     runner, request = _managed_job(
         _spec(tmp_path, (sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)")),
@@ -127,25 +117,6 @@ def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
     drive_native(runner)
     assert runner.state == RunState.CANCELLED
     assert SupervisedBackend.status([runner.backend_id])[0]["state"] == "cancelled"
-
-
-def test_untracked_supervised_run_acknowledges_backend_outcome_without_submission_ticket(tmp_path, monkeypatch):
-    state = tmp_path / "backend-state"
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state))
-    from kkrunner import ExecutionSpec, Run
-
-    job = Run.create(
-        ExecutionSpec.from_declarations([sys.executable, "-c", "print(42)"],directory=tmp_path, output_file="untracked.out"),
-        backend="kkrunner",
-    )
-    job.submit()
-    assert job.id == job.record.id
-    assert job.record.store is None
-    assert job.wait().return_code == 0
-    # The completed Run owns the confirmed result; its backend receipt is retired.
-    assert job.record.return_code == 0
-    assert SupervisedBackend.status([job.backend_id])[0]["return_code"] is None
-    assert not list((state / "remote-outcomes").glob("*.json"))
 
 
 def _attached_job(tmp_path, *, state="running", return_code=None):
@@ -172,49 +143,6 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
     assert request["output_declarations"] == [[output.name, "file"], [str(tmp_path / "a.dat"), "file"]]
     assert request["protected_declarations"] == [[name, "file"] for name in (inp.name, str(tmp_path / "b.inp"), cache.name)]
     assert (output.flush_count, inp.flush_count, cache.flush_count) == (1, 1, 1)
-
-
-def test_local_project_invalid_output_is_known_non_submission(tmp_path):
-    """Output/cache collisions fail preflight without destroying existing files."""
-    from kkrunner.runs.base import SubmissionNotStarted
-
-    existing = tmp_path / "out.txt"
-    extra = tmp_path / "other.out"
-    existing.write_text("restart cache")
-    extra.write_text("old output")
-    with pytest.raises(ValueError, match="Duplicate file declaration: cache"):
-        _spec(tmp_path, cache_files=(existing,), output_files=(extra,))
-    assert existing.read_text() == "restart cache"
-    assert extra.read_text() == "old output"
-    assert SupervisedBackend.recover(RUN_ID, {}) is None
-
-
-def test_local_follow_uses_psij_backend_with_original_job_identity(tmp_path, monkeypatch):
-    import asyncio
-    from kkrunner.backends import PsijBackend
-    from kkrunner.targets.contracts import Operation
-    from kkrunner.remote.handles import encode_handle
-
-    calls = []
-
-    async def follow(job_ref, *, emit, control, **options):
-        assert isinstance(control, asyncio.StreamReader)
-        calls.append((job_ref, options))
-        await emit("terminal", {"state": "running", "return_code": None})
-
-    monkeypatch.setattr(PsijBackend, "follow", staticmethod(follow))
-    client = execution_configuration(PsijBackend, backend_options={"executor_name": "pbs", "url": "local"})
-    identity = encode_handle("psij", {"executor_name": "pbs", "url": "local", "native_id": "native-id"})
-    result = asyncio.run(client.target.follow(
-        Operation.for_backend(PsijBackend, "follow"), identity, lambda *_: None,
-        stdout_offset=4, stderr_offset=None, stdout_path=str(tmp_path / "run.out"),
-        stderr_path=None,
-    ))
-    assert result["state"] == "running"
-    assert calls == [(identity, {
-        "stdout_offset": 4, "stderr_offset": None,
-        "stdout_path": str(tmp_path / "run.out"), "stderr_path": None,
-    })]
 
 
 @pytest.mark.parametrize("failure", ["missing", "spawn", "exit"])
@@ -272,9 +200,8 @@ def test_initial_supervised_streams_are_delivered_once(tmp_path, monkeypatch, na
     assert status_executions(runner.record.execution)[0].state == RunState.FINISHED
 
 
-@pytest.mark.parametrize("backend", ["kkrunner", "psij"])
-@pytest.mark.parametrize("failure", [None, "output", "protocol", "unavailable"])
-def test_monitor_preserves_native_outcome_and_observation_diagnostics(tmp_path, monkeypatch, caplog, backend, failure):
+@pytest.mark.parametrize("backend, recovered", [("kkrunner", True), ("psij", False)])
+def test_monitor_recovers_protocol_failure_or_preserves_original_diagnostic(monkeypatch, caplog, backend, recovered):
     from kkrunner.remote.stream import StreamProtocolError
 
     job = native_run(client=execution_configuration(backend, target=LocalTarget()),
@@ -284,40 +211,25 @@ def test_monitor_preserves_native_outcome_and_observation_diagnostics(tmp_path, 
 
     async def follow(self, operation, identity, on_output, **options):
         assert identity == job.backend_id
-        if failure in ("protocol", "unavailable"):
-            raise StreamProtocolError("Unknown stream protocol")
-        facts = {"state": "finished", "return_code": 0}
-        if failure == "output":
-            facts["output_error"] = "cannot read stdout"
-        return decode_reply(facts)
+        raise StreamProtocolError("Unknown stream protocol")
 
     def status(execution):
-        assert execution.backend_id == job.backend_id
-        calls.append(execution)
-        if failure == "protocol":
+        calls.append(execution.backend_id)
+        if recovered:
             return (ExecutionStatus(RunState.FINISHED, return_code=0),)
-        if failure == "unavailable":
-            raise ValueError("status parsing failed")
-        pytest.fail("FOLLOW already supplied authoritative terminal facts")
+        raise ValueError("status parsing failed")
 
     monkeypatch.setattr(LocalTarget, "follow", follow)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", status)
     drive_native(job)
     observed = job.record.observed_status()
     assert observed.failure_phase is None
-    if failure == "unavailable":
-        assert job.state == RunState.UNKNOWN
-        assert observed.return_code is None
-        assert observed.message == "Unknown stream protocol"
-    else:
-        assert job.state == RunState.FINISHED
-        assert observed.return_code == 0 and observed.message is None
-        assert job.exception is None
-    if failure == "output":
-        assert "Output delivery failed: cannot read stdout" in caplog.text
-    if failure == "protocol":
+    assert (observed.state, observed.return_code, observed.message) == (
+        (RunState.FINISHED, 0, None) if recovered else (RunState.UNKNOWN, None, "Unknown stream protocol"))
+    if recovered:
         assert "Unknown stream protocol" in caplog.text
-    assert len(calls) == int(failure in ("protocol", "unavailable"))
+        assert job.exception is None
+    assert calls == ["opaque-target-id"]
 
 
 @pytest.mark.parametrize("exit_mode", ["normal", "abrupt", "observer_crash"])

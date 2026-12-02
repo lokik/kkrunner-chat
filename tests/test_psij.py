@@ -1,7 +1,5 @@
 """Native PSI/J submission, state, follow and recovery contract tests.
 
-from tests._helpers import capture_stream
-
 The backend implements static target operations. Client sessions, persistence
 and file transfers are covered by their own suites; none of those mechanisms
 requires a legacy PSI/J executor wrapper.
@@ -315,27 +313,33 @@ def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path,
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("executor_name, url", [("pbs", None), ("slurm", "remote")])
-def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch, executor_name, url):
-    async def observe():
-        native = NativeJob()
-        native.update("COMPLETED", 7, "native failure")
-        monkeypatch.setattr(operations, "_attach_job", lambda identity: native)
+@pytest.mark.parametrize("executor_name, url, native_state, code, expected", [
+    ("pbs", None, "COMPLETED", 0, RunState.FINISHED),
+    ("pbs", "remote", "FAILED", 7, RunState.FAILED),
+    ("slurm", "remote", "COMPLETED", 7, RunState.FAILED),
+])
+def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch, executor_name, url, native_state, code, expected):
+    from kkrunner.backends.implementations.slurm import scheduler
 
-        def unexpected(*args, **kwargs):
-            pytest.fail("Native terminal callback already supplies authoritative status")
+    native = NativeJob()
+    native.update(native_state, code, "native message")
+    attached = []
 
-        monkeypatch.setattr(operations.asyncio, "to_thread", unexpected)
-        return await capture_stream(PsijBackend.follow,
-            handle(executor_name=executor_name, url=url), io.BytesIO(), io.BytesIO(),
-            output=False,
-        )
+    def attach(identity):
+        attached.append(decode_psij_handle(identity))
+        return native
 
-    assert asyncio.run(observe()) == {
-        "state": "failed", "return_code": 7,
-        "failure_phase": "execution", "error": "native failure",
-    }
+    def unexpected(*args, **kwargs):
+        pytest.fail("Native terminal status needs neither a worker thread nor Slurm queries")
 
+    monkeypatch.setattr(operations, "_attach_job", attach)
+    monkeypatch.setattr(operations.asyncio, "to_thread", unexpected)
+    monkeypatch.setattr(scheduler, "_scheduler_output", unexpected)
+    facts = asyncio.run(capture_stream(PsijBackend.follow,
+        handle(executor_name=executor_name, url=url), io.BytesIO(), io.BytesIO(), output=False))
+    assert attached == [{"native_id": "123", "executor_name": executor_name, "url": url}]
+    assert facts == status_reply(expected, code, error="native message",
+                                 failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None)
 
 
 @pytest.mark.parametrize("mpi, parallel, count, launcher, use_stdin, expected_parallel", [

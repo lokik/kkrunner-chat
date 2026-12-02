@@ -155,7 +155,7 @@ def test_remote_collection_precedes_processing_and_preserves_native_exit(tmp_pat
     from kkrunner import Run
     from kkrunner.files import FileMapping
     from kkrunner.files import transport
-    from tests.test_backend_architecture import LoopbackSshTransport
+    from tests.transfer_helpers import LoopbackSshTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()

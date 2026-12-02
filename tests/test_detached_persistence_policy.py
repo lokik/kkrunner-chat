@@ -127,7 +127,7 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
 
 @pytest.mark.parametrize("tracking, backend, detached", [
     ("none", DirectBackend, True), ("memory", DirectBackend, False),
-    ("disk", DirectBackend, True), ("none", SupervisedBackend, False),
+    ("disk", DirectBackend, True), ("none", SupervisedBackend, True),
     ("memory", SupervisedBackend, True), ("disk", SupervisedBackend, False),
 ])
 def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, monkeypatch, tracking, backend, detached):
@@ -151,7 +151,13 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
     assert run.manager is (manager if manager else None)
     if manager:
         assert not manager.store.runs()
-    result = run.run()
+    if backend is SupervisedBackend and not manager:
+        run.submit()
+        result = run.wait()
+        assert SupervisedBackend.status([run.backend_id])[0]["return_code"] is None
+        assert not list((tmp_path / "backend-state/remote-outcomes").glob("*.json"))
+    else:
+        result = run.run()
     assert result.return_code == 0
     assert run.backend_id is not None
     assert run.state == RunState.FINISHED and run.record.id == identity

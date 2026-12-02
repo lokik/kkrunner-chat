@@ -46,6 +46,8 @@ def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch, 
     remote_mailbox.publish_state(key, expected, handle)
     assert list(tmp_path.rglob("*.json")) == [path]
     assert remote_mailbox.read_receipt(key)["status"] == expected
+    assert SupervisedBackend.status([handle])[0] == expected
+    assert SupervisedBackend.status([handle])[0] == expected
     assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
     # The receipt is bound to the opaque identity, not merely its filename.
     wrong = _handle(tmp_path / "other", key)
