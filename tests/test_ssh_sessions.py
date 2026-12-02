@@ -360,6 +360,9 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
         def increment(value):
             return value + 2
 
+        # A reloaded definition can have the same stable module/qualname.
+        increment.__qualname__ = "increment"
+
         @portable
         @depends_on(increment, dependent_operation)
         def conflicting(value):
