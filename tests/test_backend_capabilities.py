@@ -41,25 +41,15 @@ def test_create_backend_from_name_class_or_config():
         configured_backend(backend, options={"executor_name": "slurm"})
 
 
-@pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))
-def test_backend_rejects_unknown_options(backend):
-    with pytest.raises(ValueError, match="Unknown .* backend options"):
-        BackendConfig(backend.name, {"unexpected": True})
-
-
-@pytest.mark.parametrize("kind, key, value", [
-    ("psij", "executor_name", []), ("psij", "url", {}),
-    ("slurm", "cluster", 42), ("psij", "url", float("nan")),
+@pytest.mark.parametrize("kind, options, message", [
+    *((kind, {"unexpected": True}, "Unknown .* backend options") for kind in ("direct", "psij", "kkrunner", "slurm")),
+    ("psij", {"executor_name": []}, None), ("psij", {"url": {}}, None),
+    ("slurm", {"cluster": 42}, None), ("psij", {"url": float("nan")}, None),
+    ("psij", {"executor_name": ""}, "nonempty"), ("psij", {"url": ""}, "nonempty"),
 ])
-def test_backend_options_reject_non_string_values(kind, key, value):
-    with pytest.raises(ValueError):
-        BackendConfig(kind, {key: value})
-
-
-@pytest.mark.parametrize("options", ({"executor_name": ""}, {"url": ""}))
-def test_saved_psij_options_are_validated(options):
-    with pytest.raises(ValueError, match="nonempty"):
-        BackendConfig("psij", options)
+def test_backend_configuration_rejects_invalid_options(kind, options, message):
+    with pytest.raises(ValueError, match=message):
+        BackendConfig(kind, options)
 
 
 def test_reference_eligibility():

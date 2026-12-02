@@ -15,13 +15,6 @@ from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
 
-@pytest.mark.parametrize("schema_version", [*range(_RUN_RECORD_SCHEMA_VERSION), None,
-                                            float(_RUN_RECORD_SCHEMA_VERSION), str(_RUN_RECORD_SCHEMA_VERSION), 99])
-def test_only_current_run_record_schema_is_supported(schema_version):
-    with pytest.raises(ValueError, match="unsupported schema version"):
-        RunRecord.from_dict({"schema_version": schema_version})
-
-
 @pytest.mark.parametrize("backend_id, backend_name", [
     (None, "direct"), ("backend-42", "psij"), ("backend-42", "slurm"), (None, "kkrunner"),
 ])
@@ -169,6 +162,8 @@ _MISSING = object()
 
 
 @pytest.mark.parametrize("keys, value, error", [
+    *[(("schema_version",), version, "unsupported schema version") for version in
+      (*range(_RUN_RECORD_SCHEMA_VERSION), None, float(_RUN_RECORD_SCHEMA_VERSION), str(_RUN_RECORD_SCHEMA_VERSION), 99)],
     ((), [], "must be a JSON object"),
     ((), None, "must be a JSON object"),
     ((), 42, "must be a JSON object"),

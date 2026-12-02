@@ -180,6 +180,9 @@ def test_open_regular_file_rejects_substitution(tmp_path, monkeypatch, operation
         reply = queries.query_files([str(path)], digest=True)[str(path)]
         assert reply["status"] == "error" and "digest" not in reply
         assert reply["error"]["errno"] == (errno.EINVAL if fifo else errno.EAGAIN)
+        if fifo:
+            item = queries.query_files([path], digest=True)[str(path)]
+            assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
     elif operation == "digest":
         with pytest.raises(OSError) as exc:
             queries.file_digest(path)
@@ -267,16 +270,6 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
         assert query_target_files(transport, []) == {}
 
     check()
-
-
-def test_special_file_metadata_does_not_open_fifo(tmp_path):
-    if not hasattr(os, "mkfifo"):
-        pytest.skip("FIFOs unavailable")
-    path = tmp_path / "fifo"
-    os.mkfifo(path)
-    assert stat.S_ISFIFO(path.stat().st_mode)
-    item = queries.query_files([path], digest=True)[str(path)]
-    assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
 
 
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
