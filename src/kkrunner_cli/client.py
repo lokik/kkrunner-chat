@@ -55,7 +55,7 @@ def _direct(args):
             execution, _emit_output, from_start=args.from_start,
             stdout_path=args.stdout_path, stderr_path=args.stderr_path,
         )
-    status = cancel_native(execution) if args.action == "cancel" else status_executions(execution)[0]
+    status = cancel_native(execution) if args.action == "cancel" else next(status_executions(execution))[1]
     return status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
                         error=status.message, output_pending=status.output_pending,
                         file_error=status.file_error)

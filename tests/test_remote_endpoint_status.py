@@ -84,11 +84,11 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
     async def exercise():
         polled, explicit, historical = await asyncio.gather(
             slurm.wait_slurm(executor.target, first.execution.backend_id),
-            asyncio.to_thread(status_executions, second.execution, first.execution, second.execution),
+            asyncio.to_thread(lambda: dict(status_executions(second.execution, first.execution, second.execution))),
             asyncio.to_thread(status_record, first),
         )
         assert polled["state"] == historical["state"] == "finished"
-        assert [status.state for status in explicit] == [RunState.FINISHED] * 3
+        assert [status.state for status in explicit.values()] == [RunState.FINISHED] * 3
         assert explicit[0] is explicit[2]
 
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)

@@ -39,9 +39,7 @@ def status_record(record):
     execution = record.execution
     if execution.backend_id is None or not execution.available:
         return record_facts(record)
-    from kkrunner.client.backend_execution import status_executions
-
-    status, = status_executions(execution)
+    (_, status), = backend_execution.status_executions(execution)
     return record_facts(record, status=status)
 
 
@@ -203,7 +201,7 @@ def refresh_records(records, *, already_read=False, retrieve_ended=False):
         if key in current:
             validate_record_identity(current[key], record)
         current[key] = record
-    groups = {}
+    queries = []
     for key, record in tuple(current.items()):
         fresh = already_read
         while True:
@@ -222,14 +220,11 @@ def refresh_records(records, *, already_read=False, retrieve_ended=False):
             record = current[key] = resolve_record(record, record.store)
             fresh = True
         if query:
-            config = (record.execution.target, record.execution.backend.name)
-            groups.setdefault(config, []).append(key)
+            queries.append(key)
 
-    for group in groups.values():
-        statuses = backend_execution.status_executions(
-            *(current[key].execution for key in group)
-        )
-        for key, status in zip(group, statuses):
+    if queries:
+        for index, status in backend_execution.status_executions(*(current[key].execution for key in queries)):
+            key = queries[index]
             current[key] = apply_file_observation(
                 current[key], status=status, collect=True,
                 retrieve_ended=retrieve_ended,

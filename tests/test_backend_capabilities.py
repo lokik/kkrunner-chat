@@ -1,7 +1,7 @@
 """Backend capabilities belong to immutable configurations, not transport endpoints."""
 
 from tests._helpers import execution_configuration, cancel_execution
-from kkrunner.client.backend_execution import recover_submission, status_executions
+from kkrunner.client.backend_execution import recover_submission
 
 from kkrunner.targets import Target as TransportTarget
 

@@ -137,7 +137,7 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
                 release.touch()
                 deadline = time.monotonic() + 10
                 while True:
-                    status, = status_executions(run.execution)
+                    (_, status), = status_executions(run.execution)
                     if status.state.is_terminal and not status.output_pending:
                         break
                     if time.monotonic() >= deadline:
@@ -149,7 +149,7 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
                 assert original_ready.wait(5)
                 _wait_for_state(original, RunState.RUNNING)
                 run = original.record
-                status, = status_executions(run.execution)
+                (_, status), = status_executions(run.execution)
 
             assert run.execution.backend_id is not None
             attached = Run(record=run.update_native(status), output_listener=receive)
@@ -178,7 +178,7 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
     assert result.output_file == str(output_file) and output_file.read_bytes() == b"ready\ndone\n"
     assert result.error_file == str(error_file) and error_file.read_bytes() == b""
     assert generated.read_text() == "generated"
-    status, = status_executions(run.execution)
+    (_, status), = status_executions(run.execution)
     assert status.state == RunState.UNKNOWN
 
 

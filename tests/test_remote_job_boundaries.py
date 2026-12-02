@@ -26,7 +26,7 @@ def _fake_run(monkeypatch, execution, *args, **kwargs):
     """Inject status evidence explicitly through the client's native status API."""
     job = native_run(execution, *args, **kwargs)
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *metadata: tuple(execution.status(item.backend_id) for item in metadata))
+                        lambda *metadata: ((i, execution.status(item.backend_id)) for i, item in enumerate(metadata)))
     return job
 
 

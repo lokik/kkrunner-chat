@@ -167,7 +167,7 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
         pending = pool.submit(live._cancel_native, live.record)
         try:
             assert entered.wait(5)
-            assert status_executions(execution)[0].state is RunState.FINISHED
+            assert next(status_executions(execution))[1].state is RunState.FINISHED
             status, error, interrupted = independent._cancel_native(independent.record)
             assert status.state is RunState.CANCELLED
             assert error is interrupted is None

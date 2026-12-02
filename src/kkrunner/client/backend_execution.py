@@ -15,35 +15,31 @@ from kkrunner.client.output import decode_delivery, output_receiver
 
 
 def status_executions(*executions):
-    """Query distinct identities on one target/backend and return typed facts in input order."""
-    if not executions:
-        return ()
-    first = executions[0]
-    if not first.available:
-        raise ValueError("Unsupported backend or transport; only local history is available")
-    identities = []
-    for execution in executions:
-        if execution.target != first.target or execution.backend.name != first.backend.name:
-            raise ValueError("Status batch contains a different transport or backend")
+    """Yield (input index, native facts) as each target/backend batch completes."""
+    batches = {}
+    for index, execution in enumerate(executions):
         if not execution.backend_id:
             raise ValueError("Run lacks a backend identity")
-        identities.append(execution.backend_id)
-    unique = list(dict.fromkeys(identities))
-    backend, target = first.backend.implementation, first.target
-    try:
-        if backend.name == "slurm":
-            from kkrunner.client.slurm import status_slurm
-            statuses = run_on_client_loop_sync(status_slurm, target, unique)
-        else:
-            replies = target.call(Operation.for_backend(backend, "status"), unique)
-            statuses = decode_status_batch(unique, replies)
-    except UnsupportedCapability as exc:
-        status = ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query")
-        return (status,) * len(executions)
-    except (OSError, SubprocessError) as exc:
-        return (ExecutionStatus(RunState.UNKNOWN, message=status_query_error(exc)),) * len(executions)
-    observed = dict(zip(unique, statuses))
-    return tuple(observed[identity] for identity in identities)
+        batches.setdefault((execution.target, execution.backend.name), {})[index] = execution.backend_id
+    for batch in batches.values():
+        first = executions[next(iter(batch))]
+        if not first.available:
+            raise ValueError("Unsupported backend or transport; only local history is available")
+        identities = list(dict.fromkeys(batch.values()))
+        backend, target = first.backend.implementation, first.target
+        try:
+            if backend.name == "slurm":
+                from kkrunner.client.slurm import status_slurm
+                statuses = run_on_client_loop_sync(status_slurm, target, identities)
+            else:
+                replies = target.call(Operation.for_backend(backend, "status"), identities)
+                statuses = decode_status_batch(identities, replies)
+        except UnsupportedCapability as exc:
+            statuses = (ExecutionStatus(RunState.UNKNOWN, message=str(exc) or "No independent status query"),) * len(identities)
+        except (OSError, SubprocessError) as exc:
+            statuses = (ExecutionStatus(RunState.UNKNOWN, message=status_query_error(exc)),) * len(identities)
+        observed = dict(zip(identities, statuses))
+        yield from ((index, observed[identity]) for index, identity in batch.items())
 
 
 def acknowledge_native(execution):
@@ -146,7 +142,7 @@ def complete_output(target, delivery, on_output, *, state, failure_phase, output
 
 def recover_observation(execution, failure):
     """Query once on the caller, preserving native facts even when replay is impossible."""
-    status, = status_executions(execution)
+    (_, status), = status_executions(execution)
     return status, (execution.backend.name == "kkrunner" and isinstance(failure, ObservationUnavailable)
                     and status.state.is_terminal and not status.output_pending)
 

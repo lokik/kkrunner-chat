@@ -559,7 +559,7 @@ class Run:
                                 resolve_record(record, record.store))
         else:
             if record.native_status_queryable:
-                observed, = backend_execution.status_executions(record.execution)
+                (_, observed), = backend_execution.status_executions(record.execution)
                 record = self._record_native(observed, before=record)
             run_observation.apply_file_observation(record, collect=True, publish=self._set_file_state)
         return self.state

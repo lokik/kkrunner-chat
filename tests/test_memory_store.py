@@ -288,7 +288,7 @@ def test_failed_native_observation_releases_claim_without_file_collection(tmp_pa
         target=client.target, backend=client.backend, detached=True))
     record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *args: (ExecutionStatus(RunState.RUNNING),))
+                        lambda *args: ((0, ExecutionStatus(RunState.RUNNING)),))
     monkeypatch.setattr(run_module, "finish_files",
                         lambda *a, **k: pytest.fail("Failed native observation must not collect files"))
     run = manager.attach(record)
