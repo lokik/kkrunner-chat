@@ -522,8 +522,10 @@ class Run:
         with self._lock:
             record = self._record
             historical = record.store is not None and self._release_files is None
-            if not historical and record.store is not None and not record.native_status_queryable:
+            query = not historical and record.native_query == "status"
+            if not historical and not query and record.store is not None:
                 record = self._record = resolve_record(record, record.store)
+                query = record.native_query == "status"
         if historical:
             refreshed, = run_observation.refresh_records((record,))
             # A local observation may have committed newer facts during the query.
@@ -532,7 +534,7 @@ class Run:
                                 resolve_record(record, record.store))
         else:
             observed = None
-            if record.native_status_queryable:
+            if query:
                 (_, observed), = backend_execution.status_executions(record.execution)
             self._publish_observation(observed, record, collect=True)
         return self.state
@@ -698,7 +700,7 @@ class Run:
                 queried = self.record
                 if retired is not None and queried.execution.backend_id is not None:
                     reply = retired
-                elif monitor and reply is None and isinstance(failure, Exception) and queried.native_status_queryable:
+                elif monitor and reply is None and isinstance(failure, Exception) and queried.native_query == "status":
                     try:
                         reply = backend_execution.recover_observation(queried.execution, failure, observe_status=call is None)
                     except Exception:
