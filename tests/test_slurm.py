@@ -365,47 +365,68 @@ def test_terminal_queue_facts_are_fallback_until_more_precise_observation(monkey
     assert calls == ["squeue", "scontrol", "sacct"]
 
 
-@pytest.mark.parametrize("first_state", [RunState.UNKNOWN, RunState.QUEUED])
-def test_explicit_slurm_status_joins_poll_and_wakes_backoff(monkeypatch, first_state):
-    backoff = first_state == RunState.QUEUED
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0 if backoff else 0.05)
-    monkeypatch.setattr(waits, "_POLL_INTERVAL", 60 if backoff else 0.01)
-    target, identity = LocalTarget(), handle()
+@pytest.mark.parametrize("scenario", ["explicit-initial", "explicit-backoff", "new-inflight", "new-backoff"])
+def test_slurm_observation_requests_join_or_wake_shared_poll(monkeypatch, scenario):
+    initial = scenario == "explicit-initial"
+    inflight = scenario == "new-inflight"
+    explicit = scenario.startswith("explicit")
+    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05 if initial else 0)
+    monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01 if initial else 60)
+    target, first, second = LocalTarget(), handle("1"), handle("2")
     calls = []
 
-    async def call(self, operation, ids):
-        calls.append(ids)
-        return [status_reply(first_state if len(calls) == 1 else RunState.FINISHED) for _ in ids]
-
-    monkeypatch.setattr(LocalTarget, "call_async", call)
-    paused = threading.Event()
-    original_pause = waits._Waiters._pause
-
-    async def pause(self, delay):
-        paused.set()
-        await original_pause(self, delay)
-
-    if backoff:
-        monkeypatch.setattr(waits._Waiters, "_pause", pause)
-
     async def exercise():
-        waiter = asyncio.create_task(waits.follow_slurm(target, identity, lambda *_: None))
+        entered, release = asyncio.Event(), asyncio.Event()
+        paused = threading.Event()
+        original_pause = waits._Waiters._pause
+
+        async def pause(self, delay):
+            paused.set()
+            await original_pause(self, delay)
+
+        async def call(self, operation, ids):
+            calls.append(set(ids))
+            if len(calls) == 1:
+                entered.set()
+                if inflight:
+                    await release.wait()
+                return [status_reply(RunState.UNKNOWN if initial else RunState.QUEUED) for _ in ids]
+            return [status_reply(RunState.FINISHED, 0) for _ in ids]
+
+        monkeypatch.setattr(LocalTarget, "call_async", call)
+        monkeypatch.setattr(waits._Waiters, "_pause", pause)
+        original = asyncio.create_task(waits.follow_slurm(target, first, lambda *_: None))
+        newcomer = None
         try:
-            if backoff:
+            if inflight:
+                await entered.wait()
+            elif not initial:
+                await entered.wait()
                 assert await asyncio.to_thread(paused.wait, 2)
-            explicit = await waits.status_slurm(target, [identity, identity])
-            assert explicit[0] is explicit[1]
-            assert explicit[0].state == (RunState.FINISHED if backoff else RunState.UNKNOWN)
-            finished, _ = await waiter
+            if explicit:
+                replies = await waits.status_slurm(target, [first, first])
+                assert replies[0] is replies[1]
+                assert replies[0].state == (RunState.UNKNOWN if initial else RunState.FINISHED)
+                finished, _ = await original
+                if not initial:
+                    assert finished is replies[0]
+            else:
+                newcomer = asyncio.create_task(waits.follow_slurm(target, second, lambda *_: None))
+                await asyncio.sleep(0)
+                release.set()
+                replies = await asyncio.gather(original, newcomer)
+                assert all(status.state == RunState.FINISHED for status, _ in replies)
+                finished = replies[0][0]
             assert finished.state == RunState.FINISHED
-            if backoff:
-                assert finished is explicit[0]
         finally:
-            waiter.cancel()
-            await asyncio.gather(waiter, return_exceptions=True)
+            release.set()
+            tasks = [original] if newcomer is None else [original, newcomer]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
-    assert calls == [[identity], [identity]]
+    assert calls == [{first}, {first} if explicit else {first, second}]
     assert target not in waits._groups
 
 
@@ -459,48 +480,6 @@ def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independe
 
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
     assert calls == [[identity]]
-    assert target not in waits._groups
-
-
-@pytest.mark.parametrize("inflight", [False, True])
-def test_new_slurm_waiter_gets_initial_status_without_poll_interval(monkeypatch, inflight):
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
-    monkeypatch.setattr(waits, "_POLL_INTERVAL", 60)
-    target = LocalTarget()
-    first, second = handle("1"), handle("2")
-    calls = []
-
-    async def exercise():
-        entered, release = asyncio.Event(), asyncio.Event()
-
-        async def call(self, operation, ids):
-            calls.append(set(ids))
-            if len(calls) == 1:
-                entered.set()
-                if inflight:
-                    await release.wait()
-                return [status_reply(RunState.QUEUED) for _ in ids]
-            return [status_reply(RunState.FINISHED, 0) for _ in ids]
-
-        monkeypatch.setattr(LocalTarget, "call_async", call)
-        original = asyncio.create_task(waits.follow_slurm(target, first, lambda *_: None))
-        newcomer = None
-        try:
-            await entered.wait()
-            newcomer = asyncio.create_task(waits.follow_slurm(target, second, lambda *_: None))
-            await asyncio.sleep(0)
-            release.set()
-            replies = await asyncio.gather(original, newcomer)
-            assert all(status.state == RunState.FINISHED for status, _ in replies)
-        finally:
-            release.set()
-            tasks = [original] if newcomer is None else [original, newcomer]
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-    run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
-    assert calls == [{first}, {first, second}]
     assert target not in waits._groups
 
 

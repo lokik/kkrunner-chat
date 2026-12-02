@@ -562,60 +562,27 @@ async def test_pending_connection_cannot_cancel_after_server_retirement(tmp_path
             await asyncio.gather(finishing, return_exceptions=True)
 
 
-@pytest.mark.parametrize("reason", ["control_eof", "control_error", "terminal"])
+@pytest.mark.parametrize("reason, cleanup_error, terminal", [
+    ("control_eof", None, True), ("control_error", None, False), ("terminal", None, True),
+    *[("cleanup", error, terminal) for error in (OSError, asyncio.CancelledError)
+      for terminal in (True, False)],
+])
 @async_test
-async def test_follow_socket_uses_relay_outcome_for_disconnect(_socket_path, reason):
+async def test_supervisor_follow_disconnect_and_cleanup(_socket_path, monkeypatch, reason, cleanup_error, terminal):
     path = _socket_path()
-    control_entered = asyncio.Event()
-    peer_closed = asyncio.Event()
+    entered, closed = asyncio.Event(), asyncio.Event()
+    facts = {"state": "finished", "return_code": 0}
+    reply = STREAM_MAGIC + (encode_frame("terminal", facts) if terminal else b"")
+    open_connection = asyncio.open_unix_connection
 
     class Control:
         async def readline(self):
-            control_entered.set()
+            entered.set()
             if reason == "control_error":
                 raise OSError("control reader failed")
             if reason == "control_eof":
                 return b""
             await asyncio.Future()
-
-    reply = STREAM_MAGIC + encode_frame("terminal", {"state": "finished", "return_code": 0})
-
-    async def send(reader, writer):
-        try:
-            assert await reader.readline()
-            if reason == "terminal":
-                await control_entered.wait()
-            else:
-                assert await reader.read() == b""
-            if reason != "control_error":
-                writer.write(reply)
-                await writer.drain()
-        finally:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            finally:
-                peer_closed.set()
-
-    async with await asyncio.start_unix_server(send, path):
-        chunks = []
-
-        async def write(data):
-            chunks.append(data)
-
-        await asyncio.wait_for(relay_observation(path, {"out": 0}, write, control=Control()), 2)
-        assert b"".join(chunks) == (b"" if reason == "control_error" else reply)
-        assert control_entered.is_set()
-        await asyncio.wait_for(peer_closed.wait(), 2)
-
-
-@pytest.mark.parametrize("cleanup_error", [OSError, asyncio.CancelledError])
-@pytest.mark.parametrize("terminal", [True, False])
-@async_test
-async def test_supervisor_follow_cleanup_preserves_received_facts(_socket_path, monkeypatch, cleanup_error, terminal):
-    path = _socket_path()
-    closed = asyncio.Event()
-    open_connection = asyncio.open_unix_connection
 
     async def open_with_failing_cleanup(*args, **kwargs):
         reader, writer = await open_connection(*args, **kwargs)
@@ -630,24 +597,40 @@ async def test_supervisor_follow_cleanup_preserves_received_facts(_socket_path, 
 
     async def send(reader, writer):
         try:
-            await reader.readline()
-            writer.write(STREAM_MAGIC)
-            if terminal:
-                writer.write(encode_frame("terminal", {"state": "finished", "return_code": 0}))
-            await writer.drain()
+            assert await reader.readline()
+            if reason == "terminal":
+                await entered.wait()
+            elif reason != "cleanup":
+                assert await reader.read() == b""
+            if reason != "control_error":
+                writer.write(reply)
+                await writer.drain()
         finally:
             writer.close()
-            await writer.wait_closed()
-            closed.set()
+            try:
+                await writer.wait_closed()
+            finally:
+                closed.set()
 
     async with await asyncio.start_unix_server(send, path):
-        monkeypatch.setattr(asyncio, "open_unix_connection", open_with_failing_cleanup)
-        observation = collect_socket(path, {"out": 0}, io.BytesIO(), None, paths={"out": "saved"})
-        if terminal:
-            assert await asyncio.wait_for(observation, 2) == decode_reply({"state": "finished", "return_code": 0})
+        if cleanup_error:
+            monkeypatch.setattr(asyncio, "open_unix_connection", open_with_failing_cleanup)
+            observation = collect_socket(path, {"out": 0}, io.BytesIO(), None, paths={"out": "saved"})
+            if terminal:
+                assert await asyncio.wait_for(observation, 2) == decode_reply(facts)
+            else:
+                expected = asyncio.CancelledError if cleanup_error is asyncio.CancelledError else ObservationUnavailable
+                with pytest.raises(expected):
+                    await asyncio.wait_for(observation, 2)
         else:
-            expected = asyncio.CancelledError if cleanup_error is asyncio.CancelledError else ObservationUnavailable
-            with pytest.raises(expected):
-                await asyncio.wait_for(observation, 2)
+            chunks = []
+
+            async def write(data):
+                chunks.append(data)
+
+            await asyncio.wait_for(relay_observation(path, {"out": 0}, write, control=Control()), 2)
+            assert b"".join(chunks) == (reply if terminal else b"")
+            assert entered.is_set()
         await asyncio.wait_for(closed.wait(), 2)
+
 

@@ -130,28 +130,47 @@ def test_remote_file_namespace_is_validated_at_history_and_reservation_boundarie
     assert store.runs() == ()
 
 
-def test_conflict_scan_refreshes_aliases_between_scans(tmp_path):
+@pytest.mark.parametrize("scoped", [False, True])
+def test_conflict_scan_refreshes_aliases_between_scans(tmp_path, scoped):
+    from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    manager = RunManager(MemoryRunStore() if scoped else RunStore(tmp_path / "runs"))
+    first, second, alias = (tmp_path / name for name in ("first", "second", "alias"))
+    if scoped:
+        first.mkdir()
+        second.mkdir()
+    alias.symlink_to(first, target_is_directory=scoped)
 
     def record(path):
-        return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(declarations=(FileEntry(str(path)),), stdout_index=0)))
+        files = (FileManifest(input_declarations=(FileEntry(local_path=str(path / "file")),))
+                 if scoped else FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(path)),), stdout_index=0)))
+        return RunRecord.new(store=manager.store, directory=tmp_path, files=files)
 
-    first_path, second_path = tmp_path / "first", tmp_path / "second"
-    first = reserve_submitting(manager, record(first_path))
-    second = reserve_submitting(manager, record(second_path))
-    alias = tmp_path / "alias"
-    alias.symlink_to(first_path)
-    candidate = record(alias)
-    assert manager.conflicts(candidate) == (first,)
+    def retarget():
+        alias.unlink()
+        alias.symlink_to(second, target_is_directory=scoped)
 
-    alias.unlink()
-    alias.symlink_to(second_path)
-    with pytest.raises(DuplicateSubmissionError) as error:
-        reserve_submitting(manager, candidate)
-    assert error.value.conflicts == (second,)
+    if scoped:
+        with manager.file_mutation((FileEntry(local_path=str(alias), kind="directory"),)):
+            with pytest.raises(DuplicateSubmissionError) as error:
+                reserve_submitting(manager, record(first))
+            scope, = error.value.conflicts
+            assert manager.file_reference_records() == ()
+            assert not manager.conflicts(record(second))
+            retarget()
+            assert not manager.conflicts(record(first))
+            assert manager.conflicts(record(second)) == (scope,)
+        assert not manager.conflicts(record(second))
+    else:
+        first, second = reserve_submitting(manager, record(first)), reserve_submitting(manager, record(second))
+        candidate = record(alias)
+        assert manager.conflicts(candidate) == (first,)
+        alias.unlink()
+        alias.symlink_to(tmp_path / "second")
+        with pytest.raises(DuplicateSubmissionError) as error:
+            reserve_submitting(manager, candidate)
+        assert error.value.conflicts == (second,)
 
 
 @pytest.mark.parametrize("filesystem", ["host", "shared", "separate"])
@@ -240,35 +259,6 @@ def test_mutation_rejects_unprepared_names(tmp_path, remote):
     with pytest.raises(ValueError, match="canonical absolute paths"):
         with RunManager().file_mutation((entry,), remote_of=owner):
             pytest.fail("An unprepared name cannot be reserved")
-
-
-def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path):
-    from kkrunner import MemoryRunStore
-    from kkrunner.runs import DuplicateSubmissionError
-
-    manager = RunManager(MemoryRunStore())
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    alias = tmp_path / "alias"
-    alias.symlink_to(first, target_is_directory=True)
-
-    def reader(root):
-        return RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
-            input_declarations=(FileEntry(local_path=str(root / "file")),)))
-
-    with manager.file_mutation((FileEntry(local_path=str(alias), kind="directory"),)):
-        with pytest.raises(DuplicateSubmissionError) as error:
-            reserve_submitting(manager, reader(first))
-        scope, = error.value.conflicts
-        assert manager.file_reference_records() == ()
-        assert not manager.conflicts(reader(second))
-        alias.unlink()
-        alias.symlink_to(second, target_is_directory=True)
-        assert not manager.conflicts(reader(first))
-        assert manager.conflicts(reader(second)) == (scope,)
-    assert not manager.conflicts(reader(second))
 
 
 @pytest.mark.parametrize("location, fails", [("local", False), ("remote", True)])
