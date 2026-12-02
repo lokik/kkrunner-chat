@@ -107,28 +107,30 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
             continue
         if policy == FileSyncPolicy.ALWAYS:
             if _local_stat(entry.local_path, regular_only=True) is not None:
-                uploads.append((entry.local_path, target))
+                uploads.append(target)
                 continue
             if not entry.optional:
                 raise FileNotFoundError(f"Local input file does not exist: {entry.local_path}")
         if policy == FileSyncPolicy.CHANGED and entry.local_path not in local_info:
             local_info[entry.local_path] = _local_stat(entry.local_path, regular_only=True)
-        candidates.append((entry.local_path, target))
+        candidates.append(target)
 
-    observed = _observe_file_pairs(endpoint, candidates, local_info, digest_paths=digests)
-    for source, target in candidates:
-        remote = observed[target]
+    observed = _observe_file_pairs(endpoint, ((plan[path].local_path, path) for path in candidates),
+                                   local_info, digest_paths=digests)
+    for target in candidates:
+        entry, remote = plan[target], observed[target]
+        source = entry.local_path
         local_exists, remote_exists, match = _compare_file_pair(source, remote, local_info.get(source))
         if policy == FileSyncPolicy.MISSING and not remote_exists:
             local_exists = _local_stat(source, regular_only=True) is not None
         if not local_exists and not remote_exists:
-            if not plan[target].optional:
+            if not entry.optional:
                 raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
             del plan[target]
             digests.pop(target, None)
             continue
         if policy.should_transfer(local_exists, remote_exists, same_content=match is not None):
-            uploads.append((source, target))
+            uploads.append(target)
         elif remote_exists and "digest" in remote:
             digests[target] = remote["digest"]
 
@@ -136,13 +138,12 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
         # Resolve source aliases only at the transfer boundary.
         received = file_transport.put_files(
             endpoint,
-            ((os.path.realpath(source), target, target in digests) for source, target in uploads),
+            ((os.path.realpath(plan[target].local_path), target, target in digests) for target in uploads),
             source_directory=manifest.mapping.local_root,
             destination_directory=manifest.mapping.remote_root,
             overwrite=policy != FileSyncPolicy.MISSING,
         )
-        digests.update((target, digest) for target, digest in received.items()
-                       if digest is not None)
+        digests.update((target, digest) for target, digest in received.items() if digest is not None)
 
 
 def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_inputs=True, observed=None):
@@ -179,9 +180,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
 
         # Only NEVER leaves input identities to be observed after staging.
         # Other policies already obtained every requested digest.
-        observation_paths = [
-            target for target in input_targets if plan[target].kind == "file"
-        ] if verify else ()
+        observation_paths = [target for target in input_targets if plan[target].kind == "file"] if verify else ()
         digest = digests if verify else {}
         if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
             requests = dict.fromkeys((entry.remote_path, entry.kind) for entry in outputs.caches)
