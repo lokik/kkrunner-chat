@@ -257,11 +257,11 @@ def test_snapshot_destination_protects_literal_paths_trees_and_resolved_sources(
     source.symlink_to(actual)
     stream, tree, inputs = (tmp_path / name for name in ("stream[1].log", "tree[1]", "TAUDIR"))
     manifest = FileManifest(
-        input_declarations=(FileEntry(inputs, kind="directory"),),
+        input_declarations=(FileEntry(inputs, kind="directory"), FileEntry(tmp_path / "input.dat")),
         outputs=named_outputs((FileEntry(tmp_path / "result*.dat", kind="pattern"),),
                               caches=(FileEntry(tree, kind="directory"),), stdout=FileEntry(stream)),
     )
-    for forbidden in (actual, source, stream, tree, tree / ".hidden" / "data",
+    for forbidden in (actual, source, stream, tree, tmp_path / "input.dat", tree / ".hidden" / "data",
                       inputs / "file.dat", inputs / ".hidden" / "file.dat"):
         with pytest.raises(ValueError, match="overlaps"):
             check_destination(manifest, source, forbidden)
@@ -302,6 +302,11 @@ def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path):
         snapshot_request(FileManifest(outputs=OutputFiles(declarations=(expression,))), tmp_path, path, None)
     with pytest.raises(ValueError, match="concrete file"):
         snapshot_request(manifest, tmp_path, None, None)
+    declared = FileManifest(input_declarations=(FileEntry(tmp_path / "input.dat"),),
+                            outputs=OutputFiles(declarations=(exact,), uncollected=(skipped,)))
+    for name in ("input.dat", "skipped.dat", "unknown.dat"):
+        with pytest.raises(ValueError, match="not a declared"):
+            snapshot_request(declared, tmp_path, name, None)
 
 
 def test_remote_snapshot_propagates_source_io_error(tmp_path, monkeypatch):
