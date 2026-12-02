@@ -2,6 +2,8 @@ from tests._helpers import named_outputs, ordinary_outputs
 from kkrunner.files import OutputFiles
 """Guarded remote deletion operates on exact persisted files, without a remote install."""
 from types import SimpleNamespace
+from pathlib import Path
+import os
 
 import pytest
 
@@ -55,6 +57,8 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
     (tree / "alias").symlink_to(neighbor)
     (tree / "broken").symlink_to(tree / "missing")
     (tree / "other.dat").write_text("data")
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(tree / "fifo")
     from kkrunner.files import queries
     with pytest.raises(ValueError, match="Invalid directory member"):
         queries.discover_members([(str(tree), "tree")])
@@ -104,6 +108,8 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
     assert directory["kind"] == "directory"
     expected_kinds = {"nested": "directory", "nested/one.tau": "file",
                       "alias": "symlink", "broken": "symlink", "other.dat": "file"}
+    if hasattr(os, "mkfifo"):
+        expected_kinds["fifo"] = "other"
     assert {str(Path(item["path"]).relative_to(tree)): item["kind"]
             for item in directory["contents"]} == expected_kinds
     assert remote_file_cleanup({str(tree): "directory"}) == [directory]
