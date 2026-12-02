@@ -27,13 +27,12 @@ def plan_result_downloads(mapping, requests, version_at=None, *, overwrite=False
             entry = Path(destination)
             if not entry.is_relative_to(local_root):
                 raise ValueError(f"Local path {destination} is outside mapped root {local_root}")
-            remote = None
+            remote = None if verify else member.remote_path
             if not verify:
-                remote = member.remote_path
-                if remote is None or not overwrite:
-                    entry = local_root / relative_local_path(entry, local_root) if entry.is_symlink() else entry
-                    if remote is None:
-                        remote = mapping.map_local(entry, resolve=False)
+                if remote is None:
+                    remote = mapping.map_local(entry, resolve=entry.is_symlink())
+                elif not overwrite and entry.is_symlink():
+                    relative_local_path(entry, local_root)
             if remote is not None and (remote == remote_root or posixpath.commonpath((remote_root, remote)) != remote_root):
                 raise ValueError(f"File {remote} is outside source root {remote_root}")
         except (OSError, SubprocessError) as exc:

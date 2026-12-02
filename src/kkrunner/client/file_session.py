@@ -279,7 +279,6 @@ def validate_collection(target, files):
 def _collect_result_group(target, mapping, directories, transfers, *, policy, output,
                           mark, baselines, digest_regular_files):
     """Apply one role's policy to its prepared destinations."""
-    directories = {entry.local_path: entry for entry in directories}
     compare = output or policy == FileSyncPolicy.NEVER
     compare_local = compare and policy != FileSyncPolicy.ALWAYS
     cache_missing = not output and policy == FileSyncPolicy.MISSING
@@ -393,7 +392,8 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
             if conflict := claimed & names:
                 raise ValueError(f"Conflicting result roles: {min(conflict)}")
             claimed.update(names)
-            groups.append((role, tuple(entry for entry in selected if entry.kind == "directory"), transfers))
+            directories = {entry.local_path: entry for entry in selected if entry.kind == "directory"}
+            groups.append((role, directories, transfers))
 
         for role, directories, transfers in groups:
             _collect_result_group(
