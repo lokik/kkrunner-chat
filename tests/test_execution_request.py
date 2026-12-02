@@ -1,3 +1,12 @@
+from kkrunner.targets import SshTarget
+from kkrunner import FileSpec
+import os
+from kkrunner.execution import MpiSpec
+import sys
+from kkrunner.backends.config import BackendConfig
+from kkrunner.files import FileMapping
+from kkrunner.targets import LocalTarget
+from kkrunner.files.manifest import FileEntry
 from tests._helpers import project_request
 from kkrunner.files.availability import materialize_inputs
 """A target request is complete, serializable and never mutates ExecutionSpec."""
@@ -29,7 +38,6 @@ def mapped_request(spec, *, selected_entries=()):
     directory = WorkingDirectory(spec.directory)
     mapping = FileMapping(Path(directory.local).resolve(), "/remote/job")
     from kkrunner.client.file_session import map_submission
-    from kkrunner.targets import SshTarget
 
     directory, files = map_submission(
         SshTarget("cluster"), spec.files,
@@ -55,8 +63,6 @@ def test_named_file_is_mapped_without_flushing_or_modifying_spec(tmp_path):
 
 @pytest.mark.parametrize("selection", [(), ("input.dat", "restart.dat")])
 def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_path, selection):
-    from kkrunner import FileSpec
-
     spec = ExecutionSpec.from_declarations(
         ("program", "input.dat", "restart.dat", "unmapped.dat"),
         mpi_argv=("parallel", str(tmp_path / "input.dat")),
@@ -115,9 +121,6 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
 
 
 def test_file_spec_identity_includes_metadata_not_just_path():
-    import os
-    from kkrunner import FileSpec
-
     plain = FileSpec("data")
     optional = FileSpec("data", optional=True)
     directory = FileSpec("data", kind="directory")
@@ -133,9 +136,6 @@ def test_file_spec_identity_includes_metadata_not_just_path():
 
 @pytest.mark.parametrize("form", ["string", "path", "iterator"])
 def test_command_and_file_declarations_are_normalized_once(tmp_path, form):
-    from kkrunner import FileSpec
-    from kkrunner.execution import MpiSpec
-
     cache = FileSpec("cache.bin", optional=True)
     if form == "iterator":
         argv = iter((Path("program with spaces"), "argument"))
@@ -178,7 +178,6 @@ def test_default_run_store_uses_existing_user_state_directory(tmp_path, monkeypa
     ("direct", "path"), ("supervised", "detachment"), ("psij", "mpi_stdin"), ("slurm", "path"),
 ])
 def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, invalid):
-    import sys
     from tests._helpers import capture_stream
 
     from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend
@@ -212,8 +211,6 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
 
 
 def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, monkeypatch):
-    import sys
-
     from kkrunner import Run, FileSpec
 
     monkeypatch.chdir(tmp_path)
@@ -228,7 +225,6 @@ def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, m
 
 @pytest.mark.parametrize("name", ["results[1]", "results*"])
 def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
-    from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
     output = tmp_path / name
@@ -244,8 +240,6 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
 
 
 def test_manifest_primary_role_selects_one_literal_input(tmp_path):
-    from kkrunner import FileSpec
-
     auxiliary = ExecutionSpec.from_declarations(("true",),directory=tmp_path, input_files=("*.dat",))
     files = auxiliary.files
     assert files.input is None
@@ -320,7 +314,6 @@ def test_target_path_lists_reject_missing_paths_without_requiring_named_streams(
 
 def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_path):
     from kkrunner.targets import LocalTarget, SshTarget
-    from kkrunner.backends.config import BackendConfig
     from kkrunner.runs.records import RunRecord
 
     for field in ("stdin", "output_file", "error_file"):
@@ -352,8 +345,6 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
 @pytest.mark.parametrize("home", [False, True])
 def test_manifest_uses_selected_working_directory(tmp_path, monkeypatch, home):
     from kkrunner.client.file_session import map_submission
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
 
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
@@ -403,10 +394,6 @@ def test_execution_spec_normalizes_default_directory(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("explicit_first", [False, True])
 def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp_path, monkeypatch, explicit_first):
-    import os
-    from kkrunner import FileSpec
-    from kkrunner.targets import LocalTarget
-
     first, second = tmp_path / "part-a.dat", tmp_path / "part-b.dat"
     for path in (first, second):
         path.write_text("input")
@@ -436,7 +423,6 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
 
 @pytest.mark.parametrize("remote", [False, True])
 def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
-    from kkrunner.files.manifest import FileEntry
     from kkrunner.files.paths import discovered_paths
 
     local = str(tmp_path / "renamed[1]")
@@ -459,7 +445,6 @@ def test_discovered_directory_members_use_the_declared_roots(tmp_path, remote):
 
 
 def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
-    from kkrunner.files.manifest import FileEntry
     from kkrunner.files.paths import discovered_paths
 
     path = str(tmp_path / "data[1].dat")
@@ -473,8 +458,6 @@ def test_discovered_wildcard_member_uses_workspace_mapping(tmp_path):
 
 @pytest.mark.parametrize("role", ["input_file", "stdin", "output_file", "error_file"])
 def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
-    from kkrunner import FileSpec
-
     with pytest.raises(ValueError, match="named file role"):
         ExecutionSpec.from_declarations(("true",), directory=tmp_path,
                                         **{role: FileSpec("*.dat", kind="pattern")})
@@ -482,7 +465,6 @@ def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
 
 @pytest.mark.parametrize("role", ["literal", "both", "stdout", "input"])
 def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path, role):
-    from kkrunner import FileSpec
     from kkrunner.files.availability import prepare_target_outputs
 
     literal, member = tmp_path / "result[1].dat", tmp_path / "result1.dat"
@@ -514,10 +496,8 @@ def test_literal_and_pattern_cleanup_and_discovery_keep_distinct_roles(tmp_path,
 @pytest.mark.parametrize("present, named", [(False, False), (False, True), (True, True)])
 def test_shared_named_input_roles_survive_materialization(tmp_path, present, named):
     from dataclasses import asdict
-    from kkrunner import FileSpec
     from kkrunner.files import FileManifest
 
-    from kkrunner.targets import LocalTarget
 
     source = tmp_path / "shared.dat"
     if present:
@@ -545,7 +525,6 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
 
 def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
     from kkrunner.files.availability import prepare_target_outputs
-    from kkrunner.targets import LocalTarget
 
     initial = tmp_path / "input-first.dat"
     initial.write_text("input")
@@ -590,7 +569,6 @@ def test_execution_spec_requires_nonempty_string_commands(tmp_path, argv, mpi_ar
 def test_execution_specs_can_share_a_file_plan(tmp_path):
     from dataclasses import replace
     from kkrunner import FileManifest
-    from kkrunner.execution import MpiSpec
 
     directory = str(tmp_path)
     plan = FileManifest.from_declarations(directory=directory, input_files="input.dat")
@@ -624,7 +602,6 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("role", ["input_files", "cache_files", "output_file", "error_file"])
 def test_collect_false_requires_an_auxiliary_output(tmp_path, role):
-    from kkrunner import FileSpec
     entry = FileSpec("uncollected", collect=False)
     with pytest.raises(ValueError, match="collect=False"):
         ExecutionSpec.from_declarations(("true",), directory=tmp_path,
@@ -633,9 +610,6 @@ def test_collect_false_requires_an_auxiliary_output(tmp_path, role):
 
 def test_prepared_remote_request_carries_backend_and_execution_options(tmp_path):
     from dataclasses import asdict, replace
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.execution import MpiSpec
-    from kkrunner.files import FileMapping
     from .transfer_helpers import LoopbackSshTransport
     local_root, remote_root = tmp_path / "local", tmp_path / "remote"
     directory = local_root / "calculation"

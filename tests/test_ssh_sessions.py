@@ -1,6 +1,10 @@
 """SSH/Python session reuse without an actual SSH server."""
 
+from dataclasses import replace
+from threading import Event
+from concurrent.futures import ThreadPoolExecutor
 import asyncio
+from tests._helpers import async_test
 import os
 import sys
 import time
@@ -16,8 +20,6 @@ from kkrunner.support.decorators import portable
 
 @portable
 def _remote_pid(delay=0):
-    import os
-    import time
     if delay:
         time.sleep(delay)
     return os.getpid()
@@ -59,8 +61,6 @@ def _registered(target):
 
 @pytest.mark.parametrize("retire", ["expire", "close"])
 def test_idle_or_closed_target_reaps_worker_and_can_reconnect(loopback, retire):
-    from dataclasses import replace
-
     target = replace(loopback, pool_idle_seconds=1 if retire == "expire" else 30)
     operation = Operation.standalone(_remote_pid)
     try:
@@ -79,34 +79,30 @@ def test_idle_or_closed_target_reaps_worker_and_can_reconnect(loopback, retire):
         target.close()
 
 
-def test_individual_session_expires_while_other_request_is_active(loopback, tmp_path):
-    from dataclasses import replace
+@async_test
+async def test_individual_session_expires_while_other_request_is_active(loopback, tmp_path):
     target = replace(loopback, pool_idle_seconds=1)
     operation = Operation.standalone(_wait_for_file)
     started, release = tmp_path / "started", tmp_path / "release"
 
-    async def run():
-        task = asyncio.create_task(target.call_async(operation, str(started), str(release)))
-        try:
-            await _until(started.exists)
-            idle_pid = await target.call_async(Operation.standalone(_remote_pid))
-            original = _registered(target)
-            with sessions._CHANGED:
-                idle_session = original._idle[0][1]
-            await _until(lambda: idle_session.process.poll() is not None)
-            assert not task.done()
-            assert _registered(target) is original
-            assert await target.call_async(Operation.standalone(_remote_pid)) != idle_pid
-        finally:
-            release.touch()
-            assert await asyncio.wait_for(task, 5) == 42
-
-    asyncio.run(run())
+    task = asyncio.create_task(target.call_async(operation, str(started), str(release)))
+    try:
+        await _until(started.exists)
+        idle_pid = await target.call_async(Operation.standalone(_remote_pid))
+        original = _registered(target)
+        with sessions._CHANGED:
+            idle_session = original._idle[0][1]
+        await _until(lambda: idle_session.process.poll() is not None)
+        assert not task.done()
+        assert _registered(target) is original
+        assert await target.call_async(Operation.standalone(_remote_pid)) != idle_pid
+    finally:
+        release.touch()
+        assert await asyncio.wait_for(task, 5) == 42
 
 
 @portable
 def _wait_for_file(started, release):
-    import time
     from pathlib import Path
     Path(started).touch()
     deadline = time.monotonic() + 15
@@ -118,86 +114,78 @@ def _wait_for_file(started, release):
 
 
 @pytest.mark.parametrize("action", ["expire", "close"])
-def test_queued_requests_keep_pool_alive_until_expiry_or_explicit_close(loopback, tmp_path, action):
-    from dataclasses import replace
+@async_test
+async def test_queued_requests_keep_pool_alive_until_expiry_or_explicit_close(loopback, tmp_path, action):
     target = replace(loopback, pool_size=1, pool_idle_seconds=1)
     other = replace(loopback, host="other-loopback", pool_idle_seconds=30)
     started, release = tmp_path / "started", tmp_path / "release"
     operation = Operation.standalone(_remote_pid)
 
-    async def run():
-        other_pid = await other.call_async(operation) if action == "close" else None
-        first = asyncio.create_task(target.call_async(
-            Operation.standalone(_wait_for_file), str(started), str(release),
-        ))
-        queued = None
-        try:
-            await _until(started.exists)
-            old_pool = _registered(target)
-            queued = asyncio.create_task(target.call_async(operation))
+    other_pid = await other.call_async(operation) if action == "close" else None
+    first = asyncio.create_task(target.call_async(
+        Operation.standalone(_wait_for_file), str(started), str(release),
+    ))
+    queued = None
+    try:
+        await _until(started.exists)
+        old_pool = _registered(target)
+        queued = asyncio.create_task(target.call_async(operation))
 
-            def enqueued():
-                with sessions._CHANGED:
-                    return len(old_pool._pending) == 2
+        def enqueued():
+            with sessions._CHANGED:
+                return len(old_pool._pending) == 2
 
-            await _until(enqueued)
-            if action == "expire":
-                await asyncio.sleep(1.2)
-                assert _registered(target) is old_pool and not queued.done()
-                release.touch()
-                assert await asyncio.wait_for(first, 5) == 42
-                assert isinstance(await asyncio.wait_for(queued, 5), int)
-                await _until(lambda: _registered(target) is None)
-            else:
-                target.close()
-                results = await asyncio.wait_for(asyncio.gather(first, queued, return_exceptions=True), 5)
-                assert isinstance(results[0], ConnectionError)
-                assert isinstance(results[1], asyncio.CancelledError)
-                assert await other.call_async(operation) == other_pid
-                assert isinstance(await target.call_async(operation), int)
-                assert _registered(target) is not old_pool
-        finally:
+        await _until(enqueued)
+        if action == "expire":
+            await asyncio.sleep(1.2)
+            assert _registered(target) is old_pool and not queued.done()
             release.touch()
-            await asyncio.gather(first, *(task for task in (queued,) if task is not None), return_exceptions=True)
+            assert await asyncio.wait_for(first, 5) == 42
+            assert isinstance(await asyncio.wait_for(queued, 5), int)
+            await _until(lambda: _registered(target) is None)
+        else:
+            target.close()
+            results = await asyncio.wait_for(asyncio.gather(first, queued, return_exceptions=True), 5)
+            assert isinstance(results[0], ConnectionError)
+            assert isinstance(results[1], asyncio.CancelledError)
+            assert await other.call_async(operation) == other_pid
+            assert isinstance(await target.call_async(operation), int)
+            assert _registered(target) is not old_pool
+    finally:
+        release.touch()
+        await asyncio.gather(first, *(task for task in (queued,) if task is not None), return_exceptions=True)
 
-    asyncio.run(run())
 
-
-def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
-    from dataclasses import replace
-    from threading import Event
-
+@async_test
+async def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
     target = replace(loopback, pool_idle_seconds=1)
     entered, release = Event(), Event()
     original_close = sessions._Session.close
 
-    async def run():
-        first_pid = await target.call_async(Operation.standalone(_remote_pid))
-        with sessions._CHANGED:
-            old_pool = sessions._POOLS[target]
-            old_session = old_pool._idle[0][1]
+    first_pid = await target.call_async(Operation.standalone(_remote_pid))
+    with sessions._CHANGED:
+        old_pool = sessions._POOLS[target]
+        old_session = old_pool._idle[0][1]
 
-        def close(session):
-            if session is old_session:
-                entered.set()
-                if not release.wait(5):
-                    raise AssertionError("Test did not release expired session")
-            original_close(session)
+    def close(session):
+        if session is old_session:
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("Test did not release expired session")
+        original_close(session)
 
-        monkeypatch.setattr(sessions._Session, "close", close)
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            # The registry has already dropped the old pool, even though
-            # closing its interpreter is still in progress.
-            assert await asyncio.wait_for(
-                target.call_async(Operation.standalone(_remote_pid)), 3,
-            ) != first_pid
-            assert _registered(target) is not old_pool
-        finally:
-            release.set()
-        await _until(lambda: old_session.process.poll() is not None)
-
-    asyncio.run(run())
+    monkeypatch.setattr(sessions._Session, "close", close)
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        # The registry has already dropped the old pool, even though
+        # closing its interpreter is still in progress.
+        assert await asyncio.wait_for(
+            target.call_async(Operation.standalone(_remote_pid)), 3,
+        ) != first_pid
+        assert _registered(target) is not old_pool
+    finally:
+        release.set()
+    await _until(lambda: old_session.process.poll() is not None)
 
 
 @portable
@@ -211,7 +199,6 @@ def _json_contract_case(case):
 
 
 def test_worker_retires_failed_installation_before_invocation():
-    import json
     import subprocess
     from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
 
@@ -226,7 +213,6 @@ def test_worker_retires_failed_installation_before_invocation():
 
 
 def test_rpc_reply_decoder_validates_envelope_and_reconstructs_supported_errors():
-    import json
     from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
 
     for kind, number in ((ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)):
@@ -297,8 +283,6 @@ def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
     ("cancel", asyncio.CancelledError, ""),
 ])
 def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatch, failure, error, message):
-    from threading import Event
-
     spawned, release = Event(), Event()
     processes = []
     original_popen = sessions.subprocess.Popen
@@ -360,8 +344,6 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
 
 
 def test_ssh_calls_share_session_and_reply_contract(loopback, monkeypatch):
-    from dataclasses import replace
-
     target = replace(loopback, python_command=(sys.executable, "-I", "-S"))
     pid = Operation.standalone(_remote_pid)
     operation = Operation.standalone(_json_contract_case)
@@ -403,8 +385,6 @@ def test_ssh_calls_share_session_and_reply_contract(loopback, monkeypatch):
 
 @portable
 def _blocked_rpc(marker):
-    import os
-    import time
     with open(marker, "a") as source:
         source.write(str(os.getpid()) + "\n")
     time.sleep(30)
@@ -412,9 +392,6 @@ def _blocked_rpc(marker):
 
 @pytest.mark.parametrize("pool_size, asynchronous", [(1, False), (2, True)])
 def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path, pool_size, asynchronous):
-    from dataclasses import replace
-    from concurrent.futures import ThreadPoolExecutor
-
     target = replace(loopback, pool_size=pool_size)
     marker = tmp_path / "started"
     operation = Operation.standalone(_blocked_rpc)
@@ -463,9 +440,6 @@ def test_interrupted_active_rpc_retires_worker_without_retry(loopback, tmp_path,
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_queued_rpc_cancellation_does_not_interrupt_active_session(loopback, tmp_path, asynchronous):
-    from dataclasses import replace
-    from concurrent.futures import ThreadPoolExecutor
-
     target = replace(loopback, pool_size=1)
     started, release = tmp_path / "started", tmp_path / "release"
     operation = Operation.standalone(_wait_for_file)

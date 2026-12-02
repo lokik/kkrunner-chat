@@ -1,5 +1,8 @@
 """Cancellation races across the Run submission and observation boundaries."""
 
+from kkrunner.support import client_loop
+from threading import get_ident
+from kkrunner.runs import run as run_module
 from tests._helpers import execution_configuration, configured_run, ordinary_outputs
 
 from ._helpers import mapped_file_session
@@ -285,8 +288,6 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
     (False, "cancelled", True), (False, "error", True),
 ])
 def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_outcome, interrupted, monkeypatch):
-    from kkrunner.support import client_loop
-
     job, execution, _ = _controlled_job(already_running=True)
     entered, release, observing = Event(), Event(), Event()
     failure = OSError("connection lost")
@@ -363,8 +364,6 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
 
 @pytest.mark.parametrize("in_loop, error_type", [(False, OSError), (True, OSError), (False, KeyboardInterrupt)])
 def test_cancellation_publication_belongs_to_requester(in_loop, error_type, monkeypatch):
-    from threading import get_ident
-
     job, execution, _ = _controlled_job(already_running=True)
     original = job._publish_observation
     failure = error_type("publication interrupted")
@@ -445,8 +444,6 @@ def test_cancel_without_execution_reference_never_dispatches():
 
 
 def test_subscription_reused_across_submission_and_observation(monkeypatch):
-    from kkrunner.support import client_loop
-
     run, execution, request = _controlled_job()
     subscription = run._output_observers
     seen = []
@@ -499,8 +496,6 @@ def test_subscription_reused_across_submission_and_observation(monkeypatch):
     (False, SystemExit, False),
 ])
 def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, interrupt_cleanup, monkeypatch):
-    from kkrunner.runs import run as run_module
-
     run, execution, _ = _controlled_job(already_running=True)
     entered, release, observing, draining = Event(), Event(), Event(), Event()
     failure = cancel_error("cancel failed") if cancel_error else None
@@ -663,8 +658,6 @@ def test_prelaunch_failure_drains_queued_cancellation_before_scope_release(commi
 
 @pytest.mark.parametrize("interrupted", [False, True])
 def test_native_acceptance_and_observation_commit_on_caller(monkeypatch, interrupted):
-    from threading import get_ident
-
     job, execution, request = _controlled_job()
     execution.release.set()
     entered, release = Event(), Event()
@@ -787,8 +780,6 @@ def test_cancellation_rejected_on_shared_client_loop():
 
 
 def test_stop_racing_native_observer_registration_does_not_follow(monkeypatch):
-    from kkrunner.runs import run as run_module
-
     job, execution, _ = _controlled_job(already_running=True)
     wait_for_native = run_module.wait_on_client_loop
 

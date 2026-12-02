@@ -1,5 +1,10 @@
 """Portable file service contracts and real CLI round trips."""
 
+from kkrunner.targets.contracts import Operation
+from kkrunner import ExecutionSpec, RunState, FileSpec
+from kkrunner.files import FileMapping
+from kkrunner.execution import ExecutionStatus
+import glob
 from tests._helpers import paired_directories
 from tests._helpers import execution_configuration
 
@@ -25,7 +30,6 @@ from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
 
 
 def _matching_paths(target, sources, root):
-    from kkrunner.targets.contracts import Operation
 
     sources = (sources,) if isinstance(sources, str) else sources
     groups = target.call(Operation.standalone(queries.discover_members),
@@ -346,11 +350,6 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
 
 @pytest.mark.parametrize("policy", ["changed", "never"])
 def test_cache_observation_batches_members_without_hashing_contents(tmp_path, policy):
-    from pathlib import Path
-    from kkrunner import ExecutionSpec, RunState, FileSpec
-    from kkrunner.files import FileMapping
-    from kkrunner.execution import ExecutionStatus
-
     local, remote = paired_directories(tmp_path)
     names = ("one.pot", "two.pot", "three.cache", "exact")
     for name in names:
@@ -406,10 +405,6 @@ def test_cache_observation_batches_members_without_hashing_contents(tmp_path, po
 
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
 def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path, replace_remote_tree):
-    from kkrunner import ExecutionSpec, RunState, FileSpec
-
-    from kkrunner.files import FileMapping
-    from kkrunner.execution import ExecutionStatus
 
     local, remote = paired_directories(tmp_path)
     names = ("exact", "member.cache")
@@ -519,8 +514,6 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
 
 
 def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
-    from kkrunner.targets.contracts import Operation
-
     root = tmp_path.resolve() / "tree"
     root.mkdir()
     (root / "nested").mkdir()
@@ -574,7 +567,6 @@ def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "lstat", observe)
-    import glob
     expansions = []
     original_glob = glob.glob
     def expand(pattern, **kwargs):
@@ -600,8 +592,6 @@ def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
-    from kkrunner.targets.contracts import Operation
-
     root = tmp_path / "work[1]"
     tree = root / "TAU[1]"
     (tree / "empty").mkdir(parents=True)
@@ -634,7 +624,6 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
     assert evidence[str(tree / "a.dat")]["digest"] == hashlib.sha256(b"data").hexdigest()
     assert all("digest" not in item for path, item in evidence.items() if path != str(tree / "a.dat"))
-    import glob
     other = tmp_path / "work1"
     other.mkdir()
     outside = other / "outside.dat"
