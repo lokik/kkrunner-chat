@@ -65,8 +65,16 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
     with pytest.raises(ValueError, match="outside mapped root"):
         mapping.map_remote("/remote/outside/output.dat")
 
+    record = RunRecord.new(directory=root, remote_directory="/remote", target=SshTarget("cluster"),
+                           files=FileManifest(mapping=mapping))
     root.rename(tmp_path / "moved")
     root.symlink_to(outside, target_is_directory=True)
+    assert RunRecord.from_dict(record.to_dict()).files.mapping == mapping
+    for field, value in (("local_root", str(root / ".." / root.name)), ("remote_root", "~/remote"),
+                         ("remote_root", "/remote//job"), ("remote_root", "/scratch/../remote")):
+        invalid = replace(record, files=replace(record.files, mapping=replace(mapping, **{field: value})))
+        with pytest.raises(ValueError, match="committed file mapping"):
+            RunRecord.from_dict(invalid.to_dict())
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
         validate_collection(SshTarget("cluster"), FileManifest(mapping=mapping))
     with pytest.raises(ValueError, match="outside mapped root"):
@@ -74,22 +82,6 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
     for remote in ("/remote/file", "/remote"):
         with pytest.raises(ValueError, match="outside mapped root"):
             mapping.map_remote(remote)
-
-
-def test_recorded_mapping_validation_is_structural(tmp_path):
-    root = tmp_path / "root"
-    root.mkdir()
-    mapping = FileMapping(root, "/remote")
-    record = RunRecord.new(directory=root, remote_directory="/remote", target=SshTarget("cluster"),
-                           files=FileManifest(mapping=mapping))
-    root.rename(tmp_path / "moved")
-    root.symlink_to(tmp_path / "moved", target_is_directory=True)
-    assert RunRecord.from_dict(record.to_dict()).files.mapping == mapping
-    for field, value in (("local_root", str(root / ".." / "root")), ("remote_root", "~/remote"),
-                         ("remote_root", "/remote//job"), ("remote_root", "/scratch/../remote")):
-        invalid = replace(record, files=replace(record.files, mapping=replace(mapping, **{field: value})))
-        with pytest.raises(ValueError, match="committed file mapping"):
-            RunRecord.from_dict(invalid.to_dict())
 
 
 def test_submission_maps_all_roles_without_execution_spec(tmp_path):
