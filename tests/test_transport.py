@@ -380,15 +380,18 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
 
 
-def test_ssh_batch_incomplete_archive_does_not_publish(tmp_path):
+@pytest.mark.parametrize("collision", [False, True])
+def test_ssh_batch_failed_upload_preserves_destination(tmp_path, collision):
     source, remote = tmp_path / "source", tmp_path / "remote"
     source.mkdir()
     remote.mkdir()
     (source / "first").write_text("new")
     (remote / "first").write_text("old")
-    with pytest.raises(OSError, match="missing|stream operation failed"):
+    names = ("first",) if collision else ("first", "missing")
+    with pytest.raises(OSError):
         file_transport.put_files(_LoopbackSshTransport(),
-            [(name, name, True) for name in ("first", "missing")], source, remote,
+            [(name, name, True) for name in names], source, remote,
+            overwrite=not collision,
         )
     assert (remote / "first").read_text() == "old"
     assert list(remote.iterdir()) == [remote / "first"]

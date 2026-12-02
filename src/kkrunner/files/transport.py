@@ -68,7 +68,7 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     if upload:
         digests = target.call_stream(
             Operation.standalone(receive_and_publish_archive), os.fspath(destination_root), compression,
-            names=tuple(members), digest=selection,
+            names=tuple(members), digest=selection, overwrite=overwrite,
             stream_from=partial(send_archive, source_root, compression=compression, files=members),
         )
         if not isinstance(digests, dict) or digests.keys() != expected:
@@ -116,9 +116,10 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     return results
 
 
-def put_files(target, files, source_directory, destination_directory):
+def put_files(target, files, source_directory, destination_directory, *, overwrite=True):
     """Upload (source, destination, hash contents: bool) members."""
-    return _transfer_files(target, files, source_directory, destination_directory, upload=True)
+    return _transfer_files(target, files, source_directory, destination_directory,
+                           upload=True, overwrite=overwrite)
 
 
 def get_files(target, files, source_directory, destination_directory, *, results=None,

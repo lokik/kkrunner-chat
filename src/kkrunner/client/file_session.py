@@ -21,7 +21,7 @@ from kkrunner.files.manifest import (
     FileSyncPolicy,
 )
 from kkrunner.files.availability import materialize_inputs, observe_members
-from kkrunner.files.queries import ensure_directories
+from kkrunner.files.queries import ensure_directories, observe_file_contents
 from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.runs.base import SubmissionNotStarted
@@ -44,8 +44,8 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
     """Observe concrete remote paths and optionally compare their local copies.
 
     A digest is needed only for a possible content match or independent
-    identity consumption. Refresh local metadata after each remote query
-    and batch any newly necessary content observations.
+    identity consumption. The observed paths and metadata select one batch;
+    later changes do not reopen comparison.
     """
     if not entries:
         return {}, {}
@@ -56,31 +56,16 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
         local_info = {path: local_observe(path)
                       for path in dict.fromkeys(entry.local_path for entry in entries)}
         for entry in entries:
-            if (info := local_info[entry.local_path]) is not None:
+            if (info := local_info[entry.local_path]) is not None and stat.S_ISREG(info.st_mode):
                 remote = entry.remote_path
-                size = info.st_size if stat.S_ISREG(info.st_mode) else None
+                size = info.st_size
                 digest[remote] = size if digest.get(remote, size) == size else None
     for remote in digest_paths:
         if remote in sources:
             digest.setdefault(remote, None)
     selection = (True if local_observe is None and len(digest) == len(sources)
                  else digest or False)
-    observed = file_transport.query_target_files(target, list(sources), digest=selection)
-    if local_observe is not None:
-        while True:
-            for path in local_info:
-                local_info[path] = local_observe(path)
-            needed = list(dict.fromkeys(
-                remote for entry in entries
-                for remote, info in ((entry.remote_path, local_info[entry.local_path]),)
-                if observed[remote]["status"] == "ok" and stat.S_ISREG(observed[remote]["fingerprint"].mode)
-                and info is not None and "digest" not in observed[remote]
-                and (not stat.S_ISREG(info.st_mode) or info.st_size == observed[remote]["fingerprint"].size)
-            ))
-            if not needed:
-                break
-            observed.update(file_transport.query_target_files(target, needed, digest=True))
-    return observed, local_info
+    return file_transport.query_target_files(target, list(sources), digest=selection), local_info
 
 
 def _compare_file_pair(local, remote, info):
@@ -89,14 +74,17 @@ def _compare_file_pair(local, remote, info):
                      and stat.S_ISREG(remote["fingerprint"].mode))
     if info is None or not remote_exists:
         return info is not None, remote_exists, None
-    if stat.S_ISREG(info.st_mode) and info.st_size != remote["fingerprint"].size:
+    if not stat.S_ISREG(info.st_mode):
+        raise FileVersionCaptureError(f"Expected file at {local}")
+    if info.st_size != remote["fingerprint"].size:
         return True, True, None
+    fingerprint = FileFingerprint.from_stat(info)
     try:
-        before = FileFingerprint.from_stat(info) if stat.S_ISREG(info.st_mode) else None
-        version = FileVersion.capture(local, require_digest=True, before=before)
+        _, digest = observe_file_contents(local, fingerprint)
     except FileNotFoundError:
         return False, True, None
-    return True, True, version if version.digest == remote["digest"] else None
+    version = FileVersion(fingerprint, digest) if digest is not None and digest == remote["digest"] else None
+    return True, True, version
 
 
 def map_submission(target, files, directory, mapping):
@@ -171,6 +159,7 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
             ((os.path.realpath(source), target, target in digests) for source, target in uploads),
             source_directory=Path(manifest.mapping.local_root),
             destination_directory=manifest.mapping.remote_root,
+            overwrite=policy != FileSyncPolicy.MISSING,
         )
         digests.update((target, digest) for target, digest in received.items()
                        if digest is not None)
@@ -419,7 +408,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
             raise next(iter(errors.values()))
         download_result_files(
             target, transfers, source_directory=mapping.remote_root,
-            destination_directory=root, overwrite=True,
+            destination_directory=root, overwrite=policy != FileSyncPolicy.MISSING,
             mark=mark, digest=output and digest_regular_files,
         )
 

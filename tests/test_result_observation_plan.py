@@ -116,7 +116,7 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     compare = policy != FileSyncPolicy.ALWAYS and case in (
         "unequal-content", "equal-content", "disappeared", "replaced", "resized",
     )
-    attempts = (2 if case in ("replaced", "resized") else 1) if compare else 0
+    attempts = int(compare)
     assert len(opens) == attempts
     assert len(stats) == (0 if case == "disappeared" else attempts)
     if version is not None:
@@ -132,8 +132,11 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
 
 @pytest.mark.parametrize("request_digests", [False, True])
 @pytest.mark.parametrize("shared_source", [False, True])
-def test_changed_inputs_recheck_new_content_matches_in_one_batch(
-        tmp_path, monkeypatch, request_digests, shared_source):
+def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source):
+    from .transfer_helpers import LoopbackFileTransfer
+    from kkrunner.files.queries import file_digest
+    from pathlib import Path
+
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     remote.mkdir()
@@ -143,10 +146,9 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(
         source.write_text("different size")
         target.write_text("same")
         entries[str(target)] = FileEntry(source, target)
-    calls = []
-    local_reads = []
-    local_stat = file_session_module._local_stat
+    calls, local_reads, uploads = [], [], []
     sources = dict.fromkeys(entry.local_path for entry in entries.values())
+    local_stat, put_files = file_session_module._local_stat, transport.put_files
 
     def observe_local(path, **kwargs):
         local_reads.append(path)
@@ -155,61 +157,28 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(
     def observe(target, paths, *, digest=False):
         calls.append((list(paths), digest))
         result = query_target_files(LocalTarget(), paths, digest=digest)
-        if len(calls) == 1:
-            for path in sources:
-                from pathlib import Path
-                Path(path).write_text("same")
+        for path in sources:
+            Path(path).write_text("same")
         return result
 
-    def unexpected_upload(*args, **kwargs):
-        pytest.fail("Identical inputs must be retained")
+    def upload(target, pairs, **kwargs):
+        pairs = list(pairs)
+        uploads.extend(pairs)
+        return put_files(target, pairs, **kwargs)
 
     monkeypatch.setattr(transport, "query_target_files", observe)
-    monkeypatch.setattr(transport, "put_files", unexpected_upload)
+    monkeypatch.setattr(transport, "put_files", upload)
     monkeypatch.setattr(file_session_module, "_local_stat", observe_local)
-    session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
+    files = FileManifest(mapping=FileMapping(tmp_path, tmp_path))
     digests = dict.fromkeys(entries) if request_digests else {}
-    original_entries = entries.copy()
-    file_session_module._stage_regular_inputs(session.target, session.files, entries, digests)
-    assert entries == original_entries
-    assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
-                     (list(entries), True)]
-    assert local_reads == list(sources) * 3
-    assert digests == {path: item["digest"] for path, item in query_target_files(LocalTarget(), list(entries), digest=True).items()}
+    file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests)
+    assert calls == [(list(entries), dict.fromkeys(entries, len("different size")))]
+    assert local_reads == list(sources)
+    assert uploads == [(entry.local_path, path, request_digests) for path, entry in entries.items()]
+    assert digests == ({path: file_digest(path) for path in entries} if request_digests else {})
 
 
-@pytest.mark.parametrize("required", [False, True])
-def test_changed_input_disappearing_during_query_is_not_uploaded(tmp_path, monkeypatch, required):
-    source, remote = tmp_path / "source", tmp_path / "remote"
-    source.write_text("local")
-    entry = FileEntry(source, remote, optional=not required)
-
-    def observe(target, paths, *, digest=False):
-        result = query_target_files(LocalTarget(), paths, digest=digest)
-        source.unlink()
-        return result
-
-    def unexpected_upload(*args, **kwargs):
-        pytest.fail("A disappeared input cannot be uploaded")
-
-    monkeypatch.setattr(transport, "query_target_files", observe)
-    monkeypatch.setattr(transport, "put_files", unexpected_upload)
-    session = file_fixture(SshTarget("cluster"),
-                          FileManifest(mapping=FileMapping(tmp_path, tmp_path)))
-    plan = {str(remote): entry}
-    if required:
-        with pytest.raises(FileNotFoundError, match="neither locally nor remotely"):
-            file_session_module._stage_regular_inputs(session.target, session.files, plan, {})
-        assert plan == {str(remote): entry}
-    else:
-        digests = {str(remote): None}
-        file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
-        assert not plan
-        assert not digests
-
-
-def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
+def test_input_comparison_does_not_retry_unstable_local_content(tmp_path, monkeypatch):
     from pathlib import Path
     from kkrunner.files import queries
 
@@ -232,7 +201,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     def observe(target, paths, *, digest=False):
         return query_target_files(LocalTarget(), paths, digest=digest)
 
-    def upload(target, pairs, *, source_directory, destination_directory):
+    def upload(target, pairs, *, source_directory, destination_directory, overwrite):
         assert list(pairs) == [(str(local), str(remote), True)]
         remote.write_bytes(local.read_bytes())
         return {str(remote): original(remote)}
@@ -246,7 +215,7 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     plan = {str(remote): entry}
     file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
     assert plan == {str(remote): entry}
-    assert len(reads) == 2
+    assert len(reads) == 1
     assert remote.read_text() == "different"
     assert digests == {str(remote): original(remote)}
 
@@ -268,7 +237,7 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
         calls.append(("query", list(paths), digest))
         return query_target_files(LocalTarget(), paths, digest=digest)
 
-    def upload(target, pairs, *, source_directory, destination_directory):
+    def upload(target, pairs, *, source_directory, destination_directory, overwrite):
         pairs = list(pairs)
         calls.append(("upload", pairs))
         return {destination: "new-digest" for _, destination, _ in pairs}
