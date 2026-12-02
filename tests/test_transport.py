@@ -617,9 +617,9 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
     )
 
 
-@pytest.mark.parametrize("reply", [{}, {"file": "bad digest"},
-                                  {"file": ["0" * 64, []]}])
-def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, reply):
+@pytest.mark.parametrize("policy, reply", [(True, {}), (True, {"file": "bad digest"}),
+    (True, {"file": ["0" * 64, []]}), ("1" * 64, {"file": "0" * 64}), (False, {"file": "0" * 64})])
+def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, policy, reply):
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
     (source / "file").write_bytes(b"payload")
@@ -629,7 +629,7 @@ def test_ssh_upload_rejects_invalid_digest_receipt(tmp_path, reply):
             return reply
 
     with pytest.raises(OSError, match="file transfer"):
-        file_transport.put_files(Target(compression=None), [("file", "file", True)], source, destination)
+        file_transport.put_files(Target(compression=None), [("file", "file", policy)], source, destination)
 
 
 def test_stream_rpc_is_not_an_archive_protocol():
