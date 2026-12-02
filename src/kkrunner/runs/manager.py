@@ -216,12 +216,8 @@ class RunManager:
             store, _ = ownership.enter_context(file_ownership(run, self.store))
             current = resolve_record(run, store)
             if not current.file_completion_pending:
-                if current.file_state == RunFileState.DONE or current.files.outputs.captured_at is not None:
+                if not current.collection_retry_required():
                     return current
-                if current.file_state != RunFileState.FAILED:
-                    if not current.state.is_terminal:
-                        raise ValueError("File collection requires a confirmed exit")
-                    raise ValueError("Backend output has not been confirmed ready for collection")
                 current = self._reactivate_file_reservation(current, RunFileState.COLLECTING)
             current = run_observation.finish_observed_files(current, ownership, retrieve_ended=True)
             if current.file_state.is_finalizing:
@@ -240,12 +236,9 @@ class RunManager:
                 claimed = record.update_files(file_state=RunFileState.POSTPROCESSING)
             else:
                 claimed = self._reactivate_file_reservation(record, RunFileState.POSTPROCESSING)
-            _, result, error = complete_processing(claimed, process_result)
             # Purely local processing; receipt cleanup, if still needed,
             # belongs to explicit acknowledgement reconciliation.
-            if error is not None:
-                raise error
-            return result
+            return complete_processing(claimed, process_result)[1]
 
     def reconcile_acknowledgements(self, run):
         """Retry the final receipt ACK for one selected run."""

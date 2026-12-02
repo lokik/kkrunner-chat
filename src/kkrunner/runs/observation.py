@@ -7,7 +7,7 @@ from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.client import backend_execution
 from kkrunner.execution import ExecutionStatus, RunFileState, RunState
 from kkrunner.runs import files as run_files
-from kkrunner.runs.processing import finish_files, skipped_collection_fields
+from kkrunner.runs.processing import finish_files
 from kkrunner.runs.records import validate_record_identity
 from kkrunner.runs.stores import file_ownership, resolve_record
 from kkrunner.backends.support.messages import status_reply
@@ -162,8 +162,8 @@ def _refresh_owned(record, *, retrieve_ended):
             store, owned = ownership.enter_context(file_ownership(record, required=False))
             def settle(latest):
                 if latest.file_state == RunFileState.PREPROCESSING:
-                    return latest._with_files(**skipped_collection_fields(
-                        latest.execution.target, latest.files,
+                    return latest._with_files(**latest.collection_fields(
+                        skip=True,
                         preprocessing_error="Client preprocessing was interrupted before submission"
                         if latest.state != RunState.CANCELLED else None,
                     ))

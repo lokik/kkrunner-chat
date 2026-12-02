@@ -540,25 +540,47 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
     assert store.get(record.id) == confirmed
 
 
-@pytest.mark.parametrize("failed, target_kind", [(False, "local"), (True, "local"), (True, "remote"), (True, "shared")])
-def test_skipped_collection_classifies_only_existing_file_failures(tmp_path, failed, target_kind):
-    from kkrunner.files import FileEntry, FileManifest
-    from kkrunner.files.manifest import FileMapping
-    from kkrunner.runs import processing
+@pytest.mark.parametrize("target_kind, decision, failed, message", [
+    ("local", "skip", False, None), ("local", "skip", True, "first failure"),
+    ("remote", "skip", True, "first failure"), ("shared", "skip", True, "first failure"),
+    ("local", "launch", True, "first failure"), ("local", "collect", True, None),
+])
+def test_collection_classifies_file_evidence(tmp_path, target_kind, decision, failed, message):
+    from kkrunner.targets import LocalTarget, SshTarget
 
     target = LocalTarget() if target_kind == "local" else SshTarget("cluster")
     mapping = None if target_kind == "local" else FileMapping(
-        str(tmp_path), "/remote", shared_filesystem=target_kind == "shared",
-    )
-    files = FileManifest(mapping=mapping, outputs=named_outputs(
-        stdout=FileEntry(str(tmp_path / "out"), availability_state="failed" if failed else "pending",
-                         availability_message="existing error" if failed else None)))
-    fields = processing.skipped_collection_fields(target, files)
+        str(tmp_path), "/remote", shared_filesystem=target_kind == "shared")
+    entries = [
+        FileEntry(str(tmp_path / "pending"), availability_state="pending"),
+        FileEntry(str(tmp_path / "observed"), availability_state="available"),
+    ]
+    if failed:
+        entries[:0] = [
+            FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
+            FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
+        ]
+    record = RunRecord.new(directory=tmp_path, target=target, files=FileManifest(
+        mapping=mapping, outputs=OutputFiles(declarations=None, members=tuple(entries))))
+    if decision != "skip":
+        record = record.update_native(ExecutionStatus(
+            RunState.FAILED if decision == "launch" else RunState.FINISHED,
+            failure_phase=FailurePhase.LAUNCH if decision == "launch" else None,
+        )).update_files(file_state=RunFileState.COLLECTING)
+    fields = record.collection_fields(skip=decision == "skip")
     assert fields["file_state"] == (RunFileState.FAILED if failed else RunFileState.DONE)
     assert fields["file_failure_phase"] == (
-        (FailurePhase.DOWNLOAD if target_kind == "remote" else FailurePhase.FILES) if failed else None
-    )
-    assert fields["files"].outputs.stdout.availability_state == ("failed" if failed else "skipped")
+        (FailurePhase.DOWNLOAD if target_kind == "remote" else FailurePhase.FILES) if failed else None)
+    assert fields["file_message"] == ((message or "File collection failed") if failed else None)
+    outputs = fields["files"].outputs
+    if failed:
+        first, second = outputs.members[:2]
+        assert (first.availability_state, first.availability_message) == ("failed", message)
+        assert (second.availability_state, second.availability_message) == ("failed", "later failure")
+    pending, available = outputs.members[-2:]
+    assert pending.availability_state == ("failed" if decision == "collect" else "skipped")
+    assert pending.availability_message == (fields["file_message"] if decision == "collect" else None)
+    assert available.availability_state == "available" and outputs.captured_at is None
 
 
 @pytest.mark.parametrize("publication", [None, False, True])

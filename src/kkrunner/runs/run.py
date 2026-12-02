@@ -26,7 +26,7 @@ from kkrunner.runs import observation as run_observation
 from kkrunner.runs.files import acknowledge_receipt
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, complete_processing,
-    finish_files, skipped_collection_fields,
+    finish_files,
 )
 from kkrunner.runs.records import RunRecord
 from kkrunner.runs.stores import claim_file_ownership, resolve_record
@@ -251,10 +251,9 @@ class Run:
             if (file_error is None and confirmed.file_state == RunFileState.READY
                     and self._process_result is not None):
                 claimed = self._set_file_state(RunFileState.POSTPROCESSING)
-                confirmed, result, file_error = complete_processing(
+                confirmed, result = complete_processing(
                     claimed, self._process_result, publish=self._set_file_state,
                 )
-                error = file_error if file_error is not None else error
             elif confirmed.file_state == RunFileState.DONE or (
                 confirmed.is_active and not confirmed.state.is_terminal and error is None
             ):
@@ -454,8 +453,8 @@ class Run:
             except BaseException as close_error:
                 _logger.warning("File cleanup after failed submission also failed: %s", close_error)
             if definitely_absent and record.is_active:
-                self._set_file_state(**skipped_collection_fields(
-                    record.execution.target, record.files,
+                self._set_file_state(**record.collection_fields(
+                    skip=True,
                     preprocessing_error=str(exc) if record.state == RunState.NEW else None,
                 ))
             # Otherwise retain the files needed by a possibly live producer.
