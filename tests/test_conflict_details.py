@@ -4,7 +4,7 @@ from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs
 import pytest
 
-from kkrunner import RunManager, RunStore
+from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
 from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
 
@@ -479,7 +479,7 @@ def test_mapping_root_is_literal_in_reservations_and_cleanup_references(tmp_path
         for root, expected in ((base, True), (base.replace("[1]", "[2]"), False),
                                (base.replace("[1]", "1"), False)):
             assert reference.overlaps(FileReference(root + "/result.dat")) is expected
-            assert reference.overlaps(FileReference(root + "/result*.dat", pattern=True)) is expected
+            assert reference.overlaps(FileReference(root + "/result*.dat", pattern=True, pattern_root=root)) is expected
         if on_target:
             writer = RunRecord.new(directory=tmp_path / "peer", remote_directory=remote,
                 target=SshTarget("peer"), files=FileManifest(
