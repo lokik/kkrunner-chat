@@ -230,6 +230,7 @@ def test_retry_reopens_only_failed_members_of_shared_path(tmp_path):
 @pytest.mark.parametrize("kind, required, excluded, expected", [
     ("pattern", True, False, "failed"), ("pattern", False, False, "skipped"),
     ("pattern", True, "input", "skipped"), ("pattern", True, "uncollected", "skipped"),
+    ("pattern", True, "aliases", "skipped"),
     ("tree", True, False, "failed"),
 ])
 def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, required, excluded, expected, kind):
@@ -237,10 +238,22 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
     path = tmp_path / "result-input.dat"
     if excluded:
         path.write_bytes(b"input")
+    caches = ()
+    if excluded == "aliases":
+        source, cache = tmp_path / "source", tmp_path / "cache"
+        path.rename(source)
+        path.symlink_to(source)
+        cache.write_bytes(b"cache")
+        (tmp_path / "result-cache.dat").symlink_to(cache)
+        link = tmp_path / "result-cache-link.dat"
+        outside = tmp_path / "cache-source"
+        outside.write_bytes(b"cache")
+        link.symlink_to(outside)
+        caches = (FileEntry(cache), FileEntry(tmp_path / "result-cache-link*.dat", kind="pattern"))
     manifest = FileManifest(
-        input_declarations=(FileEntry(str(path)),) if excluded == "input" else (),
+        input_declarations=(FileEntry(source),) if excluded == "aliases" else (FileEntry(path),) if excluded == "input" else (),
         outputs=OutputFiles(declarations=(FileEntry(pattern, kind=kind, optional=not required, availability_state="pending"),),
-                            uncollected=(FileEntry(str(path)),) if excluded == "uncollected" else ()))
+                            uncollected=(FileEntry(path),) if excluded == "uncollected" else (), caches=caches))
     found, _ = discover_result_files(manifest)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
     if expected == "failed":
@@ -261,6 +274,11 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
         assert not found.outputs.failed_declarations
     if excluded:
         assert path.read_bytes() == b"input"
+    if excluded == "aliases":
+        from kkrunner.files.snapshots import matching_file
+        assert matching_file(found, path) is None
+        assert matching_file(found, tmp_path / "result-cache.dat") is None
+        assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(cache), str(link)}
 
 
 
@@ -274,8 +292,12 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     directory = tmp_path / "tree"
     directory.mkdir()
     (directory / "later.dat").write_text("unselected")
+    source = tmp_path / "source"
+    source.write_text("input")
+    (tmp_path / "out-input.dat").symlink_to(source)
+    (tmp_path / "out-cache.dat").symlink_to(cache)
     named = FileEntry(stream)
-    files = FileManifest(outputs=named_outputs(
+    files = FileManifest(input_declarations=(FileEntry(source),), outputs=named_outputs(
         (FileEntry(tmp_path / "out*.dat", kind="pattern"), FileEntry(skipped, availability_state="skipped"),
          FileEntry(literal), FileEntry(directory, kind="directory")),
         uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=named, stderr=named))
@@ -439,32 +461,3 @@ def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, 
     assert marker.read_text() == "safe"
 
 
-def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
-    from kkrunner import ExecutionSpec
-    from kkrunner.files.snapshots import matching_file
-
-    source = tmp_path / "input.dat"
-    source.write_text("input")
-    cache = tmp_path / "cache.dat"
-    cache.write_text("cache")
-    (tmp_path / "input-alias.dat").symlink_to(source)
-    (tmp_path / "cache-alias.dat").symlink_to(cache)
-    outside = tmp_path / "source.txt"
-    outside.write_text("cache data")
-    link = tmp_path / "cache-link.dat"
-    link.symlink_to(outside)
-    result = tmp_path / "result.dat"
-    result.write_text("result")
-    declared = ExecutionSpec.from_declarations(
-        ("true",), directory=tmp_path, input_files=("input.dat",),
-        cache_files=("cache.dat", "cache-link*.dat"), output_files=("*.dat",),
-    ).files
-    files = capture_output_fixture(declared)
-    assert {Path(_path) for _path, version in files.outputs.versions_by_path().items()} == {result}
-    assert matching_file(files, tmp_path / "input-alias.dat") is None
-    assert matching_file(files, tmp_path / "cache-alias.dat") is None
-    assert {entry.local_path for entry in files.outputs.caches if entry.kind == "file"} == {str(cache), str(link)}
-    result.unlink()
-    found, _ = discover_result_files(declared)
-    assert found.outputs.declarations is None and not ordinary_outputs(found.outputs)
-    assert not found.outputs.failed_declarations

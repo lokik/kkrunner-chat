@@ -83,6 +83,11 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     assert destination.read_bytes() == b"partial\x00"
     if remote:
         assert not (local / "result.dat").exists()
+        unmapped = replace(run, files=replace(run.files, mapping=None))
+        monkeypatch.setattr(file_transport, "snapshot_file", unexpected_resolution)
+        monkeypatch.setattr(SshTarget, "resolve_path", unexpected_resolution)
+        with pytest.raises(ValueError, match="requires a committed file mapping"):
+            snapshot_file(unmapped, "result.dat")
     assert manager.store.get(run.id) == saved
 
 
@@ -303,19 +308,5 @@ def test_remote_snapshot_propagates_source_io_error(tmp_path, monkeypatch):
     assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
     assert len(commands) == 1
     assert destination.read_bytes() == b"previous"
-
-
-def test_remote_file_access_rejects_missing_committed_mapping(tmp_path, monkeypatch):
-    _, record, local, _ = running_run(tmp_path, True)
-    record = replace(record, files=replace(record.files, mapping=None))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Missing historical mapping must not trigger target I/O")
-
-    monkeypatch.setattr(SshTarget, "resolve_path", unexpected)
-    monkeypatch.setattr(file_transport, "snapshot_file", unexpected)
-    with pytest.raises(ValueError, match="requires a committed file mapping"):
-        snapshot_file(record, "result.dat")
-
 
 

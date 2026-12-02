@@ -517,20 +517,6 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert attempts[-1] == (set(names) if failure == "connection" else {"stdout"})
 
 
-def test_ended_file_collection_does_not_need_original_backend(tmp_path):
-    local, remote = paired_directories(tmp_path)
-    (remote / "stdout").write_text("result")
-    record = RunRecord.new(directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        backend=BackendConfig("unavailable-test-backend"), files=FileManifest(
-            outputs=named_outputs(stdout=FileEntry(local / "stdout", remote / "stdout")),
-            mapping=FileMapping(local, remote)))
-    record = record.update_native(ExecutionStatus(RunState.RUNNING)).update_files(file_state=RunFileState.WAITING)
-    confirmed, error = finish_files(record.update_native(ExecutionStatus(RunState.CANCELLED)))
-    assert error is None
-    assert (local / "stdout").read_text() == "result"
-    assert confirmed.files.outputs.stdout.version.is_current(local / "stdout")
-
-
 @pytest.mark.parametrize("role, policy, scenario", [
     ("output", "always", "changed"), ("cache", "always", "changed"),
     ("cache", "missing", "changed"), ("output", "always", "required"),
@@ -827,15 +813,20 @@ def test_collection_preserves_previous_identity(tmp_path, case):
     stderr = FileEntry(second, remote / second.name)
     record = RunRecord.new(
         directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(
+        backend=BackendConfig("unavailable-test-backend"), files=FileManifest(
             outputs=named_outputs(stdout=stdout, stderr=stderr, concrete=True),
             mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.CHANGED if case == "retained" else FileSyncPolicy.ALWAYS),
     )
-    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    if case == "same":
+        record = record.update_native(ExecutionStatus(RunState.RUNNING)).update_files(file_state=RunFileState.WAITING)
+    record = record.update_native(ExecutionStatus(RunState.CANCELLED if case == "same" else RunState.FINISHED,
+                                                return_code=None if case == "same" else 0))
     confirmed, error = finish_files(record)
     outputs = confirmed.files.outputs
     if case == "same":
         assert error is None
+        assert confirmed.state == RunState.CANCELLED
+        assert second.read_text() == "independent result"
         assert first.read_text() == content
         assert outputs.stdout.version.digest == original.digest
         assert outputs.stdout.version.is_current(first)
