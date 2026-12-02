@@ -150,7 +150,8 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
     """Read bounded chunks from the original files, never a replacement path.
 
     A None cursor starts at EOF; numeric cursors cannot silently rewind.
-    A frozen range already has its sources opened by output_sizes().
+    A supplied range uses pinned sources and known sizes, without restatting.
+    EOF before that range ends is a delivery failure.
     """
     import os
 
@@ -160,15 +161,14 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
         source = sources.get(kind)
         if source is None and max_sizes is None:
             continue  # A growing file may still be created.
-        size = os.fstat(source.fileno()).st_size if source is not None else 0
+        size = max_sizes[kind] if max_sizes is not None else os.fstat(source.fileno()).st_size
         offset = offsets[kind]
-        if offset is not None and size < offset:
-            raise ValueError(f"Offset is beyond the spool: {paths[kind]}")
-        end = size if max_sizes is None else min(size, max_sizes[kind])
         if offset is None:
-            offsets[kind] = end
+            offsets[kind] = size
             continue
-        remaining = min(chunk_size, end - offset)
+        if size < offset:
+            raise ValueError(f"Offset is beyond the spool: {paths[kind]}")
+        remaining = min(chunk_size, size - offset)
         if remaining <= 0:
             continue
         if hasattr(os, "pread"):
@@ -177,9 +177,9 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
             source.seek(offset)
             data = source.read(remaining)
         if data:
-            # Commit only after the caller has successfully delivered this
-            # chunk. A failed second channel must not consume its bytes.
-            yield kind, offset, data
+            yield kind, offset, data  # Commit the cursor only after delivery.
+        elif max_sizes is not None:
+            raise ValueError(f"Frozen output range was truncated: {paths[kind]}")
         offsets[kind] = offset + len(data)
 
 

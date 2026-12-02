@@ -95,12 +95,10 @@ def test_file_notification_is_reused_until_a_change_is_consumed(tmp_path):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("frozen", [False, True])
-def test_read_batch_respects_observed_end_during_append(tmp_path, monkeypatch, sources, frozen):
+def test_read_batch_respects_observed_end_during_append(tmp_path, monkeypatch, sources):
     path = tmp_path / "out"
     path.write_bytes(b"first")
     paths, offsets = {"out": path}, {"out": 0}
-    limits = output_sizes(paths, sources)
     original_stat = os.fstat
 
     def observe(fd):
@@ -112,9 +110,7 @@ def test_read_batch_respects_observed_end_during_append(tmp_path, monkeypatch, s
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "fstat", observe)
-        assert list(read_output_chunks(
-            paths, offsets, sources, max_sizes=limits if frozen else None,
-        )) == [("out", 0, b"first")]
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", 0, b"first")]
     assert list(read_output_chunks(paths, offsets, sources)) == [("out", 5, b"second")]
 
 
@@ -293,7 +289,7 @@ def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, monkey
             assert await asyncio.wait_for(following, 1) is True
             assert b"".join(seen) == b"X" * (65536 * 3)
         else:
-            with pytest.raises(ValueError, match="Offset is beyond the spool"):
+            with pytest.raises(ValueError, match="Frozen output range was truncated"):
                 await asyncio.wait_for(following, 1)
             assert seen == [b"X" * 65536]
         assert snapshots[0] == {"out": 65536 * 3}
@@ -793,7 +789,7 @@ def test_observer_owns_sources_and_reader_borrows_them(tmp_path, monkeypatch, ob
 
 
 @pytest.mark.parametrize("late_entry", ["file", "directory"])
-def test_frozen_range_never_opens_a_later_path(tmp_path, sources, late_entry):
+def test_frozen_range_never_reobserves_sources(tmp_path, sources, late_entry, monkeypatch):
     out, err = tmp_path / "out", tmp_path / "err"
     out.write_bytes(b"output")
     paths = {"out": out, "err": err}
@@ -807,9 +803,11 @@ def test_frozen_range_never_opens_a_later_path(tmp_path, sources, late_entry):
         err.write_bytes(b"not part of the frozen range")
     else:
         err.mkdir()
-    assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == [
-        ("out", 0, b"output"),
-    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", lambda fd: pytest.fail("Known sizes must not be queried again"))
+        assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == [
+            ("out", 0, b"output"),
+        ]
     assert set(sources) == {"out"}
     assert offsets == {"out": 6, "err": 0}
 
