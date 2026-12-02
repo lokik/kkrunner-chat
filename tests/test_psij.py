@@ -317,9 +317,6 @@ def test_psij_operations_share_validated_native_attachment(monkeypatch, operatio
             return facts[0]
         return PsijBackend.cancel(identity)
 
-    with pytest.raises(ValueError):
-        invoke("not-a-valid-handle")
-    assert calls == []
     facts = invoke(handle("native-123", executor_name, "remote"))
     identities = ["native-123", "missing", "scheduler", "native-123"] if operation == "status" else ["native-123"]
     assert calls == [{"kind": "psij", "native_id": identity, "executor_name": executor_name, "url": "remote"}

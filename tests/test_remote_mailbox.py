@@ -47,6 +47,7 @@ def test_state_publication_recovers_after_directory_failure(tmp_path, monkeypatc
     *((facts, False) for facts in (None, {"state": "unknown"}, {"state": "new"},
        {"state": "finished", "output_pending": None}, {"state": "finished", "return_code": True}, "{", "{}")),
     *((identity, True) for identity in ("", None, True, {"remote_id": "job"})),
+    *((identity, "handle") for identity in ("old-handle", "kkrunner:invalid", "psij:payload")),
 ])
 def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts, invalid_identity):
     import json
@@ -58,6 +59,11 @@ def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts, inva
     path.parent.mkdir(parents=True)
     if invalid_identity:
         path.write_text(json.dumps({"remote_id": facts, "status": status_reply(RunState.QUEUED)}))
+        if invalid_identity == "handle":
+            with pytest.raises(ValueError, match="Invalid remote execution id"):
+                SupervisedBackend.recover(submission, {})
+            assert remote_mailbox.read_receipt(key)["remote_id"] == facts
+            return
         with pytest.raises(ValueError, match="Invalid supervisor state"):
             remote_mailbox.read_receipt(key)
     else:
