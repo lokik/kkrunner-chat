@@ -130,17 +130,14 @@ def store(request, tmp_path):
 
 @pytest.mark.parametrize("bad_id", ["", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"])
 def test_store_validates_ids_before_accessing_history(store, bad_id):
-    with pytest.raises(ValueError):
-        store.get(bad_id)
-    if store.durable:
-        assert not store.directory.exists()
-    for operation in (lambda: store.observation_lock(bad_id), lambda: store.forget(bad_id)):
+    for operation in (store.get, store.observation_lock, store.forget):
         with pytest.raises(ValueError):
-            operation()
+            operation(bad_id)
     assert not store.runs()
     if store.durable:
-        with pytest.raises(FileNotFoundError):
-            store.get(dated_id("missing"))
+        for operation in (store.get, store.forget):
+            with pytest.raises(FileNotFoundError):
+                operation(dated_id("missing"))
         assert not store.directory.exists()
 
 

@@ -312,7 +312,7 @@ class ProjectRepository:
                         record, busy_error=ProjectDeleteError("Cannot delete a project while a client owns its runs")))
                 try:
                     for record in histories:
-                        run_store.forget_under_submission_lock(record)
+                        run_store.forget(record, _submission_locked=True)
                     durable_unlink(self._json_path(canonical))
                 except ActiveRunDeletionError as exc:
                     raise ProjectDeleteError("Cannot delete a project with active runs") from exc
