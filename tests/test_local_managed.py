@@ -198,8 +198,7 @@ def test_project_request_flushes_each_declared_file_once(tmp_path):
                  input_files=(inp, "b.inp"), cache_files=(cache,))
     _, request = _managed_job(spec, submission_key=RUN_ID)
     assert request["output_declarations"] == [[output.name, "file"], [str(tmp_path / "a.dat"), "file"]]
-    assert request["protected_files"] == [inp.name, str(tmp_path / "b.inp"), cache.name]
-    assert request["protected_patterns"] == []
+    assert request["protected_declarations"] == [[name, "file"] for name in (inp.name, str(tmp_path / "b.inp"), cache.name)]
     assert (output.flush_count, inp.flush_count, cache.flush_count) == (1, 1, 1)
 
 
@@ -213,7 +212,7 @@ def test_submission_cleanup_uses_parsed_manifest_and_protects_caches(tmp_path):
         "argv": [sys.executable, "-c", "pass"],
         "stdin": str(tmp_path / "stdin.dat"),
         "output_declarations": [[str(tmp_path / "*.dat"), "pattern"]],
-        "protected_files": [str(tmp_path / name) for name in ("input.dat", "cache.dat", "sync-cache.dat")],
+        "protected_declarations": [[str(tmp_path / name), "file"] for name in ("input.dat", "stdin.dat", "cache.dat", "sync-cache.dat")],
     }
     prepare_target_outputs(request)
     assert not (tmp_path / "stale.dat").exists()

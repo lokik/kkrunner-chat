@@ -279,7 +279,7 @@ def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_
 @pytest.mark.parametrize("shared", [False, True])
 def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, shared):
     from kkrunner import ExecutionSpec
-    from kkrunner.client.execution_request import target_request
+    from tests._helpers import project_request
     from kkrunner.files.availability import discover_result_files, prepare_target_outputs
     from kkrunner.files import FileMapping
     from kkrunner.runs import WorkingDirectory
@@ -304,8 +304,8 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
             declarations=(FileEntry(local / "*.dat", target / "*.dat", kind="pattern"),),
             caches=(FileEntry(local / "cache*.dat", target / "cache*.dat", kind="pattern"),)))
     directory = WorkingDirectory(str(local), str(target))
-    request = target_request(ExecutionSpec.from_declarations(("true",),directory=local),
-                             directory, files, selected_entries=())
+    request = project_request(ExecutionSpec.from_declarations(("true",),directory=local),
+                              directory, files, selected={})
     prepare_target_outputs(request)
     assert not (target / "old.dat").exists()
     assert (target / "cache.dat").read_text() == "cache"

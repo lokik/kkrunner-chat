@@ -89,7 +89,7 @@ def test_portable_output_cleanup_preserves_wildcard_cache(tmp_path):
     stale.write_text("stale")
     request = {
         "output_file": None,
-        "protected_patterns": [str(tmp_path / "saved*.pot")],
+        "protected_declarations": [[str(tmp_path / "saved*.pot"), "pattern"]],
         "output_declarations": [[str(tmp_path / "*.pot"), "pattern"]],
     }
     payload = json.dumps({"args": [request], "kwargs": {}})

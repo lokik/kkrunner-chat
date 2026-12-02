@@ -83,7 +83,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
-    assert str(remote / "in") in request["protected_files"]
+    assert [str(remote / "in"), "file"] in request["protected_declarations"]
     assert request["output_file"] == str(remote / "stdout")
     assert request["argv"][-1] == str(remote / "in")
     assert input_version(session.files, local / "in").is_current(local / "in")
