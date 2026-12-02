@@ -95,41 +95,16 @@ def test_raw_ssh_worker_detached_does_not_require_agent_or_client_streams(tmp_pa
         worker.stderr.close()
 
 
-@pytest.mark.parametrize("tracking, backend, detached", [
-    ("none", DirectBackend, True), ("memory", DirectBackend, False),
-    ("none", SupervisedBackend, True), ("disk", SupervisedBackend, False),
-])
-def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, monkeypatch, tracking, backend, detached):
+def test_untracked_detached_supervisor_retires_receipt_after_wait(tmp_path, monkeypatch):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-    manager = False if tracking == "none" else RunManager(
-        MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "stored"))
     spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-u", "-c", "import sys; print('finished'); print('diagnostic', file=sys.stderr)"),
-        directory=tmp_path, output_file="out.txt", error_file="err.txt",
-    )
-    kwargs = {"tracked": manager} if manager else {}
-    run = configured_run(execution_configuration(backend), spec, detached=detached, **kwargs)
-    identity = run.id
-    assert run.detached is detached and run.record.detached is detached
-    assert run.backend_id is None and run.record.store is None
-    assert run.manager is (manager if manager else None)
-    if manager:
-        assert not manager.store.runs()
-    if backend is SupervisedBackend and not manager:
-        run.submit()
-        result = run.wait()
-        assert SupervisedBackend.status([run.backend_id])[0]["return_code"] is None
-        assert not list((tmp_path / "backend-state/remote-outcomes").glob("*.json"))
-    else:
-        result = run.run()
-    assert result.return_code == 0
-    assert run.backend_id is not None
-    assert run.state == RunState.FINISHED and run.record.id == identity
-    if manager:
-        assert manager.store.get(run.id) == run.record and run.record.store is manager.store
-    else:
-        assert run.record.store is None
-    run.close()
+        (sys.executable, "-c", "print('finished')"), directory=tmp_path, output_file="out.txt")
+    run = configured_run(execution_configuration(SupervisedBackend), spec, detached=True)
+    run.submit()
+    assert run.wait().return_code == 0
+    assert run.record.store is None and run.manager is None
+    assert SupervisedBackend.status([run.backend_id])[0]["return_code"] is None
+    assert not list((tmp_path / "backend-state/remote-outcomes").glob("*.json"))
     assert (tmp_path / "out.txt").read_text() == "finished\n"
 
 

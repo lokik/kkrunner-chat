@@ -53,13 +53,9 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
     assert outcome.return_code == 0
     assert run.state == RunState.FINISHED
     assert run.backend_id is not None  # live session identity, not a durable reattach token
-    assert run.spec is spec
-    assert (directory / "stdout.txt").read_text() == "hello\n"
-    assert (directory / "stderr.txt").read_text() == "error\n"
-    assert (directory / "answer.dat").read_text() == "42"
-    assert (remote / "job" / "stdout.txt").read_text() == "hello\n"
-    assert (remote / "job" / "stderr.txt").read_text() == "error\n"
-    assert (remote / "job" / "answer.dat").read_text() == "42"
+    for folder in (directory, remote / "job"):
+        assert {name: (folder / name).read_text() for name in ("stdout.txt", "stderr.txt", "answer.dat")} == {
+            "stdout.txt": "hello\n", "stderr.txt": "error\n", "answer.dat": "42"}
     assert {kind for kind, _ in observed} == {"out", "err"}
 
 

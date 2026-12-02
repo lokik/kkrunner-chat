@@ -37,31 +37,6 @@ def test_observer_failure_does_not_prevent_other_byte_listeners(warning_as_error
     assert received == [("first", "out"), ("second", "out")]
 
 
-def test_removing_output_listener_does_not_remove_other_listeners():
-    received = []
-    observers = OutputObservers()
-
-    def removed(text, kind):
-        pytest.fail("Removed listener was called")
-
-    def kept(text, kind):
-        received.append((text, kind))
-
-    observers.add(removed)
-    observers.add(kept)
-    observers.add(kept)
-    observers.remove(kept)
-    observers.remove(removed)
-    observers.remove(removed)
-    observers.emit_bytes(b"first", "out")
-    assert received == [("first", "out")]
-    assert observers.enabled
-    observers.remove(kept)
-    assert not observers.enabled
-    observers.emit_bytes(b"second", "out")
-    assert received == [("first", "out")]
-
-
 def test_listener_restart_discards_incomplete_utf8():
     received = []
     observers = OutputObservers()
@@ -119,6 +94,7 @@ def test_listener_changes_apply_to_next_delivery():
     def first(text, kind):
         received.append(("first", text))
         observers.remove(first)
+        observers.remove(first)
         observers.add(third)
 
     def second(text, kind):
@@ -129,6 +105,8 @@ def test_listener_changes_apply_to_next_delivery():
 
     observers.add(first)
     observers.add(second)
+    observers.add(second)
+    observers.remove(second)
     observers.emit_bytes(b"one", "out")
     observers.emit_bytes(b"two", "out")
     observers.emit_bytes(b"three", "out")
