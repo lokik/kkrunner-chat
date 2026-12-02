@@ -12,7 +12,7 @@ import pytest
 
 from tests._helpers import follow_backend
 from kkrunner import RunState
-from kkrunner.remote.handles import decode_handle, encode_handle
+from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.backends.implementations.supervised import streams as supervisor
@@ -25,12 +25,12 @@ import asyncio
 
 @pytest.mark.parametrize("kind, invalid", [
     *((kind, value) for kind in ("psij", "kkrunner") for value in ("other", "!", "%%%invalid", "untyped")),
-    *(("kkrunner", {"identity": {"pid": True, "start_time": 10, "time_basis": "epoch"}}),),
+    ("kkrunner", {"identity": {"pid": True, "start_time": 10, "time_basis": "epoch"}}),
     ("kkrunner", {"receipt_id": "../bad"}),
     ("kkrunner", {"identity": {"pid": 42, "start_time": 123.0, "time_basis": "linux-boot"}}),
     ("kkrunner", {"identity": None, "pid": 42, "start_time": "123456"}),
     ("psij", {"executor_name": ""}), ("psij", {"native_id": None}),
-    *(("kkrunner", base64.urlsafe_b64encode(value).decode()) for value in (b"not JSON", b"\\xff", b"[]")),
+    *(("kkrunner", base64.urlsafe_b64encode(value).decode()) for value in (b"not JSON", b"\xff", b"[]")),
 ])
 def test_backend_rejects_invalid_handle_before_native_io(tmp_path, kind, invalid):
     valid = {
