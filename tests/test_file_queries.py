@@ -327,31 +327,6 @@ def test_local_input_wildcard_rejects_in_root_alias(tmp_path, directory_alias):
             queries.discover_members([("actual/*.dat", "pattern")], root=root, reject_file_aliases=True)
 
 
-def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
-    root = tmp_path.resolve() / "tree"
-    root.mkdir()
-    (root / "nested").mkdir()
-    (root / "plain").write_text("data")
-    (root / "alias").symlink_to(root / "plain")
-    (root / "broken").symlink_to(root / "missing")
-    expected = {"nested": "directory", "plain": "file",
-                "alias": "symlink", "broken": "symlink"}
-    if hasattr(os, "mkfifo"):
-        os.mkfifo(root / "fifo")
-        expected["fifo"] = "other"
-    with pytest.raises(ValueError, match="Invalid directory member"):
-        queries.discover_members([(str(root), "tree")])
-    kwargs = {"kinds": {str(root): "directory"}}
-    native = queries.remote_file_cleanup(**kwargs)
-    observed = asyncio.run(_LoopbackSshTransport().call_async(
-        Operation.standalone(queries.remote_file_cleanup), **kwargs,
-    ))
-    assert observed == native
-    assert observed[0]["status"] == "ok"
-    assert {os.path.basename(item["path"]): item["kind"]
-            for item in observed[0]["contents"]} == expected
-
-
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     root = tmp_path / "work[1]"
@@ -405,28 +380,19 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         with pytest.raises(ValueError, match="outside source root"):
             _matching_paths(target, pattern, root)
     assert outside.read_bytes() == b"secret"
-
-
-@pytest.mark.parametrize("directory_first", [False, True])
-def test_mixed_discovery_preserves_link_following_semantics(tmp_path, directory_first):
-    directory = tmp_path / "dir"
-    directory.mkdir()
-    source = tmp_path / "source"
-    source.write_text("data")
-    (tmp_path / "file-link").symlink_to(source)
-    (tmp_path / "dir-link").symlink_to(directory, target_is_directory=True)
-    (tmp_path / "missing-link").symlink_to(tmp_path / "missing")
-    names = ("source", "dir", "file-link", "dir-link", "missing-link")
-    kinds = ("directory", "file") if directory_first else ("file", "directory")
-    declarations = [(str(tmp_path / name), kind) for kind in kinds for name in names]
-    groups, evidence = queries.discover_members(declarations, digest={})
-    groups = dict(zip(declarations, groups))
-    for path, kind in declarations:
-        name = os.path.basename(path)
-        expected = ((kind == "file" and name in ("source", "file-link"))
-                    or (kind == "directory" and name == "dir"))
-        assert groups[path, kind] == ([(path, kind)] if expected else [])
-    assert tuple(evidence[str(tmp_path / "file-link")]["fingerprint"]) == queries.stat_identity(source.stat())
+    (root / "file-link").symlink_to(tree / "a.dat")
+    (root / "dir-link").symlink_to(tree, target_is_directory=True)
+    (root / "missing-link").symlink_to(root / "absent")
+    for kinds in (("directory", "file"), ("file", "directory")):
+        typed = [(str(root / name), kind) for kind in kinds
+                 for name in ("literal[1].dat", "TAU[1]", "file-link", "dir-link", "missing-link")]
+        observed, metadata = target.call(operation, typed, digest={})
+        for (path, kind), members in zip(typed, observed, strict=True):
+            name = os.path.basename(path)
+            present = (kind == "file" and name in ("literal[1].dat", "file-link")
+                       or kind == "directory" and name == "TAU[1]")
+            assert list(map(tuple, members)) == ([(path, kind)] if present else [])
+        assert tuple(metadata[str(root / "file-link")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
 
 
 def test_ensure_directories_validates_all_paths_before_selective_creation(tmp_path):

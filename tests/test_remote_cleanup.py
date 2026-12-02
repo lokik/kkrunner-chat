@@ -53,7 +53,11 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
         path.write_text("data")
     wrong_file.mkdir()
     (tree / "alias").symlink_to(neighbor)
+    (tree / "broken").symlink_to(tree / "missing")
     (tree / "other.dat").write_text("data")
+    from kkrunner.files import queries
+    with pytest.raises(ValueError, match="Invalid directory member"):
+        queries.discover_members([(str(tree), "tree")])
     record = SimpleNamespace(
         execution=SimpleNamespace(
             target=LoopbackSshTransport(),
@@ -98,9 +102,11 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, mon
     assert {item["path"] for item in preview} == set(selected)
     directory = next(item for item in preview if item["path"] == str(tree))
     assert directory["kind"] == "directory"
-    assert {item["path"] for item in directory["contents"]} == {
-        str(tree / name) for name in ("nested", "nested/one.tau", "alias", "other.dat")
-    }
+    expected_kinds = {"nested": "directory", "nested/one.tau": "file",
+                      "alias": "symlink", "broken": "symlink", "other.dat": "file"}
+    assert {str(Path(item["path"]).relative_to(tree)): item["kind"]
+            for item in directory["contents"]} == expected_kinds
+    assert remote_file_cleanup({str(tree): "directory"}) == [directory]
     wrong_kinds = {str(member): "directory", str(tree): "file"}
     assert all(item["status"] == "skipped" for item in remote_file_cleanup(
         wrong_kinds, expected={item["path"]: item for item in preview if item["path"] in wrong_kinds}))
@@ -227,4 +233,3 @@ def test_cleanup_checks_complete_fingerprints(tmp_path, change, require_all):
     assert second.exists() is changed
     if not first.exists():
         assert remote_file_cleanup({str(first): "file"})[0]["status"] == "missing"
-
