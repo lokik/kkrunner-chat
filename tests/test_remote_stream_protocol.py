@@ -53,9 +53,10 @@ class _FinishedCommand:
 
 @pytest.mark.parametrize("confirmed, diagnostic", [
     (True, "Warning: transport diagnostic"), (False, ""), (False, "SSH connection lost"),
+    (True, "trailing"),
 ])
 @async_test
-async def test_framed_transport_preserves_output_and_receipt_despite_helper_failure(confirmed, diagnostic):
+async def test_framed_transport_preserves_output_and_receipt_despite_helper_failure(confirmed, diagnostic, caplog):
     terminal = {"state": "finished" if confirmed else "unknown", "return_code": 0 if confirmed else None}
     payload = (
         STREAM_MAGIC + _PROTOCOL.encode("out", b"stdout\n")
@@ -63,16 +64,29 @@ async def test_framed_transport_preserves_output_and_receipt_despite_helper_fail
         + _PROTOCOL.encode("terminal", terminal)
     )
     diagnostics = TemporaryFile()
+    trailing = diagnostic == "trailing"
+    finish = (f"sys.stdin.buffer.read(1); os.write(1, {_PROTOCOL.encode('out', b'extra')!r})" if trailing else
+              f"os.close(1); sys.stdin.buffer.read(); print({diagnostic!r}, file=sys.stderr); sys.exit(2)")
     process = await asyncio.create_subprocess_exec(
-        sys.executable, "-c",
-        f"import os, sys; os.write(1, {payload!r}); os.close(1); "
-        f"sys.stdin.buffer.read(); print({diagnostic!r}, file=sys.stderr); sys.exit(2)",
+        sys.executable, "-c", f"import os, sys; os.write(1, {payload!r}); " + finish,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=diagnostics,
     )
     chunks = []
     call = open_framed_call(process, lambda chunk, kind, offset: chunks.append((kind, chunk)),
                             diagnostics=diagnostics, submitting=False)
     try:
+        if confirmed:
+            assert await asyncio.wait_for(call.wait(), 5) == decode_reply(terminal)
+            if trailing:
+                assert not call._task.done()
+                process.stdin.write(b"\n")
+                await process.stdin.drain()
+                await call.close()
+                assert await call.wait() == decode_reply(terminal)
+                assert "data after terminal frame" in caplog.text
+                assert chunks == [("out", b"stdout\n"), ("err", b"stderr\n")]
+                assert diagnostics.closed
+                return
         # Do not let Call.close() send EOF on behalf of the transport.
         with pytest.raises(StreamProtocolError) as error:
             await asyncio.wait_for(asyncio.shield(call._task), 5)
@@ -246,26 +260,6 @@ async def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypa
         await asyncio.gather(observer, return_exceptions=True)
         await asyncio.wait_for(process.communicate(), 5)
         diagnostics.close()
-
-
-@async_test
-async def test_call_publishes_native_receipt_before_ssh_cleanup(caplog):
-    """The transport task may still be reading EOF after the calculation ended."""
-    from kkrunner.targets.implementations.ssh.follow import open_framed_call
-
-    terminal = {"state": "finished", "return_code": 0}
-    process = _FinishedCommand(b"")
-    process.stdout = asyncio.StreamReader()
-    call = open_framed_call(process, lambda *_: None, diagnostics=process.diagnostics, submitting=False)
-    process.stdout.feed_data(STREAM_MAGIC + _PROTOCOL.encode("terminal", terminal))
-    assert await asyncio.wait_for(call.wait(), 1) == decode_reply(terminal)
-    assert not call._task.done()
-    process.stdout.feed_data(_PROTOCOL.encode("out", b"unexpected trailing data"))
-    process.stdout.feed_eof()
-    await call.close()
-    assert await call.wait() == decode_reply(terminal)
-    assert "data after terminal frame" in caplog.text
-    assert process.diagnostics.closed
 
 
 @pytest.mark.parametrize("disconnect", [False, True])
