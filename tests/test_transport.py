@@ -1,7 +1,6 @@
 """Tests for command/file targets."""
 
 from kkrunner.runs.records import RunRecord
-from tests._helpers import ordinary_outputs
 import asyncio
 import hashlib
 import json
@@ -15,7 +14,7 @@ import pytest
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
-from kkrunner.files.versions import FileVersion, file_digest
+from kkrunner.files.versions import file_digest
 from kkrunner.files.transport import query_target_files
 from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.targets import LocalTarget, SshTarget
