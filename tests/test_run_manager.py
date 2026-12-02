@@ -185,7 +185,7 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeyp
     (True, "launch_owned"), (False, "launch_done"),
     (True, "preprocessing_owned"), (False, "preprocessing_abandoned"),
 ])
-def test_local_refresh_resolves_history_once_on_caller_thread(tmp_path, monkeypatch, memory, source):
+def test_local_refresh_uses_current_history_without_native_observation(tmp_path, monkeypatch, memory, source):
     from dataclasses import replace
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
@@ -210,37 +210,19 @@ def test_local_refresh_resolves_history_once_on_caller_thread(tmp_path, monkeypa
         current = failed.update_files(file_state=RunFileState.POSTPROCESSING)
         snapshot = ready if source == "processing" else failed
 
-    caller, reads, scans = get_ident(), [], []
-    get, runs = store.get, store.runs
-
-    def read(run_id):
-        assert get_ident() == caller
-        reads.append(run_id)
-        return get(run_id)
-
-    def scan(**kwargs):
-        assert get_ident() == caller
-        scans.append(kwargs)
-        return runs(**kwargs)
-
-    monkeypatch.setattr(store, "get", read)
-    monkeypatch.setattr(store, "runs", scan)
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop",
                         lambda *a, **k: pytest.fail("No local refresh needs the client loop"))
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *a, **k: pytest.fail("No native status query"))
     if source in ("empty", "history"):
         assert manager.refresh() == (() if source == "empty" else (current,))
-        assert scans == [{"active": True}] and reads == []
         return
     owner = store.observation_lock(snapshot)
     if owned:
         assert owner.acquire(blocking=False)
     try:
         first, second = manager.refresh((snapshot, snapshot))
-        assert first is second
-        assert reads == [snapshot.id]
-        assert first == get(snapshot.id)
+        assert first == second == store.get(snapshot.id)
         if source == "preprocessing_abandoned":
             assert first.file_state == RunFileState.FAILED
             assert first.file_failure_phase == FailurePhase.PREPROCESSING

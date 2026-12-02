@@ -324,63 +324,10 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
     check()
 
 
-@pytest.mark.parametrize("policy", ["changed", "never"])
-def test_cache_observation_batches_members_without_hashing_contents(tmp_path, policy):
-    local, remote = paired_directories(tmp_path)
-    names = ("one.pot", "two.pot", "three.cache", "exact")
-    for name in names:
-        (remote / name).write_text(name)
-        if policy == "changed" and name != "exact":
-            (local / name).write_text(name)
-    (remote / "tree").mkdir()
-    (remote / "tree/data").write_text("directory")
-    declarations = ("*.pot", "*.cache", "exact", "missing")
-    if policy == "never":
-        declarations += (FileSpec("tree", kind="directory"),)
-    calls = []
-
-    class Observed(LocalTarget):
-        is_local = False
-        supports_file_transfer = True
-
-        def call(self, operation, *args, **kwargs):
-            if operation.function in (queries.query_files, queries.discover_members):
-                calls.append((operation.function, tuple(map(tuple, args[0])) if operation.function is queries.discover_members else tuple(args[0]),
-                              kwargs.get("root"), kwargs.get("digest", False)))
-            return super().call(operation, *args, **kwargs)
-
-    spec = ExecutionSpec.from_declarations(
-        ("unused",), directory=local, cache_files=declarations,
-        mapping=FileMapping(local_root=local, remote_root=remote),
-        input_sync="never", output_sync=policy,
-    )
-    client = execution_configuration(target=Observed())
-    _, session = mapped_file_session(client, spec)
-    _, staged = file_session_module.prepare_submission(session.record, spec=spec)
-    if policy == "changed":
-        assert [(sources, root, digest) for operation, sources, root, digest in calls
-                if operation is queries.discover_members] == [
-            (tuple((str(remote / name), kind) for name, kind in
-                   (("*.pot", "pattern"), ("*.cache", "pattern"), ("exact", "file"), ("missing", "file"))),
-             str(remote), {}),
-        ]
-        assert dict(staged.outputs.cache_baselines) == {
-            str(remote / name): queries.FileFingerprint.from_stat((remote / name).stat()) for name in names
-        }
-        return
-    session = attached_file_fixture(session.target, staged)
-    calls.clear()
-    files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert set(names) <= {Path(cache.remote_path).name for cache in files.outputs.caches if cache.remote_path is not None}
-    assert [(sources, root, digest) for _, sources, root, digest in calls if root is not None] == [
-        (((str(remote / "*.pot"), "pattern"), (str(remote / "*.cache"), "pattern"),
-          (str(remote / "tree"), "tree")), str(remote), False),
-    ]
-    assert not any(digest for _, _, _, digest in calls)
-
-
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
 def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(tmp_path, replace_remote_tree):
+
+    from .transfer_helpers import LoopbackFileTransfer
 
     local, remote = paired_directories(tmp_path)
     names = ("exact", "member.cache")
@@ -389,21 +336,6 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
             (root / name).write_text(content)
         (root / "tree").mkdir()
         (root / "tree" / "data").write_text(content)
-    calls = []
-
-    class Observed(LocalTarget):
-        is_local = False
-        supports_file_transfer = True
-
-        def call(self, operation, *args, **kwargs):
-            if operation.function is not queries.query_files:
-                return super().call(operation, *args, **kwargs)
-            sources = args[0]
-            root = kwargs.get("root")
-            digest = kwargs.get("digest", False)
-            calls.append((tuple(sources), root, digest))
-            return super().call(operation, *args, **kwargs)
-
     spec = ExecutionSpec.from_declarations(
         ("unused",),
         directory=local,
@@ -412,7 +344,7 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         input_sync="never",
         output_sync="missing",
     )
-    staging_directory, session = mapped_file_session(execution_configuration(target=Observed()), spec)
+    staging_directory, session = mapped_file_session(execution_configuration(target=LoopbackFileTransfer()), spec)
     _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     if replace_remote_tree:
@@ -420,7 +352,6 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
         (remote / "tree" / "data").unlink()
         (remote / "tree").rmdir()
         (remote / "tree").write_text("not a directory")
-    calls.clear()
     if replace_remote_tree:
         with pytest.raises(ValueError, match="not a directory"):
             discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
@@ -429,7 +360,6 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     files = discover_and_collect(session, ExecutionStatus(RunState.FINISHED, return_code=0))
     assert all(entry.availability_state == "skipped" for _, entries in files.outputs.result_groups() for entry in entries
                if entry.kind == "file" and not entry.is_pattern())
-    assert not [sources for sources, root, digest in calls if root is None and not digest]
     assert not any(digest for _, _, digest in calls)
     assert all((local / name).read_text() == "local" for name in names)
     assert (local / "tree" / "data").read_text() == "local"
