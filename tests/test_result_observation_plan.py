@@ -5,7 +5,7 @@ import pytest
 
 from ._helpers import file_fixture
 import kkrunner.client.file_session as file_session_module
-from kkrunner.client.file_session import _file_pair_evidence
+from kkrunner.client.file_session import _compare_file_pair
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
@@ -110,8 +110,8 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     with monkeypatch.context() as patch:
         patch.setattr(os, "open", open_file)
         patch.setattr(os, "stat", stat_file)
-        local_value, remote_value, version = _file_pair_evidence(str(local), observation, info)
-    transfer = policy.should_transfer(remote_value, local_value)
+        local_exists, remote_exists, version = _compare_file_pair(str(local), observation, info)
+    transfer = policy.should_transfer(remote_exists, local_exists, same_content=version is not None)
 
     compare = policy != FileSyncPolicy.ALWAYS and case in (
         "unequal-content", "equal-content", "disappeared", "replaced", "resized",
@@ -121,13 +121,13 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     assert len(stats) == (0 if case == "disappeared" else attempts)
     if version is not None:
         assert version.is_current(local)
-    source = None if case == "missing-source" else "source"
-    destination = (None if case in ("missing-destination", "disappeared") else
-                   "source" if case == "equal-content" else "different")
-    assert transfer == policy.should_transfer(source, destination)
-    assert (version is not None and local_value == remote_value) == (
-        case == "equal-content" and policy != FileSyncPolicy.ALWAYS
-    )
+    assert remote_exists == (case != "missing-source")
+    assert local_exists == (policy != FileSyncPolicy.ALWAYS and case not in ("missing-destination", "disappeared"))
+    assert transfer == (remote_exists and policy != FileSyncPolicy.NEVER and (
+        policy == FileSyncPolicy.ALWAYS or not local_exists
+        or policy == FileSyncPolicy.CHANGED and case != "equal-content"
+    ))
+    assert (version is not None) == (case == "equal-content" and policy != FileSyncPolicy.ALWAYS)
 
 
 @pytest.mark.parametrize("request_digests", [False, True])

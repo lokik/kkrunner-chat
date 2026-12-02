@@ -83,22 +83,20 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
     return observed, local_info
 
 
-def _file_pair_evidence(local, remote, info):
-    """Return comparable local/remote identities and any captured local version."""
-    local_value = None if info is None else info.st_size
-    remote_value = (remote["fingerprint"].size if remote is not None and remote["status"] == "ok"
-                    and stat.S_ISREG(remote["fingerprint"].mode) else None)
-    version = None
-    if local_value is not None and remote_value is not None and (
-            local_value == remote_value or not stat.S_ISREG(info.st_mode)):
-        remote_value = remote["digest"]
-        try:
-            before = FileFingerprint.from_stat(info) if stat.S_ISREG(info.st_mode) else None
-            version = FileVersion.capture(local, require_digest=True, before=before)
-        except FileNotFoundError:
-            pass
-        local_value = None if version is None else version.digest
-    return local_value, remote_value, version
+def _compare_file_pair(local, remote, info):
+    """Return presence on both hosts and a local version only for verified equality."""
+    remote_exists = (remote is not None and remote["status"] == "ok"
+                     and stat.S_ISREG(remote["fingerprint"].mode))
+    if info is None or not remote_exists:
+        return info is not None, remote_exists, None
+    if stat.S_ISREG(info.st_mode) and info.st_size != remote["fingerprint"].size:
+        return True, True, None
+    try:
+        before = FileFingerprint.from_stat(info) if stat.S_ISREG(info.st_mode) else None
+        version = FileVersion.capture(local, require_digest=True, before=before)
+    except FileNotFoundError:
+        return False, True, None
+    return True, True, version if version.digest == remote["digest"] else None
 
 
 def map_submission(target, files, directory, mapping):
@@ -152,19 +150,18 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
     for target, entry in candidates.items():
         source = entry.local_path
         remote = observed.get(target)
-        local_value, remote_value, _ = _file_pair_evidence(source, remote, local_info.get(source))
-        if policy == FileSyncPolicy.MISSING and remote_value is None:
-            info = _local_stat(source, regular_only=True)
-            local_value = None if info is None else info.st_size
-        if local_value is None and remote_value is None:
+        local_exists, remote_exists, match = _compare_file_pair(source, remote, local_info.get(source))
+        if policy == FileSyncPolicy.MISSING and not remote_exists:
+            local_exists = _local_stat(source, regular_only=True) is not None
+        if not local_exists and not remote_exists:
             if not entry.optional:
                 raise FileNotFoundError(f"Input file exists neither locally nor remotely: {source}")
             del plan[target]
             digests.pop(target, None)
             continue
-        if policy.should_transfer(local_value, remote_value):
+        if policy.should_transfer(local_exists, remote_exists, same_content=match is not None):
             uploads.append((source, target))
-        elif remote_value is not None and "digest" in remote:
+        elif remote_exists and "digest" in remote:
             digests[target] = remote["digest"]
 
     if uploads:
@@ -401,11 +398,8 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
             continue
         version = None
         if compare:
-            local_value, remote_value, version = _file_pair_evidence(local, item, local_info.get(local))
-            transfer = policy.should_transfer(remote_value, local_value)
-            # Retaining a different local copy does not publish this result.
-            if transfer or local_value != remote_value:
-                version = None
+            local_exists, remote_exists, version = _compare_file_pair(local, item, local_info.get(local))
+            transfer = policy.should_transfer(remote_exists, local_exists, same_content=version is not None)
             available = transfer or version is not None
         else:
             signature = (item["fingerprint"]

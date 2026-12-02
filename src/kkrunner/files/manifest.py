@@ -74,19 +74,17 @@ class FileSyncPolicy(str, Enum):
     MISSING = "missing"
     NEVER = "never"
 
-    def should_transfer(self, source_digest, destination_digest):
-        """Apply the direction-independent transfer rule to file digests.
+    def should_transfer(self, source_exists: bool, destination_exists: bool, *, same_content: bool) -> bool:
+        """Decide transfer from presence and verified equality, not digests.
 
-        The caller handles missing mandatory files separately; a missing
-        source is never transferable, including with ALWAYS.
+        Only CHANGED needs content equality when both files exist.
+        The caller handles missing mandatory files separately.
         """
-        if self == FileSyncPolicy.NEVER or source_digest is None:
+        if self == FileSyncPolicy.NEVER or not source_exists:
             return False
-        if self == FileSyncPolicy.ALWAYS:
+        if self == FileSyncPolicy.ALWAYS or not destination_exists:
             return True
-        if self == FileSyncPolicy.MISSING:
-            return destination_digest is None
-        return source_digest != destination_digest
+        return self == FileSyncPolicy.CHANGED and not same_content
 
 
 def _validate_mapping(mapping):
