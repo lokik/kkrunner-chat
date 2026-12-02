@@ -332,30 +332,38 @@ def test_frozen_local_membership_is_not_observed_again(tmp_path):
 
 
 @pytest.mark.parametrize("failed", [False, True])
-def test_cache_baseline_is_not_pending_or_selected_membership(tmp_path, failed):
+def test_cache_baseline_is_only_synchronization_evidence(tmp_path, failed):
+    from kkrunner.client.file_access import deletion_candidates
+    from kkrunner.files.fingerprints import file_fingerprint
+
     local, remote = tmp_path / "local", tmp_path / "remote"
-    declaration = FileEntry(local / "cache-*", remote / "cache-*", kind="pattern",
-                            availability_state="pending")
-    old = str(remote / "cache-old")
-    baseline = ((old, (1, 2, 3)),)
+    remote.mkdir()
+    declaration = FileEntry(local / "cache-*", remote / "cache-*", kind="pattern")
+    old, new = remote / "cache-old", remote / "cache-new"
+    old.write_text("old")
+    baseline = ((str(old), tuple(file_fingerprint(old))),)
     files = FileManifest(outputs=OutputFiles(caches=(declaration,), cache_baselines=baseline))
-    assert files.outputs.caches == (declaration,)
-    assert {entry.remote_path for entry in files.namespace_entries() if not entry.is_pattern()} == {old}
+    assert tuple(files.namespace_entries()) == (declaration,)
+    assert not deletion_candidates(files, remote=True)
+    old.unlink()
     if failed:
         result = files.with_outputs(files.outputs.publish_results(pending=("failed", "discovery failed")))
         assert not result.outputs.caches
-        assert result.outputs.declarations is None
-        assert {entry.remote_path for entry in result.namespace_entries()} == {old}
+        assert not result.outputs.cache_baselines
+        assert not deletion_candidates(result, remote=True)
     else:
-        new = str(remote / "cache-new")
-        result = materialize_results(files, [("cache", declaration, [(new, "file")])],
-                                        remote_to_local=lambda path: local / Path(path).name)
-        assert (result.outputs.declarations is None)
-        assert {entry.remote_path for entry in result.outputs.caches} == {new}
-        assert {entry.remote_path for entry in result.namespace_entries()} == {old, new}
+        new.write_text("new")
+        result = materialize_results(files, [("cache", declaration, [(str(new), "file")])],
+                                     remote_to_local=lambda path: local / Path(path).name)
+        assert deletion_candidates(result, remote=True) == {str(new): "file"}
+        assert result.outputs.cache_baselines == baseline
+        retry = result.outputs.publish_results(pending=("failed", "download failed")).publish_results(retry_failed=True)
+        assert retry.cache_baselines == baseline
         captured = result.with_outputs(result.outputs.publish_results(captured_at="now"))
         assert not captured.outputs.cache_baselines
-        assert {entry.remote_path for entry in captured.outputs.caches} == {old, new}
+        assert captured.outputs.caches == result.outputs.caches
+        assert deletion_candidates(captured, remote=True) == {str(new): "file"}
+    assert result.outputs.declarations is None
 
 
 def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_path):

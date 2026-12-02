@@ -196,7 +196,7 @@ class OutputFiles:
     stdout_index: Optional[int] = field(default=None, kw_only=True)
     stderr_index: Optional[int] = field(default=None, kw_only=True)
     failed_declarations: tuple[FileEntry, ...] = field(default=(), kw_only=True)
-    # Pre-launch remote observations, independent of declaration and alias identity.
+    # Pre-launch target evidence used only for cache synchronization.
     cache_baselines: tuple[tuple[str, tuple], ...] = field(default=(), kw_only=True)
     captured_at: Optional[str] = field(default=None, kw_only=True)
 
@@ -264,14 +264,6 @@ class OutputFiles:
         """Last captured output identity for each canonical local name."""
         return {entry.local_path: entry.version for entry in self.entries
                 if entry.version is not None}
-
-    def baseline_only_members(self, caches):
-        """Yield target-only cleanup names, without adding them to collection."""
-        if self.cache_baselines:
-            known = {entry.remote_path for entry in caches if not entry.is_pattern()}
-            yield from (FileEntry(remote_path=path,
-                                  kind="directory" if signature == ("directory",) else "file")
-                        for path, signature in self.cache_baselines if path not in known)
 
     @property
     def first_failed_file(self):
@@ -366,10 +358,10 @@ class OutputFiles:
             changes.update(declarations=None, members=entries)
         else:
             changes["declarations"] = entries
+        if settling or captured_at is not None:
+            changes["cache_baselines"] = ()
         if captured_at is not None:
-            changes.update(captured_at=captured_at, cache_baselines=())
-            if retired := tuple(self.baseline_only_members(caches)):
-                changes["caches"] = (*caches, *retired)
+            changes["captured_at"] = captured_at
         return replace(self, **changes,
                        failed_declarations=(*self.failed_declarations, *diagnostics)
                        if diagnostics else self.failed_declarations)
@@ -617,4 +609,4 @@ class FileManifest:
     def namespace_entries(self):
         """Iterate all declared or selected names, including remote-only and uncollected entries."""
         return chain(self.inputs, self.outputs.entries, self.outputs.caches,
-                     self.outputs.uncollected, self.outputs.baseline_only_members(self.outputs.caches))
+                     self.outputs.uncollected)

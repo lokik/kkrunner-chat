@@ -24,9 +24,7 @@ from kkrunner.support.decorators import depends_on, portable
 def protected_entries(files, *, cleanup=False):
     """Share input/cache protection; cleanup uses frozen inputs and live cache declarations."""
     if not cleanup:
-        return chain(files.inputs, files.outputs.caches,
-                     files.outputs.baseline_only_members(files.outputs.caches),
-                     files.outputs.uncollected)
+        return chain(files.inputs, files.outputs.caches, files.outputs.uncollected)
     # Stdin is protected directly by target cleanup; every other literal input
     # (including the main input even if absent at staging) belongs to this set.
     stdin = files.stdin
