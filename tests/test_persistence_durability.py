@@ -166,44 +166,6 @@ def test_run_store_uses_durable_json_writer(tmp_path, monkeypatch):
     assert store.get(record.id) == running
 
 
-@pytest.mark.parametrize("durable", [False, True])
-def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypatch, durable):
-    from kkrunner import MemoryRunStore
-    output_file = tmp_path / "output.out"
-    output_file.write_text("result")
-    store = RunStore(tmp_path / "runs") if durable else MemoryRunStore()
-    manager = RunManager(store)
-    record = RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output_file)),), stdout_index=0)),
-        metadata={"test": {"task": "SCF"}},
-        processing_required=True,
-    )
-    store.save(record)
-    record = save_snapshot(record, state=RunState.RUNNING)
-    events = []
-    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path, fingerprint: events.append(("sync", Path(path).name)))
-    real_update = store.update
-
-    def tracked_update(current, updater):
-        def observe(latest):
-            updated = updater(latest)
-            if updated.files.outputs.captured_at is not None:
-                events.append(("capture", "committed"))
-            return updated
-        return real_update(current, observe)
-
-    monkeypatch.setattr(store, "update", tracked_update)
-    finalized = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert finalized.state == RunState.FINISHED
-    assert events[0] == (("sync", "output.out") if durable else ("capture", "committed"))
-    if durable:
-        assert events[1] == ("capture", "committed")
-    else:
-        assert not any(event[0] == "sync" for event in events)
-    assert len(finalized.files.outputs.versions_by_path()) == 1
-
-
 @pytest.mark.parametrize("failed_parent", [None, "source", "dest"])
 def test_durable_replace_publishes_before_syncing_both_parent_directories(tmp_path, monkeypatch, failed_parent):
     source_dir, destination_dir = tmp_path / "source", tmp_path / "dest"
@@ -239,15 +201,29 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     source = tmp_path / "input.txt"
     output = tmp_path / "output.txt"
     source.write_text("input")
-    synced = []
-    monkeypatch.setattr(run_files_module, "sync_file_data", lambda path, fingerprint: synced.append(Path(path)))
+    events = []
+    monkeypatch.setattr(run_files_module, "sync_file_data",
+                        lambda path, fingerprint: events.append(("sync", Path(path))))
     manager = {
         "untracked": False,
         "memory": RunManager(MemoryRunStore()),
         "disk": RunManager(RunStore(tmp_path / "runs")),
     }[tracked]
+    if manager:
+        update = manager.store.update
+
+        def tracked_update(current, updater):
+            def observe(latest):
+                updated = updater(latest)
+                if latest.files.outputs.captured_at is None and updated.files.outputs.captured_at is not None:
+                    events.append(("capture", output))
+                return updated
+            return update(current, observe)
+
+        monkeypatch.setattr(manager.store, "update", tracked_update)
+
     def preprocess():
-        assert not synced, "The reservation must not synchronize file contents"
+        assert not events, "The reservation must not synchronize file contents"
 
     run = configured_run(execution_configuration(),
         ExecutionSpec.from_declarations(
@@ -256,7 +232,10 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     )
     assert run.run().return_code == 0
     assert output.read_text() == "output\n"
-    assert synced == ([source, output] if tracked == "disk" else [])
+    expected = [("sync", source), ("sync", output)] if tracked == "disk" else []
+    if manager:
+        expected.append(("capture", output))
+    assert events == expected
     assert run.record.durable is (tracked == "disk")
     assert len(input_versions(run.record.files)) == 1
     assert len(run.record.files.outputs.versions_by_path()) == 1

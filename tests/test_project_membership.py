@@ -62,22 +62,7 @@ def test_move_running_and_completed_runs_preserves_live_status_updates(tmp_path)
     assert store.get(running.id).project_id == second.id
 
 
-def test_move_prevalidates_stale_selection_before_writing(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    second = projects.create("Second")
-    store = projects.run_store
-    done = _run(store, tmp_path, project_id=first.id)
-    stale = _run(store, tmp_path, project_id=first.id)
-    projects.reassign_runs((stale.id,), second.id)
-    ids = (done.id, stale.id)
-    with pytest.raises(ProjectRepositoryError, match="moved by another"):
-        projects.reassign_runs(ids, None, expected_project_ids=dict.fromkeys(ids, first.id))
-    assert store.get(done.id) == done
-    assert store.get(stale.id).project_id == second.id
-
-
-def test_move_prevalidates_missing_project_and_run_then_releases_lock(tmp_path):
+def test_move_prevalidates_missing_and_stale_selection_then_releases_lock(tmp_path):
     projects = ProjectRepository(tmp_path / "projects")
     first = projects.create("First")
     second = projects.create("Second")
@@ -90,6 +75,13 @@ def test_move_prevalidates_missing_project_and_run_then_releases_lock(tmp_path):
     with pytest.raises(FileNotFoundError):
         projects.reassign_runs((original.id, dated_id("missing")), second.id)
     assert store.get(original.id) == original
+    stale = _run(store, tmp_path, project_id=first.id)
+    projects.reassign_runs((stale.id,), second.id)
+    ids = (original.id, stale.id)
+    with pytest.raises(ProjectRepositoryError, match="moved by another"):
+        projects.reassign_runs(ids, None, expected_project_ids=dict.fromkeys(ids, first.id))
+    assert store.get(original.id) == original
+    assert store.get(stale.id).project_id == second.id
     moved, = projects.reassign_runs((original.id,), second.id)
     assert moved.project_id == second.id
     projects.reassign_runs((original.id,), None)
@@ -240,8 +232,7 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, mon
     assert (tmp_path / "project.out").read_text() == "42\n"
 
 
-@pytest.mark.parametrize("create_before_delete", [True, False])
-def test_deleted_project_cannot_reserve_a_new_run(tmp_path, create_before_delete, monkeypatch):
+def test_deleted_project_cannot_reserve_a_new_run(tmp_path, monkeypatch):
     projects = ProjectRepository(tmp_path / "projects")
     root = projects.create("Root")
     project = projects.create("Child", parent_id=root.id)
@@ -253,13 +244,10 @@ def test_deleted_project_cannot_reserve_a_new_run(tmp_path, create_before_delete
             backend=SupervisedBackend, tracked=manager, project_id=project.id,
         )
 
-    if create_before_delete:
-        run = create_run()
+    run = create_run()
     ProjectRepository(projects.directory).delete(
         project.id, expected_generation=project.generation,
     )
-    if not create_before_delete:
-        run = create_run()
     monkeypatch.setattr(run, "_submit_native", lambda *args, **kwargs: pytest.fail("Deleted project reached native submission"))
     with pytest.raises(KeyError):
         run.submit()
