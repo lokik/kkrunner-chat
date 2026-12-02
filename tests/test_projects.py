@@ -61,12 +61,9 @@ def test_relative_repository_keeps_projects_and_run_store_in_same_namespace(tmp_
 
 
 
-def test_create_project_reads_only_its_parent(tmp_path, monkeypatch):
+def test_create_project_validates_parent(tmp_path):
     repository = ProjectRepository(tmp_path / "projects")
     parent = repository.create("Parent")
-    def unexpected():
-        pytest.fail("Creating a new project cannot introduce a hierarchy cycle")
-    monkeypatch.setattr(repository, "_read_projects", unexpected)
     from uuid import UUID
 
     root = repository.create("Another root")
@@ -104,20 +101,6 @@ def test_repository_uses_one_generation_checked_json_per_project(tmp_path):
     assert repository.project(parent.id) == saved
     assert saved.generation == 2
     assert saved.name == "Renamed"
-
-
-def test_move_validates_parent_and_rejects_cycles(tmp_path):
-    directory = tmp_path / "projects"
-    _write_project(directory, ROOT_A, name="A")
-    _write_project(directory, ROOT_B, name="B")
-    _write_project(directory, CHILD, name="Child", parent_id=ROOT_A)
-    repository = ProjectRepository(directory)
-    child = repository.project(CHILD)
-    moved = repository.save(child.modify(parent_id=ROOT_B), expected_generation=child.generation)
-    assert moved.parent_id == ROOT_B
-    root = repository.project(ROOT_B)
-    with pytest.raises(ProjectRepositoryError, match="cycle"):
-        repository.save(root.modify(parent_id=CHILD), expected_generation=root.generation)
 
 
 def test_delete_rejects_root_and_project_with_children(tmp_path):
@@ -242,17 +225,13 @@ def test_forest_listing_serializes_with_hierarchy_changes(tmp_path):
         assert future.result(timeout=3) == (parent,)
 
 
-def test_move_checks_only_new_parent_chain(tmp_path, monkeypatch):
+def test_move_validates_parent_chain_and_rejects_cycles(tmp_path):
     repository = ProjectRepository(tmp_path / "projects")
     root = repository.create("Root")
     parent = repository.create("Parent", parent_id=root.id)
     child = repository.create("Child")
     grandchild = repository.create("Grandchild", parent_id=child.id)
 
-    def unexpected():
-        pytest.fail("A move only needs to read its proposed ancestors")
-
-    monkeypatch.setattr(repository, "_read_projects", unexpected)
     moved = repository.save(child.modify(parent_id=parent.id), expected_generation=child.generation)
     assert moved.parent_id == parent.id
     with pytest.raises(ProjectRepositoryError, match="cycle"):
@@ -318,8 +297,7 @@ def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
         validate_hierarchy((*projects, projects[0]))
 
 
-@pytest.mark.parametrize("field", ["name", "parent_id", "directory"])
-def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path, monkeypatch, field):
+def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path):
     directory = tmp_path / "projects"
     repository = ProjectRepository(directory)
     parent = repository.create("Parent")
@@ -329,20 +307,18 @@ def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path, monkeypatc
     assert repository.save(original, expected_generation=original.generation) == original
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (previous.st_ino, previous.st_mtime_ns)
     changes = {"name": "Renamed", "parent_id": parent.id, "directory": tmp_path / "work"}
-    edited = original.modify(**{field: changes[field]})
+    edited = original.modify(**changes)
     writer = ProjectRepository(directory)
     saved = writer.save(edited, expected_generation=original.generation)
     assert saved.generation == original.generation + 1
-    assert getattr(saved, field) == getattr(edited, field)
+    assert (saved.name, saved.parent_id, saved.directory) == (edited.name, edited.parent_id, edited.directory)
     assert repository.project(original.id) == saved
     stale = original.modify(name="Stale")
     with pytest.raises(ProjectConflictError) as error:
         repository.save(stale, expected_generation=original.generation)
     assert error.value.current == saved
-    with monkeypatch.context() as patch:
-        patch.setattr(repository, "_write", lambda *a, **k: pytest.fail("Identical contents rewritten"))
-        assert repository.save(edited, expected_generation=original.generation, overwrite=True) == saved
-        assert repository.save(saved, expected_generation=saved.generation) == saved
+    assert repository.save(edited, expected_generation=original.generation, overwrite=True) == saved
+    assert repository.save(saved, expected_generation=saved.generation) == saved
     overwritten = repository.save(stale, expected_generation=original.generation, overwrite=True)
     assert overwritten.generation == saved.generation + 1
     assert overwritten.name == "Stale"

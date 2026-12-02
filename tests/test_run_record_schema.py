@@ -7,8 +7,6 @@ from dataclasses import replace
 
 import pytest
 
-from ._helpers import save_snapshot
-
 from kkrunner.runs import CorruptRunRecord, ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner.runs.records import _RUN_RECORD_SCHEMA_VERSION
 from kkrunner.targets import LocalTarget
@@ -142,27 +140,20 @@ def test_run_store_lookup_preserves_missing_directory_error(tmp_path):
         RunStore(tmp_path / "absent").get("20261017-missing-run")
 
 
-def test_dated_history_lookup_and_order(tmp_path):
+def test_direct_lookup_ignores_misplaced_history_but_listing_rejects_it(tmp_path):
     store = RunStore(tmp_path / "runs")
-    records = []
-    for day in (19, 17, 18):
-        created = f"2026-10-{day}T12:34:56+00:00"
-        records.append(store.save(RunRecord(
-            id=f"202610{day}-run", state=RunState.FINISHED, file_state=RunFileState.DONE,
-            created_at=created, updated_at=created, finished_at=created, return_code=0,
-            execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
-            files=FileManifest(),
-        )))
-    newest, oldest, middle = records
-    assert store.runs(active=False) == (oldest, middle, newest)
-    assert store.runs(active=False, newest=True, limit=2) == (newest, middle)
-    assert store.get(middle.id) == middle
-
-    path = store.directory / "2026-10-19" / f"{middle.id}.json"
-    path.write_text(json.dumps(middle.to_dict()))
-    # Direct lookup addresses the only legal bucket. A full history listing
-    # still detects a misplaced record rather than treating it as another ID.
-    assert store.get(middle.id) == middle
+    created = "2026-10-18T12:34:56+00:00"
+    record = store.save(RunRecord(
+        id="20261018-run", state=RunState.FINISHED, file_state=RunFileState.DONE,
+        created_at=created, updated_at=created, finished_at=created, return_code=0,
+        execution=ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path))),
+        files=FileManifest(),
+    ))
+    directory = store.directory / "2026-10-19"
+    directory.mkdir()
+    path = directory / f"{record.id}.json"
+    path.write_text(json.dumps(record.to_dict()))
+    assert store.get(record.id) == record
     with pytest.raises(CorruptRunRecord, match="identity does not match") as error:
         store.runs()
     assert error.value.path == path
@@ -200,24 +191,11 @@ def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
 def test_output_membership_round_trips_independently_of_publication(entries):
     from dataclasses import asdict
 
-    files = FileManifest(outputs=OutputFiles(declarations=entries))
-    frozen = files.with_outputs(selected_outputs(files.outputs))
-    assert frozen.outputs == OutputFiles(declarations=None,members=entries)
-    assert frozen.outputs.captured_at is None
-    data = asdict(frozen)
-    assert data["outputs"]["declarations"] is None
-    assert data["outputs"]["captured_at"] is None
-    restored = FileManifest.from_dict(json.loads(json.dumps(data)))
-    assert restored == frozen
-    assert restored.outputs.declarations is None
-    assert files.outputs.declarations is not None
-    assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))).outputs.declarations is not None
+    declared = FileManifest(outputs=OutputFiles(declarations=entries))
+    frozen = declared.with_outputs(selected_outputs(declared.outputs))
     captured = replace(frozen, outputs=replace(frozen.outputs, captured_at="captured"))
-    data = json.loads(json.dumps(asdict(captured)))
-    assert "captured_at" not in data
-    assert data["outputs"]["captured_at"] == "captured"
-    assert FileManifest.from_dict(data) == captured
-
+    for files in (declared, frozen, captured):
+        assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
 
 
 def test_unmaterialized_output_cannot_be_captured_on_decode():

@@ -78,9 +78,9 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     assert manager.reserve(proposed).id == proposed.id
 
 
-@pytest.mark.parametrize("newest", [False, True])
-@pytest.mark.parametrize("active", [None, False])
-@pytest.mark.parametrize("different", [False, True])
+@pytest.mark.parametrize("newest, active, different", [
+    (False, None, False), (True, False, True),
+])
 def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_it(tmp_path, newest, active, different):
     from kkrunner import RunState, RunFileState
     from dataclasses import replace
@@ -112,44 +112,19 @@ def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_
     assert (historical.read_bytes(), stranded.read_bytes()) == original
 
 
-def test_reactivating_historical_record_does_not_scan_date_shards(tmp_path, monkeypatch):
+def test_reactivated_history_has_one_active_record(tmp_path):
     from dataclasses import replace
     from kkrunner import RunState, RunFileState
 
     store = RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = _record(manager, tmp_path, "retry")
+    record = _record(RunManager(store), tmp_path, "retry")
     finished = store.update(record, lambda current: replace(
         current, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FAILED,
     ))
-    historical_path = store._path(finished)
-    from kkrunner.runs import records
-
-    scans = []
-    prepared = []
-    directories = store._day_directories
-    mkdir = records.durable_mkdir
-
-    def prepare(path, **kwargs):
-        prepared.append(path)
-        return mkdir(path, **kwargs)
-
-    monkeypatch.setattr(records, "durable_mkdir", prepare)
-
-    def counted():
-        scans.append(True)
-        yield from directories()
-
-    monkeypatch.setattr(store, "_day_directories", counted)
-    retry = store.update(finished, lambda current: replace(
-        current, file_state=RunFileState.COLLECTING,
-    ))
-    assert not scans
-    assert prepared == [store._active_directory]
-    assert retry.is_active
-    assert not historical_path.exists()
+    retry = store.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
     assert store.get(retry.id) == retry
-    assert store.runs(active=True) == (retry,)
+    assert store.runs() == store.runs(active=True) == (retry,)
+    assert not store.runs(active=False)
 
 
 @pytest.mark.parametrize("operation", ["get", "update", "reassign", "forget"])

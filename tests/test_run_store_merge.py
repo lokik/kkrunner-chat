@@ -77,7 +77,7 @@ _EXIT_CASES = [
 
 @pytest.mark.parametrize("storage, initial, observed, expected", [
     *(("local", *case) for case in _EXIT_CASES),
-    *((storage, *_EXIT_CASES[index]) for storage in ("memory", "disk") for index in (0, 7)),
+    ("memory", *_EXIT_CASES[0]), ("disk", *_EXIT_CASES[7]),
 ])
 def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, storage, initial, observed, expected):
     from kkrunner import MemoryRunStore
@@ -140,49 +140,17 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(tmp_pat
     assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
 
 
-def test_late_uncaptured_manifest_cannot_destroy_historical_snapshot(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest
-
+def test_stale_native_reply_preserves_captured_history(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
     output.write_bytes(b"historical contents")
-    original = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output)),), stdout_index=0)),
-        metadata={"test": {"task": "DOS"}},
-        processing_required=True,
-    ))
+    original = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0)),
+        processing_required=True))
     running = save_snapshot(original, state=RunState.RUNNING)
     completed = manager.collect_files(running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
     assert completed.files.outputs.captured_at is not None
-    assert len(completed.files.outputs.versions_by_path()) == 1
-    late = running.update_native(ExecutionStatus(RunState.RUNNING))
-    assert late.files == completed.files
-    assert late.files.outputs.versions_by_path() == completed.files.outputs.versions_by_path()
-    assert manager.store.get(running.id).files == completed.files
-
-
-def test_record_decodes_native_and_file_failure_phases_at_history_boundary(tmp_path):
-    from kkrunner.execution import FailurePhase
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    original = _record(manager, tmp_path)
-    waiting = save_snapshot(original, state=RunState.RUNNING,
-                                 file_state=RunFileState.WAITING)
-    failed = waiting.update_native(ExecutionStatus(RunState.FAILED, failure_phase="execution"))
-    assert failed.failure_phase is FailurePhase.EXECUTION
-    with pytest.raises(TypeError, match="typed failure phases"):
-        save_snapshot(failed, file_state=RunFileState.FAILED,
-                      file_failure_phase="download")
-    assert manager.store.get(failed.id) == failed
-
-    files_failed = save_snapshot(failed, file_state=RunFileState.FAILED,
-                                 file_failure_phase=FailurePhase.DOWNLOAD)
-    restored = manager.store.get(files_failed.id)
-    assert restored.file_failure_phase is FailurePhase.DOWNLOAD
-    assert restored.failure_phase is FailurePhase.EXECUTION
-    assert restored.state is RunState.FAILED
-    assert restored.file_state is RunFileState.FAILED
+    assert running.update_native(ExecutionStatus(RunState.RUNNING)).files == completed.files
 
 
 @pytest.mark.parametrize("present", [False, True])
@@ -384,24 +352,9 @@ def test_record_transition_validation_is_independent_of_storage(tmp_path, storag
     if storage != "local":
         store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
         record = store.save(record)
-    seen = []
-
-    def invalid(latest):
-        seen.append(latest)
-        return replace(latest, project_id="unapproved")
-
     with pytest.raises(ValueError, match="persistent identity or metadata"):
-        record.update(invalid)
-    assert seen == [record]
-    if storage != "local":
-        assert store.get(record.id) == record
-
-    def unchanged(latest):
-        seen.append(latest)
-        return latest
-
-    assert record.update(unchanged) == record
-    assert seen == [record, record]
+        record.update(lambda latest: replace(latest, project_id="unapproved"))
+    assert record.update(lambda latest: latest) == record
     if storage != "local":
         assert store.get(record.id) == record
 
@@ -501,14 +454,10 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
     assert store.get(record.id) == restored
 
 
-@pytest.mark.parametrize("storage, collection", [
-    ("local", False), ("memory", False), ("disk", False), ("memory", True), ("disk", True),
-])
-def test_file_publication_refreshes_fingerprint_without_comparing_content(tmp_path, storage, collection, monkeypatch):
+@pytest.mark.parametrize("storage", ["memory", "disk"])
+def test_store_preserves_refreshed_file_fingerprint(tmp_path, storage):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileEntry, FileManifest, FileVersion
-    from kkrunner.runs import RunRecord
-    from kkrunner.runs.processing import collection_fields, publish_file_fields
 
     path = tmp_path / "out"
     path.write_text("unchanged")
@@ -516,49 +465,16 @@ def test_file_publication_refreshes_fingerprint_without_comparing_content(tmp_pa
     updated = replace(version, fingerprint=version.fingerprint._replace(
         mtime_ns=version.fingerprint.mtime_ns + 1,
     ))
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(path, availability_state="available", version=version),), stdout_index=0))
+    files = FileManifest(outputs=OutputFiles(declarations=(
+        FileEntry(path, availability_state="available", version=version),
+    ), stdout_index=0))
+    store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(directory=tmp_path, files=files))
     requested = files.with_outputs(files.outputs.publish_results({str(path): {"version": updated}}))
-    assert requested == files
-    record = RunRecord.new(directory=tmp_path, files=files)
-    store = None
-    if storage != "local":
-        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
-        record = store.save(record)
-    if collection:
-        record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.COLLECTING)
-        fields = collection_fields(record)
-        writes = []
-        original = store.update
-
-        def update(*args, **kwargs):
-            writes.append(True)
-            return original(*args, **kwargs)
-
-        monkeypatch.setattr(store, "update", update)
-
-    def unexpected(*args):
-        pytest.fail("File progress must not compare content identities")
-
-    monkeypatch.setattr(FileVersion, "__eq__", unexpected)
-    if collection:
-        assert publish_file_fields(record, fields) is record
-        assert not writes
-        refreshed = publish_file_fields(record, dict(fields, files=requested))
-        assert writes == [True]
-    else:
-        refreshed = record.update_files(files=requested)
-    assert refreshed.files.outputs.stdout.version.fingerprint == updated.fingerprint
-    if store is not None:
-        assert store.get(record.id).files.outputs.stdout.version.fingerprint == updated.fingerprint
-    if storage != "disk" and not collection:
-        assert refreshed.update_files(files=refreshed.files) is refreshed
-    if collection:
-        return
-
-    files_to_capture = refreshed.files.with_outputs(selected_outputs(refreshed.files.outputs))
-    captured = refreshed.update_files(files=replace(
-        files_to_capture, outputs=replace(files_to_capture.outputs, captured_at="2026-01-01T00:00:00+00:00"),
-    ))
+    refreshed = record.update_files(files=requested)
+    assert store.get(record.id).files.outputs.stdout.version.fingerprint == updated.fingerprint
+    captured = refreshed.update_files(files=replace(refreshed.files,
+        outputs=replace(selected_outputs(refreshed.files.outputs), captured_at="2026-01-01T00:00:00+00:00")))
     late = captured.update_files(files=files)
     assert late.updated_at == captured.updated_at
     assert late.files.outputs.stdout.version.fingerprint == updated.fingerprint

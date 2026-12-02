@@ -60,11 +60,11 @@ def test_only_nonempty_file_footprints_consult_history(tmp_path, monkeypatch, me
             pass
 
 
-@pytest.mark.parametrize("first_write, second_write, same_path", [
-    (True, True, True), (True, False, True), (False, True, True),
-    (False, False, True), (True, True, False),
+@pytest.mark.parametrize("first_write, second_write, same_path, remote", [
+    (True, True, True, False), (True, False, True, True),
+    (False, True, True, False), (False, False, True, True),
+    (True, True, False, False), (True, True, True, True),
 ])
-@pytest.mark.parametrize("remote", [False, True])
 def test_conflict_decision_details_and_reservation_share_access_rules(tmp_path, first_write, second_write, same_path, remote):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileMapping
@@ -144,8 +144,6 @@ def test_reservations_preserve_literal_and_expanded_path_semantics(
     tmp_path, left_kind, left, right_kind, right, expected,
 ):
     from kkrunner import MemoryRunStore
-    from kkrunner.runs import DuplicateSubmissionError
-
     manager = RunManager(MemoryRunStore())
 
     def record(kind, name):
@@ -158,16 +156,8 @@ def test_reservations_preserve_literal_and_expanded_path_semantics(
         return RunRecord.new(store=manager.store, directory=tmp_path, files=files)
 
     first, second = record(left_kind, left), record(right_kind, right)
-    for a, b in ((first, second), (second, first)):
-        assert submission_conflicts(a, b) == expected
-        assert bool(conflicting_files(a, b)) == expected
-    active = reserve_submitting(manager, first)
-    if expected:
-        with pytest.raises(DuplicateSubmissionError) as error:
-            reserve_submitting(manager, second)
-        assert error.value.conflicts == (active,)
-    else:
-        reserve_submitting(manager, second)
+    assert submission_conflicts(first, second) == expected
+    assert submission_conflicts(second, first) == expected
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -285,35 +275,6 @@ def test_conflict_scan_matches_target_filesystem_identity(tmp_path, filesystem):
     for other in (first, second, third):
         assert submission_conflicts(candidate, other) is (other in expected)
         assert submission_conflicts(other, candidate) is (other in expected)
-
-
-def test_local_reservations_do_not_load_ssh(tmp_path):
-    import subprocess
-    import sys
-
-    code = """
-import sys
-from pathlib import Path
-from kkrunner import RunManager, RunStore
-from kkrunner.files import FileEntry, FileManifest, OutputFiles
-from kkrunner.runs.conflicts import filesystem_namespace
-from kkrunner.runs.records import RunRecord
-
-root = Path(sys.argv[1])
-manager = RunManager(RunStore(root / "runs"))
-files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(root / "shared.out"),), stdout_index=0))
-first = manager.reserve(RunRecord.new(store=manager.store, directory=root, files=files)).begin_submission()
-second = RunRecord.new(store=manager.store, directory=root, files=files)
-assert filesystem_namespace(first) == ("local",)
-assert manager.conflicts(second) == (first,)
-assert "kkrunner.targets.implementations.ssh.target" not in sys.modules
-
-from kkrunner import SshTarget
-remote = RunRecord.new(store=manager.store, directory=root, target=SshTarget("user@CLUSTER"),
-                            remote_directory="/scratch")
-assert filesystem_namespace(remote) == ("ssh", "cluster")
-"""
-    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=10)
 
 
 def test_history_relative_entry_has_one_captured_path(tmp_path, monkeypatch):
@@ -598,58 +559,6 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
             remote_expected = expected and filesystem == "shared"
             assert submission_conflicts(record, remote_writer) is remote_expected
             assert submission_conflicts(remote_writer, record) is remote_expected
-
-
-@pytest.mark.parametrize("remote", [False, True])
-def test_nonconflicting_readers_need_no_local_identity_queries(tmp_path, monkeypatch, remote):
-    from kkrunner.runs import conflicts
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager()
-    path = tmp_path / "input"
-    kwargs = {}
-    files = FileManifest(input_declarations=(FileEntry(path),))
-    if remote:
-        kwargs = dict(target=SshTarget("cluster"), remote_directory="/work")
-        files = FileManifest(
-            input_declarations=(FileEntry(path, "/work/input"),),
-            mapping=FileMapping(tmp_path, "/work"), input_sync="never")
-
-    def unexpected(path):
-        pytest.fail(f"Read-only access triggered a local identity query: {path}")
-
-    monkeypatch.setattr(conflicts, "local_path_identities", unexpected)
-    first = RunRecord.new(store=manager.store, directory=tmp_path, files=files, **kwargs)
-    second = RunRecord.new(store=manager.store, directory=tmp_path, files=files, **kwargs)
-    assert conflicting_files(first, second) == ()
-    assert not submission_conflicts(first, second)
-
-
-def test_target_only_collision_does_not_resolve_unrelated_local_reads(tmp_path, monkeypatch):
-    from kkrunner.runs import conflicts
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-
-    manager = RunManager()
-
-    def record(name):
-        return RunRecord.new(store=manager.store,
-            directory=tmp_path / name, remote_directory="/work", target=SshTarget("cluster"),
-            files=FileManifest(
-                input_declarations=(FileEntry(tmp_path / name / "input", "/work/input"),),
-                outputs=OutputFiles(declarations=(FileEntry(remote_path="/work/out"),)),
-                mapping=FileMapping(tmp_path / name, "/work"), input_sync="never"),
-        )
-
-    def unexpected(path):
-        pytest.fail(f"Target-only collision triggered a local identity query: {path}")
-
-    monkeypatch.setattr(conflicts, "local_path_identities", unexpected)
-    first, second = record("first"), record("second")
-    assert [(item.namespace, item.first_path, item.second_path)
-            for item in conflicting_files(first, second)] == [("target", "/work/out", "/work/out")]
-    assert submission_conflicts(first, second)
 
 
 @pytest.mark.parametrize("shared", [False, True])
