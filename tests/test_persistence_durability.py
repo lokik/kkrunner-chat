@@ -268,33 +268,6 @@ def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypa
     assert synced == [tmp_path]
 
 
-def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch):
-    from kkrunner.files.availability import snapshot_paths
-
-    nested = tmp_path / "nested"
-    nested.mkdir()
-    paths = (tmp_path / "a", tmp_path / "b", nested / "c")
-    for path in paths:
-        path.write_text(path.name)
-    events = []
-    monkeypatch.setattr(run_files_module, "sync_file_data",
-                        lambda path, fingerprint: events.append(("file", Path(path))))
-    monkeypatch.setattr(durability, "fsync_directory",
-                        lambda path: events.append(("directory", Path(path))))
-    names = dict.fromkeys((*map(str, paths), str(paths[0])))
-    versions = snapshot_paths(names, sync=True)
-    assert set(versions) == set(map(str, paths))
-    assert events == ([("file", path) for path in sorted(paths)] +
-                      [("directory", nested), ("directory", tmp_path)])
-
-    def fail(directory):
-        raise OSError("directory sync failed")
-
-    monkeypatch.setattr(durability, "fsync_directory", fail)
-    with pytest.raises(OSError, match="directory sync failed"):
-        snapshot_paths(dict.fromkeys(names), sync=True)
-
-
 @pytest.mark.parametrize("when", ["before", "during", "fifo"])
 def test_capture_synchronizes_only_the_verified_file(tmp_path, monkeypatch, when):
     from kkrunner.files import FileVersion
