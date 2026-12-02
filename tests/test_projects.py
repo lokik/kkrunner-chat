@@ -32,7 +32,7 @@ def _save_while_locked(directory, project_id, started, finished):
     repository = ProjectRepository(directory)
     project = repository.project(project_id).modify(name="Worker")
     started.set()
-    repository.save(project, expected_generation=project.generation)
+    repository.save(project)
     finished.set()
 
 
@@ -45,7 +45,7 @@ def test_relative_repository_keeps_projects_and_run_store_in_same_namespace(tmp_
     monkeypatch.chdir(other)
 
     assert repository.project(project.id) == project
-    saved = repository.save(project.modify(name="Updated"), expected_generation=project.generation)
+    saved = repository.save(project.modify(name="Updated"))
     assert ProjectRepository(tmp_path / "projects").project(project.id) == saved
     assert repository.run_store.directory == tmp_path.resolve() / "projects_runs"
     assert not (other / "projects").exists()
@@ -68,7 +68,7 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
     with pytest.raises(ValueError, match="Invalid project UUID"):
         repository.create("Invalid", parent_id="../outside")
     edited = ExtendedProject(str(UUID(parent.id)).upper(), parent.generation, "Renamed")
-    saved = repository.save(edited, expected_generation=parent.generation)
+    saved = repository.save(edited)
     expected = Project(parent.id, parent.generation + 1, "Renamed")
     assert saved.generation == expected.generation
     assert set(repository.projects()) == {expected, child}
@@ -170,14 +170,14 @@ def test_move_validates_parent_chain_and_rejects_cycles(tmp_path):
     child = repository.create("Child")
     grandchild = repository.create("Grandchild", parent_id=child.id)
 
-    moved = repository.save(child.modify(parent_id=parent.id), expected_generation=child.generation)
+    moved = repository.save(child.modify(parent_id=parent.id))
     assert moved.parent_id == parent.id
     with pytest.raises(ProjectRepositoryError, match="cycle"):
-        repository.save(root.modify(parent_id=grandchild.id), expected_generation=root.generation)
+        repository.save(root.modify(parent_id=grandchild.id))
     with pytest.raises(ProjectRepositoryError, match="missing parent"):
-        repository.save(moved.modify(parent_id=CHILD), expected_generation=moved.generation)
+        repository.save(moved.modify(parent_id=CHILD))
     # Detaching a child does not require checking any other project.
-    detached = repository.save(moved.modify(parent_id=None), expected_generation=moved.generation)
+    detached = repository.save(moved.modify(parent_id=None))
     assert detached.parent_id is None
 
 
@@ -192,7 +192,7 @@ def test_project_mutation_reports_hierarchy_lock_failure_without_writing(tmp_pat
 
     monkeypatch.setattr(FileLock, "acquire", denied)
     with pytest.raises(ProjectRepositoryError, match="Cannot lock project repository") as exc:
-        repository.save(project.modify(name="Changed"), expected_generation=project.generation)
+        repository.save(project.modify(name="Changed"))
     assert isinstance(exc.value.__cause__, PermissionError)
     assert repository.project(project.id) == project
 
@@ -244,23 +244,23 @@ def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path):
     original = repository.create("Original")
     path = repository._json_path(original.id)
     previous = path.stat()
-    assert repository.save(original, expected_generation=original.generation) == original
+    assert repository.save(original) == original
     assert (path.stat().st_ino, path.stat().st_mtime_ns) == (previous.st_ino, previous.st_mtime_ns)
     changes = {"name": "Renamed", "parent_id": parent.id, "directory": tmp_path / "work"}
     edited = original.modify(**changes)
     writer = ProjectRepository(directory)
-    saved = writer.save(edited, expected_generation=original.generation)
+    saved = writer.save(edited)
     assert saved.generation == original.generation + 1
     assert (saved.name, saved.parent_id, saved.directory) == (edited.name, edited.parent_id, edited.directory)
     assert repository.project(original.id) == saved
     assert set(repository.projects()) == {parent, saved}
     stale = original.modify(name="Stale")
     with pytest.raises(ProjectConflictError) as error:
-        repository.save(stale, expected_generation=original.generation)
+        repository.save(stale)
     assert error.value.current == saved
-    assert repository.save(edited, expected_generation=original.generation, overwrite=True) == saved
-    assert repository.save(saved, expected_generation=saved.generation) == saved
-    overwritten = repository.save(stale, expected_generation=original.generation, overwrite=True)
+    assert repository.save(edited, overwrite=True) == saved
+    assert repository.save(saved) == saved
+    overwritten = repository.save(stale, overwrite=True)
     assert overwritten.generation == saved.generation + 1
     assert overwritten.name == "Stale"
     assert overwritten.parent_id == stale.parent_id and overwritten.directory is None
