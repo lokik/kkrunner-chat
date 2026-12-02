@@ -179,11 +179,12 @@ def test_file_identity_io_failure_is_not_retried(tmp_path, monkeypatch, operatio
 
 
 @pytest.mark.parametrize("digest", [False, True])
-@pytest.mark.parametrize("changed", [False, True])
-def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypatch, digest, changed):
+@pytest.mark.parametrize("change", ["unchanged", "metadata", "content"])
+def test_final_capture_verifies_and_refreshes_published_version(tmp_path, monkeypatch, digest, change):
     from kkrunner.files import FileEntry, FileManifest, queries
     from kkrunner.files.availability import snapshot_result_files
     from kkrunner.files.versions import FileVersionCaptureError
+    from unittest.mock import Mock
 
     path = tmp_path / "output.dat"
     path.write_bytes(b"published")
@@ -191,30 +192,25 @@ def test_final_capture_verifies_and_reuses_published_version(tmp_path, monkeypat
     files = FileManifest(outputs=named_outputs(
         stdout=FileEntry(path, availability_state="available", version=version),
         stderr=FileEntry(path, availability_state="available", version=version), concrete=True))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Final capture must reuse the entry's publication evidence")
-
-    if not changed or not digest:
-        monkeypatch.setattr(queries, "open_regular_file", unexpected)
-    if changed:
-        if digest:
-            path.write_bytes(b"replaced after publication")
-        else:
-            replacement = tmp_path / "replacement"
-            replacement.write_bytes(b"published")
-            replacement.replace(path)
+    if change == "content":
+        path.write_bytes(b"rewritten")
+    elif change == "metadata":
+        info = path.stat()
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+    current = FileFingerprint.from_stat(path.stat())
+    opened = Mock(wraps=queries.open_regular_file)
+    monkeypatch.setattr(queries, "open_regular_file", opened)
+    sync = change == "metadata" and digest
+    if change == "content" or change == "metadata" and not digest:
         with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
             snapshot_result_files(files, sync=False, digest_regular_files=digest)
     else:
-        captured = snapshot_result_files(files, sync=False, digest_regular_files=digest)
-        assert captured.outputs.captured_at is not None
-        assert captured.outputs.stdout.version is captured.outputs.stderr.version is version
-        assert captured.outputs.stdout.version.is_current(captured.outputs.stdout.local_path)
-    assert files.outputs.captured_at is None
-    assert files.outputs.stdout.version is version
-    assert files.outputs.stdout is files.outputs.stderr
-
+        captured = snapshot_result_files(files, sync=sync, digest_regular_files=digest)
+        refreshed = captured.outputs.stdout.version
+        assert refreshed is captured.outputs.stderr.version
+        assert refreshed == version and refreshed.fingerprint == current
+    assert opened.call_count == int(digest and change != "unchanged")
+    assert files.outputs.stdout.version is version and files.outputs.captured_at is None
 
 
 @pytest.mark.parametrize("failure", [None, "transfer", "capture", "new-receipt"])

@@ -136,7 +136,7 @@ class FileVersion:
                 return previous
             elif digest:
                 for _ in range(_STABLE_CAPTURE_ATTEMPTS if strict and expected is None else 1):
-                    after, content_digest = observe_file_contents(resolved, fingerprint, sync=sync and expected is None)
+                    after, content_digest = observe_file_contents(resolved, fingerprint, sync=sync)
                     if content_digest is not None:
                         break
                     if expected is not None:
@@ -149,7 +149,7 @@ class FileVersion:
             current = cls(fingerprint, content_digest)
             if expected is not None and not expected.matches(current):
                 raise FileVersionCaptureError(f"File identity changed before capture: {resolved}")
-            if sync and (not digest or expected is not None):
+            if sync and not digest:
                 observe_file_contents(resolved, fingerprint, digest=False, sync=True)
             return current
         except OSError:
