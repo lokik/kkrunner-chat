@@ -300,6 +300,19 @@ def test_component_matching_preserves_glob_and_prefix_semantics(path, pattern, h
     assert path_matches(path, pattern, include_hidden=hidden, prefix=prefix) is expected
 
 
+@pytest.mark.parametrize("remote", [False, True])
+def test_mutation_rejects_unprepared_names(tmp_path, remote):
+    from kkrunner.files import FileMapping
+    from kkrunner.targets import SshTarget
+
+    owner = RunRecord.new(directory=tmp_path, remote_directory="/remote", target=SshTarget("cluster"),
+                          files=FileManifest(mapping=FileMapping(tmp_path, "/remote"))) if remote else None
+    entry = FileEntry(remote_path="relative") if remote else FileEntry(local_path="relative")
+    with pytest.raises(ValueError, match="canonical absolute paths"):
+        with RunManager().file_mutation((entry,), remote_of=owner):
+            pytest.fail("An unprepared name cannot be reserved")
+
+
 def test_scoped_local_mutation_rechecks_aliases_and_directory_overlaps(tmp_path):
     from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError

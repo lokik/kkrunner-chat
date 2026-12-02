@@ -12,6 +12,16 @@ from kkrunner.support.decorators import depends_on, portable
 
 
 
+@portable
+def is_canonical_path(path, *, remote=False):
+    """Recognize prepared absolute names without interpreting declarations."""
+    import os
+    import posixpath
+
+    paths = posixpath if remote else os.path
+    return isinstance(path, str) and paths.isabs(path) and paths.normpath(path) == path
+
+
 def normalized_local_path(path, directory=None):
     """Resolve a declared local name lexically, without following aliases."""
     return os.path.abspath(os.path.join(directory or "", os.path.expanduser(os.fsdecode(path))))

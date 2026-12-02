@@ -128,18 +128,18 @@ class ExecutionSpec:
         The selection is the staging map keyed by concrete target pathname.
         Live client resources and original local declarations never cross it.
         """
-        from kkrunner.files.paths import quote_pattern_root, reference_projector
+        from kkrunner.files.paths import quote_pattern_root
 
         execution, files = record.execution, record.files
         directory = execution.directory
         remote = directory.remote is not None
-        project = reference_projector(files, remote=remote)
+        root = None if files.mapping is None else files.mapping.remote_root if remote else files.mapping.local_root
 
         def path(entry):
-            ref = project(entry)
-            if ref is None:
+            name = entry.remote_path if remote else entry.local_path
+            if name is None:
                 raise ValueError("Target file paths must be nonempty strings")
-            return quote_pattern_root(ref.path, ref.pattern_root) if ref.pattern else ref.path
+            return quote_pattern_root(name, root) if entry.is_pattern() else name
 
         mapped = {entry.local_path: target for target, entry in selected.items()} if remote else {}
         protected = {(target, False): entry.kind for target, entry in selected.items()}

@@ -10,7 +10,7 @@ from kkrunner.files.availability import output_exclusion
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.paths import (
     FileReference, file_path, has_file_magic, local_path_identities,
-    local_references, open_regular_file, reference_projector,
+    local_references, open_regular_file, path_matches, quote_pattern_root, reference_projector,
 )
 
 
@@ -20,14 +20,13 @@ def matching_file(manifest, path):
     root = manifest.mapping.local_root if manifest.mapping is not None else None
     # A name containing glob syntax outside the literal root requires an exact member.
     literal_only = has_file_magic(path, literal_root=root)
-    project = reference_projector(manifest, remote=False)
     patterns = {}
     for kind, entries in manifest.outputs.result_groups():
         for entry in entries:
             if not entry.is_pattern():
                 if entry.local_path == path:
                     return entry
-            elif not literal_only and kind not in patterns and project(entry).matches(path):
+            elif not literal_only and kind not in patterns and path_matches(path, quote_pattern_root(entry.local_path, root)):
                 patterns[kind] = entry
 
     # Exact entries in either role win. Only then consult the protected
@@ -40,8 +39,7 @@ def matching_file(manifest, path):
 
 def snapshot_request(manifest, directory, file, destination):
     """Resolve one observational copy against its declaration and destination."""
-    selected = file.local_path if isinstance(file, FileEntry) else file
-    path = file_path(selected, directory, required=True)
+    path = file.local_path if isinstance(file, FileEntry) else file_path(file, directory, required=True)
     if path is None:
         raise ValueError("Snapshot requires one concrete file, not a wildcard")
     entry = matching_file(manifest, path)

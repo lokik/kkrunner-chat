@@ -8,6 +8,7 @@ from typing import Optional
 
 from kkrunner.targets import Target, target_from_dict
 from kkrunner.backends.config import BackendConfig
+from kkrunner.files.paths import is_canonical_path
 
 
 @dataclass(frozen=True)
@@ -57,8 +58,7 @@ class ExecutionMetadata:
             if value is not None and (not isinstance(value, str) or not value):
                 raise ValueError(f"{name} must be a nonempty string or None")
         directory = WorkingDirectory(**data.pop("directory"))
-        if (not isinstance(directory.local, str) or not os.path.isabs(directory.local)
-                or os.path.normpath(directory.local) != directory.local
+        if (not is_canonical_path(directory.local)
                 or directory.remote is not None and not isinstance(directory.remote, str)):
             raise ValueError("Recorded working directory must have a canonical absolute local pathname")
         return cls(
