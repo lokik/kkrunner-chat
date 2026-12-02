@@ -143,6 +143,9 @@ def test_completion_uses_best_effort_receipt_operation(tmp_path, monkeypatch, ac
             assert record.file_state == RunFileState.DONE
             assert record.execution.backend_id == identity
             assert record.execution.backend == client.backend
+            owner = manager.store.observation_lock(record)
+            assert owner.acquire(blocking=False)
+            owner.release()
         acknowledged.append(identity)
         result = original(target, operation, *args, **kwargs)
         if ack_error:

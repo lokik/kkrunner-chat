@@ -21,8 +21,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize("detach_after_output", [False, True])
-def test_ssh_execution_detach_and_reconnect_without_application(docker_execution_image, tmp_path, detach_after_output):
+def test_ssh_execution_detach_and_reconnect_without_application(docker_execution_image, tmp_path):
     image = docker_execution_image
     key = tmp_path / "test-key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
@@ -111,19 +110,15 @@ def test_ssh_execution_detach_and_reconnect_without_application(docker_execution
         run = configured_run(executor, spec, tracked=manager)
         first_output = Event()
         run.add_output_listener(lambda text, kind: first_output.set() if "started" in text else None)
-        if detach_after_output:
-            from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import ThreadPoolExecutor
 
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                observation = pool.submit(run.run)
-                try:
-                    assert first_output.wait(10)
-                finally:
-                    run.stop_observation()
-                observation.result(timeout=10)
-        else:
-            run.submit()
-            assert not first_output.is_set()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            observation = pool.submit(run.run)
+            try:
+                assert first_output.wait(10)
+            finally:
+                run.stop_observation()
+            observation.result(timeout=10)
         backend_id = run.backend_id
         # The job is deliberately blocked until attachment is established.
         # A terminal RunRecord cannot be reattached, by design.

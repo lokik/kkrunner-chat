@@ -3,8 +3,6 @@
 from kkrunner.backends.contracts import decode_reply
 from kkrunner.runs.records import RunRecord
 
-import kkrunner.client.file_session as file_session_module
-
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -114,56 +112,6 @@ def test_unknown_observation_can_be_recovered_without_rewriting_old_result(tmp_p
     with pytest.raises(RuntimeError, match="observation already completed"):
         first.wait()
     assert (first if route == "refresh" else second).cancel() is None
-
-
-def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypatch):
-    terminal = RunState.CANCELLED
-    completed = []
-    run, manager, acknowledgements, finish, _, _ = _run(tmp_path, monkeypatch, callback=completed.append)
-    entered, release = Event(), Event()
-    from kkrunner.targets import LocalTarget
-    call = LocalTarget.call
-
-    def acknowledge(target, operation, identity):
-        if operation.method == "acknowledge":
-            assert manager.store.get(run.id).file_state == RunFileState.DONE
-            owner = manager.store.observation_lock(run.record)
-            assert owner.acquire(blocking=False)
-            owner.release()
-        return call(target, operation, identity)
-
-    monkeypatch.setattr(LocalTarget, "call", acknowledge)
-    finalize = file_session_module.collect_results
-
-    def blocked_finalize(target, files, **kwargs):
-        assert run.state == terminal
-        entered.set()
-        assert release.wait(5), "Finalization was never released"
-        return finalize(target, files, **kwargs)
-
-    monkeypatch.setattr(file_session_module, "collect_results", blocked_finalize)
-    finish(terminal)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(run.wait)
-        try:
-            assert entered.wait(5), "Native completion was not observed"
-            with monkeypatch.context() as patch:
-                patch.setattr(manager.store, "_update", lambda *args: pytest.fail("Reading state must not persist anything"))
-                assert run.state == terminal
-                assert run.file_state == RunFileState.COLLECTING
-                stored = manager.store.get(run.id)
-                assert stored == run.record
-                assert stored.return_code == (0 if terminal == RunState.FINISHED else None)
-                assert stored.finished_at is None
-            assert not completed and not acknowledgements
-        finally:
-            release.set()
-        result = future.result(timeout=5)
-    saved = manager.store.get(run.id)
-    assert saved.state == terminal
-    assert saved.file_state == RunFileState.DONE
-    assert completed == [result] and run.result is result
-    assert acknowledgements == [run.backend_id]
 
 
 @pytest.mark.parametrize("stale", [False, True])

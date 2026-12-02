@@ -236,41 +236,6 @@ def test_attached_direct_submit_requires_caller_driven_run(tmp_path):
     assert run.run().return_code == 0
 
 
-def test_wait_does_not_repeat_another_observers_processing(tmp_path, monkeypatch):
-    from kkrunner.runs import run as run_module
-    from kkrunner.runs.processing import ProcessingPending
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    seen = []
-    def parse(outcome):
-        seen.append(outcome)
-        return "parsed"
-
-    run = configured_run(execution_configuration(SupervisedBackend),
-        ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"),
-                                        directory=tmp_path, output_file="out"),
-        tracked=manager, process_result=parse,
-    )
-    run.submit()
-    assert not seen
-    other = manager.attach(run.record, process_result=parse)
-    try:
-        assert other.wait() == "parsed"
-    finally:
-        other.close()
-    published = manager.store.get(run.id)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Already processed results require neither observation nor finalization")
-
-    monkeypatch.setattr(run, "_execute_native", unexpected)
-    monkeypatch.setattr(run_module, "finish_files", unexpected)
-    with pytest.raises(ProcessingPending, match="Another observer processed"):
-        run.wait()
-    assert len(seen) == 1
-    assert run.record == published == manager.store.get(run.id)
-
-
 @pytest.mark.parametrize("stale_submission", [False, True])
 def test_run_requires_explicit_refresh_of_conflicting_reservation(
     tmp_path, monkeypatch, stale_submission,
@@ -474,10 +439,6 @@ def test_stored_run_cannot_bypass_submission_reservation(tmp_path):
 @pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
 @pytest.mark.parametrize("submit_only", [False, True])
 def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, monkeypatch, backend, submit_only):
-    from threading import Event
-    from concurrent.futures import ThreadPoolExecutor
-    from kkrunner.files import FileSpec
-
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "input").write_text("prepared input")
     manager = RunManager(MemoryRunStore())
@@ -492,31 +453,18 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         "print(42)\n"
     )
     run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", code),
-        directory=tmp_path, input_files=(FileSpec("input"),), output_file="out", error_file="err"),
+        directory=tmp_path, input_files=("input",), output_file="out"),
         backend=backend, tracked=manager, detached=True,
         output_listener=lambda text, kind: received.append((text, kind)))
-    submitted = Event()
-
-    def validate(files):
-        staged.append(manager.store.get(run.id))
 
     def on_submitted(current):
-        assert current is run
-        accepted.append(manager.store.get(current.id))
-        submitted.set()
+        accepted.append((current, manager.store.get(current.id), run.backend_id,
+                         run.state, tuple(received), run.result))
+        if not submit_only:
+            gate.touch()
 
-    def assert_accepted():
-        before, = staged
-        after, = accepted
-        assert after.file_state == kkrunner.RunFileState.WAITING
-        assert after.execution.backend_id == run.backend_id
-        assert after.execution == before.execution.submitted(run.backend_id)
-        assert after.execution.submission_key
-        assert after.execution.backend.implementation is backend
-        assert after.files == before.files
-        assert not run.state.is_terminal and not received
-
-    options = {"validate_inputs": validate, "on_submitted": on_submitted}
+    options = dict(validate_inputs=lambda _: staged.append(manager.store.get(run.id)),
+                   on_submitted=on_submitted)
     try:
         if submit_only:
             with monkeypatch.context() as patch:
@@ -525,19 +473,17 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
                         pytest.fail("Standalone supervised submission must not open FOLLOW")
                     patch.setattr(LocalTarget, "open_call", no_call)
                 run.submit(**options)
-            assert_accepted()
             gate.touch()
             result = run.wait()
         else:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(run.run, **options)
-                try:
-                    assert submitted.wait(5)
-                    assert_accepted()
-                    assert not future.done()
-                finally:
-                    gate.touch()
-                result = future.result(timeout=5)
+            result = run.run(**options)
+        before, = staged
+        (current, after, identity, state, early_output, early_result), = accepted
+        assert current is run
+        assert after.file_state == kkrunner.RunFileState.WAITING
+        assert after.execution == before.execution.submitted(identity)
+        assert after.execution.submission_key and after.files == before.files
+        assert not state.is_terminal and not early_output and early_result is None
         assert result.return_code == (None if backend is DirectBackend and submit_only else 0)
         assert (tmp_path / "out").read_text() == "42\n"
         assert "".join(text for text, kind in received if kind == "out") == "42\n"

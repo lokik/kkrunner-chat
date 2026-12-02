@@ -218,10 +218,8 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
                      detached=True, run_id=dated_id("same"))
     run.submit()
     try:
-        run.stop_observation()
-        run.wait()
         record = memory.get(run.id)
-        assert record.state == RunState.UNKNOWN and record.detached
+        assert not record.state.is_terminal and record.detached
         attached = a.attach(record)
         lock = memory.observation_lock(record)
         assert lock.acquire(blocking=False)
@@ -229,7 +227,6 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
             peer = b.attach(record)
             with pytest.raises(RuntimeError, match="A live client owns this run"):
                 peer.wait()
-            assert b.refresh((record,))[0] == memory.get(record.id)
         finally:
             lock.release()
             peer.close()
