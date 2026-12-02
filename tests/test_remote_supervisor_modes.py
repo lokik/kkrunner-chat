@@ -65,21 +65,19 @@ def _initial_connection(spec, *, backpressure=False):
     return client
 
 
-@pytest.mark.parametrize("detached,output,live_only,write_failure", [
-    (False, False, False, False),
-    (False, True, False, False),
-    (True, True, False, False),
-    (True, True, True, False),
-    (False, True, True, True),
-    (True, True, True, True),
+@pytest.mark.parametrize("detached,output,live_only,loss", [
+    (False, False, False, "after"), (False, True, False, "after"),
+    (True, True, False, "after"), (True, True, True, "after"),
+    (False, True, True, "write"), (True, True, True, "write"),
+    (False, False, True, "before"), (True, False, True, "before"),
 ])
 @async_test
 async def test_initial_observer_loss_respects_process_ownership(
-    tmp_path, monkeypatch, detached, output, live_only, write_failure, _spec,
+    tmp_path, monkeypatch, detached, output, live_only, loss, _spec,
 ):
     from tests._helpers import read_frames
 
-    if write_failure:
+    if loss == "write":
         write = asyncio.StreamWriter.write
         def fail_output(writer, data):
             if data[:1] in (b"O", b"E"):
@@ -87,41 +85,49 @@ async def test_initial_observer_loss_respects_process_ownership(
             return write(writer, data)
 
         monkeypatch.setattr(asyncio.StreamWriter, "write", fail_output)
-    captured = []
-    _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome))
     program = (
         "import time; from pathlib import Path; print('first', flush=True)\n"
         "while not Path('continue').exists(): time.sleep(.01)\n"
         "print('last', flush=True); Path('completed').touch()"
     )
     spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", program])
+    key = "released-run"
+    spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
     spec["initial_output"] = output
+    if loss == "before":
+        (tmp_path / "continue").touch()
     if live_only:
         spec["channels"] = {"out": None, "err": None}
     connection = _initial_connection(spec)
+    if loss == "before":
+        connection.close()
     task = asyncio.create_task(remote_process_worker._run(spec))
     try:
-        reader, writer = await asyncio.open_unix_connection(sock=connection)
-        try:
-            frames = read_frames(reader)
-            kind, _, reply = await asyncio.wait_for(anext(frames), 5)
-            assert kind == "started" and reply["remote_id"] == _remote_id(spec)
-            await frames.aclose()
-            if write_failure:
-                assert await asyncio.wait_for(reader.read(), 5) == b""
-            else:
+        if loss != "before":
+            reader, writer = await asyncio.open_unix_connection(sock=connection)
+            try:
+                frames = read_frames(reader)
+                kind, _, reply = await asyncio.wait_for(anext(frames), 5)
+                assert kind == "started" and reply["remote_id"] == _remote_id(spec)
+                await frames.aclose()
+                if loss == "write":
+                    assert await asyncio.wait_for(reader.read(), 5) == b""
+                else:
+                    writer.close()
+                    await writer.wait_closed()
+                if detached:
+                    (tmp_path / "continue").touch()
+            finally:
                 writer.close()
                 await writer.wait_closed()
-            if detached:
-                (tmp_path / "continue").touch()
-        finally:
-            writer.close()
-            await writer.wait_closed()
         code = await asyncio.wait_for(task, 5)
         assert (code == 0) == detached
-        assert captured[0]["error"] is None
-        assert "file_error" not in captured[0]
-        assert captured[0]["state"] == ("finished" if detached else "cancelled")
+        recovered = SupervisedBackend.recover(key, {})
+        assert recovered == {"remote_id": _remote_id(spec)}
+        facts = mailbox.read_receipt(spec["receipt_id"])["status"]
+        assert facts["error"] is None and "file_error" not in facts
+        assert facts["state"] == ("finished" if detached else "cancelled")
+        assert not Path(_socket_path(spec)).parent.exists()
         assert (tmp_path / "completed").exists() == detached
         if live_only:
             assert not (tmp_path / "stdout").exists()
@@ -332,36 +338,6 @@ async def test_supervisor_is_recoverable_and_cancellable_before_spawn(tmp_path, 
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         os.close(rd)
-
-
-@pytest.mark.parametrize("unexpected", [False, True])
-@async_test
-async def test_failed_launch_publishes_same_failure_and_clears_old_output(tmp_path, monkeypatch, _spec, unexpected):
-    from kkrunner.backends.implementations.supervised.mailbox import read_receipt
-
-    async def broken_spawn(*args, **kwargs):
-        raise RuntimeError("failed to prepare child subprocess")
-
-    if unexpected:
-        monkeypatch.setattr(remote_process_worker, "start_piped_process", broken_spawn)
-    (tmp_path / "stdout").write_bytes(b"previous")
-    missing = tmp_path / "missing-command"
-
-    rd, wr = submission_pair()
-    spec = _spec(tmp_path, wr, detached=True, argv=[str(missing)])
-    with socket.socket(fileno=rd) as pipe:
-        assert await asyncio.wait_for(remote_process_worker._run(spec), 5) == 127
-        reply = _read_submission(pipe)
-    assert reply.pop("remote_id") == _remote_id(spec)
-    assert reply.pop("output_drained") is False
-    assert reply == read_receipt(spec["receipt_id"])["status"]
-    assert reply["state"] == "failed"
-    assert reply["return_code"] == 127
-    assert reply["failure_phase"] == "launch"
-    assert ("failed to prepare child subprocess" if unexpected else str(missing)) in reply["error"]
-    assert (tmp_path / "stdout").read_bytes() == b""
-    assert not list(tmp_path.glob(".*kkrunner-*"))
-    assert not Path(_socket_path(spec)).exists()
 
 
 @pytest.mark.parametrize("output,named_stderr", [(True, False), (True, True), (False, True), (False, None)])

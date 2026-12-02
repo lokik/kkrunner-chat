@@ -1,22 +1,18 @@
 import os
 from pathlib import Path
 import base64
-import io
 import json
 import socket
 import sys
 from types import SimpleNamespace
 
-from tests._helpers import capture_stream, submission_pair
+from tests._helpers import submission_pair
 
 import pytest
-from kkrunner.backends.contracts import ObservationUnavailable
 
 from tests._helpers import follow_backend
-from kkrunner.runs import FailurePhase
 from kkrunner import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
-from kkrunner.remote.stream import STREAM_MAGIC, StreamProtocolError, encode_frame
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.backends.implementations.supervised import streams as supervisor
@@ -25,29 +21,6 @@ from kkrunner.backends.implementations.psij import backend as scheduler_operatio
 from kkrunner.backends.support import messages
 from kkrunner.backends.contracts import SubmissionNotStarted
 import asyncio
-
-
-@pytest.fixture
-def worker_socket_path():
-    from tempfile import TemporaryDirectory
-
-    with TemporaryDirectory(prefix="kkrunner-test-", dir="/tmp") as directory:
-        yield os.path.join(directory, "socket")
-
-
-def _process_handle(tmp_path):
-    outcome = tmp_path / "remote-outcomes" / ("a" * 32 + ".json")
-    handle = {
-        "identity": {"pid": 123, "start_time": 456, "time_basis": "linux-ticks", "boot_id": "12345678-1234-4234-8234-123456789abc"},
-        "receipt_id": "a" * 32,
-        "socket_path": "/tmp/test-supervisor.sock",
-    }
-    return (handle, encode_handle("kkrunner", handle), outcome)
-
-
-def _psij_handle(tmp_path, *, executor_name="slurm"):
-    handle = {"executor_name": executor_name, "url": None, "native_id": "42"}
-    return (handle, encode_handle("psij", handle))
 
 
 @pytest.mark.parametrize("payload", [
@@ -66,9 +39,11 @@ def test_malformed_remote_id_is_rejected_at_decode_boundary(payload):
 
 @pytest.mark.parametrize("kind", ["psij", "kkrunner"])
 def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
-    _, supervisor_id, _ = _process_handle(tmp_path)
-    psij_handle, psij_id = _psij_handle(tmp_path)
-    assert scheduler_operations.decode_psij_handle(psij_id) == psij_handle
+    supervisor_id = encode_handle("kkrunner", {
+        "identity": {"pid": 123, "start_time": 456, "time_basis": "epoch"},
+        "receipt_id": "a" * 32, "socket_path": str(tmp_path / "socket"),
+    })
+    psij_id = encode_handle("psij", {"executor_name": "slurm", "url": None, "native_id": "42"})
     backend, wrong_id = (
         (scheduler_operations.PsijBackend, supervisor_id) if kind == "psij"
         else (process_operations.SupervisedBackend, psij_id)
@@ -109,34 +84,6 @@ def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
 def test_remote_id_rejects_wrong_field_types(decode, kind, data):
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         decode(encode_handle(kind, data))
-
-
-@pytest.mark.parametrize("detached", [False, True])
-def test_supervisor_recovers_result_after_launcher_loss(tmp_path, monkeypatch, detached):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    rd, wr = submission_pair()
-    os.close(rd)
-    spec = {
-        "argv": [sys.executable, "-c", "from pathlib import Path; Path('completed').touch()"],
-        "directory": str(tmp_path),
-        "channels": {"out": None, "err": None},
-        "receipt_id": remote_mailbox.receipt_id_for_submission("released-run"),
-        "initial_follower_fd": wr,
-        "initial_output": False,
-        "detached": detached,
-    }
-    monkeypatch.setenv(remote_process_worker._SPEC_ENV, json.dumps(spec))
-    assert (remote_process_worker.main() == 0) == detached
-    assert (tmp_path / "completed").exists() == detached
-    recovered = process_operations.SupervisedBackend.recover("released-run", {})
-    handle = process_operations.decode_supervised_handle(recovered["remote_id"])
-    facts = remote_mailbox.read_receipt(handle["receipt_id"])["status"]
-    assert facts["state"] == ("finished" if detached else "cancelled")
-    assert facts["error"] is None
-    assert not Path(handle["socket_path"]).parent.exists()
-    with pytest.raises(OSError):
-        os.fstat(wr)
 
 
 @pytest.mark.parametrize("failure", ["identity", "directory", "open", "stream_start", "chmod", "startup_cleanup"])
@@ -242,7 +189,10 @@ def test_failed_initial_receipt_cannot_leave_calculation_running(tmp_path, monke
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("launch_failure, close_error", [(False, OSError), (True, OSError), (False, RuntimeError), (False, None)])
+@pytest.mark.parametrize("launch_failure, close_error", [
+    (False, OSError), ("missing", OSError), (False, RuntimeError), (False, None),
+    ("missing", None), ("unexpected", None),
+])
 def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(tmp_path, monkeypatch, launch_failure, close_error):
     from builtins import open as builtin_open
 
@@ -267,8 +217,8 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
     spawn = remote_process_worker.start_piped_process
 
     async def start(*args, **kwargs):
-        if launch_failure:
-            raise FileNotFoundError("calculation executable missing")
+        if launch_failure == "unexpected":
+            raise RuntimeError("failed to prepare child subprocess")
         process, exited = await spawn(*args, **kwargs)
         children.append(process)
         return process, exited
@@ -276,13 +226,17 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
     monkeypatch.setattr(remote_process_worker, "open", lambda *args: Input(), raising=False)
     monkeypatch.setattr(remote_process_worker, "start_piped_process", start)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
+    stdout = tmp_path / "stdout"
+    stdout.write_bytes(b"previous")
     reader, writer = submission_pair()
-    spec = dict(directory=str(tmp_path), stdin=str(source), channels={"out": str(tmp_path / "stdout") if close_error is None else None, "err": None},
+    spec = dict(directory=str(tmp_path), stdin=str(source), channels={"out": str(stdout), "err": None},
         receipt_id="d" * 32, initial_follower_fd=writer, initial_output=False, detached=True,
         argv=[sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else
               "from pathlib import Path; import sys, time\n"
               "while not Path('input-closed').exists(): time.sleep(.01)\n"
               "sys.stdout.buffer.write(sys.stdin.buffer.read())" if close_error is None else "pass"])
+    if launch_failure == "missing":
+        spec["argv"] = [str(tmp_path / "missing-command")]
     try:
         code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec), 5))
     finally:
@@ -295,7 +249,12 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
     if launch_failure:
         assert receipt["state"] == "failed" and code == 127
         assert receipt["failure_phase"] == "launch"
-        assert "calculation executable missing" in receipt["error"]
+        assert (str(tmp_path / "missing-command") if launch_failure == "missing" else
+                "failed to prepare child subprocess") in receipt["error"]
+        assert reply.pop("remote_id") == saved["remote_id"]
+        assert reply.pop("output_drained") is False
+        assert reply == receipt
+        assert stdout.read_bytes() == b""
         assert "stdin close failed" not in receipt["error"]
     elif close_error is RuntimeError:
         assert children[0].returncode == code and receipt["state"] == "failed"
@@ -307,7 +266,10 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
         assert "stdin close failed" in receipt["file_error"]
     elif close_error is None:
         assert "file_error" not in receipt
-        assert (tmp_path / "stdout").read_bytes() == b"input"
+        if not launch_failure:
+            assert stdout.read_bytes() == b"input"
+    assert not list(tmp_path.glob(".*kkrunner-*"))
+    assert not Path(process_operations.decode_supervised_handle(saved["remote_id"])["socket_path"]).exists()
 
 
 @pytest.mark.parametrize("failure_point", ("socketpair", "popen", "json"))

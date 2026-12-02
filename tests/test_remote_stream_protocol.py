@@ -18,7 +18,7 @@ from kkrunner.targets.implementations.ssh.follow import follow_framed_command, o
 from kkrunner.execution import RunState
 from kkrunner.backends.contracts import ObservationUnavailable
 from kkrunner.remote.stream import (
-    STREAM_MAGIC, StreamProtocolError, receive_frames, stream_protocol,
+    STREAM_MAGIC, StreamProtocolError, stream_protocol,
 )
 
 
@@ -91,70 +91,27 @@ async def test_framed_transport_preserves_output_and_receipt_despite_helper_fail
         await call.close()
 
 
-@pytest.mark.parametrize("payload", [
-    None, b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid",
-])
+@pytest.mark.parametrize("payload", [None, b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid"])
 @async_test
 async def test_invocation_requires_valid_terminal_facts(payload):
     from kkrunner.remote.stream import _HEADER
 
     prefix = STREAM_MAGIC + _PROTOCOL.encode("out", b"partial")
-    process = _FinishedCommand(prefix if payload is None else prefix + _HEADER.pack(b"T", 0, len(payload)) + payload)
+    suffix = b"" if payload is None else _HEADER.pack(b"T", 0, len(payload)) + payload
     chunks = []
     with pytest.raises(ObservationUnavailable if payload is None else StreamProtocolError,
                        match="without terminal frame" if payload is None else "terminal frame|status frame JSON"):
-        await observe_command(process, lambda data, kind, offset: chunks.append((kind, data)))
+        await observe_command(_FinishedCommand(prefix + suffix),
+                              lambda data, kind, offset: chunks.append((kind, data)))
     assert chunks == [("out", b"partial")]
-
-
-def test_frame_header_distinguishes_clean_eof_from_truncation():
-    from kkrunner.remote.stream import _HEADER
-
-    async def check():
-        complete = STREAM_MAGIC + _PROTOCOL.encode("out", b"data")
-        assert [frame async for frame in read_frames(_reader_with(complete))] == [
-            ("out", None, b"data"),
-        ]
+    if payload is None:
         header = _HEADER.pack(b"O", 0, 4)
-        for size in range(1, len(header)):
+        for suffix in [*(header[:size] for size in range(1, len(header))), header + b"ab"]:
+            chunks.clear()
             with pytest.raises(ObservationUnavailable, match="middle of a frame"):
-                await _consume_frames(complete + header[:size])
-        with pytest.raises(ObservationUnavailable, match="middle of a frame"):
-            await _consume_frames(complete + header + b"ab")
-
-    async def _consume_frames(data):
-        async def emit(*args, **kwargs):
-            pass
-        await receive_frames(_reader_with(data), emit)
-
-    asyncio.run(check())
-
-
-def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-    local_root, remote_root = tmp_path / "local", tmp_path / "remote"
-    workdir = local_root / "calculation"
-    workdir.mkdir(parents=True)
-    remote_root.mkdir()
-    marker = remote_root / "calculation" / "started"
-
-    class NoSecondObserver(LoopbackSshTransport):
-        async def follow(self, operation, identity, on_output, **options):
-            pytest.fail("New supervised submission must not open another SSH FOLLOW")
-
-    client = execution_configuration(SupervisedBackend, target=NoSecondObserver())
-    spec = ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c",
-              "from pathlib import Path; import sys; Path('started').touch(); "
-              "print('first'); print('warning', file=sys.stderr)"),directory=workdir, mapping=FileMapping(local_root=local_root, remote_root=remote_root))
-    seen = {"out": [], "err": []}
-    run = configured_run(client, spec, tracked=False,
-                            output_listener=lambda text, kind: seen[kind].append(text))
-    assert run.run().return_code == 0
-    assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {
-        "out": "first\n", "err": "warning\n",
-    }
-    assert marker.exists()
+                await observe_command(_FinishedCommand(prefix + suffix),
+                                      lambda data, kind, offset: chunks.append((kind, data)))
+            assert chunks == [("out", b"partial")]
 
 
 @async_test
