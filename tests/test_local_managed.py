@@ -74,12 +74,23 @@ def _managed_job(spec, *, submission_key=RUN_ID, backend=SupervisedBackend, back
     return run, request
 
 
-def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch):
-    runner, request = _managed_job(_spec(tmp_path), submission_key=RUN_ID)
+@pytest.mark.parametrize("cancel", [False, True])
+def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch, cancel):
+    spec = _spec(tmp_path, (sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)")) if cancel else _spec(tmp_path)
+    runner, request = _managed_job(spec, submission_key=RUN_ID)
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
     assert handle.startswith("kkrunner:")
-    assert drive_native(runner).return_code == 0
+    if cancel:
+        started = time.monotonic()
+        runner.cancel()
+        assert time.monotonic() - started < 2
+    result = drive_native(runner)
+    if cancel:
+        assert runner.state == RunState.CANCELLED
+        assert SupervisedBackend.status([handle])[0]["state"] == "cancelled"
+    else:
+        assert result.return_code == 0
     with monkeypatch.context() as patch:
         def unexpected_status(*args, **kwargs):
             pytest.fail("Recovering a submission receipt must not observe the process")
@@ -90,20 +101,6 @@ def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch):
         assert recovered == {"remote_id": handle}
     acknowledge_native(_record(tmp_path, handle).execution)
     assert SupervisedBackend.recover(RUN_ID, {}) is None
-
-
-def test_cancel_is_supervisor_owned_and_nonblocking(tmp_path):
-    runner, request = _managed_job(
-        _spec(tmp_path, (sys.executable, "-c", "import time; print('started', flush=True); time.sleep(30)")),
-        submission_key=RUN_ID,
-    )
-    drive_native(runner, request=request, submit_only=True)
-    started = time.monotonic()
-    runner.cancel()
-    assert time.monotonic() - started < 2
-    drive_native(runner)
-    assert runner.state == RunState.CANCELLED
-    assert SupervisedBackend.status([runner.backend_id])[0]["state"] == "cancelled"
 
 
 def test_project_request_flushes_each_declared_file_once(tmp_path):

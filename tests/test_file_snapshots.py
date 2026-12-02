@@ -1,5 +1,6 @@
 """Live snapshots do not disturb run files or historical state."""
 
+import sys
 from kkrunner.runs.records import RunRecord
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
@@ -128,7 +129,6 @@ def test_transport_snapshot_replaces_destination_without_stable_transfer_checks(
 
 
 def test_snapshot_live_record_without_history_dependency(tmp_path):
-    import sys
     from kkrunner import ExecutionSpec
 
     manager = RunManager(RunStore(tmp_path / "history"))
@@ -309,7 +309,6 @@ def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path):
 
 def test_remote_snapshot_propagates_source_io_error(tmp_path, monkeypatch):
     import subprocess
-    import sys
 
     _, run, _, source_root = running_run(tmp_path, remote=True)
     source = source_root / "result.dat"

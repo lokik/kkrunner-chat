@@ -1,5 +1,8 @@
 """Backend contract invariants, independent of backend implementation."""
 
+from dataclasses import replace
+from kkrunner.backends.config import BackendConfig
+from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
@@ -59,7 +62,6 @@ def test_direct_batch_runs_in_isolated_python():
 
 
 def test_portable_batch_isolates_failed_observation():
-    import json
     import subprocess
     import sys
 
@@ -162,13 +164,10 @@ def test_native_status_reply_roundtrip(state, code, phase, message):
     ("psij", False, "missing_state"),
 ])
 def test_status_batches_native_identities_without_observer_or_file_io(monkeypatch, tmp_path, backend, remote, failure):
-    from dataclasses import replace
     from threading import get_ident
     from kkrunner import Run
-    from kkrunner.backends.config import BackendConfig
     from kkrunner.backends.contracts import UnsupportedCapability
     from kkrunner.backends.support.messages import status_reply
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.targets import SshTarget
 
     client = execution_configuration(backend, target=SshTarget("cluster") if remote else None)
@@ -238,9 +237,6 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
 
 
 def test_status_partitions_targets_and_backends(monkeypatch, tmp_path):
-    from dataclasses import replace
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
     from kkrunner.targets import LocalTarget, SshTarget
 
     first = ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id="same")

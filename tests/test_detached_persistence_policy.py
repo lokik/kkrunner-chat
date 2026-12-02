@@ -1,5 +1,8 @@
 """Behavioral regression coverage for orthogonal persistence and detachment."""
 
+from kkrunner import MemoryRunStore
+import asyncio
+import io
 from tests._helpers import execution_configuration, configured_run
 
 
@@ -97,7 +100,6 @@ def test_raw_ssh_worker_detached_does_not_require_agent_or_client_streams(tmp_pa
     ("none", SupervisedBackend, True), ("disk", SupervisedBackend, False),
 ])
 def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, monkeypatch, tracking, backend, detached):
-    from kkrunner import MemoryRunStore
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     manager = False if tracking == "none" else RunManager(
         MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "stored"))
@@ -133,7 +135,6 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
 
 @pytest.mark.parametrize("backend, detached", [(DirectBackend, True), (DirectBackend, False), (SupervisedBackend, False)])
 def test_stop_observation_respects_detachment(tmp_path, monkeypatch, backend, detached):
-    from kkrunner import MemoryRunStore
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -183,7 +184,6 @@ def test_stop_observation_respects_detachment(tmp_path, monkeypatch, backend, de
 
 @pytest.mark.parametrize("use_pidfd, cancel", [(False, False), (True, False), (False, True), (True, True)])
 def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeypatch, use_pidfd, cancel):
-    import asyncio
     from kkrunner.backends.implementations.direct.process import wait_detached_process
 
     if use_pidfd:
@@ -236,7 +236,6 @@ def test_detached_native_wait_returns_exit_code_without_worker(tmp_path, monkeyp
     ("run", "stdin"), ("submit", "stdin"), ("run", "output_file"), ("submit", "error_file"),
 ])
 def test_detached_direct_rejects_descriptorless_stream_before_cleanup(tmp_path, operation, role):
-    import io
     from kkrunner.backends.contracts import SubmissionNotStarted
 
     stale = tmp_path / "stale"
@@ -257,31 +256,19 @@ def test_detached_direct_rejects_descriptorless_stream_before_cleanup(tmp_path, 
     assert stale.read_text() == "previous result"
 
 
-def test_attached_direct_preserves_descriptorless_stdin(tmp_path):
-    import io
-
-    data = b"x" * (256 * 1024)
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "import sys; print(len(sys.stdin.buffer.read()))"),directory=tmp_path, stdin=io.BytesIO(data), output_file="out", error_file="err")
-    run = configured_run(execution_configuration(DirectBackend), spec, detached=False)
-    assert run.run().return_code == 0
-    assert (tmp_path / "out").read_text().strip() == str(len(data))
-
-
-@pytest.mark.parametrize("operation", ["run", "submit"])
-def test_detached_direct_accepts_named_open_files(tmp_path, operation):
-    import asyncio
-
+@pytest.mark.parametrize("operation, detached", [("run", True), ("submit", True), ("run", False)])
+def test_direct_accepts_owned_input_streams(tmp_path, operation, detached):
     if operation == "submit" and not sys.platform.startswith("linux"):
         pytest.skip("This test requires a verifiable Linux process identity")
+    data = b"input bytes" if detached else b"x" * (256 * 1024)
     source = tmp_path / "input"
-    source.write_bytes(b"input bytes")
+    source.write_bytes(data)
     stdout, stderr = tmp_path / "out", tmp_path / "err"
-    with source.open("rb") as stdin, stdout.open("wb") as out, stderr.open("wb") as err:
+    with (source.open("rb") if detached else io.BytesIO(data)) as stdin, stdout.open("wb") as out, stderr.open("wb") as err:
         spec = ExecutionSpec.from_declarations(
             (sys.executable, "-c",
              "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); print('error', file=sys.stderr)"),directory=tmp_path, stdin=stdin, output_file=out, error_file=err)
-        run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
+        run = configured_run(execution_configuration(DirectBackend), spec, detached=detached)
         if operation == "submit":
             run.submit()
             assert out.closed and err.closed
@@ -289,15 +276,14 @@ def test_detached_direct_accepts_named_open_files(tmp_path, operation):
         else:
             assert run.run().return_code == 0
         assert run.state == RunState.FINISHED
-        assert out.closed and err.closed
-    assert stdout.read_bytes() == b"input bytes"
+        if detached:
+            assert out.closed and err.closed
+    assert stdout.read_bytes() == data
     assert stderr.read_bytes() == b"error\n"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux process identity")
 def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monkeypatch):
-    import asyncio
-
     original = subprocess.Popen
     children = []
 
@@ -330,7 +316,6 @@ def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monk
 def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_path, operation):
     if operation == "submit" and sys.platform not in ("linux", "darwin"):
         pytest.skip("Explicit wait requires a verifiable process identity")
-    import asyncio
 
     async def scenario():
         run = configured_run(execution_configuration(DirectBackend), 
