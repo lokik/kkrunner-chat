@@ -711,7 +711,6 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
 
 def test_input_disappearing_after_comparison_is_not_rechecked(tmp_path, monkeypatch, transfer_log):
     from kkrunner.files import versions
-    from kkrunner.files.versions import file_digest
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()

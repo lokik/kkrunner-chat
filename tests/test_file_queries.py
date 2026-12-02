@@ -669,9 +669,16 @@ def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
     groups, evidence = queries.discover_members(requests, root=root, digest={})
     expected = [(str(root / name), "file") for name in ("part-a.dat", "part-b.dat")]
     assert groups == [expected] * 3 + [[expected[0]], []]
-    assert set(evidence) == set(path for path, _ in expected)
-    assert observed == [path for path, _ in expected]
+    assert set(evidence) == {path for path, _ in expected}
     assert len(expansions) == 3
+    # Root confinement resolves paths separately; the unrooted membership
+    # observation must not inspect overlapping members twice.
+    observed.clear()
+    groups, evidence = queries.discover_members(
+        [(str(root / pattern), "pattern") for pattern in ("part-*.dat", "part-a*.dat", "missing-*")],
+        digest={})
+    assert groups == [expected, [expected[0]], []]
+    assert observed == [path for path, _ in expected]
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
@@ -776,7 +783,7 @@ def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatc
     monkeypatch.setattr(os, "stat", observe)
     kinds = ("directory", "file") if directory_first else ("file", "directory")
     declarations = [(str(tmp_path / name), kind) for kind in kinds for name in names]
-    groups, evidence = queries.discover_members(declarations, root=tmp_path, digest={})
+    groups, evidence = queries.discover_members(declarations, digest={})
     groups = dict(zip(declarations, groups))
     for path, kind in declarations:
         name = os.path.basename(path)
