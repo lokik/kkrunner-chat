@@ -35,7 +35,7 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     from dataclasses import replace
     from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import OutputFiles
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     directory = FileEntry(local / "dir", remote / "dir", kind="directory")
     (remote / "dir").mkdir()
@@ -271,7 +271,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
 def test_input_materialization_combines_member_requiredness(tmp_path, policy, explicit_required, reverse):
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs.model import WorkingDirectory
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     for root in (local, remote):
@@ -321,7 +321,7 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
 
 
 def test_remote_input_capture_uses_each_target_receipt(tmp_path):
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -358,7 +358,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import OutputFiles
     from kkrunner.files.versions import FileVersion
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -452,7 +452,7 @@ def test_shared_download_checks_alias_digest_before_publication(tmp_path, overwr
     from contextlib import nullcontext
     from kkrunner.client.file_access import download_result_files, plan_result_downloads
     from kkrunner.files.versions import FileVersion
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (local / "actual").mkdir(parents=True)
@@ -507,7 +507,7 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
     from pathlib import Path
     from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import OutputFiles
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (local / "actual").mkdir(parents=True)

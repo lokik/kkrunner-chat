@@ -23,7 +23,7 @@ from kkrunner.runs.processing import finish_files
 from kkrunner.client.file_access import plan_result_downloads
 from kkrunner.runs import RunRecord
 
-from .transfer_helpers import LoopbackFileTransfer, local_query_files
+from .transfer_helpers import LoopbackFileTransfer, download_one, local_query_files
 from kkrunner.files import transport as file_transport
 
 
@@ -1350,7 +1350,7 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     from dataclasses import replace
 
     from kkrunner.execution import ExecutionStatus
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -1466,8 +1466,8 @@ def test_collection_checks_previous_identity_before_and_after_publication(tmp_pa
             assert [str(source) for source, _, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
             # Deliberately violate the transfer guard to exercise receipt validation.
             for source, destination, _ in pairs:
-                results[str(destination)] = LoopbackFileTransfer.get_file(
-                    target, source, destination, digest=True,
+                results[str(destination)] = download_one(
+                    LoopbackFileTransfer(), source, destination,
                 )
             if transport == "failed-after-publication":
                 raise failure

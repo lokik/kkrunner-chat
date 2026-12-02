@@ -17,6 +17,7 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunState
 from kkrunner.targets import LocalTarget, SshTarget
+from .transfer_helpers import LoopbackSshTransport
 from kkrunner.files import FileMapping
 from kkrunner.files.queries import query_files
 from kkrunner.backends import DirectBackend
@@ -28,15 +29,6 @@ _QUERY_SOURCE = operation_command(Operation.standalone(query_files), python=(sys
 WORKER_SOURCE = operation_command(
     Operation.for_backend(DirectBackend, "stream"), python=(sys.executable,), live=True,
 )[-1]
-
-
-class LoopbackSshTransport(SshTarget):
-    def __init__(self):
-        super().__init__("loopback", python_command=(sys.executable,))
-
-    def _command(self, argv, cwd=None):
-        assert cwd is None
-        return tuple(argv)
 
 
 def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path):

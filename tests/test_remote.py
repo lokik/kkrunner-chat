@@ -25,7 +25,7 @@ from kkrunner.files import FileMapping
 from kkrunner.runs.base import ExecutionSpec, FailurePhase, RunState, SubmissionNotStarted
 from kkrunner.runs.run import Run
 
-from .transfer_helpers import LoopbackFileTransfer
+from .transfer_helpers import LoopbackFileTransfer, LoopbackFileTransfer as _OperationLoopbackTransport
 
 
 @pytest.fixture
@@ -47,14 +47,6 @@ def transfer_log(monkeypatch):
     monkeypatch.setattr(transport, "put_files", observe(transport.put_files, "put", log.uploads))
     monkeypatch.setattr(transport, "get_files", observe(transport.get_files, "get", log.downloads))
     return log
-
-
-class _OperationLoopbackTransport(LoopbackFileTransfer):
-    """Local subprocess and file transport viewed as a remote SSH target."""
-
-    host = "loopback"
-    is_local = False
-    python_command = (sys.executable,)
 
 
 def observed_pairs(files, source_directory, destination_directory):

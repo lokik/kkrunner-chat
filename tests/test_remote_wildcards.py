@@ -13,7 +13,8 @@ from kkrunner.files import OutputFiles
 from kkrunner.files.queries import query_files as _query_files
 from kkrunner.runs.base import SubmissionNotStarted
 
-from .test_remote import _OperationLoopbackTransport, _processed_run, _text_run, transfer_log
+from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
+from .test_remote import _processed_run, _text_run, transfer_log
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
@@ -194,7 +195,6 @@ def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
     assert transfer_log.uploads == []
 
 
-
 def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_path):
     from kkrunner.files.availability import prepare_target_outputs
 
@@ -218,7 +218,6 @@ def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_p
     assert input_version(staged_files, original).is_current(original)
 
 
-
 def test_literal_cache_member_does_not_exclude_another_output(tmp_path):
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
@@ -234,7 +233,6 @@ def test_literal_cache_member_does_not_exclude_another_output(tmp_path):
     assert (workdir / "cache[1].dat").read_text() == "cache"
     assert "cache1.dat" in {Path(path).name for path in run.record.files.outputs.versions_by_path()}
     assert "cache[1].dat" not in {Path(path).name for path in run.record.files.outputs.versions_by_path()}
-
 
 
 def test_remote_named_streams_are_transferred_and_captured_literally(tmp_path):

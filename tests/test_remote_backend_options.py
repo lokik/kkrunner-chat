@@ -19,7 +19,7 @@ from kkrunner.backends import PsijBackend, DirectBackend, SupervisedBackend
 
 import pytest
 
-from .test_transport import _LoopbackSshTransport
+from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
 
 
 @pytest.mark.parametrize("backend, submission_key, parallel_stdin", [

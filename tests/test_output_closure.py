@@ -207,7 +207,7 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
 
 def test_remote_submission_failure_releases_output_handle(tmp_path, monkeypatch):
     from kkrunner.files import FileMapping
-    from .test_transport import _LoopbackSshTransport
+    from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
 
     local = tmp_path / "local"
     local.mkdir()

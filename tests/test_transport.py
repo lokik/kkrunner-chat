@@ -19,19 +19,7 @@ from kkrunner.files.versions import FileVersion, file_digest
 from kkrunner.files.transport import query_target_files
 from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.targets import LocalTarget, SshTarget
-
-
-def _download_one(target, source, destination, *, source_directory=None,
-                        overwrite=True, expected_digest=None, digest=True, **options):
-    """Exercise a one-member batch and return its sole version."""
-    source, destination = Path(source), Path(destination)
-    root = Path(source.anchor) if source_directory is None else source_directory
-    versions = file_transport.get_files(
-        target, [(source, destination.name, expected_digest if expected_digest is not None else digest)], root, destination.parent,
-        overwrite=overwrite, **options,
-    )
-    version, = versions.values()
-    return version
+from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport, download_one as _download_one
 
 
 def test_ssh_transport_quotes_remote_command():
@@ -85,17 +73,6 @@ def test_ssh_and_local_globstar_agree_on_hidden_entries(tmp_path):
     local = discover_members(args, root=tmp_path)
     remote = _LoopbackSshTransport().call(Operation.standalone(discover_members), args, root=str(tmp_path))
     assert [list(map(tuple, group)) for group in remote] == local
-
-
-class _LoopbackSshTransport(SshTarget):
-    """Exercise the real SSH transfer implementation without an SSH server."""
-
-    def __init__(self, *, compression="auto"):
-        super().__init__("local-test", compression=compression, python_command=(sys.executable,))
-
-    def _command(self, argv, cwd=None):
-        assert cwd is None
-        return tuple((os.fspath(part) for part in argv))
 
 
 @pytest.mark.parametrize("upload, failure", [
@@ -747,8 +724,6 @@ def test_historical_retrieval_distinguishes_member_and_batch_failure(tmp_path, m
         assert good.read_text() == good.name
         assert available.availability_state == "available"
         assert failed.availability_message
-
-
 
 
 def test_native_path_resolution_uses_target_home_only_when_needed(tmp_path, monkeypatch):

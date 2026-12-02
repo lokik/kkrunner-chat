@@ -20,7 +20,7 @@ from kkrunner.files import FileFingerprint, queries
 from kkrunner.files.transport import query_target_files
 from kkrunner.targets import LocalTarget
 
-from .test_transport import _LoopbackSshTransport
+from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
 
 
 def _matching_paths(target, sources, root):
@@ -513,7 +513,6 @@ def test_missing_cache_policy_preserves_local_copies_without_remote_comparison(t
     assert (local / "tree" / "data").read_text() == "local"
 
 
-
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
 def test_discovery_treats_root_as_literal_directory(tmp_path, factory):
     import glob
@@ -642,7 +641,6 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     assert {path for path, item in result.items() if "digest" in item} == {paths[0], paths[2]}
     assert result[paths[-1]]["status"] == "missing"
     assert result[paths[0]]["digest"] == result[paths[2]]["digest"] == hashlib.sha256(b"data").hexdigest()
-
 
 
 def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):

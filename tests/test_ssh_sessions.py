@@ -11,6 +11,7 @@ import pytest
 
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets import SshTarget
+from .transfer_helpers import loopback_command, LoopbackSshTransport
 from kkrunner.targets.implementations.ssh import sessions
 from kkrunner.support.decorators import depends_on, portable
 
@@ -50,22 +51,9 @@ async def _remote_async(value):
     return value
 
 
-class LoopbackTransport:
-    """Spawn the actual session worker locally, without an SSH installation."""
-
-    python_command = (sys.executable,)
-    pool_size = 2
-    pool_idle_seconds = 2
-
-    @staticmethod
-    def _command(argv, cwd=None):
-        assert cwd is None
-        return tuple(argv)
-
-
 @pytest.fixture
 def loopback(monkeypatch):
-    monkeypatch.setattr(SshTarget, "_command", staticmethod(LoopbackTransport._command))
+    monkeypatch.setattr(SshTarget, "_command", staticmethod(loopback_command))
     target = SshTarget("loopback", python_command=(sys.executable,),
                        pool_size=2, pool_idle_seconds=2)
     try:
@@ -193,7 +181,7 @@ def test_queued_requests_keep_pool_alive_until_expiry_or_explicit_close(loopback
 def test_independent_runs_share_target_sessions(monkeypatch):
     from kkrunner.targets import SshTarget
 
-    monkeypatch.setattr(SshTarget, "_command", staticmethod(LoopbackTransport._command))
+    monkeypatch.setattr(SshTarget, "_command", staticmethod(loopback_command))
     target = SshTarget("loopback-client-cache", python_command=(sys.executable,))
     equivalent = SshTarget("loopback-client-cache", python_command=(sys.executable,))
     first = Run.create("true", target=target, backend="direct")
@@ -346,7 +334,7 @@ for index, line in enumerate(sys.stdin):
 
 def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
     monkeypatch.setattr(sessions, "WORKER_SOURCE", "import time; time.sleep(30)")
-    session = sessions._Session(LoopbackTransport())
+    session = sessions._Session(LoopbackSshTransport())
     try:
         session.close()
         assert session.process.poll() is not None

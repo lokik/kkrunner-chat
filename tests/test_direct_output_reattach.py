@@ -14,18 +14,10 @@ import pytest
 from kkrunner.backends import DirectBackend
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets import LocalTarget, SshTarget
+from .transfer_helpers import LoopbackSshTransport
 from kkrunner.targets.contracts import Operation
 from kkrunner.files import FileEntry, FileManifest
 from kkrunner.runs import ExecutionMetadata, WorkingDirectory
-
-
-class LoopbackSshTransport(SshTarget):
-    def __init__(self):
-        super().__init__("loopback", python_command=(sys.executable,))
-
-    def _command(self, argv, cwd=None):
-        assert cwd is None
-        return tuple(argv)
 
 
 def linux_identity(pid):
@@ -147,7 +139,6 @@ def test_direct_follow_waits_for_process_group(tmp_path):
         assert b"".join(received) == b"late output"
     finally:
         leader.wait(timeout=5)
-
 
 
 @pytest.mark.parametrize("remote", [False, True])

@@ -102,7 +102,7 @@ def test_raw_ssh_worker_detached_does_not_require_agent_or_client_streams(tmp_pa
 
 def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
     """An attached observer still knows exit code and obtains target files."""
-    from .test_transport import _LoopbackSshTransport
+    from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -424,7 +424,6 @@ def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monk
         for child in children:
             child.wait()
         run.close()
-
 
 
 @pytest.mark.parametrize("operation", ["run", "submit"])
