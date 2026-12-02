@@ -266,7 +266,7 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         assert outcome.return_code == 0
         assert path.read_text() == "confirmed result"
         processed.append(outcome)
-        return "parsed"
+        return None if stage == "ready" else "parsed"
 
     seen = []
     options = dict(process_result=process if processing else None, callback=notified.append)
@@ -287,8 +287,8 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         with pytest.raises(ProcessingPending, match="Another observer processed"):
             run.wait()
     elif processing:
-        assert run.wait() == "parsed"
-        assert notified == ["parsed"]
+        assert run.wait() == (None if stage == "ready" else "parsed")
+        assert notified == [run.result]
         assert run.file_state == RunFileState.POSTPROCESSED
     else:
         result = run.wait() if stage == "collecting" else run.run()

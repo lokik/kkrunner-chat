@@ -232,67 +232,62 @@ class Run:
 
     def _finish(self, *, handles=(), error=None):
         """Finalize files and settle the result after native observation."""
-        result = receipt = None
+        result = pending = None
+        acknowledge = False
         try:
-            # Close application streams before any file collection.
             file_error = None
             try:
                 _close_distinct(handles)
             except Exception as exc:
                 file_error = exc
-            record = confirmed = self._record
+            record = self._record
             if record.file_completion_pending:
-                confirmed, file_error = finish_files(
+                collecting = record.file_state.is_finalizing
+                record, file_error = finish_files(
                     record, publish=self._set_file_state, close_error=file_error,
                 )
-                if record.file_state.is_finalizing:
-                    receipt = confirmed
-                    error = file_error if file_error is not None else error
-            if (file_error is None and confirmed.file_state == RunFileState.READY
-                    and self._process_result is not None):
-                claimed = self._set_file_state(RunFileState.POSTPROCESSING)
-                confirmed, result = complete_processing(
-                    claimed, self._process_result, publish=self._set_file_state,
+                # Only a successfully published collection permits receipt cleanup.
+                acknowledge = collecting
+                if collecting and file_error is not None:
+                    error = file_error
+            if file_error is None and record.file_state == RunFileState.READY and self._process_result is not None:
+                record, result = complete_processing(
+                    self._set_file_state(RunFileState.POSTPROCESSING),
+                    self._process_result, publish=self._set_file_state,
                 )
-            elif confirmed.file_state == RunFileState.DONE or (
-                confirmed.is_active and not confirmed.state.is_terminal and error is None
+            elif record.file_state == RunFileState.DONE or (
+                record.is_active and not record.state.is_terminal and error is None
             ):
-                result = captured_outcome(confirmed)
+                result = captured_outcome(record)
+            elif record.state.is_terminal or record.file_state == RunFileState.POSTPROCESSED:
+                pending = {
+                    RunFileState.POSTPROCESSED: "Another observer processed this Run",
+                    RunFileState.NEW: "Backend output is still being published",
+                    RunFileState.WAITING: "Backend output is still being published",
+                    RunFileState.PREPROCESSING: "Interrupted preprocessing requires refresh()",
+                    RunFileState.DISCOVERING: "File collection requires an available target",
+                    RunFileState.COLLECTING: "File collection requires an available target",
+                    RunFileState.POSTPROCESSING: "Interrupted processing requires explicit retry",
+                    RunFileState.READY: "Postprocessing requires a client callback",
+                }.get(record.file_state)
             # A stream-close error alone must not replace an observation error.
             if error is None:
                 error = file_error
-            if error is None and confirmed.file_state == RunFileState.FAILED:
-                error = RuntimeError(confirmed.file_message or "Run file processing failed")
+                if error is None and record.file_state == RunFileState.FAILED:
+                    error = RuntimeError(record.file_message or "Run file processing failed")
         except BaseException as exc:
-            # Unconfirmed publications and interrupted stream closure must
-            # leave the committed file checkpoint recoverable.
             error = exc
         finally:
             try:
                 self._release_observation()
                 # Receipt cleanup must not hold file ownership.
-                if receipt is not None:
-                    acknowledge_receipt(receipt)
+                if acknowledge:
+                    acknowledge_receipt(record)
             except BaseException as exc:
                 if error is None:
                     error = exc
-            # An operational failure takes precedence over an unavailable result.
-            if error is None:
-                if record.file_state == RunFileState.POSTPROCESSED:
-                    error = ProcessingPending("Another observer processed this Run")
-                elif confirmed.state.is_terminal:
-                    if confirmed.file_state in (RunFileState.NEW, RunFileState.WAITING):
-                        error = ProcessingPending("Backend output is still being published")
-                    elif confirmed.file_state == RunFileState.PREPROCESSING:
-                        error = ProcessingPending("Interrupted preprocessing requires refresh()")
-                    elif confirmed.file_state.is_finalizing:
-                        error = ProcessingPending("File collection requires an available target")
-                    elif confirmed.file_state == RunFileState.POSTPROCESSING:
-                        error = ProcessingPending("Interrupted processing requires explicit retry")
-                    elif confirmed.file_state == RunFileState.READY:
-                        error = ProcessingPending("Postprocessing requires a client callback")
             self.result = result
-            self._exception = error
+            self._exception = ProcessingPending(pending) if error is None and pending is not None else error
             self._settled = True
             try:
                 if self.callback is not None:
