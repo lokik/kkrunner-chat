@@ -628,26 +628,26 @@ class Run:
         """Submit on the caller; return accepted identity, status and any deferred interruption."""
         execution = record.execution
         backend = execution.backend.implementation
-        streaming = hasattr(backend, "stream") and (not submit_only or not hasattr(backend, "submit"))
+        streaming = not submit_only and hasattr(backend, "stream")
         operation = Operation.for_backend(backend, "stream" if streaming else "submit")
-        stream_options = {}
+        io_options = {}
         spec, self._spec = self._spec, None
-        if spec is not None and streaming and backend.accepts_local_io and execution.target.is_local:
+        if spec is not None and backend.accepts_local_io and execution.target.is_local:
             files = {kind: value for kind, value in (("out", spec.stdout), ("err", spec.stderr))
                      if value is not None}
             if files:
-                stream_options["files"] = files
+                io_options["files"] = files
             if spec.stdin is not None:
-                stream_options["stdin"] = spec.stdin
+                io_options["stdin"] = spec.stdin
         del spec
         interrupted = None
         if streaming:
             async def open_submission():
-                output = not submit_only and self._output_observers.enabled
+                output = self._output_observers.enabled
                 self._call = await execution.target.open_call(
                     operation, request, output_receiver(self._output_observers.emit_bytes, follow_options),
                     observe_only=not backend.stream_accepts_cancel, output=output,
-                    **stream_options,
+                    **io_options,
                 )
                 return await self._call.wait(acceptance=True)
 
@@ -657,7 +657,7 @@ class Run:
                     raise interrupted from error
                 raise error
         else:
-            facts = execution.target.call(operation, request)
+            facts = execution.target.call(operation, request, **io_options)
         identity, status = confirm_submission(facts)
         return identity, status, interrupted
 

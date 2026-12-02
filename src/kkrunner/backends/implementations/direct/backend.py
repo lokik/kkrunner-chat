@@ -12,14 +12,84 @@ from kkrunner.files.streams import deliver_output, open_new_output
 from kkrunner.support.decorators import depends_on, portable
 from kkrunner.support.growing_file_tail import controlled_named_files
 
-from kkrunner.support.procfs import read_boot_id, read_proc_stat
-
-from .process import direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process
+from .process import direct_process_identity, direct_status, observe_linux_process, parse_cancel_identity, wait_detached_process
 
 if TYPE_CHECKING:
     from typing import Awaitable, BinaryIO, Callable, Mapping, Optional, Union
     from kkrunner.backends.contracts import ControlReader
     from kkrunner.backends.support.messages import ExecutionRequest
+
+
+@portable
+@depends_on(validate_request, prepare_mpi, prepare_target_outputs, open_new_output)
+def prepare_direct_launch(request, files, stdin, resources):
+    """Prepare launch arguments and owned file descriptors once."""
+    import os
+    from subprocess import DEVNULL
+
+    validate_request(request)
+    argv, use_stdin, warning = prepare_mpi(request)
+    if not use_stdin:
+        stdin = None
+    outputs = dict(files or {})
+    paths = {"out": request.get("output_file"), "err": request.get("error_file")}
+    if request["detached"]:
+        for kind, stream in outputs.items():
+            try:
+                if paths[kind] is None:
+                    raise ValueError("Unnamed output")
+                os.fstat(stream.fileno())
+            except (AttributeError, OSError, ValueError, TypeError) as exc:
+                raise ValueError("Detached output requires a named file with a file descriptor") from exc
+        if stdin is not None:
+            try:
+                os.fstat(stdin if isinstance(stdin, int) else stdin.fileno())
+            except (AttributeError, OSError, ValueError, TypeError) as exc:
+                raise ValueError("Detached stdin requires a file descriptor") from exc
+    prepare_target_outputs(request)
+    stdin_path = request.get("stdin") if use_stdin else None
+    input_stream = stdin if stdin is not None else (
+        resources.enter_context(open(stdin_path, "rb")) if stdin_path else DEVNULL
+    )
+    opened = {path: outputs[kind] for kind, path in paths.items()
+              if path is not None and kind in outputs}
+    for kind, path in paths.items():
+        if kind not in outputs and path is not None:
+            if path not in opened:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                opened[path] = resources.enter_context(open_new_output(path, buffering=0))
+            outputs[kind] = opened[path]
+    return argv, input_stream, outputs, warning
+
+
+@portable
+@depends_on(prepare_direct_launch, direct_process_identity, status_reply)
+def launch_detached(request, *, files=None, stdin=None):
+    """Launch a detached child without opening an observation."""
+    from contextlib import ExitStack
+    from subprocess import Popen, DEVNULL
+    from uuid import uuid4
+
+    child = identity = warning = None
+    try:
+        if request.get("detached") is not True:
+            raise ValueError("Attached direct execution requires a live invocation")
+        with ExitStack() as resources:
+            argv, input_stream, outputs, warning = prepare_direct_launch(request, files, stdin, resources)
+            session_id = "direct:session:" + uuid4().hex
+            child = Popen(argv, cwd=request["directory"], stdin=input_stream,
+                          stdout=outputs.get("out", DEVNULL), stderr=outputs.get("err", DEVNULL),
+                          start_new_session=True)
+            identity = session_id
+            identity = direct_process_identity(child.pid, session_id)
+        facts = status_reply("running")
+    except Exception as exc:
+        facts = (status_reply("failed", failure_phase="launch", error=str(exc))
+                 if identity is None else status_reply("unknown", error=str(exc)))
+    facts["remote_id"] = identity
+    if warning is not None:
+        facts["mpi_warning"] = warning
+    return child, facts
 
 
 class DirectBackend(Backend):
@@ -145,7 +215,15 @@ class DirectBackend(Backend):
 
     @staticmethod
     @portable
-    @depends_on(controlled_named_files, open_new_output, wait_detached_process, prepare_target_outputs, validate_request, prepare_mpi, read_proc_stat, read_boot_id, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
+    @depends_on(launch_detached)
+    def submit(request: ExecutionRequest, *, files=None, stdin=None):
+        """Start a detached calculation; its later observation is independent."""
+        _, facts = launch_detached(request, files=files, stdin=stdin)
+        return facts
+
+    @staticmethod
+    @portable
+    @depends_on(launch_detached, controlled_named_files, wait_detached_process, prepare_direct_launch, direct_process_identity, status_reply, start_piped_process, stop_process_group, deliver_output, process_exit_reply, collect_piped_process, finish_owned_task)
     async def stream(
         request: ExecutionRequest, *,
         emit: Callable[..., Awaitable[None]],
@@ -168,14 +246,11 @@ class DirectBackend(Backend):
         """
         import asyncio
         import inspect
-        import os
-        import subprocess
-        import sys
         from uuid import uuid4
         from contextlib import ExitStack
 
-        identity = facts = output_error = None
-        mpi_warning = None
+        identity = facts = output_error = mpi_warning = None
+        detached = False
 
         def outcome(facts):
             facts = dict(facts, remote_id=identity)
@@ -184,52 +259,24 @@ class DirectBackend(Backend):
             return facts
 
         try:
-            # Resolve the selected command on its execution host before touching outputs.
-            validate_request(request)
-            detached = request["detached"]
-            argv, use_stdin, mpi_warning = prepare_mpi(request)
-            if not use_stdin:
-                stdin = None
-            outputs = dict(files or {})
-            paths = {"out": request.get("output_file"), "err": request.get("error_file")}
+            detached = request.get("detached") is True
             if detached:
-                for kind, stream in outputs.items():
-                    try:
-                        if paths[kind] is None:
-                            raise ValueError("Unnamed output")
-                        os.fstat(stream.fileno())
-                    except (AttributeError, OSError, ValueError, TypeError) as exc:
-                        raise ValueError("Detached output requires a named file with a file descriptor") from exc
-                if stdin is not None:
-                    try:
-                        os.fstat(stdin if isinstance(stdin, int) else stdin.fileno())
-                    except (AttributeError, OSError, ValueError, TypeError) as exc:
-                        raise ValueError("Detached stdin requires a file descriptor") from exc
-            prepare_target_outputs(request)
+                child, reply = launch_detached(request, files=files, stdin=stdin)
+                identity, mpi_warning = reply["remote_id"], reply.get("mpi_warning")
+                if reply["state"] != "running":
+                    await emit("terminal", reply)
+                    return
             stopping = None
             tasks = []
-            with ExitStack() as resources, ExitStack() as launch_resources:
-                stdin_path = request.get("stdin") if use_stdin else None
-                input_stream = stdin if stdin is not None else (
-                    launch_resources.enter_context(open(stdin_path, "rb")) if stdin_path else asyncio.subprocess.DEVNULL
-                )
+            with ExitStack() as resources:
                 forwarded_input = None
-                if not detached and hasattr(input_stream, "read"):
-                    try:
-                        input_stream.fileno()
-                    except (AttributeError, OSError, ValueError):
-                        forwarded_input, input_stream = input_stream, asyncio.subprocess.PIPE
-                # An explicit borrowed handle already materializes its named
-                # path. Reuse it for the other role rather than replacing its inode.
-                opened = {path: outputs[kind] for kind, path in paths.items()
-                          if path is not None and kind in outputs}
-                for kind, path in paths.items():
-                    if kind not in outputs and path is not None:
-                        if path not in opened:
-                            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-                            owner = launch_resources if detached else resources
-                            opened[path] = owner.enter_context(open_new_output(path, buffering=0))
-                        outputs[kind] = opened[path]
+                if not detached:
+                    argv, input_stream, outputs, mpi_warning = prepare_direct_launch(request, files, stdin, resources)
+                    if hasattr(input_stream, "read"):
+                        try:
+                            input_stream.fileno()
+                        except (AttributeError, OSError, ValueError):
+                            forwarded_input, input_stream = input_stream, asyncio.subprocess.PIPE
 
                 async def read_control():
                     nonlocal output
@@ -277,53 +324,19 @@ class DirectBackend(Backend):
                     finally:
                         child.stdin.close()
 
-                session_id = "direct:session:" + uuid4().hex
-
                 async def accept():
                     nonlocal identity
-                    identity = session_id
-                    # A verified Linux process-group leader can be cancelled
-                    # after the original SSH/client session has disappeared.
-                    # Do not require KKRunner or psutil on the target host.
-                    try:
-                        fields = read_proc_stat(f"/proc/{child.pid}/stat")
-                        boot_id = read_boot_id()
-                        if int(fields[2]) == child.pid and int(fields[3]) == child.pid:
-                            identity = f"direct:linux:{child.pid}:{int(fields[19])}:{boot_id}"
-                    except (OSError, IndexError, ValueError):
-                        pass  # Retain an opaque live-session reference.
-                    if identity == session_id and sys.platform == "darwin":
-                        # There is no /proc on macOS. This start-time identity
-                        # permits observation, not cancellation by an old client.
-                        try:
-                            probe = subprocess.run(
-                                ("ps", "-p", str(child.pid), "-o", "lstart=", "-o", "pgid="),
-                                capture_output=True, text=True, check=True,
-                                env={**os.environ, "LC_ALL": "C"},
-                            )
-                            fields = probe.stdout.split()
-                            if len(fields) >= 6 and int(fields[-1]) == child.pid:
-                                started_at = "_".join(fields[:-1]).replace(":", "-")
-                                identity = f"direct:ps:{child.pid}:{started_at}:{child.pid}"
-                        except (OSError, ValueError, subprocess.CalledProcessError):
-                            pass
-                    launch_resources.close()
+                    identity = "direct:session:" + uuid4().hex
+                    identity = direct_process_identity(child.pid, identity)
+                    if input_stream is not stdin and hasattr(input_stream, "close"):
+                        input_stream.close()
                     await emit("started", outcome(status_reply("running")))
-                    if not detached:
-                        if forwarded_input is not None:
-                            tasks.append(asyncio.create_task(feed_input()))
-                        tasks.append(asyncio.create_task(read_control()))
+                    if forwarded_input is not None:
+                        tasks.append(asyncio.create_task(feed_input()))
+                    tasks.append(asyncio.create_task(read_control()))
 
                 try:
                     if detached:
-                        # Popen does not kill a running child when the caller
-                        # discards its handle or shuts down its event loop.
-                        child = subprocess.Popen(
-                            argv, cwd=request["directory"], stdin=input_stream,
-                            stdout=outputs.get("out", subprocess.DEVNULL),
-                            stderr=outputs.get("err", subprocess.DEVNULL),
-                            start_new_session=True,
-                        )
                         async def stop_group():
                             try:
                                 await stop_process_group(child.pid)
@@ -349,12 +362,12 @@ class DirectBackend(Backend):
                                     raise error
                             return facts
 
-                        await accept()
+                        await emit("started", reply)
                         native = asyncio.create_task(wait_native())
                         tasks.append(native)
                         facts = await controlled_named_files(
                             asyncio.shield(native), emit,
-                            stdout_path=paths["out"], stderr_path=paths["err"],
+                            stdout_path=request.get("output_file"), stderr_path=request.get("error_file"),
                             control=control, output=output, cancel=stop,
                         )
                         tasks.clear()  # A completed reply already settled both tasks.

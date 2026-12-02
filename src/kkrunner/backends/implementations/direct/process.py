@@ -184,3 +184,39 @@ async def wait_detached_process(process):
     while (code := process.poll()) is None:
         await asyncio.sleep(0.1)
     return code
+
+
+@portable
+@depends_on(read_proc_stat, read_boot_id)
+def direct_process_identity(pid, session_id):
+    import os
+    import subprocess
+    import sys
+
+    identity = session_id
+    # A verified Linux process-group leader can be cancelled
+    # after the original SSH/client session has disappeared.
+    # Do not require KKRunner or psutil on the target host.
+    try:
+        fields = read_proc_stat(f"/proc/{pid}/stat")
+        boot_id = read_boot_id()
+        if int(fields[2]) == pid and int(fields[3]) == pid:
+            identity = f"direct:linux:{pid}:{int(fields[19])}:{boot_id}"
+    except (OSError, IndexError, ValueError):
+        pass  # Retain an opaque live-session reference.
+    if identity == session_id and sys.platform == "darwin":
+        # There is no /proc on macOS. This start-time identity
+        # permits observation, not cancellation by an old client.
+        try:
+            probe = subprocess.run(
+                ("ps", "-p", str(pid), "-o", "lstart=", "-o", "pgid="),
+                capture_output=True, text=True, check=True,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+            fields = probe.stdout.split()
+            if len(fields) >= 6 and int(fields[-1]) == pid:
+                started_at = "_".join(fields[:-1]).replace(":", "-")
+                identity = f"direct:ps:{pid}:{started_at}:{pid}"
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            pass
+    return identity

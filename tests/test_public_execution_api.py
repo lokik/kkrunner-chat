@@ -661,10 +661,9 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     try:
         if submit_only:
             with monkeypatch.context() as patch:
-                if backend is SupervisedBackend:
-                    async def no_call(*args, **kwargs):
-                        pytest.fail("Standalone supervised submission must not open FOLLOW")
-                    patch.setattr(LocalTarget, "open_call", no_call)
+                async def no_call(*args, **kwargs):
+                    pytest.fail("Standalone submission must not open a live invocation")
+                patch.setattr(LocalTarget, "open_call", no_call)
                 run.submit(**options)
             assert_accepted()
             assert observations == []

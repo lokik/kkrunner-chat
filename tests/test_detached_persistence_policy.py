@@ -47,14 +47,14 @@ def test_direct_local_detached_outlives_creating_python_process(tmp_path):
     script = """
 from pathlib import Path
 import sys
-from kkrunner import ExecutionSpec
+from kkrunner import ExecutionSpec, Run
 
 from kkrunner.backends import DirectBackend
 root, marker = sys.argv[1:]
 spec = ExecutionSpec.from_declarations(
     (sys.executable, "-c",
      "import pathlib,time; time.sleep(.6); pathlib.Path(%r).write_text('survived')" % marker),directory=root, output_file=str(Path(root) / "stdout.txt"))
-configured_run(execution_configuration(DirectBackend), spec, detached=True).submit()
+Run.create(spec, backend=DirectBackend, detached=True).submit()
 """
     child = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path), str(marker)],
@@ -101,8 +101,9 @@ def test_raw_ssh_worker_detached_does_not_require_agent_or_client_streams(tmp_pa
         worker.stderr.close()
 
 
-def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
-    """An attached observer still knows exit code and obtains target files."""
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path, submit_only):
+    """Both launch paths retrieve named streams; only the live owner knows the exit code."""
     from .test_transport import _LoopbackSshTransport
 
     local, remote = tmp_path / "local", tmp_path / "remote"
@@ -117,8 +118,10 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
         mapping=FileMapping(local_root=local, remote_root=remote),
     )
     run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()), spec, detached=True)
-    result = run.run()
-    assert result.return_code == 0
+    if submit_only:
+        run.submit()
+    result = run.wait() if submit_only else run.run()
+    assert result.return_code == (None if submit_only else 0)
     assert run.state == RunState.FINISHED
     assert (local / "stdout.txt").read_text() == "out\n"
     assert (local / "stderr.txt").read_text() == "err\n"
@@ -431,8 +434,8 @@ def test_detached_direct_accepts_identity_of_already_exited_child(tmp_path, monk
 
 @pytest.mark.parametrize("operation", ["run", "submit"])
 def test_detached_direct_cancel_during_acceptance_preserves_native_outcome(tmp_path, operation):
-    if operation == "submit" and sys.platform not in ("linux", "darwin"):
-        pytest.skip("Explicit wait requires a verifiable process identity")
+    if operation == "submit" and not sys.platform.startswith("linux"):
+        pytest.skip("Independent Direct cancellation requires a verified Linux process identity")
     import asyncio
 
     async def scenario():
