@@ -1077,7 +1077,7 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
         files=record.files.with_outputs(selected_outputs(record.files.outputs)),
     )
     run._claim_observation()
-    owner = run._observation_lock
+    release = run._release_files
     failure = OSError("ownership release failed")
 
     def fail_release():
@@ -1098,7 +1098,7 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
         assert notified == [(run.result, run.result, failure)]
         assert run.record == manager.store.get(run.id)
     finally:
-        owner.release()
+        release()
 
 
 def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monkeypatch):

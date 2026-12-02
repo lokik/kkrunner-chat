@@ -352,7 +352,7 @@ def test_cancellation_publication_belongs_to_requester(in_loop, error_type, monk
     from threading import get_ident
 
     job, execution, _ = _controlled_job(already_running=True)
-    original = job._publish_cancellation
+    original = job._publish_observation
     failure = error_type("publication interrupted")
     status = ExecutionStatus(RunState.CANCELLED, return_code=-15)
     attempts, calls = [], []
@@ -372,7 +372,7 @@ def test_cancellation_publication_belongs_to_requester(in_loop, error_type, monk
         return original(reply, before)
 
     monkeypatch.setattr(execution, "cancel", cancel)
-    monkeypatch.setattr(job, "_publish_cancellation", publish)
+    monkeypatch.setattr(job, "_publish_observation", publish)
 
     async def request():
         return job.cancel()
