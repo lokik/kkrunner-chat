@@ -140,12 +140,15 @@ def test_direct_status_recovers_liveness_and_collects_without_exit_code(tmp_path
             if not descendant:
                 assert process.poll() is None
             seen.clear()
-            following = follow(6 if remote else 0)
+            ready.clear()
+            offset = 3 if remote else 0
+            following = follow(offset)
             try:
+                await asyncio.wait_for(ready.wait(), 5)
                 (tmp_path / "release").touch()
                 status, _ = await asyncio.wait_for(following, 5)
                 assert status.state == RunState.FINISHED and status.return_code is None
-                assert seen == (b"second\n" if remote else b"first\nsecond\n")
+                assert seen == b"first\nsecond\n"[offset:]
             finally:
                 if not following.done():
                     following.cancel()
