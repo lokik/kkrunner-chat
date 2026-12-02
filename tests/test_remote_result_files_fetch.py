@@ -458,8 +458,15 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     captured = restored
     path.write_text("different" if external_change else "original")
     before = path.stat()
-    monkeypatch.setattr(file_transport, "get_files", lambda *a, **k: pytest.fail("Existing result must not be downloaded"))
+    if external_change:
+        (actual / "second.dat").unlink()
+    else:
+        monkeypatch.setattr(file_transport, "get_files", lambda *a, **k: pytest.fail("Existing result must not be downloaded"))
     retried = manager.retrieve_result_files(captured)
+    assert len(attempts) == (2 if external_change else 1)
+    if external_change:
+        assert attempts[-1] == ("actual/second.dat",)
+        assert (actual / "second.dat").read_text() == "second result"
     assert path.stat().st_ino == before.st_ino
     assert path.read_text() == ("different" if external_change else "original")
     assert retried.files.outputs.versions_by_path() == captured.files.outputs.versions_by_path()
