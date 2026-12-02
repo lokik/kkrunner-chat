@@ -34,6 +34,15 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
     assert isinstance(default.record.execution.target, LocalTarget)
     assert default.record.execution.backend.implementation is DirectBackend
     default.close()
+    path = tmp_path / "out"
+    path.write_text("previous output")
+    unopened = configured_run(client, [sys.executable, "-c", "pass"], directory=tmp_path, output_file=path)
+    unopened.close()
+    assert unopened.backend_id is None and unopened.state == kkrunner.RunState.NEW
+    from kkrunner.backends.contracts import SubmissionNotStarted
+    with pytest.raises(SubmissionNotStarted, match="observation-only"):
+        unopened.submit()
+    assert path.read_text() == "previous output"
     result = configured_command(client, 
         [sys.executable, "-c", "print(42)"], directory=tmp_path, output_file="out",
     )
@@ -424,26 +433,5 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     finally:
         gate.touch()
         run.close()
-
-
-@pytest.mark.parametrize("operation", ["close", "run"])
-def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
-    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),
-        directory=tmp_path, output_file="out")
-    run = configured_run(execution_configuration(DirectBackend), spec)
-    path = tmp_path / "out"
-    path.write_text("previous output")
-    result = getattr(run, operation)()
-    run.close()
-    if operation == "run":
-        assert result.return_code == 0
-        assert path.read_text() == ""
-    else:
-        assert run.backend_id is None
-        assert run.state == kkrunner.RunState.NEW
-        from kkrunner.backends.contracts import SubmissionNotStarted
-        with pytest.raises(SubmissionNotStarted, match="observation-only"):
-            run.submit()
-        assert path.read_text() == "previous output"
 
 

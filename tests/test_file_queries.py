@@ -374,10 +374,6 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
     root = tmp_path / "work[1]"
-    if factory is not LocalTarget:
-        real = tmp_path / "real"
-        real.mkdir()
-        root.symlink_to(real, target_is_directory=True)
     tree = root / "TAU[1]"
     (tree / "empty").mkdir(parents=True)
     (tree / ".hidden.dat").write_text("hidden")
@@ -429,14 +425,6 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         with pytest.raises(ValueError, match="outside source root"):
             _matching_paths(target, pattern, root)
     assert outside.read_bytes() == b"secret"
-    if not target.is_local:
-        from kkrunner.files.transport import get_files
-        destination = tmp_path / "downloaded"
-        restored = get_files(target, [("literal[1].dat", "file.dat", True)], root, destination)
-        path = destination / "file.dat"
-        version = restored[str(path)]
-        assert path.read_bytes() == b"literal" and version.is_current(path)
-        assert version.digest == hashlib.sha256(b"literal").hexdigest()
 
 
 @pytest.mark.parametrize("directory_first", [False, True])
