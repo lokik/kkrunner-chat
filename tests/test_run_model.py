@@ -24,51 +24,32 @@ def test_file_models_reject_unknown_sync_policies(name):
         FileManifest.from_declarations(**{name: "unsupported"})
 
 
-@pytest.mark.parametrize("declarations", [
-    {"cache_files": ("same.cache", "./same.cache")},
-    {"input_files": ("same.pot",), "cache_files": ("same.pot",)},
-    {"output_files": ("same.dat",), "cache_files": ("same.dat",)},
-    {"input_files": ("same.dat",), "output_files": ("same.dat",)},
-    {"cache_files": ("standard.out",)},
-    *(
-        {"stdin": stdin, role: value}
-        for stdin in ("shared.dat", FileSpec("shared.dat", write=True))
-        for role, value in (
+@pytest.mark.parametrize("declarations, diagnostic", [
+    *((declarations, "Duplicate file declaration") for declarations in (
+        {"cache_files": ("same.cache", "./same.cache")},
+        {"input_files": ("same.pot",), "cache_files": ("same.pot",)},
+        {"output_files": ("same.dat",), "cache_files": ("same.dat",)},
+        {"input_files": ("same.dat",), "output_files": ("same.dat",)},
+        {"cache_files": ("standard.out",)},
+        *({"stdin": FileSpec("shared.dat", write=write), role: value}
+          for write in (False, True) for role, value in (
             ("output_file", "shared.dat"), ("error_file", "shared.dat"),
-            ("output_files", ("shared.dat",)), ("cache_files", ("shared.dat",)),
-        )
-    ),
+            ("output_files", ("shared.dat",)), ("cache_files", ("shared.dat",)))),
+    )),
+    *((declarations, "cannot be declared optional|Conflicting optionality") for declarations in (
+        {"input_file": FileSpec("main.inp", optional=True)},
+        {"input_file": "main.inp", "input_files": (FileSpec("main.inp", optional=True),)},
+        {"input_files": ("main.inp", FileSpec("main.inp", optional=True))},
+        {"input_files": (FileSpec("main.inp", optional=True), "main.inp")},
+    )),
+    *(({role: (FileSpec("same"), FileSpec("same", kind="directory"))},
+       "Duplicate file declaration|Conflicting file kinds") for role in ("input_files", "output_files", "cache_files")),
+    ({"output_file": "same", "output_files": (FileSpec("same", kind="directory"),)}, "output stream collision"),
 ])
-def test_manifest_rejects_duplicate_file_roles(tmp_path, declarations):
+def test_manifest_rejects_conflicting_declarations(tmp_path, declarations, diagnostic):
     defaults = {"output_file": "standard.out", "error_file": "standard.err"}
-    with pytest.raises(ValueError, match="Duplicate file declaration"):
+    with pytest.raises(ValueError, match=diagnostic):
         ExecutionSpec.from_declarations(("unused",), directory=tmp_path, **(defaults | declarations))
-
-
-@pytest.mark.parametrize("case", ["primary-optional", "primary-alias", "optional-first", "required-first"])
-def test_input_declarations_cannot_disagree_on_requiredness(tmp_path, case):
-    required = tmp_path / "main.inp"
-    optional = FileSpec(required, optional=True)
-    primary, inputs = {
-        "primary-optional": (optional, ()),
-        "primary-alias": (required, (optional,)),
-        "optional-first": (None, (optional, required)),
-        "required-first": (None, (required, optional)),
-    }[case]
-    with pytest.raises(ValueError, match="cannot be declared optional|Conflicting optionality"):
-        ExecutionSpec.from_declarations(
-            ("unused",), directory=tmp_path, input_file=primary, input_files=inputs,
-        )
-
-
-@pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files", "output_file"])
-def test_file_and_tree_declarations_still_conflict(tmp_path, role):
-    tree = FileSpec("same", kind="directory")
-    declarations = {"output_file": "same", "output_files": (tree,)} if role == "output_file" else {
-        role: (FileSpec("same"), tree)}
-    match = "output stream collision" if role == "output_file" else "Duplicate file declaration|Conflicting file kinds"
-    with pytest.raises(ValueError, match=match):
-        ExecutionSpec.from_declarations(("true",), directory=tmp_path, **declarations)
 
 
 def test_uncollected_and_cache_roles_share_namespace_without_conflating_globs(tmp_path):

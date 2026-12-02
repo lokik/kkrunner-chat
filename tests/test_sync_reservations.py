@@ -18,12 +18,15 @@ from kkrunner.targets import SshTarget
     ("separate", "never", RunFileState.NEW, False),
     ("separate", "changed", RunFileState.NEW, False),
     ("separate", "never", RunFileState.NEW, True),
+    ("separate", "never", RunFileState.NEW, "stream"),
     ("local", "never", RunFileState.FINALIZING, False),
     ("shared", "changed", RunFileState.FINALIZING, True),
     ("separate", "never", RunFileState.FINALIZING, True),
     ("separate", "changed", RunFileState.FINALIZING, False),
 ])
 def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, policy, phase, explicit):
+    stream = explicit == "stream"
+    explicit = explicit is True
     remote = filesystem != "local"
     collected = {"stdout", "stderr", "output", "cache"}
     producer_names = collected | {"scratch"}
@@ -42,6 +45,11 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
                             caches=(entry("cache", write=explicit), *((entry("remote-cache"),) if remote else ()))),
         mapping=FileMapping(tmp_path, "/work", shared_filesystem=filesystem == "shared") if remote else None,
         input_sync=FileSyncPolicy(policy), output_sync=FileSyncPolicy(policy))
+    if stream:
+        with (tmp_path / "stdout").open("wb") as handle:
+            declaration = FileManifest.from_declarations(directory=tmp_path, output_file=handle).outputs.stdout
+        files = files.with_outputs(replace(files.outputs, declarations=(
+            replace(declaration, remote_path="/work/stdout"), *files.outputs.declarations[1:])))
     record = RunRecord.new(directory=tmp_path, remote_directory="/work" if remote else None,
                            target=SshTarget("cluster") if remote else None, files=files)
     if phase != RunFileState.NEW:
@@ -53,6 +61,8 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
                        set(collected) if policy == "changed" else set())
         if explicit:
             local_write |= {"input", "output", "scratch", "cache"}
+        if stream:
+            local_write.add("stdout")
         target_read = {"input", "cache", "remote-cache"}
         target_write = producer_names | target_only | ({"input"} if filesystem == "separate" and policy == "changed" else set())
     else:
@@ -84,17 +94,3 @@ def test_reservations_follow_phase_role_and_filesystem(tmp_path, filesystem, pol
                 expected |= {FileConflict(namespace, prefix + name, "read", prefix + name, "write") for name in reads}
             assert set(conflicting_files(record, other)) == expected
             assert submission_conflicts(record, other) == submission_conflicts(other, record) == bool(expected)
-
-
-def test_open_named_stream_is_reserved_as_local_write_even_without_transfer(tmp_path):
-    path = tmp_path / "out"
-    with path.open("wb") as stream:
-        manifest = FileManifest.from_declarations(directory=tmp_path, output_file=stream)
-        manifest = replace(manifest,
-            outputs=replace(manifest.outputs, declarations=(replace(manifest.outputs.stdout, remote_path="/work/out"),)),
-            mapping=FileMapping(tmp_path, "/work"), output_sync=FileSyncPolicy.NEVER)
-        remote = RunRecord.new(directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"), files=manifest)
-        local = RunRecord.new(directory=tmp_path, files=FileManifest(input_declarations=(FileEntry(path),)))
-        assert submission_conflicts(remote, local)
-        assert any(item.first_access == "write" and item.namespace == "local"
-                   for item in conflicting_files(remote, local))

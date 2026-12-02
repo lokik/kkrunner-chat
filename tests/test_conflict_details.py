@@ -228,19 +228,6 @@ def test_component_matching_preserves_glob_and_prefix_semantics(path, pattern, h
     assert path_matches(path, pattern, include_hidden=hidden, prefix=prefix) is expected
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_mutation_rejects_unprepared_names(tmp_path, remote):
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-
-    owner = RunRecord.new(directory=tmp_path, remote_directory="/remote", target=SshTarget("cluster"),
-                          files=FileManifest(mapping=FileMapping(tmp_path, "/remote"))) if remote else None
-    entry = FileEntry(remote_path="relative") if remote else FileEntry(local_path="relative")
-    with pytest.raises(ValueError, match="canonical absolute paths"):
-        with RunManager().file_mutation((entry,), remote_of=owner):
-            pytest.fail("An unprepared name cannot be reserved")
-
-
 @pytest.mark.parametrize("location, fails, force", [("local", False, False), ("remote", True, False), ("local", False, True)])
 def test_destructive_scope_protects_only_selected_namespace_in_both_directions(tmp_path, location, fails, force):
     from concurrent.futures import ThreadPoolExecutor
@@ -271,6 +258,11 @@ def test_destructive_scope_protects_only_selected_namespace_in_both_directions(t
 
     def scope():
         return manager.file_mutation((entry,), remote_of=owner) if remote else manager.file_mutation((entry,))
+
+    invalid = FileEntry(remote_path="relative") if remote else FileEntry(local_path="relative")
+    with pytest.raises(ValueError, match="canonical absolute paths"):
+        with manager.file_mutation((invalid,), remote_of=owner):
+            pytest.fail("An unprepared name cannot be reserved")
 
     reader = record("tree[1]/input", read=True)
     writer = record("tree[1]/result")

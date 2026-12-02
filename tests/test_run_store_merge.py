@@ -24,14 +24,8 @@ from kkrunner import RunState, RunStore
 from kkrunner.runs.manager import RunManager
 
 
-def _record(manager, tmp_path):
-    return manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=LocalTarget(), metadata={"test": {"task": "DOS"}}, processing_required=True
-    ))
-
-
 @pytest.mark.parametrize("memory", [False, True])
-def test_stale_native_replies_preserve_latest_evidence(tmp_path, memory):
+def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, memory):
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(store=store, directory=tmp_path))
     submitting = save_snapshot(record, state=RunState.SUBMITTING)
@@ -45,7 +39,28 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, memory):
     assert store.get(record.id) == current
     assert current.execution.backend_id == "123"
     assert current.file_message == "producer diagnostic"
-    assert current.update_native(ExecutionStatus(RunState.RUNNING)).file_message is None
+    resumed = current.update_native(ExecutionStatus(RunState.RUNNING))
+    assert resumed.file_message is None
+    resumed = resumed.update_files(file_state=RunFileState.WAITING)
+    peer = store if memory else RunStore(store.directory)
+    reference = peer.get(resumed.id)
+    queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
+    assert queued.state == RunState.QUEUED
+    assert resumed.update_native(ExecutionStatus(RunState.RUNNING)) == queued
+    assert resumed.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
+    resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
+    reference = peer.get(resumed.id)
+    with store.observation_lock(resumed):
+        released = resumed.update_files(file_state=RunFileState.FAILED, file_message="file lifecycle failed")
+    queued = reference.update_native(ExecutionStatus(RunState.QUEUED))
+    assert (queued.state, queued.file_state, queued.file_message) == (RunState.QUEUED, released.file_state, released.file_message)
+    assert resumed.update_native(ExecutionStatus(RunState.RUNNING)) == queued
+    resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
+    monkeypatch.setattr(run_observation, "finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
+    ended = resumed.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert RunManager(store).refresh((ended,)) == (ended,)
+    assert (ended.state, ended.return_code, ended.file_state, ended.file_message, ended.finished_at) == (
+        RunState.FINISHED, 0, released.file_state, released.file_message, released.finished_at)
     before = RunRecord.new(directory=tmp_path).update_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
     for changes in ({"state": RunState.QUEUED}, {"return_code": 7},
                     {"failure_phase": FailurePhase.EXECUTION}, {"message": "new diagnostic"}):
@@ -119,40 +134,6 @@ def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp
     with pytest.raises(RuntimeError, match="not finished"):
         manager.retrieve_result_files(record)
     assert manager.store.get(record.id) == record
-
-
-@pytest.mark.parametrize("file_only_change, finished", [(False, False), (True, False), (True, True)])
-def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_native_replies(
-    tmp_path, monkeypatch, file_only_change, finished,
-):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    peer = RunManager(RunStore(manager.store.directory))
-    running = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
-                            file_state=RunFileState.WAITING)
-    peer_running = peer.store.get(running.id)
-    if file_only_change:
-        with manager.store.observation_lock(running):
-            released = running.update_files(file_state=RunFileState.FAILED,
-                                            file_message="file lifecycle failed")
-    else:
-        released = running
-    if finished:
-        monkeypatch.setattr(run_observation, "finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
-        ended = peer_running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-        assert manager.refresh((ended,)) == (ended,)
-        assert (ended.state, ended.return_code) == (RunState.FINISHED, 0)
-        assert ended.file_state == released.file_state == RunFileState.FAILED
-        assert ended.file_message == released.file_message and ended.finished_at == released.finished_at
-        return
-    queued = peer_running.update_native(ExecutionStatus(RunState.QUEUED))
-    assert queued.state == RunState.QUEUED
-    assert queued.file_state == released.file_state
-    assert queued.file_message == released.file_message
-    assert running.update_native(ExecutionStatus(RunState.RUNNING)) == queued
-    assert running.update_native(ExecutionStatus(RunState.UNKNOWN, message="connection lost")) == queued
-    resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
-    assert resumed.state == RunState.RUNNING
-    assert manager.store.get(running.id) == resumed
 
 
 @pytest.mark.parametrize("error", [None, "publisher disconnected", ""])
