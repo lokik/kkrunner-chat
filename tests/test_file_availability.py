@@ -69,74 +69,63 @@ def test_clear_outputs_preserves_exact_and_pattern_protected_files(tmp_path):
                                               stdin.name: "stdin"})
 
 
-@pytest.mark.parametrize("symlink, wildcard", [(False, False), (True, False), (False, True)])
-def test_protected_output_alias_rejects_entire_cleanup(tmp_path, symlink, wildcard):
-    source, alias, harmless = (tmp_path / name for name in ("source.dat", "alias.out", "old.out"))
-    source.write_bytes(b"density")
-    harmless.write_bytes(b"old result")
-    if symlink:
-        alias.symlink_to(source)
-    else:
-        os.link(source, alias)
-    pattern = tmp_path / "source*.dat"
-    policy = dict(protected_patterns=(pattern, pattern)) if wildcard else dict(protected_paths=(source,))
-    with pytest.raises(ValueError, match="conflicts with input/cache"):
-        _prepare_outputs((harmless, alias), **policy)
-    assert source.read_bytes() == alias.read_bytes() == b"density"
-    assert harmless.read_bytes() == b"old result"
-
-
-@pytest.mark.parametrize("kind", ["file", "tree", "symlink"])
-def test_directory_cleanup_rejects_protected_descendant_before_deleting(tmp_path, kind):
-    output = tmp_path / "results[1]"
+@pytest.mark.parametrize("kind", ["hardlink", "symlink", "wildcard", "file", "tree", "descendant_alias", "stat_error",
+                                  "root", "double_slash", "directory_alias"])
+def test_cleanup_rejects_conflicts_before_deleting_any_output(tmp_path, monkeypatch, kind):
+    source, stale, output = (tmp_path / name for name in ("source.dat", "old.out", "results[1]"))
+    source.write_bytes(b"input")
+    stale.write_bytes(b"old result")
     output.mkdir()
-    stale = tmp_path / "stale"
-    stale.touch()
-    protected = output / "missing"
-    if kind == "symlink":
-        data = tmp_path / "source.txt"
-        data.write_text("source")
-        protected.symlink_to(data)
-        parent_alias = tmp_path / "mount"
-        parent_alias.symlink_to(output, target_is_directory=True)
-        protected = parent_alias / protected.name
-    request = {
-        "directory": str(tmp_path),
-        "protected_declarations": [[str(protected), "file" if kind == "symlink" else kind]],
-        "output_declarations": [[str(stale), "file"], [str(output), "tree"]],
-    }
-    with pytest.raises(ValueError, match="Directory output contains input/cache"):
+    protected, selected = [[str(source), "file"]], [[str(stale), "file"]]
+    request = {"directory": str(tmp_path), "protected_declarations": protected, "output_declarations": selected}
+    error, message = ValueError, "conflicts with input/cache"
+    if kind in ("hardlink", "symlink", "wildcard"):
+        alias = tmp_path / "alias.out"
+        if kind == "symlink":
+            alias.symlink_to(source)
+        else:
+            os.link(source, alias)
+        if kind == "wildcard":
+            protected[:] = [[str(tmp_path / "source*.dat"), "pattern"]] * 2
+        selected.append([str(alias), "file"])
+    elif kind in ("file", "tree", "descendant_alias"):
+        descendant = output / "missing"
+        if kind == "descendant_alias":
+            descendant.symlink_to(source)
+            alias = tmp_path / "mount"
+            alias.symlink_to(output, target_is_directory=True)
+            descendant = alias / descendant.name
+        protected[:] = [[str(descendant), "tree" if kind == "tree" else "file"]]
+        selected.append([str(output), "tree"])
+        message = "Directory output contains input/cache"
+    elif kind == "stat_error":
+        stat = os.stat
+        def inaccessible(path, *args, **kwargs):
+            if os.fspath(path) == str(source):
+                raise PermissionError("cannot inspect input")
+            return stat(path, *args, **kwargs)
+        monkeypatch.setattr(os, "stat", inaccessible)
+        error, message = PermissionError, "cannot inspect input"
+    else:
+        protected.clear()
+        if kind == "directory_alias":
+            alias = tmp_path / "alias"
+            alias.symlink_to(output, target_is_directory=True)
+            directory, message = str(alias), "symbolic link"
+        else:
+            directory = str(tmp_path) if kind == "root" else "//" + str(tmp_path).lstrip("/")
+            message = "working directory"
+        selected.append([directory, "tree"])
+    with pytest.raises(error, match=message):
         prepare_target_outputs(request)
     if kind == "tree":
         with pytest.raises(ValueError, match="Output stream conflicts"):
-            prepare_target_outputs(dict(request, output_declarations=[[str(stale), "file"]],
-                                        output_file=str(protected / "child")))
-    if kind == "symlink":
-        assert protected.is_symlink() and protected.read_text() == "source"
-    assert stale.exists() and output.is_dir()
-
-
-def test_input_stat_error_does_not_authorize_output_cleanup(tmp_path, monkeypatch):
-    source = tmp_path / "input.dat"
-    source.write_text("input")
-    output = tmp_path / "old.dat"
-    output.write_text("old")
-    original_stat = os.stat
-
-    def stat(path, *args, **kwargs):
-        if os.fspath(path) == str(source):
-            raise PermissionError("cannot inspect input")
-        return original_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", stat)
-    with pytest.raises(PermissionError, match="cannot inspect input"):
-        prepare_target_outputs({
-            "directory": str(tmp_path),
-            "protected_declarations": [[str(source), "file"]],
-            "output_declarations": [[str(output), "file"]],
-        })
-    assert output.read_text() == "old"
-
+            prepare_target_outputs(dict(request, output_declarations=selected[:1], output_file=str(descendant / "child")))
+    assert stale.read_bytes() == b"old result" and source.read_bytes() == b"input" and output.is_dir()
+    if kind in ("hardlink", "symlink", "wildcard"):
+        assert alias.read_bytes() == b"input"
+    if kind == "descendant_alias":
+        assert descendant.is_symlink() and descendant.read_bytes() == b"input"
 
 
 @pytest.mark.parametrize("kind, required, excluded, expected", [
@@ -332,25 +321,3 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind, mess
     assert failed.with_outputs(failed.outputs.publish_results(pending=("failed", "different error"))) is failed
     assert files.outputs.entries[0] is literal
     assert files.outputs.failed_declarations == (previous,)
-
-
-@pytest.mark.parametrize("kind", ["root", "double_slash", "symlink"])
-def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, kind):
-    actual = tmp_path / "actual"
-    actual.mkdir()
-    marker = actual / "keep"
-    marker.write_text("safe")
-    directory = tmp_path
-    if kind == "symlink":
-        directory = tmp_path / "alias"
-        directory.symlink_to(actual, target_is_directory=True)
-    path = "//" + str(directory).lstrip("/") if kind == "double_slash" else str(directory)
-    with pytest.raises(ValueError, match="symbolic link" if kind == "symlink" else "working directory"):
-        prepare_target_outputs({
-            "directory": str(tmp_path), "protected_declarations": [],
-            "stdin": None, "output_file": None, "error_file": None,
-            "output_declarations": [[path, "tree"]],
-        })
-    assert marker.read_text() == "safe"
-
-

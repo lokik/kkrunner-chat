@@ -486,40 +486,6 @@ def test_captured_directory_input_requires_current_members(tmp_path, change):
     assert outcome.input_file == (str(root) if change == "none" else None)
 
 
-@pytest.mark.parametrize("progress", ["unchanged", "changed", "available"])
-def test_interrupted_collection_keeps_confirmed_discovery_checkpoint(tmp_path, monkeypatch, progress):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    output.write_text("result")
-    record = manager.store.save(RunRecord.new(directory=tmp_path,
-        files=FileManifest.from_declarations(directory=tmp_path, output_file=output)))
-    record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    failure = KeyboardInterrupt("collection interrupted")
-
-    def interrupt(target, files, **kwargs):
-        if progress == "unchanged":
-            monkeypatch.setattr(RunRecord, "update_files",
-                                lambda *a, **k: pytest.fail("No changed progress to publish"))
-        else:
-            availability = ("failed", "partial transfer diagnostic") if progress == "changed" else ("available", None)
-            files = files.with_outputs(files.outputs.publish_results({str(output): {"availability": availability}}))
-        return files, failure
-
-    monkeypatch.setattr(file_session_module, "collect_results", interrupt)
-    with pytest.raises(KeyboardInterrupt) as caught:
-        manager.collect_files(record)
-    assert caught.value is failure
-    saved = manager.store.get(record.id)
-    assert (saved.state, saved.file_state) == (RunState.FINISHED, RunFileState.FINALIZING)
-    assert saved.files.outputs.declarations is None and saved.files.outputs.captured_at is None
-    assert saved.file_failure_phase is None
-    entry = saved.files.outputs.stdout
-    assert entry.availability_state == {"unchanged": "available", "changed": "failed", "available": "available"}[progress]
-    assert entry.availability_message == ("partial transfer diagnostic" if progress == "changed" else None)
-    with manager.store.observation_lock(saved):
-        pass
-
-
 @pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.FINALIZING),
     (False, RunFileState.READY), (True, RunFileState.POSTPROCESSING)])
 def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, historical, cancel_at):
@@ -569,6 +535,7 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
     ("checkpoint", True, KeyboardInterrupt, True),
     ("partial", False, OSError, True),
     ("partial", True, KeyboardInterrupt, False),
+    *(("interrupted_" + progress, True, KeyboardInterrupt, False) for progress in ("unchanged", "changed", "available")),
     ("capture", False, OSError, False),
     ("capture", False, OSError, True),
     ("claim", False, OSError, True),
@@ -627,14 +594,17 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     if stage == "checkpoint":
         monkeypatch.setattr(file_session_module, "collect_results",
                             lambda *a, **k: pytest.fail("No collection before a confirmed checkpoint"))
-    elif stage == "partial":
+    elif stage == "partial" or stage.startswith("interrupted_"):
         import asyncio
 
         def interrupted(target, files, **kwargs):
-            progress = files.with_outputs(files.outputs.publish_results({
-                str(output): {"availability": ("failed", "partial transfer diagnostic")},
-            }))
-            return progress, asyncio.CancelledError("collection interrupted")
+            if stage == "interrupted_unchanged":
+                monkeypatch.setattr(RunRecord, "update_files",
+                                    lambda *a, **k: pytest.fail("No changed progress to publish"))
+                return files, failure
+            availability = ("available", None) if stage == "interrupted_available" else ("failed", "partial transfer diagnostic")
+            progress = files.with_outputs(files.outputs.publish_results({str(output): {"availability": availability}}))
+            return progress, asyncio.CancelledError("collection interrupted") if stage == "partial" else failure
 
         monkeypatch.setattr(file_session_module, "collect_results", interrupted)
     elif phase == RunFileState.FAILED:
@@ -671,19 +641,23 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
 
     monkeypatch.setattr(LocalTarget, "call", call)
     with monkeypatch.context() as patch:
-        patch.setattr(records, "durable_write_json", interrupt)
+        if not stage.startswith("interrupted_"):
+            patch.setattr(records, "durable_write_json", interrupt)
         with pytest.raises(error_type) as caught:
             complete()
         assert caught.value is failure
 
-    assert len(attempts) == 1
-    assert attempts[0]["id"] == run_id
+    assert len(attempts) == (0 if stage.startswith("interrupted_") else 1)
+    if attempts:
+        assert attempts[0]["id"] == run_id
     saved = RunStore(manager.store.directory).get(run_id)
     assert (saved.state, saved.return_code) == (RunState.FINISHED, 0)
     assert saved.file_state == (phase if committed else previous)
     assert (saved.files.outputs.declarations is not None) == (stage in ("checkpoint", "validate_collection") and not committed)
-    if stage == "partial":
-        assert (saved.files.outputs.stdout.availability_message == "partial transfer diagnostic") is committed
+    if stage == "partial" or stage.startswith("interrupted_"):
+        changed = stage == "interrupted_changed" or stage == "partial" and committed
+        assert saved.files.outputs.stdout.availability_state == ("failed" if changed else "available")
+        assert saved.files.outputs.stdout.availability_message == ("partial transfer diagnostic" if changed else None)
     assert output.read_text() == "result\n"
     assert (saved.files.outputs.captured_at is not None) == (
         stage in ("claim", "retry_claim", "result") or stage == "capture" and committed
