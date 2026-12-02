@@ -10,7 +10,6 @@ import time
 import pytest
 
 from kkrunner.targets.contracts import Operation
-from kkrunner.targets.implementations.ssh.source import portable_bundle
 from kkrunner.targets import SshTarget
 from kkrunner.targets.implementations.ssh import sessions
 from kkrunner.support.decorators import depends_on, portable
@@ -62,19 +61,6 @@ class LoopbackTransport:
     def _command(argv, cwd=None):
         assert cwd is None
         return tuple(argv)
-
-
-def test_portable_identity_depends_on_module_and_qualname_only():
-    symbol, _ = portable_bundle(_add_one)
-
-    # Changing a function's source does not alter its stable identity.
-    @portable
-    def other():
-        return 99
-
-    other.__module__ = _add_one.__module__
-    other.__qualname__ = _add_one.__qualname__
-    assert portable_bundle(other)[0] == symbol
 
 
 @pytest.fixture

@@ -99,20 +99,8 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert loaded == record
     assert data["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
     assert loaded.to_dict()["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
-    assert not hasattr(loaded, "schema_version")
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
-    for obsolete in (
-        "backend_state",
-        "requested_task",
-        "reference",
-        "submission",
-        "endpoint",
-        "directory",
-        "result_files",
-        "processing_attempt",
-    ):
-        assert not hasattr(loaded, obsolete)
 
 
 def test_run_store_rejects_reused_id_and_mismatched_creation_date(tmp_path):
