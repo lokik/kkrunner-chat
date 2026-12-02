@@ -1057,10 +1057,13 @@ def test_manager_persists_frozen_members_before_transfer_and_retries_after_reloa
 
 def test_stale_native_status_keeps_frozen_plan(tmp_path):
     from dataclasses import replace
+    from kkrunner import RunStore, RunManager
+    from kkrunner.execution import ExecutionStatus
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
+    remote.mkdir()
     declared = FileManifest(
         outputs=OutputFiles(declarations=(FileEntry(local / "*.dat", remote / "*.dat", kind="pattern"),)),
         mapping=FileMapping(local, remote),
