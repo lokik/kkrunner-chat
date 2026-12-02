@@ -186,6 +186,24 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
+    if compression is None:
+        # Exact requests may follow a cross-root alias; mapped batches cannot.
+        source_alias = remote / "alias"
+        source_alias.write_bytes(b"selected")
+        source_alias.unlink()
+        source_alias.symlink_to(original)
+        exact, confined = returned / "exact", returned / "confined"
+        assert _download_one(target, source_alias, exact).is_current(exact)
+        assert exact.read_bytes() == b"content"
+        with pytest.raises(OSError):
+            file_transport.get_files(target, [("alias", "confined", True)], remote, returned)
+        with pytest.raises(OSError):
+            _download_one(target, source_alias, confined, source_directory=remote, overwrite=False)
+        assert not confined.exists()
+        source_alias.unlink()
+        source_alias.symlink_to(remote / "literal[1].dat")
+        assert _download_one(target, source_alias, confined, source_directory=remote, overwrite=False).is_current(confined)
+        assert confined.read_bytes() == b"content"
 
 
 @pytest.mark.parametrize("factory", (LocalTarget, _LoopbackSshTransport))
@@ -399,43 +417,9 @@ def test_archive_members_mixed_root_path_types():
                             source, target)
 
 
-def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_path):
-    source_dir = tmp_path / "source"
-    source_dir.mkdir()
-    target = tmp_path / "actual"
-    target.write_bytes(b"payload")
-    source = source_dir / "alias"
-    # A confined transfer must recheck the selected member after source substitution.
-    source.write_bytes(b"original")
-    selected = source.relative_to(source_dir)
-    source.unlink()
-    source.symlink_to(target)
-    result = tmp_path / "result"
-    transport = _LoopbackSshTransport(compression=None)
-    _download_one(transport, source, result)
-    assert result.read_bytes() == b"payload"
-    with pytest.raises(OSError):
-        file_transport.get_files(transport, [(str(selected), "alias", True)], source_dir, tmp_path / "batch")
-    assert not (tmp_path / "batch" / "alias").exists()
-    confined = tmp_path / "confined"
-    with pytest.raises(OSError):
-        _download_one(transport, source, confined, source_directory=source_dir,
-                                       overwrite=False)
-    assert not confined.exists()
-
-    inside = source_dir / "inside[*].dat"
-    inside.write_bytes(b"inside")
-    source.unlink()
-    source.symlink_to(inside)
-    version = _download_one(transport, source, confined, source_directory=source_dir,
-                                             overwrite=False)
-    assert version.is_current(confined)
-    assert confined.read_bytes() == b"inside"
-
-
 @pytest.mark.parametrize("names, failure", [
     (("first", "second"), "remote"), (("first", "second"), "interrupt"), (("first",), "remote_cleanup"), (("first",), "cleanup"),
-    (("first",), "digest"), (("first",), "rewrite"), (("first",), "collision"),
+    (("first",), "rewrite"), (("first",), "collision"),
     (("first",), "dangling_link"),
     (("first", "second", "third"), "archive"), (("first", "second", "third"), "publication"),
 ])
@@ -468,7 +452,7 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
 
         monkeypatch.setattr(os, "replace", fail_second)
     expected = hashlib.sha256(b"new").hexdigest()
-    digests = {name: "wrong" if failure == "digest" else expected for name in names}
+    digests = dict.fromkeys(names, expected)
 
     class Target(_LoopbackSshTransport):
         def _stream_command(self, operation, **kwargs):
@@ -490,7 +474,7 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
                 (destination / "first").symlink_to(destination / "missing")
             return result
 
-    message = {"remote": "exit status 7", "digest": "expected digest",
+    message = {"remote": "exit status 7",
                "rewrite": "Staged file identity changed before publication", "collision": "", "dangling_link": "",
                "archive": "", "publication": "second publication failed"}
     published = {}

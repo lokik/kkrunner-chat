@@ -63,18 +63,22 @@ async def observe_command(process, on_output):
     return await CommandTarget().follow(None, None, on_output)
 
 
+@pytest.mark.parametrize("confirmed, diagnostic", [
+    (True, "Warning: transport diagnostic"), (False, ""), (False, "SSH connection lost"),
+])
 @async_test
-async def test_framed_transport_preserves_output_and_receipt_despite_helper_failure():
+async def test_framed_transport_preserves_output_and_receipt_despite_helper_failure(confirmed, diagnostic):
+    terminal = {"state": "finished" if confirmed else "unknown", "return_code": 0 if confirmed else None}
     payload = (
         STREAM_MAGIC + _PROTOCOL.encode("out", b"stdout\n")
         + _PROTOCOL.encode("err", b"stderr\n")
-        + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0})
+        + _PROTOCOL.encode("terminal", terminal)
     )
     diagnostics = TemporaryFile()
     process = await asyncio.create_subprocess_exec(
         sys.executable, "-c",
         f"import os, sys; os.write(1, {payload!r}); os.close(1); "
-        "sys.stdin.buffer.read(); print('Warning: transport diagnostic', file=sys.stderr); sys.exit(2)",
+        f"sys.stdin.buffer.read(); print({diagnostic!r}, file=sys.stderr); sys.exit(2)",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=diagnostics,
     )
     chunks = []
@@ -82,10 +86,19 @@ async def test_framed_transport_preserves_output_and_receipt_despite_helper_fail
                             diagnostics=diagnostics, submitting=False)
     try:
         # Do not let Call.close() send EOF on behalf of the transport.
-        with pytest.raises(StreamProtocolError, match="status 2.*Warning: transport diagnostic"):
+        with pytest.raises(StreamProtocolError) as error:
             await asyncio.wait_for(asyncio.shield(call._task), 5)
+        message = "Remote stream helper exited with status 2"
+        if diagnostic:
+            message += "; remote transport diagnostic: " + diagnostic
+        assert str(error.value) == message
         assert chunks == [("out", b"stdout\n"), ("err", b"stderr\n")]
-        assert await call.wait() == decode_reply({"state": "finished", "return_code": 0})
+        if confirmed:
+            assert await call.wait() == decode_reply(terminal)
+        else:
+            with pytest.raises(StreamProtocolError) as repeated:
+                await call.wait()
+            assert str(repeated.value) == message
         assert process.stdin.is_closing() and diagnostics.closed
     finally:
         await call.close()
@@ -204,22 +217,6 @@ async def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tm
             await process.wait()
         if remote_id is not None:
             SupervisedBackend.cancel(remote_id)
-
-
-@pytest.mark.parametrize("diagnostic", [b"", b"SSH connection lost\n"])
-@async_test
-async def test_failed_framed_observer_reports_transport_diagnostic_once(diagnostic):
-    process = _FinishedCommand(
-        STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "unknown", "return_code": None}),
-        diagnostic, returncode=2,
-    )
-    with pytest.raises(StreamProtocolError) as error:
-        await observe_command(process, lambda *_: None)
-    expected = "Remote stream helper exited with status 2"
-    if diagnostic:
-        expected += "; remote transport diagnostic: SSH connection lost"
-    assert str(error.value) == expected
-    assert process.returncode == 2
 
 
 @pytest.mark.parametrize("accept_start, count", [(False, 1), (True, 2)])
