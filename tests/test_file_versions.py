@@ -3,6 +3,7 @@ from tests._helpers import named_outputs, ordinary_outputs
 
 from kkrunner.runs.records import RunRecord
 from kkrunner.files import OutputFiles
+from kkrunner.files.fingerprints import FileFingerprint
 import os
 
 import pytest
@@ -309,9 +310,9 @@ def test_cache_baselines_survive_only_until_successful_capture(tmp_path, failure
         FileEntry(tmp_path / "tree", "/remote/tree", kind="directory", availability_state="skipped"),
         FileEntry(tmp_path / "new-cache.dat", "/remote/new-cache.dat", availability_state="available"),
     )
-    baselines = {"/remote/cache.dat": (1, 2, 3, 4, 5, 6),
-                 "/remote/old-cache.dat": (2, 3, 4, 5, 6, 7),
-                 "/remote/tree": ("directory",)}
+    baselines = {"/remote/cache.dat": FileFingerprint(1, 2, 0o100644, 4, 5, 6),
+                 "/remote/old-cache.dat": FileFingerprint(2, 3, 0o100644, 5, 6, 7),
+                 "/remote/tree": FileFingerprint(1, 2, 0o40755, 0, 0, 0)}
     files = FileManifest(outputs=OutputFiles(declarations=None,members=(FileEntry(output, availability_state="available", version=version),), stdout_index=0, caches=caches, cache_baselines=tuple(baselines.items())))
     if failure == "transfer":
         files = files.with_outputs(files.outputs.publish_results({str(tmp_path / "cache.dat"): {"availability": ("failed", "download failed")}}))
@@ -503,7 +504,7 @@ def test_final_capture_publishes_versions_and_retires_baselines(tmp_path):
     remote_cache = FileEntry(remote_path="/remote/old-cache")
     unchanged = FileEntry(tmp_path / "cache", availability_state="available")
     files = FileManifest(outputs=OutputFiles(declarations=None,members=(output,), caches=(remote_cache, unchanged),
-                         cache_baselines=((remote_cache.remote_path, (1, 2)),)))
+                         cache_baselines=((remote_cache.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)),)))
     captured = snapshot_result_files(files, sync=False)
     assert captured.outputs.captured_at is not None
     assert ordinary_outputs(captured.outputs)[0].version.is_current(path)
@@ -554,7 +555,8 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
 
     path = tmp_path / "cache"
     path.write_text("contents")
-    signature = tuple(file_fingerprint(path))
+    signature = file_fingerprint(path)
+    directory = file_fingerprint(tmp_path)
     caches = (
         FileEntry(path, "/work/cache"),
         FileEntry(remote_path="/work/tree", kind="directory"),
@@ -562,14 +564,16 @@ def test_cache_baselines_round_trip_as_immutable_observations(tmp_path):
     store = RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(store=store,
         directory=tmp_path, files=FileManifest(outputs=OutputFiles(caches=caches,
-            cache_baselines=(("/work/cache", signature), ("/work/tree", ("directory",))))),
+            cache_baselines=(("/work/cache", signature), ("/work/tree", directory)))),
     ))
     encoded = json.loads(json.dumps(record.to_dict()))
     assert encoded["files"]["outputs"]["cache_baselines"] == [
-        ["/work/cache", list(signature)], ["/work/tree", ["directory"]],
+        ["/work/cache", list(signature)], ["/work/tree", list(directory)],
     ]
-    assert store.get(record.id).files.outputs == record.files.outputs
-    with pytest.raises(TypeError, match="tuple"):
+    restored = store.get(record.id).files.outputs
+    assert restored == record.files.outputs
+    assert all(isinstance(value, FileFingerprint) for _, value in restored.cache_baselines)
+    with pytest.raises(TypeError, match="fingerprint"):
         OutputFiles(cache_baselines=(("/work/cache", list(signature)),))
     encoded["files"]["outputs"]["cache_baselines"][0][1] = "invalid"
     with pytest.raises(TypeError, match="array"):

@@ -38,7 +38,7 @@ def transfer_log(monkeypatch):
 
     def observe(operation, direction, entries):
         def transfer(target, files, source_directory, destination_directory, **kwargs):
-            files = files if isinstance(files, (str, Path)) else tuple(files)
+            files = tuple(files)
             pairs = observed_pairs(files, source_directory, destination_directory)
             entries.extend(pairs)
             log.batches.append((direction, tuple(pairs), kwargs))
@@ -59,11 +59,11 @@ class _OperationLoopbackTransport(LoopbackFileTransfer):
 
 
 def observed_pairs(files, source_directory, destination_directory):
-    from kkrunner.files.transfer import relative_file_map
+    from kkrunner.files.transfer import archive_file_maps
 
     source, destination = Path(source_directory), Path(destination_directory)
-    return [(source / first, destination / second)
-            for second, first in relative_file_map(files, source, destination).items()]
+    members, _, _ = archive_file_maps(files, source, destination)
+    return [(source / first, destination / second) for second, first in members.items()]
 
 
 def _processed_run(executor, spec):
@@ -345,7 +345,7 @@ def test_remote_output_policies_for_files_trees_and_caches(tmp_path, policy, tra
             result = super().call(operation, *args, **kwargs)
             if operation.resolve() is _query_files:
                 queries.append((tuple(args[0]), kwargs.get("digest", False)))
-                hashed.extend(item["path"] for item in result if "digest" in item)
+                hashed.extend(path for path, item in result.items() if "digest" in item)
             return result
 
     local = tmp_path / "local/calculation"
@@ -1090,10 +1090,10 @@ def test_initial_cache_directory_baselines_are_captured_in_one_operation(tmp_pat
     assert len(queries) == 1 and queries[0][1] == {}
     before = dict(staged_files.outputs.cache_baselines)
     assert before == {
-        **{str(remote / name): ("directory",) for name in ("first", "second")},
-        **{str(remote / name / "data"): tuple(file_fingerprint(remote / name / "data"))
+        **{str(remote / name): file_fingerprint(remote / name) for name in ("first", "second")},
+        **{str(remote / name / "data"): file_fingerprint(remote / name / "data")
            for name in ("first", "second")},
-        str(remote / "first" / "late"): tuple(file_fingerprint(remote / "first" / "late")),
+        str(remote / "first" / "late"): file_fingerprint(remote / "first" / "late"),
     }
 
 @pytest.mark.parametrize("policy", (FileSyncPolicy.CHANGED, FileSyncPolicy.NEVER))
@@ -1142,8 +1142,8 @@ def test_staged_input_and_cache_directories_share_one_discovery(tmp_path, policy
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
     assert dict(staged_files.outputs.cache_baselines) == (
-        {str(remote / "cache-only"): ("directory",),
-         str(remote / "cache-only" / "data"): tuple(file_fingerprint(remote / "cache-only" / "data"))}
+        {str(remote / "cache-only"): file_fingerprint(remote / "cache-only"),
+         str(remote / "cache-only" / "data"): file_fingerprint(remote / "cache-only" / "data")}
         if policy == FileSyncPolicy.CHANGED else {}
     )
 
@@ -1169,8 +1169,8 @@ def test_cache_tree_baselines_follow_path_components_and_overlap(tmp_path):
         session.record, spec=spec, sync=False,
     )
     assert dict(captured.outputs.cache_baselines) == {
-        **{str(remote / name): ("directory",) for name in ("tree", "tree/nested")},
-        **{str(remote / name / "data"): tuple(file_fingerprint(remote / name / "data"))
+        **{str(remote / name): file_fingerprint(remote / name) for name in ("tree", "tree/nested")},
+        **{str(remote / name / "data"): file_fingerprint(remote / name / "data")
            for name in ("tree", "tree/nested")},
     }
     assert {entry.remote_path for entry in captured.inputs if entry.kind == "file"} == {
@@ -1208,7 +1208,7 @@ def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
     assert calls[0][1]["digest"] == {str(remote / "input[1].dat"): None}
     assert input_version(staged_files, local / "input[1].dat").digest == file_digest(remote / "input[1].dat")
     assert dict(staged_files.outputs.cache_baselines) == {
-        str(remote / "cache-one.dat"): tuple(file_fingerprint(remote / "cache-one.dat")),
+        str(remote / "cache-one.dat"): file_fingerprint(remote / "cache-one.dat"),
     }
 
 
@@ -1402,8 +1402,8 @@ def test_retained_cache_and_input_trees_use_regular_file_identities(tmp_path):
         local / name / "data": file_digest(remote / name / "data") for name in names[:2]
     }
     assert dict(staged_files.outputs.cache_baselines) == {
-        str(remote / names[2]): ("directory",),
-        str(remote / names[2] / "data"): tuple(file_fingerprint(remote / names[2] / "data")),
+        str(remote / names[2]): file_fingerprint(remote / names[2]),
+        str(remote / names[2] / "data"): file_fingerprint(remote / names[2] / "data"),
     }
 
 
@@ -1543,8 +1543,8 @@ def test_cache_directory_uses_member_baseline(tmp_path, monkeypatch, policy, bas
     caches = (FileEntry(local, remote, kind="tree"),)
     baselines = {}
     if baseline_exists:
-        baselines = {str(remote): ("directory",),
-                     str(remote / "data"): tuple(file_fingerprint(remote / "data"))}
+        baselines = {str(remote): file_fingerprint(remote),
+                     str(remote / "data"): file_fingerprint(remote / "data")}
     if changed:
         (remote / "data").write_bytes(b"changed cache")
 
@@ -1585,8 +1585,8 @@ def test_cache_directory_collects_only_changed_members(tmp_path, transfer_log):
         (tree / "changed").write_text("old")
     mapping = FileMapping(tmp_path, tmp_path)
     caches = (FileEntry(local, remote, kind="tree"),)
-    baselines = {str(remote): ("directory",),
-                 **{str(remote / name): tuple(file_fingerprint(remote / name))
+    baselines = {str(remote): file_fingerprint(remote),
+                 **{str(remote / name): file_fingerprint(remote / name)
                     for name in ("same", "changed")}}
 
     files = FileManifest(outputs=OutputFiles(caches=caches,
@@ -1726,8 +1726,8 @@ def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeyp
     else:
         assert auxiliary is None
     before = dict(staged_files.outputs.cache_baselines)
-    assert before == {str(remote / "cache"): ("directory",),
-                      str(remote / "cache" / "data"): tuple(file_fingerprint(remote / "cache" / "data"))}
+    assert before == {str(remote / "cache"): file_fingerprint(remote / "cache"),
+                      str(remote / "cache" / "data"): file_fingerprint(remote / "cache" / "data")}
 
 
 @pytest.mark.parametrize("kind", ["file", "directory"])
@@ -1854,7 +1854,7 @@ def test_outstanding_input_digests_and_cache_baselines_share_one_observation(tmp
     }
     baselines = dict(staged_files.outputs.cache_baselines)
     assert baselines == {
-        str(remote / name): tuple(file_fingerprint(remote / name))
+        str(remote / name): file_fingerprint(remote / name)
         for name in (names[0], names[2], names[3])
     }
 
@@ -1964,8 +1964,8 @@ def test_observed_transfers_keep_the_actual_batch(tmp_path, monkeypatch, transfe
     monkeypatch.setattr(LoopbackFileTransfer, "get_file", unexpected)
 
     def check():
-        transport.put_files(target, names, source, remote)
-        transport.get_files(target, names, remote, destination)
+        transport.put_files(target, ((name, name, True) for name in names), source, remote)
+        transport.get_files(target, ((name, name, True) for name in names), remote, destination)
 
     check()
     assert operations == [receive_and_publish_archive, send_archive]

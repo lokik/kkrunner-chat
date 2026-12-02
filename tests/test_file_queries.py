@@ -185,14 +185,14 @@ def test_digest_query_does_not_publish_mixed_file_observations(tmp_path, monkeyp
         return opened
 
     monkeypatch.setattr(queries, "open_regular_file", changed_during_hash)
-    reply, = queries.query_files([str(path)], digest=True)
+    reply = queries.query_files([str(path)], digest=True)[str(path)]
     assert "digest" not in reply
     if change == "disappear":
         assert reply["status"] == "missing"
     else:
         assert reply["status"] == "error"
         with pytest.raises(OSError, match="changed while observing") as error:
-            queries.checked_files([reply])
+            queries.checked_files({str(path): reply})
         assert error.value.errno == errno.EAGAIN
 
 
@@ -220,7 +220,7 @@ def test_digest_cannot_describe_an_unrelated_opened_file(tmp_path, monkeypatch, 
     elif operation == "state":
         assert replace(captured, fingerprint=None).state(path) is FileState.OVERWRITTEN
     elif operation == "query":
-        reply, = queries.query_files([str(path)], digest=True)
+        reply = queries.query_files([str(path)], digest=True)[str(path)]
         assert reply["status"] == "error"
         assert reply["error"]["errno"] == errno.EAGAIN
         assert "digest" not in reply
@@ -250,7 +250,7 @@ def test_open_regular_file_rejects_fifo_substitution_without_blocking(tmp_path, 
 
     monkeypatch.setattr(os, "open", replace_before_open)
     if operation == "query":
-        reply, = queries.query_files([str(path)], digest=True)
+        reply = queries.query_files([str(path)], digest=True)[str(path)]
         assert reply["status"] == "error" and "digest" not in reply
         assert reply["error"]["errno"] == errno.EINVAL
     else:
@@ -291,13 +291,13 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch):
         yield from paths[1:]
 
     results = queries.query_files(sources(), digest=True)
-    assert [item["path"] for item in results] == list(dict.fromkeys(paths))
+    assert list(results) == list(dict.fromkeys(paths))
     assert calls == [str(first), str(second)]
     assert stats == list(map(str, (first, first, missing, second, second, denied)))
-    assert results[1] == {"path": str(missing), "status": "missing"}
-    assert results[3]["status"] == "error"
-    assert results[3]["error"]["errno"] == errno.EACCES
-    assert results[2]["digest"] == queries.file_digest(second)
+    assert results[str(missing)] == {"status": "missing"}
+    assert results[str(denied)]["status"] == "error"
+    assert results[str(denied)]["error"]["errno"] == errno.EACCES
+    assert results[str(second)]["digest"] == queries.file_digest(second)
 
 
 def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
@@ -310,18 +310,17 @@ def test_batch_metadata_missing_types_and_nanoseconds(tmp_path):
     broken.symlink_to(tmp_path / "missing")
     paths = [regular, tmp_path, alias, broken, tmp_path / "missing"]
     results = queries.query_files(paths, digest=True)
-    assert [item["path"] for item in results] == list(map(str, paths))
-    assert results[0] == {
-        "path": str(regular),
+    assert list(results) == list(map(str, paths))
+    assert results[str(regular)] == {
         "status": "ok",
         "fingerprint": list(queries.stat_identity(regular.stat())),
         "digest": hashlib.sha256(b"contents").hexdigest(),
     }
-    assert results[0]["fingerprint"][3:5] == [8, regular.stat().st_mtime_ns]
-    assert stat.S_ISDIR(results[1]["fingerprint"][2])
-    assert stat.S_ISREG(results[2]["fingerprint"][2])  # stat follows links
-    assert results[3:] == [{"path": str(path), "status": "missing"} for path in paths[3:]]
-    assert queries.query_files([]) == []
+    assert results[str(regular)]["fingerprint"][3:5] == [8, regular.stat().st_mtime_ns]
+    assert stat.S_ISDIR(results[str(tmp_path)]["fingerprint"][2])
+    assert stat.S_ISREG(results[str(alias)]["fingerprint"][2])  # stat follows links
+    assert all(results[str(path)] == {"status": "missing"} for path in paths[3:])
+    assert queries.query_files([]) == {}
 
 
 @pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO, errno.ENOTDIR])
@@ -336,9 +335,9 @@ def test_batch_keeps_errors_separate_from_missing(tmp_path, monkeypatch, error_n
 
     monkeypatch.setattr(queries.os, "stat", failing_stat)
     results = queries.query_files([bad, str(tmp_path / "missing")])
-    assert results[0]["status"] == "error"
-    assert results[0]["error"]["errno"] == error_number
-    assert results[1]["status"] == "missing"
+    assert results[bad]["status"] == "error"
+    assert results[bad]["error"]["errno"] == error_number
+    assert results[str(tmp_path / "missing")]["status"] == "missing"
     with pytest.raises(OSError) as error:
         queries.checked_files(results)
     assert error.value.errno == error_number
@@ -358,17 +357,17 @@ def test_query_batch_and_discovery_unusual_names(tmp_path, factory):
     def check():
         transport = factory()
         results = query_target_files(transport, paths)
-        assert [item["path"] for item in results] == list(map(str, paths))
-        assert all(item["status"] == "ok" and item["fingerprint"].size == 4 for item in results)
+        assert list(results) == list(map(str, paths))
+        assert all(item["status"] == "ok" and item["fingerprint"].size == 4 for item in results.values())
         for source in (paths[0], str(paths[0]), os.fsencode(paths[0])):
-            assert query_target_files(transport, source) == results[:1]
+            assert query_target_files(transport, source) == {str(paths[0]): results[str(paths[0])]}
         assert query_target_files(transport, iter(paths)) == results
         matches = _matching_paths(transport, ["**/*.dat", "a b.dat", "absent*.dat"], tmp_path)
         assert matches == tuple(sorted(map(str, [*paths, tmp_path / "nested" / "deep.dat"])))
         assert _matching_paths(transport, ["missing", "empty*.dat"], tmp_path) == ()
         missing, directory, regular = query_target_files(
             transport, [tmp_path / "missing", tmp_path / "directory.dat", paths[0]], digest=True,
-        )
+        ).values()
         assert missing["status"] == "missing" and "digest" not in missing
         assert stat.S_ISDIR(directory["fingerprint"].mode) and "digest" not in directory
         assert isinstance(regular["fingerprint"], FileFingerprint)
@@ -426,13 +425,13 @@ def test_ssh_single_file_transfer_preserves_nanoseconds_and_atomic_publication(t
     def check():
         transport = _LoopbackSshTransport()
         from kkrunner.files.transport import get_files, put_files
-        put_files(transport, [(source.name, remote.name)], source.parent, remote.parent)
+        put_files(transport, [(source.name, remote.name, True)], source.parent, remote.parent)
         assert remote.read_bytes() == source.read_bytes()
         assert remote.stat().st_mtime_ns == source.stat().st_mtime_ns
-        get_files(transport, [(remote.name, destination.name)], remote.parent, destination.parent)
+        get_files(transport, [(remote.name, destination.name, True)], remote.parent, destination.parent)
         assert destination.read_bytes() == source.read_bytes()
         assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
-        received, = query_target_files(transport, [remote], digest=True)
+        received = query_target_files(transport, [remote], digest=True)[str(remote)]
         assert received["digest"] == hashlib.sha256(b"payload").hexdigest()
         assert not list(remote.parent.glob(".*.tmp"))
 
@@ -445,7 +444,7 @@ def test_special_file_metadata_does_not_open_fifo(tmp_path):
     path = tmp_path / "fifo"
     os.mkfifo(path)
     assert stat.S_ISFIFO(path.stat().st_mode)
-    item, = queries.query_files([path], digest=True)
+    item = queries.query_files([path], digest=True)[str(path)]
     assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
 
 
@@ -462,7 +461,7 @@ def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
         transport = _LoopbackSshTransport()
         assert _matching_paths(transport, "*.dat", alias) == (str(alias / "file.dat"),)
         from kkrunner.files.transport import get_files
-        transfers = get_files(transport, "file.dat", alias, destination)
+        transfers = get_files(transport, [("file.dat", "file.dat", True)], alias, destination)
         version = transfers[str(destination / "file.dat")]
         assert version.digest == hashlib.sha256(b"payload").hexdigest()
         assert version.is_current(destination / "file.dat")
@@ -519,7 +518,7 @@ def test_cache_observation_batches_members_without_hashing_contents(tmp_path, po
              str(remote), {}),
         ]
         assert dict(staged.outputs.cache_baselines) == {
-            str(remote / name): queries.stat_identity((remote / name).stat()) for name in names
+            str(remote / name): queries.FileFingerprint.from_stat((remote / name).stat()) for name in names
         }
         return
     session = attached_file_fixture(session.target, staged)
@@ -671,7 +670,7 @@ def test_discovery_expands_each_normalized_pattern_once(tmp_path, monkeypatch):
 
     # Exact unrooted queries use the same unique membership contract.
     exact = str(tmp_path / "one.dat")
-    assert [item["path"] for item in queries.query_files([exact, exact])] == [exact]
+    assert list(queries.query_files([exact, exact])) == [exact]
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
@@ -680,10 +679,10 @@ def test_exact_query_preserves_distinct_lexical_names_in_first_seen_order(tmp_pa
     source.write_text("data")
     alias.symlink_to(source)
     entries = query_target_files(factory(), [alias, missing, source, alias, missing], digest=True)
-    assert [(item["path"], item["status"]) for item in entries] == [
+    assert [(path, item["status"]) for path, item in entries.items()] == [
         (str(alias), "ok"), (str(missing), "missing"), (str(source), "ok"),
     ]
-    assert entries[0]["digest"] == entries[2]["digest"]
+    assert entries[str(alias)]["digest"] == entries[str(source)]["digest"]
 
 
 def test_remote_input_versions_capture_only_regular_members(tmp_path):
@@ -766,8 +765,8 @@ def test_query_accepts_single_pass_sources(tmp_path, factory):
         yield first
 
     items = query_target_files(factory(), sources())
-    assert [item["path"] for item in items] == [str(first), str(second)]
-    assert all(item["status"] == "ok" for item in items)
+    assert list(items) == [str(first), str(second)]
+    assert all(item["status"] == "ok" for item in items.values())
 
 
 def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
@@ -808,10 +807,10 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
     result = query_target_files(factory(),
         paths, digest={paths[0]: 4, paths[1]: 5, paths[2]: None, paths[4]: None},
     )
-    assert [item["path"] for item in result] == paths
-    assert {item["path"] for item in result if "digest" in item} == {paths[0], paths[2]}
-    assert result[-1]["status"] == "missing"
-    assert result[0]["digest"] == result[2]["digest"] == hashlib.sha256(b"data").hexdigest()
+    assert list(result) == paths
+    assert {path for path, item in result.items() if "digest" in item} == {paths[0], paths[2]}
+    assert result[paths[-1]]["status"] == "missing"
+    assert result[paths[0]]["digest"] == result[paths[2]]["digest"] == hashlib.sha256(b"data").hexdigest()
 
 
 
@@ -835,10 +834,10 @@ def test_discovery_evidence_uses_same_membership_for_tree_pattern_and_literal(tm
         [(str(file), "file")], [(str(file), "file")], [],
     ]
     assert set(evidence) == {str(tree), str(tree / ".hidden"), str(tree / "empty"), str(file)}
-    assert tuple(evidence[str(tree)][0]) == ("directory",)
-    assert tuple(evidence[str(file)][0]) == queries.stat_identity(file.stat())
-    assert evidence[str(file)][1] == hashlib.sha256(b"data").hexdigest()
-    assert all(digest is None for path, (_, digest) in evidence.items() if path != str(file))
+    assert evidence == factory().call(Operation.standalone(queries.query_files),
+                                     list(evidence), digest={str(file): None})
+    assert evidence[str(file)]["digest"] == hashlib.sha256(b"data").hexdigest()
+    assert all("digest" not in item for path, item in evidence.items() if path != str(file))
 
 
 def test_discovery_evidence_does_not_repeat_tree_member_observations(tmp_path, monkeypatch):
@@ -856,7 +855,7 @@ def test_discovery_evidence_does_not_repeat_tree_member_observations(tmp_path, m
         [(str(tmp_path), "tree"), ("*.dat", "pattern"), ("a.dat", "file")],
         root=tmp_path, digest={},
     )
-    assert len(evidence) == 3 and len(observations) == 2
+    assert len(evidence) == 3 and len(observations) == 3
     assert groups[-1] == [(str(tmp_path / "a.dat"), "file")]
 
 

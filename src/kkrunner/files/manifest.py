@@ -11,6 +11,7 @@ import posixpath
 from typing import Optional
 
 from kkrunner.files.versions import FileState, FileVersion, directory_state
+from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.files.paths import normalized_local_path, relative_local_path
 
 
@@ -197,14 +198,14 @@ class OutputFiles:
     stderr_index: Optional[int] = field(default=None, kw_only=True)
     failed_declarations: tuple[FileEntry, ...] = field(default=(), kw_only=True)
     # Pre-launch target evidence used only for cache synchronization.
-    cache_baselines: tuple[tuple[str, tuple], ...] = field(default=(), kw_only=True)
+    cache_baselines: tuple[tuple[str, FileFingerprint], ...] = field(default=(), kw_only=True)
     captured_at: Optional[str] = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if type(self.cache_baselines) is not tuple or any(
                 type(item) is not tuple or len(item) != 2 or not isinstance(item[0], str)
-                or type(item[1]) is not tuple for item in self.cache_baselines):
-            raise TypeError("Cache baselines must be a tuple of pathname/signature tuples")
+                or not isinstance(item[1], FileFingerprint) for item in self.cache_baselines):
+            raise TypeError("Cache baselines must contain pathname/fingerprint pairs")
         if type(self.failed_declarations) is not tuple:
             raise TypeError("OutputFiles.failed_declarations must be a tuple")
         if any(entry.kind not in ("pattern", "tree")
@@ -541,8 +542,8 @@ class FileManifest:
                 if not isinstance(observations, (list, tuple)) or any(
                         not isinstance(item, (list, tuple)) or len(item) != 2
                         or not isinstance(item[1], (list, tuple)) for item in observations):
-                    raise TypeError("Recorded cache baselines must be pathname/signature arrays")
-                outputs["cache_baselines"] = tuple((path, tuple(signature)) for path, signature in observations)
+                    raise TypeError("Recorded cache baselines must be pathname/fingerprint arrays")
+                outputs["cache_baselines"] = tuple((path, FileFingerprint(*fingerprint)) for path, fingerprint in observations)
             fields["outputs"] = OutputFiles(**outputs)
         if fields.get("mapping") is not None:
             fields["mapping"] = FileMapping(**fields["mapping"])

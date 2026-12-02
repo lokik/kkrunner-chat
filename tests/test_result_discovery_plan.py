@@ -341,7 +341,7 @@ def test_cache_baseline_is_only_synchronization_evidence(tmp_path, failed):
     declaration = FileEntry(local / "cache-*", remote / "cache-*", kind="pattern")
     old, new = remote / "cache-old", remote / "cache-new"
     old.write_text("old")
-    baseline = ((str(old), tuple(file_fingerprint(old))),)
+    baseline = ((str(old), file_fingerprint(old)),)
     files = FileManifest(outputs=OutputFiles(caches=(declaration,), cache_baselines=baseline))
     assert tuple(files.namespace_entries()) == (declaration,)
     assert not deletion_candidates(files, remote=True)

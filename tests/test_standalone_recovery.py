@@ -228,7 +228,8 @@ def test_failed_download_can_resume_without_job(tmp_path, monkeypatch):
     fail_download = True
 
     def get_files(target, files, *args, **kwargs):
-        if fail_download and any(str(source).endswith("answer.txt") for source, _ in files):
+        files = tuple(files)
+        if fail_download and any(str(source).endswith("answer.txt") for source, _, _ in files):
             raise OSError("interrupted download")
         return original_get_files(target, files, *args, **kwargs)
 

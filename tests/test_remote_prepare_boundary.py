@@ -132,7 +132,7 @@ def test_remote_file_preparation_uses_validated_manifest(tmp_path):
         def call(self, operation, *args, **kwargs):
             from kkrunner.files.queries import query_files
             if operation.resolve() is query_files:
-                return {} if kwargs.get("grouped") else ()
+                return {path: {"status": "missing"} for path in args[0]}
             return super().call(operation, *args, **kwargs)
 
     client = execution_configuration("kkrunner", target=NoTransferTransport("cluster"))

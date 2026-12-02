@@ -6,7 +6,7 @@ from tempfile import TemporaryFile
 
 from kkrunner.targets import LocalTarget
 from kkrunner.files.transport import get_files as download_files, put_files as upload_files
-from kkrunner.files.transfer import relative_file_map, transfer_path
+from kkrunner.files.transfer import archive_file_maps, transfer_path
 from kkrunner.files.transport import query_target_files
 
 
@@ -34,22 +34,22 @@ class LoopbackFileTransfer(LocalTarget):
             stream.seek(0)
             return stream_to(stream=stream)
 
-    def put_file(self, source, destination, **kwargs):
+    def put_file(self, source, destination, *, digest=True, **kwargs):
         source, destination = Path(source).absolute(), Path(destination).absolute()
         uploaded = upload_files(
-            LoopbackFileTransfer(), [(source, destination.name)],
+            LoopbackFileTransfer(), [(source, destination.name, digest)],
             source.anchor, destination.parent, **kwargs,
         )
         digest, = uploaded.values()
         return digest
 
-    def get_file(self, source, destination, *, source_directory=None, **kwargs):
+    def get_file(self, source, destination, *, source_directory=None, expected_digest=None, digest=True, **kwargs):
         source, destination = Path(source), Path(destination).absolute()
         if source_directory is None:
             source = source.absolute()
             source_directory = source.anchor
         downloaded = download_files(
-            LoopbackFileTransfer(), [(source, destination.name)],
+            LoopbackFileTransfer(), [(source, destination.name, expected_digest if expected_digest is not None else digest)],
             source_directory, destination.parent, **kwargs,
         )
         version, = downloaded.values()
@@ -58,7 +58,7 @@ class LoopbackFileTransfer(LocalTarget):
     def _transfer_files(self, files, source_directory, destination_directory, transfer, *, published=None):
         source_root = Path(source_directory).expanduser().resolve()
         destination_root = Path(destination_directory).expanduser().resolve()
-        pairs = relative_file_map(files, source_root, destination_root)
+        pairs, _, _ = archive_file_maps(files, source_root, destination_root)
         result = {}
         for destination, source in pairs.items():
             source = transfer_path(source_root, source, source=True)

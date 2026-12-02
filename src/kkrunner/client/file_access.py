@@ -63,14 +63,12 @@ def download_result_files(target, transfers, *, source_directory, destination_di
     """Publish verified receipts for one destination plan."""
     if not transfers:
         return
-    received, expected_digests, pairs = {}, {}, []
+    received, members = {}, []
     error = batch_error = None
     try:
         for path, (remote, expected, _) in transfers.items():
             if remote is not None:
-                pairs.append((remote, path))
-                if expected is not None:
-                    expected_digests[path] = expected
+                members.append((remote, path, expected if expected is not None else digest))
                 continue
             try:
                 if (directory_entry_path(path) != path or expected is None
@@ -82,12 +80,11 @@ def download_result_files(target, transfers, *, source_directory, destination_di
                 received[path] = current
             except (OSError, ValueError) as exc:
                 received[path] = str(exc)
-        if pairs:
+        if members:
             transport.get_files(
-                target, pairs,
+                target, members,
                 source_directory=source_directory, destination_directory=destination_directory,
-                results=received, digest=digest, overwrite=overwrite,
-                expected_digests=expected_digests, best_effort=best_effort,
+                results=received, overwrite=overwrite, best_effort=best_effort,
             )
     except (OSError, SubprocessError, RuntimeError) as exc:
         if not best_effort:
