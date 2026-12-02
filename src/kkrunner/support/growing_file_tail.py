@@ -307,7 +307,8 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
                              if task is not None]
                     done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     if waiting in done:
-                        waiting.result()  # A failed native wait is not a reader error.
+                        facts = waiting.result()
+                        waiting = None
                     if tail in done:
                         drained = tail.result()
                         tail = None
@@ -323,7 +324,7 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
                             if native_pending():
                                 cancel()
                         elif command == b"complete" and completion is False:
-                            if waiting.done():
+                            if not native_pending():
                                 raise ValueError("Duplicate observation completion")
                             waiting.set_result({})
                         elif command == b"follow":

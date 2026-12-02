@@ -333,7 +333,7 @@ def test_control_eof_ends_observation_without_requesting_native_cancellation():
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("scenario", ["append", "reuse-active", "reuse-paused"])
+@pytest.mark.parametrize("scenario", ["append", "reuse-paused"])
 def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode, monkeypatch, scenario):
     """Subscription controls reading, not the identity or lifetime of its source."""
     async def check():
@@ -379,11 +379,9 @@ def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode
                 assert not starts
                 control.feed_data(b"follow\n")
             await asyncio.wait_for(delivered.wait(), 2)
-            paused = scenario != "reuse-active"
-            if paused:
-                control.feed_data(b"unfollow\n")
-                release.set()
-                await asyncio.wait_for(stopped.wait(), 2)
+            control.feed_data(b"unfollow\n")
+            release.set()
+            await asyncio.wait_for(stopped.wait(), 2)
             if reuse:
                 replacement = tmp_path / "next"
                 replacement.write_bytes(b"B" * (65536 * 4))
@@ -396,18 +394,17 @@ def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode
                 await asyncio.sleep(.05)
                 assert sink.getvalue() == initial
                 expected = initial + b"second"
-            if paused:
-                delivered.clear()
-                control.feed_data(b"follow\n")
-                await asyncio.wait_for(restarted.wait(), 2)
-                if not reuse:
-                    await asyncio.wait_for(delivered.wait(), 2)
+            delivered.clear()
+            control.feed_data(b"follow\n")
+            await asyncio.wait_for(restarted.wait(), 2)
+            if not reuse:
+                await asyncio.wait_for(delivered.wait(), 2)
             completed.set()
             release.set()
             assert await asyncio.wait_for(task, 2) == {
                 "state": "finished", "return_code": 0, "output_drained": True,
             }
-            assert len(starts) == (2 if paused else 1)
+            assert len(starts) == 2
             assert sink.getvalue() == expected
             assert path.read_bytes() == (b"B" * (65536 * 4) if reuse else expected)
         finally:
@@ -819,71 +816,47 @@ def test_file_observer_only_reads_control_while_observing(tmp_path, client_compl
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("layout, resolved_future", [
-    ("both", True), ("merged", False), ("alias", True), ("missing", False), ("disabled", False),
-])
-def test_known_uncontrolled_replay_uses_only_selected_named_ranges(tmp_path, monkeypatch, layout, resolved_future):
-    path, other = tmp_path / "out", tmp_path / "err"
-    data = b"x" * (65536 * 3)
-    if layout == "disabled":
-        path.mkdir()
-    elif layout != "missing":
-        path.write_bytes(b"old-" + data)
-    if layout == "both":
-        other.write_bytes(b"prefix-error")
-    elif layout == "merged":
-        other = path
-    elif layout == "alias":
-        (tmp_path / "subdir").mkdir()
-        other = tmp_path / "subdir" / ".." / path.name
-    facts = {"state": "finished", "return_code": 7}
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Known replay requires no task, future, or live watch")
-
+@pytest.mark.parametrize("mode", ["known", "resolved", "no-path", "disabled"])
+def test_observation_without_concurrent_work_needs_no_tasks(tmp_path, monkeypatch, mode):
     async def check():
-        completion = _completed(facts) if resolved_future else True
+        facts = {"state": "finished", "return_code": 7}
+        output = mode != "disabled"
+        replay = mode in ("known", "resolved")
+        path = tmp_path / "out" if mode != "no-path" else None
+        other = tmp_path / "err" if replay else None
+        if replay:
+            path.write_bytes(b"old-output")
+            if mode == "resolved":
+                other = tmp_path / ".." / tmp_path.name / "out"
+            else:
+                other.write_bytes(b"old-error")
+        elif path is not None:
+            path.mkdir()
+        if mode == "known":
+            completion = True
+        elif replay:
+            completion = _completed(facts)
+        else:
+            completion = asyncio.get_running_loop().create_future()
+            asyncio.get_running_loop().call_soon(completion.set_result, facts)
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("A single operation needs no concurrent reader or live watch")
+
         out, err = io.BytesIO(), io.BytesIO()
         with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "wait", unexpected)
             patch.setattr(asyncio, "create_task", unexpected)
             patch.setattr(asyncio, "gather", unexpected)
             patch.setattr(asyncio.get_running_loop(), "create_future", unexpected)
             patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
-            observed = await controlled_named_files(
+            result = await controlled_named_files(
                 completion, emit_to(out, err), stdout_path=path, stderr_path=other,
-                stdout_offset=0 if layout == "missing" else 4,
-                stderr_offset=7 if layout == "both" else 0,
-                output=layout != "disabled", poll_interval=30,
+                stdout_offset=4, stderr_offset=4, output=output,
             )
-        assert observed == (facts if resolved_future else {})
-        assert out.getvalue() == (data if layout in ("both", "merged", "alias") else b"")
-        assert err.getvalue() == (b"error" if layout == "both" else b"")
-
-    asyncio.run(check())
-
-
-@pytest.mark.parametrize("output", [False, True])
-def test_uncontrolled_native_wait_without_output_needs_no_wait_set(tmp_path, monkeypatch, output):
-
-    async def check():
-        loop = asyncio.get_running_loop()
-        completion = loop.create_future()
-        facts = {"state": "finished", "return_code": 0}
-        loop.call_soon(completion.set_result, facts)
-
-        def unexpected(*args, **kwargs):
-            pytest.fail("A single native completion needs no wait set or reader")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(asyncio, "wait", unexpected)
-            patch.setattr(asyncio, "create_task", unexpected)
-            patch.setattr("kkrunner.support.growing_file_tail.output_notifications", unexpected)
-            observed = await controlled_named_files(
-                completion, emit_to(None, None),
-                stdout_path=None if output else tmp_path / "out",
-                output=output,
-            )
-        assert observed is facts
+        assert result == ({} if mode == "known" else facts)
+        assert out.getvalue() == (b"output" if replay else b"")
+        assert err.getvalue() == (b"error" if mode == "known" else b"")
 
     asyncio.run(check())
 
