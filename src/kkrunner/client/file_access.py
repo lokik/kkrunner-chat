@@ -7,7 +7,7 @@ from itertools import chain
 from pathlib import Path
 from subprocess import SubprocessError
 
-from kkrunner.files.paths import directory_entry_path, relative_local_path
+from kkrunner.files.paths import directory_entry_path, mapped_member_path, relative_local_path
 from kkrunner.targets.contracts import Operation
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.files.queries import remote_file_cleanup
@@ -19,25 +19,23 @@ def plan_result_downloads(mapping, files, version_at=None, *, overwrite=False, e
     """Group destinations; a None source denotes verification of existing contents."""
     if mapping is None:
         raise ValueError("Remote file access requires a committed file mapping")
-    remote_root = mapping.remote_root
+    local_root, remote_root = Path(mapping.local_root), mapping.remote_root
     transfers, errors = {}, {}
     for path, recorded in chain(files.items(), ((path, None) for path in existing)):
         try:
             destination = directory_entry_path(path)
-            if not Path(destination).is_relative_to(mapping.local_root):
-                raise ValueError(f"Local path {destination} is outside mapped root {mapping.local_root}")
-            if path in existing:
-                remote = None
-            elif recorded is None:
-                remote = mapping.map_local(path)
-            else:
-                if not overwrite:
-                    relative_local_path(path, mapping.local_root)
+            entry = Path(destination)
+            if not entry.is_relative_to(local_root):
+                raise ValueError(f"Local path {destination} is outside mapped root {local_root}")
+            remote = None
+            if path not in existing:
                 remote = recorded
-            if remote is not None:
-                if (remote == remote_root
-                        or posixpath.commonpath((remote_root, remote)) != remote_root):
-                    raise ValueError(f"File {remote} is outside source root {remote_root}")
+                if remote is None or not overwrite:
+                    entry = local_root / relative_local_path(entry, local_root) if entry.is_symlink() else entry
+                    if remote is None:
+                        remote = mapped_member_path(entry, local_root, remote_root)
+            if remote is not None and (remote == remote_root or posixpath.commonpath((remote_root, remote)) != remote_root):
+                raise ValueError(f"File {remote} is outside source root {remote_root}")
         except (OSError, SubprocessError) as exc:
             errors[path] = exc
             continue

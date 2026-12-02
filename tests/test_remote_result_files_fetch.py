@@ -117,6 +117,15 @@ def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote)
     assert (outside / "result.dat").read_text() == "preserved"
     assert list(outside.iterdir()) == [outside / "result.dat"]
 
+    final = local / "final.dat"
+    final.symlink_to(outside / "result.dat")
+    recorded = str(remote / "result.dat") if explicit_remote else None
+    with pytest.raises(ValueError, match="outside mapped root"):
+        plan_result_downloads(mapping, {final: recorded})
+    if explicit_remote:
+        transfers, errors = plan_result_downloads(mapping, {final: recorded}, overwrite=True)
+        assert not errors and transfers[str(final)][0] == recorded
+
     # The parent entry is outside even when the final symlink points back in.
     (local / "inside").write_text("inside")
     (outside / "back").symlink_to(local / "inside")
