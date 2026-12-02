@@ -11,27 +11,50 @@ from kkrunner.files.availability import materialize_results
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("kind", ["pattern", "tree"])
-def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind):
+@pytest.mark.parametrize("remote, kind, require_outputs, optional", [
+    *((remote, kind, required, False) for remote in (False, True)
+      for kind in ("pattern", "tree") for required in (False, True)),
+    (False, "pattern", True, True),
+])
+def test_result_plan_classifies_missing_declarations(tmp_path, monkeypatch, remote, kind, require_outputs, optional):
+    from kkrunner.files import FileMapping, availability
+    from .transfer_helpers import LoopbackFileTransfer
+
     local, target = tmp_path / "local", tmp_path / "remote"
-    first = FileEntry(local / "first*.dat", target / "first*.dat", kind="pattern")
-    missing = FileEntry(local / "missing", target / "missing", kind=kind)
-    files = FileManifest(outputs=OutputFiles(declarations=(first, missing)))
-    observations = [("output", first, [(str((target if remote else local) / "first-one.dat"), "file")]),
-                    ("output", missing, [])]
-    mapping = (lambda path: local / Path(path).name) if remote else None
-    if remote:
+    local.mkdir()
+    target.mkdir()
+    root = target if remote else local
+    (root / "first-one.dat").write_text("result")
+    first = FileEntry(local / "first*.dat", target / "first*.dat" if remote else None, kind="pattern")
+    name = "missing*.dat" if kind == "pattern" else "missing"
+    missing = FileEntry(local / name, target / name if remote else None, kind=kind, optional=optional)
+    files = FileManifest(outputs=OutputFiles(declarations=(first, missing)),
+                         mapping=FileMapping(local, target) if remote else None)
+    transport = LoopbackFileTransfer() if remote else None
+    if remote and require_outputs:
         with pytest.raises(FileNotFoundError):
-            materialize_results(files, observations, inputs=files.inputs, remote_to_local=mapping)
+            availability.discover_result_files(files, remote_target=transport)
         assert files.outputs.declarations == (first, missing)
-    result = materialize_results(files, observations, inputs=files.inputs,
-                                 remote_to_local=mapping, require_outputs=False)
+        return
+    found, _ = availability.discover_result_files(files, remote_target=transport, require_outputs=require_outputs)
+    result = found.outputs
     assert result.declarations is None
-    assert result.first_failed_file is None
     member = next(entry for entry in ordinary_outputs(result) if entry.local_path == str(local / "first-one.dat"))
     assert member.availability_state == ("pending" if remote else "available")
-    assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (["directory"] if kind == "tree" else [])
+    assert [entry.kind for entry in ordinary_outputs(result) if entry is not member] == (
+        ["directory"] if kind == "tree" and not require_outputs else [])
+    if require_outputs and not optional:
+        failed, = result.failed_declarations
+        assert result.first_failed_file is failed
+        assert failed.kind == kind and failed.local_path == missing.local_path
+        assert failed.availability_state == "failed" and failed.availability_message is not None
+        assert not any(entry.kind == kind for entry in found.namespace_entries())
+        assert found.with_outputs(result.publish_results(retry_failed=True)) is found
+        monkeypatch.setattr(availability, "discover_members",
+                            lambda *a, **k: pytest.fail("A failed expansion is not a new discovery request"))
+        assert availability.discover_result_files(found)[0] is found
+    else:
+        assert result.first_failed_file is None
 
 
 @pytest.mark.parametrize("remote, conflict", [(False, "kind"), (True, "kind"), (True, "source")])
