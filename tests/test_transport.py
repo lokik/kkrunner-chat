@@ -187,9 +187,9 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     original.chmod(0o640)
     long_name = "nested/" + "ž" * 60 + ".dat"
     upload = [("literal[1].dat", "literal[1].dat", hashlib.sha256(b"content").hexdigest()),
-              ("alias", long_name, True), (second, second, True)]
+              ("alias", long_name, True), (second, second, False)]
     download = [("literal[1].dat", "first", True), (long_name, "nested/back.dat", True),
-                (long_name, "copy", True), (second, second, True)]
+                (long_name, "copy", False), (second, second, True)]
 
     sent = file_transport.put_files(target, upload, source, remote)
     assert set(sent) == {str(remote / name) for name in ("literal[1].dat", long_name, second)}
@@ -206,14 +206,13 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     for name, data in expected.items():
         path = returned / name
         assert path.read_bytes() == data
-        assert versions[str(path)].digest == hashlib.sha256(data).hexdigest()
+        assert versions[str(path)].digest == (None if name == "copy" else hashlib.sha256(data).hexdigest())
         assert versions[str(path)].is_current(path)
         if name != second:
             assert path.stat().st_mtime_ns == timestamp
             assert stat.S_IMODE(path.stat().st_mode) == 0o640
-    assert sent == {str(remote / name): hashlib.sha256(data).hexdigest()
-                    for name, data in (("literal[1].dat", b"content"), (long_name, b"content"),
-                                       (second, b"other content"))}
+    assert sent == {str(remote / name): hashlib.sha256(b"content").hexdigest()
+                    for name in ("literal[1].dat", long_name)} | {str(remote / second): None}
     if compression == "in_process":
         with pytest.raises(FileNotFoundError):
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
@@ -660,29 +659,6 @@ def test_stream_rpc_is_not_an_archive_protocol():
         assert target.call_stream(Operation.standalone(write_stream), prefix,
                                         stream_to=consume) == prefix.encode("utf-8")
     check()
-
-
-@pytest.mark.parametrize("upload, selection, ssh", [
-    (True, False, False), (True, True, True), (True, "one", False),
-    (False, False, True), (False, True, False), (False, "one", True),
-])
-def test_transfer_returns_digests_for_selected_destinations(tmp_path, upload, selection, ssh):
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    (source / "file").write_bytes(b"payload")
-    selected = destination / "nested" / "renamed"
-    expected = hashlib.sha256(b"payload").hexdigest()
-    pairs = [("file", "other", selection is True), ("file", selected, bool(selection))]
-    target = _LoopbackSshTransport(compression=None) if ssh else LoopbackFileTransfer()
-    if upload:
-        digests = file_transport.put_files(target, pairs, source, destination)
-    else:
-        versions = file_transport.get_files(target, pairs, source, destination)
-        assert all(version.is_current(path) for path, version in versions.items())
-        digests = {path: version.digest for path, version in versions.items()}
-    assert digests == {str(destination / "other"): expected if selection is True else None,
-                       str(selected): expected if selection else None}
-    assert (destination / "other").read_bytes() == selected.read_bytes() == b"payload"
 
 
 @pytest.mark.parametrize("matches, compression, best_effort", [
