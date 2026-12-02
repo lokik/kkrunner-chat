@@ -166,8 +166,11 @@ def test_failed_download_preserves_destination_and_retires_transport(tmp_path, m
         os.kill(int(marker.read_text()), 0)
 
 
-@pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd", "in_process"))
-def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression):
+@pytest.mark.parametrize("compression, failure", [
+    *((codec, None) for codec in (None, "auto", "gz", "bz2", "xz", "zstd", "in_process")),
+    (None, "missing"), (None, "collision"), (None, "digest"),
+])
+def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression, failure):
     from kkrunner.files.transfer import archive_compressions
     import stat
 
@@ -191,6 +194,20 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     download = [("literal[1].dat", "first", True), (long_name, "nested/back.dat", True),
                 (long_name, "copy", False), (second, second, True)]
 
+    if failure:
+        remote.mkdir()
+        previous = remote / "literal[1].dat"
+        previous.write_bytes(b"old")
+        upload = upload[:1]
+        if failure == "digest":
+            upload[0] = (upload[0][0], upload[0][1], "0" * 64)
+        elif failure == "missing":
+            upload.append(("missing", "missing", True))
+        with pytest.raises(OSError):
+            file_transport.put_files(target, upload, source, remote, overwrite=failure != "collision")
+        assert previous.read_bytes() == b"old"
+        assert list(remote.iterdir()) == [previous]
+        return
     sent = file_transport.put_files(target, upload, source, remote)
     assert set(sent) == {str(remote / name) for name in ("literal[1].dat", long_name, second)}
     assert not (remote / "literal1.dat").exists()
@@ -224,23 +241,6 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
             file_transport.get_files(target, [("missing", "missing", False)], remote, returned)
 
 
-@pytest.mark.parametrize("failure", ["missing", "collision", "digest"])
-def test_ssh_batch_failed_upload_preserves_destination(tmp_path, failure):
-    source, remote = tmp_path / "source", tmp_path / "remote"
-    source.mkdir()
-    remote.mkdir()
-    (source / "first").write_text("new")
-    (remote / "first").write_text("old")
-    members = [("first", "first", "wrong" if failure == "digest" else True)]
-    if failure == "missing":
-        members.append(("missing", "missing", True))
-    with pytest.raises(OSError):
-        file_transport.put_files(_LoopbackSshTransport(), members, source, remote,
-                                 overwrite=failure != "collision")
-    assert (remote / "first").read_text() == "old"
-    assert list(remote.iterdir()) == [remote / "first"]
-
-
 @pytest.mark.parametrize("factory", (LocalTarget, _LoopbackSshTransport))
 @pytest.mark.parametrize("check, send_input, returncode", [
     (True, False, 0), (True, True, 0), (False, True, 7), (True, True, 7),
@@ -269,40 +269,6 @@ def test_transport_run_preserves_completion(factory, check, send_input, returnco
         assert result.args == argv
         assert result.stdout == (b"x" * 524288 if send_input else b"")
         assert result.stderr == b"e" * 262144
-
-
-@pytest.mark.parametrize("failure", ["remote", None])
-def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path, monkeypatch, failure):
-    source = tmp_path / "source"
-    source.write_bytes(b"payload")
-
-    class FailedProducer(_LoopbackSshTransport):
-        def _stream_command(self, operation, **kwargs):
-            command = super()._stream_command(operation, **kwargs)
-            return (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
-
-    transport = (FailedProducer if failure == "remote" else _LoopbackSshTransport)(compression=None)
-    unlink = Path.unlink
-
-    def refuse_temporary_cleanup(self, *args, **kwargs):
-        if self.parent == tmp_path and self.name.startswith(".result.") and self.suffix == ".tmp":
-            raise PermissionError("cannot remove staged download")
-        return unlink(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "unlink", refuse_temporary_cleanup)
-
-    destination = tmp_path / "result"
-    if failure:
-        with pytest.raises(OSError, match="exit status 7"):
-            _download_one(transport, source, destination, overwrite=False)
-        assert not destination.exists()
-    else:
-        version = _download_one(transport, source, destination, overwrite=False)
-        assert destination.read_bytes() == b"payload" and version.is_current(destination)
-    stages = list(tmp_path.glob(".result.*.tmp"))
-    assert len(stages) == 1
-    if failure is None:
-        assert stages[0].samefile(destination)
 
 
 @pytest.mark.parametrize("codec, local, remote, expected", [
@@ -521,7 +487,7 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
 
 
 @pytest.mark.parametrize("names, failure", [
-    (("first", "second"), "remote"),
+    (("first", "second"), "remote"), (("first",), "remote_cleanup"), (("first",), "cleanup"),
     (("first",), "digest"), (("first",), "rewrite"), (("first",), "collision"),
     (("first",), "dangling_link"),
     (("first", "second", "third"), "archive"), (("first", "second", "third"), "publication"),
@@ -533,6 +499,16 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
         (source / name).write_bytes(b"new")
         if overwrite:
             (destination / name).write_bytes(b"old")
+    cleanup_fails = failure in ("remote_cleanup", "cleanup")
+    if cleanup_fails:
+        unlink = Path.unlink
+
+        def refuse_temporary_cleanup(path, *args, **kwargs):
+            if path.parent == destination and path.name.startswith(".first.") and path.suffix == ".tmp":
+                raise PermissionError("cannot remove staged download")
+            return unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", refuse_temporary_cleanup)
     if failure == "archive":
         (source / "second").unlink()
     if failure == "publication":
@@ -550,7 +526,7 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
     class Target(_LoopbackSshTransport):
         def _stream_command(self, operation, **kwargs):
             command = super()._stream_command(operation, **kwargs)
-            if failure == "remote" and operation.function.__name__ == "send_archive":
+            if failure in ("remote", "remote_cleanup") and operation.function.__name__ == "send_archive":
                 return (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
             return command
 
@@ -569,20 +545,31 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
                "rewrite": "Staged file identity changed before publication", "collision": "", "dangling_link": "",
                "archive": "", "publication": "second publication failed"}
     published = {}
-    with pytest.raises(FileExistsError if failure in ("collision", "dangling_link") else OSError, match=message[failure]):
-        file_transport.get_files(Target(compression=None), [(name, name, digests[name]) for name in names], source, destination,
-                                 overwrite=overwrite, results=published)
-    committed = ("third",) if failure == "publication" else ()
+    def transfer():
+        return file_transport.get_files(Target(compression=None), [(name, name, digests[name]) for name in names],
+            source, destination, overwrite=overwrite, results=published)
+    if failure == "cleanup":
+        assert transfer() is published
+    else:
+        with pytest.raises(FileExistsError if failure in ("collision", "dangling_link") else OSError,
+                           match=message["remote" if failure == "remote_cleanup" else failure]):
+            transfer()
+    committed = ("third",) if failure == "publication" else ("first",) if failure == "cleanup" else ()
     assert set(published) == {str(destination / name) for name in committed}
     assert all(version.is_current(path) for path, version in published.items())
-    assert not list(destination.glob(".*.tmp"))
+    stages = list(destination.glob(".*.tmp"))
+    assert len(stages) == int(cleanup_fails)
+    if failure == "cleanup":
+        assert stages[0].samefile(destination / "first")
+    for stage in stages:
+        unlink(stage)
     if failure == "dangling_link":
         assert (destination / "first").is_symlink() and not (destination / "missing").exists()
         assert list(destination.iterdir()) == [destination / "first"]
         (destination / "first").unlink()
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == (
         {name: b"new" if name in committed else b"old" for name in names} if overwrite else
-        {"first": b"another producer"} if failure == "collision" else {}
+        {"first": b"another producer"} if failure == "collision" else {"first": b"new"} if committed else {}
     )
 
 

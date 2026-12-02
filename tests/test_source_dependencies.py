@@ -35,26 +35,19 @@ def test_portable_dependency_graph_runs_in_isolated_python():
 
 
 def test_conflicting_dependency_names_are_rejected():
+    # The existing diamond has one increment; a distinct definition with the
+    # same name must not silently replace it.
     @portable
-    def helper(value):
-        return value + 1
-
-    @portable
-    @depends_on(helper)
-    def first(value):
-        return helper(value)
-
-    @portable
-    def helper(value):
+    def increment(value):
         return value + 2
 
     @portable
-    @depends_on(helper)
-    def second(value):
-        return helper(value)
+    @depends_on(increment)
+    def other(value):
+        return increment(value)
 
     with pytest.raises(TypeError, match="Conflicting"):
-        portable_bundle(first, second)
+        portable_bundle(dependent_operation, other)
 
 
 def test_portable_output_notifications_wake_without_polling(tmp_path):

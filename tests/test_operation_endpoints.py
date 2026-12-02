@@ -111,17 +111,13 @@ class _InheritedOperation(_OperationFixture):
     pass
 
 
-@pytest.mark.parametrize("name", ["_private", "class_method", "instance_method", "missing", None])
-def test_operation_requires_explicit_public_static_method(name):
-    with pytest.raises(ValueError, match="static backend operation"):
-        Operation.for_backend(_OperationFixture, name)
-
-
-def test_operation_accepts_declared_static_method_but_not_inherited_or_nested():
+def test_operation_requires_a_declared_public_static_method():
     operation = Operation.for_backend(_OperationFixture, "public")
     assert operation.method == "public" and operation.function is _OperationFixture.public
-    with pytest.raises(ValueError, match="static backend operation"):
-        Operation.for_backend(_InheritedOperation, "public")
+    for backend, name in ((*((_OperationFixture, name) for name in ("_private", "class_method", "instance_method", "missing", None)),
+                           (_InheritedOperation, "public"))):
+        with pytest.raises(ValueError, match="static backend operation"):
+            Operation.for_backend(backend, name)
 
     class Nested:
         public = staticmethod(lambda: 42)
