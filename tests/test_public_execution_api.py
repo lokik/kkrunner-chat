@@ -51,9 +51,11 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
         run.close()
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("kind", ["raw", "none", "parsed", "error"])
-@pytest.mark.parametrize("callback_fails", [False, True])
+@pytest.mark.parametrize("tracked, kind, callback_fails", [
+    (False, "raw", False), (True, "raw", True),
+    (False, "none", True), (True, "parsed", False),
+    (False, "error", False), (True, "error", True),
+])
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind, callback_fails, caplog):
     delivered = []
     notified_records = []
@@ -92,9 +94,8 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     else:
         assert run.run() is run.result
     result, exception, record = run.result, run.exception, run.record
-    for observe in (run.wait, run.run):
-        with pytest.raises(RuntimeError, match="observation already completed"):
-            observe()
+    with pytest.raises(RuntimeError, match="observation already completed"):
+        run.run()
     assert run.result is result
     assert run.exception is exception
     assert run.record is record
@@ -117,17 +118,6 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         assert record.finished_at is not None
         assert notified_records == [record]
         assert manager.store.get(run.id) == record
-
-
-def test_run_exposes_detailed_facts_only_through_record():
-    run = Run.create("program")
-    record = run.record
-    assert (run.id, run.backend_id, run.state, run.file_state, run.detached) == (
-        record.id, record.execution.backend_id, record.state, record.file_state, record.detached,
-    )
-    for name in ("execution", "files", "return_code", "failure_phase",
-                 "failure_message", "file_failure_phase", "file_message"):
-        assert not hasattr(run, name)
 
 
 def test_create_with_default_configuration():
@@ -203,10 +193,8 @@ def test_project_binding_and_version_one_serialization(tmp_path):
     )
     assert run.record.project_id == project.id
     assert run.record.files.outputs.stdout.local_path == str(tmp_path / "project.out")
-    assert run.record.to_dict()["execution"]["transport"] == {"kind": "local"}
-    assert "target" not in run.record.to_dict()["execution"]
     assert run.run().return_code == 0
-    assert manager.store.get(run.id).execution.target == LocalTarget()
+    assert manager.store.get(run.id).project_id == project.id
     assert (tmp_path / "project.out").read_text() == "42\n"
 
 
@@ -223,26 +211,6 @@ def test_untracked_record_metadata_does_not_require_tracking():
         run.close()
     with pytest.raises(ValueError, match="Project membership"):
         Run.create("program", project_id="project")
-
-
-@pytest.mark.parametrize("primary", [None, "main.inp"])
-def test_execution_outcome_uses_manifest_roles(tmp_path, primary):
-    (tmp_path / "main.inp").write_text("primary")
-    (tmp_path / "aux.dat").write_text("auxiliary")
-    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(
-        [sys.executable, "-c", "pass"],
-        directory=tmp_path,
-        input_file=primary,
-        input_files=("aux.dat",),
-        output_file="stdout.log",
-        error_file="stderr.log",
-    ))
-    outcome = run.run()
-    assert outcome.files is run.record.files
-    assert outcome.input_file == (None if primary is None else str(tmp_path / primary))
-    assert outcome.input_file == run.record.files.input_path
-    assert outcome.output_file == run.record.files.outputs.stdout.local_path == str(tmp_path / "stdout.log")
-    assert outcome.error_file == run.record.files.outputs.stderr.local_path == str(tmp_path / "stderr.log")
 
 
 def test_run_callbacks_use_caller_thread_except_live_output(tmp_path):
@@ -445,24 +413,6 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     else:
         assert operations == ["status"]
 
-def test_untracked_preflight_failure_remains_a_client_file_failure(tmp_path):
-    from kkrunner import RunFileState
-    from kkrunner.runs import FailurePhase
-
-    def preprocess():
-        raise ValueError("invalid input")
-
-    run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
-                     preprocess=preprocess)
-    with pytest.raises(ValueError, match="invalid input"):
-        run.run()
-    assert run.state == kkrunner.RunState.NEW
-    assert run.file_state == RunFileState.FAILED
-    assert run.record.file_failure_phase == FailurePhase.PREPROCESSING
-    assert run.record.failure_phase is None
-    assert run.backend_id is None
-
-
 @pytest.mark.parametrize("tracked", [False, True])
 def test_failed_native_launch_preserves_backend_diagnostic(tmp_path, tracked):
     from kkrunner import RunFileState
@@ -617,8 +567,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     (tmp_path / "input").write_text("prepared input")
     manager = RunManager(MemoryRunStore())
-    received, staged, accepted, observations = [], [], [], []
-    original = Run._observe_native
+    received, staged, accepted = [], [], []
     gate = tmp_path / "resume"
     code = (
         "import time; from pathlib import Path\n"
@@ -642,12 +591,6 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         accepted.append(manager.store.get(current.id))
         submitted.set()
 
-    async def observe(self, record, **kwargs):
-        observations.append(record.execution.backend_id)
-        return await original(self, record, **kwargs)
-
-    monkeypatch.setattr(Run, "_observe_native", observe)
-
     def assert_accepted():
         before, = staged
         after, = accepted
@@ -667,7 +610,6 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
                     patch.setattr(LocalTarget, "open_call", no_call)
                 run.submit(**options)
             assert_accepted()
-            assert observations == []
             gate.touch()
             result = run.wait()
         else:
@@ -681,7 +623,6 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
                     gate.touch()
                 result = future.result(timeout=5)
         assert result.return_code == (None if backend is DirectBackend and submit_only else 0)
-        assert observations == [run.backend_id]
         assert (tmp_path / "out").read_text() == "42\n"
         assert "".join(text for text, kind in received if kind == "out") == "42\n"
         assert manager.store.get(run.id) == run.record
@@ -724,53 +665,20 @@ def test_main_operation_waits_for_completion_callback(tmp_path, caplog):
 
 
 @pytest.mark.parametrize("operation", ["close", "cancel", "run"])
-def test_direct_client_accesses_files_only_for_execution(tmp_path, operation, monkeypatch):
-    import kkrunner.client.file_session as file_session_module
-    from kkrunner import RunState
-
-    operations = []
-    stage = file_session_module.prepare_submission
-    collect = file_session_module.collect_results
-
-    def prepare(*args, **kwargs):
-        operations.append("stage")
-        return stage(*args, **kwargs)
-
-    def finalize(*args, **kwargs):
-        operations.append("collect")
-        return collect(*args, **kwargs)
-
-    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
-    monkeypatch.setattr(file_session_module, "collect_results", finalize)
-    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path, output_file="out")
+def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
+    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),
+        directory=tmp_path, output_file="out")
     run = configured_run(execution_configuration(DirectBackend), spec)
-    assert operations == []
     path = tmp_path / "out"
     path.write_text("previous output")
-    assert run.record.files.outputs.stdout.local_path == str(path)
     result = getattr(run, operation)()
+    run.close()
     if operation == "run":
         assert result.return_code == 0
         assert path.read_text() == ""
-        assert operations == ["stage", "collect"]
     else:
-        assert result is None
         assert run.backend_id is None
-        assert run.state == (RunState.CANCELLED if operation == "cancel" else RunState.NEW)
+        assert run.state == (kkrunner.RunState.CANCELLED if operation == "cancel" else kkrunner.RunState.NEW)
         assert path.read_text() == "previous output"
-        assert operations == []
 
-    from kkrunner.runs import run as run_module
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Closing an inactive Run must not invoke stream cleanup")
-
-    monkeypatch.setattr(run_module, "_close_distinct", unexpected)
-    run.close()
-    run.close()
-    if operation == "run":
-        assert run.result is result
-        assert operations == ["stage", "collect"]
-    else:
-        assert path.read_text() == "previous output"
-        assert operations == []

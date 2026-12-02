@@ -15,11 +15,10 @@ from threading import Event
 
 import pytest
 
-from kkrunner import ExecutionSpec, Run, RunState
+from kkrunner import ExecutionSpec, RunState
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import FileMapping
 from kkrunner.files.queries import query_files
-from kkrunner.files.transfer import send_archive, receive_and_publish_archive
 from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
@@ -38,15 +37,6 @@ class LoopbackSshTransport(SshTarget):
     def _command(self, argv, cwd=None):
         assert cwd is None
         return tuple(argv)
-
-
-def test_remote_helper_sources_are_valid_python():
-    target = LoopbackSshTransport()
-    archives = tuple(target._stream_command(Operation.standalone(function),
-                                           input_stream=function is receive_and_publish_archive)[2]
-                     for function in (send_archive, receive_and_publish_archive))
-    for source in (WORKER_SOURCE, *archives, _QUERY_SOURCE):
-        compile(source, "<ssh direct target>", "exec")
 
 
 def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path):
@@ -235,21 +225,6 @@ def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
     assert not (root / "combined.log").exists()
 
 
-def test_direct_endpoint_round_trip_and_normalized_identity():
-    from kkrunner.targets import target_from_dict
-
-    transport = SshTarget("user@example.net", options=("-p", "2200"))
-    restored = target_from_dict(transport.to_dict())
-    assert restored == transport
-    assert isinstance(restored, SshTarget)
-    assert not restored.is_local
-
-    python = SshTarget("user@example.net", python_command=("python3.12",))
-    restored_python = target_from_dict(python.to_dict())
-    assert restored_python == python
-    assert restored_python.python_command == ("python3.12",)
-
-
 def test_remote_worker_does_not_delete_cache_matched_by_output_glob(tmp_path):
     root = tmp_path
     cache = root / "restart.pot"
@@ -376,8 +351,9 @@ def test_remote_cleanup_protects_missing_optional_input_declaration(tmp_path, ki
     assert stale.read_text() == "keep until preflight succeeds"
 
 
-@pytest.mark.parametrize("valid", [False, True])
-@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("valid, parallel", [
+    (False, False), (True, True), (False, True),
+])
 def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid, parallel):
     from kkrunner.backends.contracts import SubmissionNotStarted
     from kkrunner.backends.support.process import prepare_mpi

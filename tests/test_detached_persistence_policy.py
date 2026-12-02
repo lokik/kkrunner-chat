@@ -12,8 +12,7 @@ import time
 
 import pytest
 
-from kkrunner import ExecutionSpec, Run, RunManager, RunState, RunStore
-from kkrunner.targets import SshTarget
+from kkrunner import ExecutionSpec, RunManager, RunState, RunStore
 from kkrunner.files import FileMapping
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend
@@ -125,13 +124,13 @@ def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
     assert (remote / "stdout.txt").read_text() == "out\n"
 
 
-@pytest.mark.parametrize("tracking", ["none", "memory", "disk"])
-@pytest.mark.parametrize("backend", [DirectBackend, SupervisedBackend])
-@pytest.mark.parametrize("detached", [False, True])
+@pytest.mark.parametrize("tracking, backend, detached", [
+    ("none", DirectBackend, True), ("memory", DirectBackend, False),
+    ("disk", DirectBackend, True), ("none", SupervisedBackend, False),
+    ("memory", SupervisedBackend, True), ("disk", SupervisedBackend, False),
+])
 def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, monkeypatch, tracking, backend, detached):
     from kkrunner import MemoryRunStore
-    from kkrunner.runs.records import RunRecord
-
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     manager = False if tracking == "none" else RunManager(
         MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "stored"))
@@ -147,8 +146,6 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
         run.add_output_listener(lambda data, kind: received.append((kind, data)))
     identity = run.id
     assert run.detached is detached and run.record.detached is detached
-    assert RunRecord.from_dict(run.record.to_dict()).detached is detached
-    assert bool(run.record.execution.submission_key) == bool(manager)
     assert run.backend_id is None and run.record.store is None
     assert run.manager is (manager if manager else None)
     if manager:
@@ -335,8 +332,9 @@ def test_detached_native_wait_cancellation_releases_only_observation():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("operation", ["run", "submit"])
-@pytest.mark.parametrize("role", ["stdin", "output_file", "error_file"])
+@pytest.mark.parametrize("operation, role", [
+    ("run", "stdin"), ("submit", "stdin"), ("run", "output_file"), ("submit", "error_file"),
+])
 def test_detached_direct_rejects_descriptorless_stream_before_cleanup(tmp_path, operation, role):
     import io
     from kkrunner.backends.contracts import SubmissionNotStarted

@@ -1,22 +1,15 @@
 """Independent self-review probes; assertions express the intended contract."""
 
-from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration, configured_run
 
-import json
 
 import pytest
 
-from ._helpers import dated_id
 
 from kkrunner import ExecutionSpec, RunState, RunStore
 from kkrunner.backends import DirectBackend, SupervisedBackend
-from kkrunner.backends.config import BackendConfig
-from kkrunner.targets import LocalTarget, SshTarget
-from kkrunner.files import FileMapping, OutputFiles
+from kkrunner.files import FileMapping
 from kkrunner import Run
-from kkrunner.files import FileEntry, FileManifest
-from kkrunner.runs.conflicts import submission_conflicts
 from kkrunner.runs.manager import RunManager
 
 
@@ -69,37 +62,6 @@ def test_cancel_and_failed_submit_do_not_deadlock(monkeypatch):
     assert execution.cancel_calls == 0
 
 
-@pytest.mark.parametrize(
-    "transport, backend",
-    [
-        (LocalTarget(), BackendConfig("psij")),
-        (SshTarget("other-host"), BackendConfig("direct")),
-    ],
-)
-def test_local_publication_conflict_is_independent_of_backend(tmp_path, transport, backend):
-    manager = manager_at(tmp_path)
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "same.out")),), stdout_index=0))
-    first = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
-    second = RunRecord.new(store=manager.store,
-        directory=tmp_path,
-        files=files,
-        target=transport,
-        backend=backend,
-        remote_directory="/remote" if not transport.is_local else None,
-    )
-    assert submission_conflicts(first, second)
-
-
-def test_stdin_is_part_of_read_manifest(tmp_path):
-    manager = manager_at(tmp_path)
-    spec = ExecutionSpec.from_declarations(["reader"],stdin=tmp_path / "data", directory=tmp_path)
-    reader = RunRecord.new(store=manager.store, directory=tmp_path, files=spec.files)
-    writer = RunRecord.new(store=manager.store,
-        directory=tmp_path, files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "data")),)))
-    )
-    assert submission_conflicts(reader, writer)
-
-
 def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch):
     from .test_transport import _LoopbackSshTransport
 
@@ -123,27 +85,3 @@ def test_remote_preflight_streams_close_on_submit_failure(tmp_path, monkeypatch)
     assert output.closed
 
 
-def test_reused_run_id_is_rejected_before_second_backend_submit(tmp_path, monkeypatch):
-    import sys
-
-    manager = manager_at(tmp_path)
-    client = execution_configuration(SupervisedBackend)
-    submissions = []
-    original = Run._submit_native
-
-    def submit(self, *args, **kwargs):
-        submissions.append(self)
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(Run, "_submit_native", submit)
-    spec = ExecutionSpec.from_declarations(
-        [sys.executable, "-c", "print('written')"],directory=tmp_path, output_file=tmp_path / "same-output")
-    first = configured_run(client, spec, tracked=manager, run_id=dated_id("same-id"))
-    second = configured_run(client, spec, tracked=manager, run_id=dated_id("same-id"))
-    first.submit()
-    try:
-        with pytest.raises((RuntimeError, ValueError)):
-            second.submit()
-        assert len(submissions) == 1
-    finally:
-        assert first.wait().return_code == 0

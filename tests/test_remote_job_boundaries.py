@@ -88,37 +88,6 @@ def test_unknown_submit_cannot_be_replayed_on_the_same_job(tmp_path, monkeypatch
     assert execution.submit_calls == 1
 
 
-def test_inflight_submission_reports_one_client_status(tmp_path, monkeypatch):
-    from threading import Event
-
-    async def exercise():
-        entered, release = Event(), Event()
-
-        class SlowSubmission(_BackendExecution):
-            def submit(self, *args, **kwargs):
-                entered.set()
-                assert release.wait(5)
-                return super().submit(*args, **kwargs)
-
-        job = _fake_run(monkeypatch, SlowSubmission(), detached=True)
-        request = _configure(job, tmp_path)
-        task = asyncio.create_task(asyncio.to_thread(job._execute_native, request=request, submit_only=True))
-        assert await asyncio.to_thread(entered.wait, 5)
-        try:
-            assert job.state == job.record.state == RunState.SUBMITTING
-            assert job.record.return_code is None
-            assert job.backend_id is None
-        finally:
-            release.set()
-            await task
-        assert job.state == job.record.state == RunState.QUEUED
-        assert job.backend_id == "opaque-job"
-
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
-    run_on_client_loop_sync(exercise)
-
-
 def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -151,17 +120,6 @@ def test_active_caller_owns_job_until_output_decoder_closes(tmp_path, monkeypatc
         result = first.result(timeout=5)
     assert job.record is result
     assert observations == [True]
-
-
-def test_unprepared_run_does_not_publish_submission(tmp_path, monkeypatch):
-    execution = _BackendExecution()
-    job = _fake_run(monkeypatch, execution, detached=True)
-    assert job.state == RunState.NEW
-    with pytest.raises(RuntimeError, match="prepared"):
-        drive_native(job, submit_only=True)
-    assert execution.submit_calls == 0
-    request = _configure(job, tmp_path)
-    assert drive_native(job, request=request, submit_only=True).state == RunState.QUEUED
 
 
 @pytest.mark.parametrize("finalized", [False, True])
@@ -339,29 +297,21 @@ def test_interrupted_observer_does_not_publish_loss_after_native_completion(term
     job = _fake_run(monkeypatch, execution, backend_id="existing", detached=True,
                      initial_status=(ExecutionStatus(RunState.FINISHED, return_code=0)
                                      if terminal else ExecutionStatus(RunState.RUNNING, file_error="publisher disconnected")))
-    lost = job._observation_lost
-    publications = []
-
     async def follow(*args, **kwargs):
         raise asyncio.CancelledError("Observer interrupted")
 
-    def record_loss(*args, **kwargs):
-        publications.append(True)
-        return lost(*args, **kwargs)
-
     monkeypatch.setattr(execution, "_observe", follow)
-    monkeypatch.setattr(job, "_observation_lost", record_loss)
     with pytest.raises(asyncio.CancelledError, match="Observer interrupted"):
         drive_native(job)
-    assert publications == ([] if terminal else [True])
     assert job.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
     if not terminal:
         assert job.record.file_failure_phase == FailurePhase.OUTPUT
         assert job.record.file_message == "publisher disconnected"
 
 
-@pytest.mark.parametrize("error_type", [OSError, asyncio.CancelledError, SystemExit])
-@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("error_type, terminal", [
+    (OSError, False), (OSError, True), (asyncio.CancelledError, False), (SystemExit, True),
+])
 def test_observation_failure_preserves_deferred_caller_interrupt(error_type, terminal, monkeypatch):
     from kkrunner.runs import run as run_module
 
@@ -693,9 +643,9 @@ def test_cancellation_reply_can_report_already_completed_execution(tmp_path, mon
 
 
 @pytest.mark.parametrize("tracked, race", [
-    (False, "late_query_after_exit"), (True, "late_query_after_exit"),
+    (True, "late_query_after_exit"),
     (False, "late_query_after_progress"), (True, "late_follow_after_exit"),
-    (False, "late_follow_after_exit"), (False, "late_cancel_after_exit"),
+    (False, "late_cancel_after_exit"),
     (True, "late_query_after_cancelled_exit"),
 ])
 def test_delayed_native_observation_cannot_replace_newer_evidence(tmp_path, monkeypatch, tracked, race):

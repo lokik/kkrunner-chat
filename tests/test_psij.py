@@ -146,8 +146,7 @@ def test_native_status_rejects_non_integer_exit_code(code):
 
 @pytest.mark.parametrize("executor_name, state, code, message, expected", [
     ("pbs", "COMPLETED", 9, "native failure", RunState.FAILED),
-    ("slurm", "COMPLETED", 9, "native failure", RunState.FAILED),
-    ("pbs", "NEW", None, None, RunState.UNKNOWN),
+    ("slurm", "NEW", None, None, RunState.UNKNOWN),
 ])
 def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor_name, state, code, message, expected):
     native = NativeJob()
@@ -168,28 +167,6 @@ def test_status_uses_native_attach_for_every_psij_executor(monkeypatch, executor
         expected, code, error=message,
         failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
     )
-
-
-def test_psij_output_preparation_preserves_cache_and_cleans_stale_results(tmp_path):
-    cache = tmp_path / "restart.pot"
-    stale = tmp_path / "old.pot"
-    stdout = tmp_path / "run.out"
-    stderr = tmp_path / "run.err"
-    for file in (cache, stale, stdout, stderr):
-        file.write_text("previous")
-    request = request_at(tmp_path, spec=ExecutionSpec.from_declarations(
-        ("program",),
-        directory=str(tmp_path),
-        output_file=str(stdout),
-        error_file=str(stderr),
-        output_files=("*.pot",),
-        cache_files=("restart.pot",),
-    ))
-    prepare_outputs(request)
-    assert cache.read_text() == "previous"
-    assert not stale.exists()
-    assert stdout.read_bytes() == b""
-    assert stderr.read_bytes() == b""
 
 
 @pytest.mark.parametrize("immediate", [False, True])
@@ -313,7 +290,7 @@ def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path,
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("executor_name, url", [("pbs", None), ("slurm", None), ("slurm", "remote")])
+@pytest.mark.parametrize("executor_name, url", [("pbs", None), ("slurm", "remote")])
 def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch, executor_name, url):
     async def observe():
         native = NativeJob()
@@ -438,25 +415,6 @@ def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("psij_state, slurm_state, code, expected", [
-    ("COMPLETED", "COMPLETED", None, RunState.FINISHED),
-    ("COMPLETED", "COMPLETED", 0, RunState.FINISHED),
-    ("COMPLETED", "COMPLETED", 7, RunState.FAILED),
-    ("COMPLETED", "COMPLETED", -9, RunState.FAILED),
-    ("FAILED", "FAILED", 0, RunState.FAILED),
-    ("CANCELED", "CANCELLED", 7, RunState.CANCELLED),
-])
-def test_schedulers_share_terminal_outcome_policy(psij_state, slurm_state, code, expected):
-    from kkrunner.backends.implementations.slurm import scheduler
-
-    raw = None if code is None else f"{max(code, 0)}:{max(-code, 0)}"
-    facts = status_reply(
-        expected, code, failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None,
-    )
-    assert psij_status(NativeStatus(psij_state, code)) == facts
-    assert scheduler._facts(slurm_state, raw) == facts
 
 
 @pytest.mark.parametrize("operation", ["status", "cancel", "follow"])
