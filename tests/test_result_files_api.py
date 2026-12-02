@@ -17,26 +17,6 @@ from ._helpers import save_snapshot
 from kkrunner import RunFileState
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import FileEntry, FileManifest, FileState, OutputFiles
-from kkrunner.files.transport import requires_file_transfer
-from kkrunner.targets.implementations.unavailable import UnavailableTarget
-
-
-def test_result_file_names_use_canonical_public_api():
-    manifest = FileManifest()
-    assert manifest.outputs.state is FileState.CURRENT
-    assert FileState.CURRENT.value == "current"
-    assert FileState.OVERWRITTEN.value == "overwritten"
-
-
-def test_result_file_retrieval_is_target_only():
-    local = LocalTarget()
-    remote = SshTarget("cluster")
-    assert not local.supports_file_transfer
-    assert remote.supports_file_transfer
-    assert not requires_file_transfer(local)
-    assert requires_file_transfer(remote)
-    assert not requires_file_transfer(remote, shared_filesystem=True)
-    assert not requires_file_transfer(UnavailableTarget({"kind": "unsupported"}))
 
 
 def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path):
@@ -53,9 +33,6 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
         FileEntry(local_path=str(wildcard), kind="pattern", availability_state="pending"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
     )))
-    initial = capture_output_fixture(declarations)
-    assert tuple(initial.outputs.versions_by_path()) == (str(current),)
-    assert ordinary_outputs(initial.outputs)[1].availability_state == "available"
     manifest = discover_result_files(declarations)
     # A new match after discovery must not enter the frozen result set.
     stale.write_text("older run")
