@@ -200,50 +200,20 @@ def _json_contract_case(case):
     return {"value": (1, 2)}
 
 
-@pytest.mark.parametrize("invalid", [
-    None, "not-json", '{"version": 2, "result": 1}', '{"version": 1}',
-    '{"version": 1, "error": {"message": "missing type"}}',
-    '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
-])
-def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkeypatch, invalid):
-    operation = Operation.standalone(_remote_pid)
-    if invalid is None:
-        async def killed_worker():
-            first = await loopback.call_async(operation)
-            with sessions._CHANGED:
-                _, session = sessions._POOLS[loopback]._idle[0]
-            session.process.kill()
-            session.process.wait()
-            with pytest.raises(ConnectionError):
-                await loopback.call_async(operation)
-            assert await loopback.call_async(operation) != first
-        asyncio.run(killed_worker())
-        return
-
-    monkeypatch.setattr(sessions, "WORKER_SOURCE", f"""
-import json
-import os
-import sys
-for index, line in enumerate(sys.stdin):
-    print({invalid!r} if index == 1 else json.dumps(
-        {{"version": 1, "result": os.getpid()}}
-    ), flush=True)
-""")
-    first = loopback.call(operation, rpc_timeout=5)
-    with pytest.raises(ConnectionError, match="SSH RPC failed"):
-        loopback.call(operation, rpc_timeout=5)
-    assert loopback.call(operation, rpc_timeout=5) != first
-
-
 @pytest.mark.parametrize("failure, error, message", [
-    ("spawn", OSError, "SSH unavailable"),
-    ("eof", ConnectionError, "startup failure"),
-    ("cancel", asyncio.CancelledError, ""),
+    ("spawn", OSError, "SSH unavailable"), ("eof", ConnectionError, "startup failure"),
+    ("cancel", asyncio.CancelledError, ""), ("killed", ConnectionError, None),
+    *((reply, ConnectionError, "SSH RPC failed") for reply in (
+        "not-json", '{"version": 2, "result": 1}', '{"version": 1}',
+        '{"version": 1, "error": {"message": "missing type"}}',
+        '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
+    )),
 ])
-def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatch, failure, error, message):
+def test_failed_session_retires_worker_without_retry(loopback, monkeypatch, failure, error, message):
     spawned, release = Event(), Event()
     processes = []
     original_popen = sessions.subprocess.Popen
+    established = failure not in ("spawn", "eof", "cancel")
 
     def start_process(*args, **kwargs):
         if failure == "spawn":
@@ -279,6 +249,19 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
                 patch.setattr(sessions, "WORKER_SOURCE",
                               "import sys; sys.stdin.readline(); "
                               "print('x'*65536 + 'startup failure', file=sys.stderr)")
+            elif established and failure != "killed":
+                patch.setattr(sessions, "WORKER_SOURCE", f"""
+import json, os, sys
+for index, line in enumerate(sys.stdin):
+    print({failure!r} if index == 1 else json.dumps(
+        {{"version": 1, "result": os.getpid()}}
+    ), flush=True)
+""")
+            first = loopback.call(operation, rpc_timeout=5) if established else None
+            if failure == "killed":
+                process, _ = processes[0]
+                process.kill()
+                process.wait()
             if failure == "cancel":
                 asyncio.run(cancel_startup())
             else:
@@ -291,7 +274,8 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
             for process, diagnostic in processes:
                 asyncio.run(_until(lambda: process.poll() is not None and all(
                     stream.closed for stream in (process.stdin, process.stdout, diagnostic))))
-        assert isinstance(loopback.call(operation, rpc_timeout=5), int)
+        recovered = loopback.call(operation, rpc_timeout=5)
+        assert isinstance(recovered, int) and recovered != first
     finally:
         release.set()
         loopback.close()

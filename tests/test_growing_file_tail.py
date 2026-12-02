@@ -117,29 +117,6 @@ def _completed(value):
     return future
 
 
-@pytest.mark.parametrize("read_fails", [False, True])
-@async_test
-async def test_file_observation_failure_preserves_borrowed_native_completion(tmp_path, read_fails):
-    completion = asyncio.get_running_loop().create_future()
-    path = tmp_path / "out"
-    if read_fails:
-        path.mkdir()
-    follower = asyncio.create_task(_read_files(
-        {"out": path}, lambda *_, **kw: pytest.fail("No output expected"), completion, poll_interval=30))
-    try:
-        if not read_fails:
-            await asyncio.sleep(0)
-            follower.cancel()
-        with pytest.raises(IsADirectoryError if read_fails else asyncio.CancelledError):
-            await asyncio.wait_for(follower, 2)
-        assert not completion.done()
-        completion.set_result("finished")
-    finally:
-        if not follower.done():
-            follower.cancel()
-            await asyncio.gather(follower, return_exceptions=True)
-
-
 @pytest.mark.parametrize("scenario", ["delivery", "scheduler", "late_file", "remove", "truncate"])
 @async_test
 async def test_terminal_output_drain_uses_one_frozen_range(tmp_path, monkeypatch, scenario):
@@ -409,12 +386,19 @@ async def test_unsubscribe_invalidates_concurrent_reader_drain_confirmation(tmp_
             await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.parametrize("interruption", ["disconnect", "cancel"])
-@pytest.mark.parametrize("completion_kind", ["pending", "native", "known"])
+@pytest.mark.parametrize("interruption, completion_kind", [
+    *((interruption, completion) for interruption in ("disconnect", "cancel")
+      for completion in ("pending", "native", "known")),
+    ("read_error", "borrowed"), ("cancel", "borrowed"),
+])
 @async_test
 async def test_observation_interruption_preserves_only_confirmed_completion(tmp_path, interruption, completion_kind):
     path = tmp_path / "stdout"
-    path.write_bytes(b"output")
+    borrowed = completion_kind == "borrowed"
+    if interruption == "read_error":
+        path.mkdir()
+    elif not borrowed:
+        path.write_bytes(b"output")
     entered, released = asyncio.Event(), asyncio.Event()
     control = asyncio.StreamReader()
     native = {} if completion_kind == "known" else {"state": "failed", "return_code": 7}
@@ -435,6 +419,22 @@ async def test_observation_interruption_preserves_only_confirmed_completion(tmp_
             entered.set()
             await asyncio.Future()
 
+    if borrowed:
+        task = asyncio.create_task(_read_files(
+            {"out": path}, lambda *_, **kw: pytest.fail("No output expected"), completion, poll_interval=30))
+        try:
+            if interruption == "cancel":
+                await asyncio.sleep(0)
+                task.cancel()
+            with pytest.raises(IsADirectoryError if interruption == "read_error" else asyncio.CancelledError):
+                await asyncio.wait_for(task, 2)
+            assert not completion.done()
+            completion.set_result("finished")
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        return
     task = asyncio.create_task(controlled_named_files(
         completion, emit_to(Sink(), None), stdout_path=str(path), control=control, output=not pending,
         cancel=lambda: pytest.fail("Observation loss must not request native cancellation"),

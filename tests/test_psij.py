@@ -101,16 +101,23 @@ def handle(native_id="123", executor_name="slurm", url=None):
     })
 
 
-@pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure", "subscribe"])
+@pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure", "subscribe", "terminal", "invalid_initial", "invalid_callback"])
 @async_test
 async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario):
     from kkrunner.support.growing_file_tail import follow_growing_files
 
     path = tmp_path / "stdout"
     path.write_bytes(b"first\n")
-    native = NativeJob()
+    registered = asyncio.Event()
+    class Job(NativeJob):
+        def set_job_status_callback(self, callback):
+            super().set_job_status_callback(callback)
+            registered.set()
+    native = Job()
     failed, subscribe = scenario == "failure", scenario == "subscribe"
-    native.update("ACTIVE" if subscribe else "COMPLETED", None if subscribe else 7 if failed else 0,
+    threaded = scenario in ("terminal", "invalid_callback")
+    native.update("ACTIVE" if subscribe or threaded else "COMPLETED",
+                  None if subscribe or threaded else "7" if scenario == "invalid_initial" else 7 if failed else 0,
                   "native failure" if failed else None)
     attachments, attempts = [], []
     attached, stopped, received = (asyncio.Event() for _ in range(3))
@@ -123,7 +130,7 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
         return native
 
     async def tail(*args, **kwargs):
-        assert scenario != "disabled", "Status-only wait must not open a file tail"
+        assert scenario in ("subscribe", "enabled", "failure"), "Status-only wait must not open a file tail"
         attempts.append(True)
         try:
             return await follow_growing_files(*args, **kwargs)
@@ -153,6 +160,26 @@ async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatc
             await asyncio.wait_for(stopped.wait(), 2)
             path.write_bytes(b"first\nsecond\n")
             native.update("COMPLETED", 0)
+        if threaded or scenario == "invalid_initial":
+            await asyncio.wait_for(registered.wait(), 2)
+            callback = native.callback
+            def deliver():
+                callback(native, NativeStatus("ACTIVE"))
+                callback(native, NativeStatus("COMPLETED", 7 if scenario == "terminal" else "7", "first"))
+                if scenario == "terminal":
+                    callback(native, NativeStatus("CANCELED", 1, "second"))
+            if threaded:
+                await asyncio.to_thread(deliver)
+            if scenario == "terminal":
+                assert await asyncio.wait_for(task, 2) == dict(status_reply(
+                    RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, error="first"), output_drained=False)
+            else:
+                with pytest.raises(TypeError, match="return_code must be an integer"):
+                    await asyncio.wait_for(task, 2)
+            assert native.callback is not callback
+            await asyncio.to_thread(callback, native, NativeStatus("COMPLETED", "8"))
+            assert not attempts and not out.getvalue() and not err.getvalue()
+            return
         expected = status_reply(RunState.FAILED if failed else RunState.FINISHED, 7 if failed else 0,
                                 failure_phase=FailurePhase.EXECUTION if failed else None,
                                 error="native failure" if failed else None)
@@ -222,50 +249,6 @@ def test_schedulers_agree_on_payload_resources_and_stdin(
                 assert native.resources.process_count == count
         if count is not None:
             assert f"--ntasks={count}" in args
-
-
-@pytest.mark.parametrize("scenario", ["terminal", "invalid_initial", "invalid_callback"])
-@async_test
-async def test_psij_first_terminal_callback_wins_across_threads(monkeypatch, scenario):
-    registered = asyncio.Event()
-
-    class Job(NativeJob):
-        def set_job_status_callback(self, callback):
-            super().set_job_status_callback(callback)
-            registered.set()
-
-    native = Job()
-    if scenario == "invalid_initial":
-        native.update("COMPLETED", "7")
-    else:
-        native.update("ACTIVE")
-    monkeypatch.setattr(operations, "_attach_job", lambda _: native)
-    task = asyncio.create_task(capture_stream(PsijBackend.follow,
-        handle(), io.BytesIO(), io.BytesIO(), output=False))
-    try:
-        await asyncio.wait_for(registered.wait(), 2)
-        callback = native.callback
-
-        def deliver():
-            callback(native, NativeStatus("ACTIVE"))
-            callback(native, NativeStatus("COMPLETED", 7 if scenario == "terminal" else "7", "first"))
-            if scenario == "terminal":
-                callback(native, NativeStatus("CANCELED", 1, "second"))
-
-        if scenario != "invalid_initial":
-            await asyncio.to_thread(deliver)
-        if scenario == "terminal":
-            assert await asyncio.wait_for(task, 2) == status_reply(
-                RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, error="first")
-        else:
-            with pytest.raises(TypeError, match="return_code must be an integer"):
-                await asyncio.wait_for(task, 2)
-        assert native.callback is not callback
-        await asyncio.to_thread(callback, native, NativeStatus("COMPLETED", "8"))
-        await asyncio.sleep(0)
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.parametrize("operation, executor_name, initial, code, expected", [
