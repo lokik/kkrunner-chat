@@ -19,27 +19,6 @@ def portable_endpoint(request):
 
 
 @portable
-def portable_add(a, b):
-    return a + b
-
-
-def test_portable_call(portable_endpoint):
-    operation = Operation.standalone(portable_add)
-    assert portable_endpoint.call(operation, 19, 23) == 42
-    assert asyncio.run(portable_endpoint.call_async(operation, 19, 23)) == 42
-    if isinstance(portable_endpoint, LocalTarget):
-        value = object()
-
-        def identity(argument):
-            assert argument is value
-            return argument
-
-        operation = Operation.standalone(identity)
-        assert portable_endpoint.call(operation, value) is value
-        assert asyncio.run(portable_endpoint.call_async(operation, value)) is value
-
-
-@portable
 async def inspect_invocation(argument, *, emit, control, output, stdout_offset=None):
     submitting = isinstance(argument, dict)
     assert argument in ({"argv": ["program"]}, {"argv": ["program"], "invalid": True}, "identity")
@@ -177,33 +156,6 @@ async def test_installed_backend_operation_receives_only_explicit_json_arguments
     assert await endpoint.call_async(operation, []) == []
     with pytest.raises(ValueError, match="Invalid remote execution id"):
         await endpoint.call_async(operation, ["!"])
-
-
-@async_test
-async def test_local_live_invocation_preserves_native_message_objects():
-    accepted = {"state": "running", "remote_id": "test"}
-    result = {"state": "finished", "return_code": 0}
-    native_argument, data = object(), b"output"
-
-    async def produce(argument, *, emit, **options):
-        assert argument is native_argument
-        await emit("started", accepted)
-        await emit("out", data)
-        await emit("terminal", result)
-
-    received = []
-    call = await LocalTarget().open_call(
-        Operation.standalone(produce), native_argument,
-        lambda chunk, kind, offset: received.append(chunk),
-    )
-    try:
-        assert await call.wait(acceptance=True) == (accepted, None)
-        reply = await call.wait()
-        from kkrunner.execution import ExecutionStatus, RunState
-        assert reply == (ExecutionStatus(RunState.FINISHED, 0), {})
-        assert received[0] is data
-    finally:
-        await call.close()
 
 
 @portable

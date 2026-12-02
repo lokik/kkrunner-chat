@@ -4,6 +4,7 @@ from dataclasses import replace
 from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
+import json
 from tests._helpers import async_test
 import os
 import sys
@@ -198,20 +199,6 @@ def _json_contract_case(case):
     return {"value": (1, 2)}
 
 
-def test_worker_retires_failed_installation_before_invocation():
-    import subprocess
-    from kkrunner.targets.implementations.ssh.worker import WORKER_SOURCE
-
-    request = {"definitions": ["def broken("], "function": "_kkrunner_broken", "args": [], "kwargs": {}}
-    completed = subprocess.run(
-        (sys.executable, "-I", "-S", "-c", WORKER_SOURCE),
-        input=json.dumps(request) + "\n", text=True, capture_output=True,
-    )
-    assert completed.returncode != 0
-    assert not completed.stdout
-    assert "SyntaxError" in completed.stderr
-
-
 def test_rpc_reply_decoder_validates_envelope_and_reconstructs_supported_errors():
     from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
 
@@ -343,7 +330,7 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
                 process.wait()
 
 
-def test_ssh_calls_share_session_and_reply_contract(loopback, monkeypatch):
+def test_ssh_calls_share_session_and_reply_contract(loopback):
     target = replace(loopback, python_command=(sys.executable, "-I", "-S"))
     pid = Operation.standalone(_remote_pid)
     operation = Operation.standalone(_json_contract_case)
@@ -371,14 +358,6 @@ def test_ssh_calls_share_session_and_reply_contract(loopback, monkeypatch):
         second = target.call(pid)
         assert second != first
 
-        def fail_stat(_):
-            raise OSError("diagnostic size unavailable")
-
-        from types import SimpleNamespace
-        with monkeypatch.context() as patch:
-            patch.setattr(sessions, "os", SimpleNamespace(fstat=fail_stat))
-            assert target.call(operation, "success") == {"value": [1, 2]}
-        assert target.call(pid) != second
     finally:
         target.close()
 

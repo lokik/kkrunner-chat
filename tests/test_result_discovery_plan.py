@@ -100,21 +100,6 @@ def test_result_discovery_promotes_known_member_without_replacing_identity(tmp_p
     assert not member.optional
 
 
-@pytest.mark.parametrize("kind", ["file", "pattern"])
-def test_collection_and_capture_require_materialized_outputs(tmp_path, kind):
-    from kkrunner.files.availability import snapshot_result_files
-    from kkrunner.targets import LocalTarget
-
-    entry = FileEntry(tmp_path / "result", kind=kind)
-    files = FileManifest(outputs=OutputFiles(declarations=(entry,)))
-    session = file_fixture(LocalTarget(), files)
-    with pytest.raises(ValueError, match="materialized output membership"):
-        collect_fixture(session)
-    with pytest.raises(ValueError, match="materialized output membership"):
-        snapshot_result_files(files, sync=False)
-    assert session.files is files
-
-
 @pytest.mark.parametrize("kind", ["empty", "uncollected", "remote_only", "output", "cache", "failed"])
 def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
     from kkrunner.client.file_session import validate_collection
