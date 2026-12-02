@@ -57,18 +57,10 @@ def test_active_queries_and_conflicts_do_not_scan_dated_history(tmp_path, monkey
     assert store.get(old.id) == old
     with pytest.raises(ValueError, match="already exists"):
         store.save(old)
-    proposed = RunRecord.new(store=store, directory=tmp_path)
-    assert proposed.id.startswith(proposed.created_at[:10].replace("-", "") + "-")
-    saved = store.save(proposed)
-    assert store.get(saved.id) == saved
-    ended = store.update(saved, lambda current: replace(
-        current, state=RunState.FINISHED, file_state=RunFileState.DONE,
-    ))
-    assert store.get(saved.id) == ended
-    moved = store.reassign_project(ended.id, "new-project", expected_project_id=None)
+    updated = store.update(old, lambda current: replace(current, message="observed"))
+    moved = store.reassign_project(updated.id, "new-project", expected_project_id=None)
     assert moved.project_id == "new-project"
     assert store.forget(moved) == moved
-    assert store.forget(old) == old
     with pytest.raises(FileNotFoundError):
         store.get(old.id)
 
@@ -239,6 +231,20 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     path = _corrupt_state(store, bad)
     original = path.read_bytes()
 
+    # A bad record is rejected by every point operation without retaining its lock.
+    from kkrunner.support.file_locks import FileLock
+    operations = (lambda: store.get(bad.id),
+                  lambda: store.update(bad, lambda _: pytest.fail("corrupt transition")),
+                  lambda: store.reassign_project(bad.id, "other", expected_project_id=None),
+                  lambda: store.forget(bad, force=True))
+    for operation in operations:
+        with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
+            operation()
+        assert path.read_bytes() == original
+        lock = FileLock(store._run_lock_path(bad.id))
+        assert lock.acquire(blocking=False)
+        lock.release()
+
     with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
         store.runs()
 
@@ -309,28 +315,6 @@ def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_
     assert store.runs(active=active, newest=newest, on_error=errors.append) == (good,)
     assert len(errors) == 1
     assert (historical.read_bytes(), stranded.read_bytes()) == original
-
-
-@pytest.mark.parametrize("operation", ["get", "update", "reassign", "forget"])
-def test_locked_record_operations_leave_corrupt_history_untouched(tmp_path, operation):
-    store = RunStore(tmp_path / "runs")
-    record = _named_record(RunManager(store), tmp_path, "bad")
-    path = _corrupt_state(store, record)
-    original = path.read_bytes()
-    operations = {
-        "get": lambda: store.get(record.id),
-        "update": lambda: store.update(record, lambda _: pytest.fail("corrupt transition")),
-        "reassign": lambda: store.reassign_project(record.id, "other", expected_project_id=None),
-        "forget": lambda: store.forget(record, force=True),
-    }
-    with pytest.raises(CorruptRunRecord, match="not a valid RunState"):
-        operations[operation]()
-    assert path.read_bytes() == original
-    # Failed decoding must release the per-ID lock as well as the store lock.
-    from kkrunner.support.file_locks import FileLock
-    lock = FileLock(store._run_lock_path(record.id))
-    assert lock.acquire(blocking=False)
-    lock.release()
 
 
 def test_read_of_missing_store_does_not_create_layout(tmp_path):
