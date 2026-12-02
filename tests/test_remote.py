@@ -275,7 +275,7 @@ def test_remote_executor_does_not_reuse_stale_output(tmp_path):
     assert entry.availability_state == "failed"
 
 
-def test_remote_cache_creation_content_and_mtime_changes_in_one_run(tmp_path, transfer_log):
+def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log):
     """Changes to cache metadata alone must trigger the selected synchronization."""
     transport = _OperationLoopbackTransport()
     workdir = tmp_path / "local" / "calculation"
