@@ -431,7 +431,15 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
     with pytest.raises(ActiveRunDeletionError, match="force=True"):
         manager.forget(unknown.id)
     assert store.get(record.id) == unknown
-    assert manager.forget(unknown.id, force=True) == unknown
+    proposed = RunRecord.new(directory=tmp_path, files=record.files)
+    with store.observation_lock(unknown):
+        assert manager.conflicts(proposed) == (unknown,)
+        assert manager.forget(unknown.id, force=True) == unknown
+        assert not manager.conflicts(proposed)
+        with pytest.raises(FileNotFoundError):
+            record.update_native(ExecutionStatus(RunState.RUNNING))
+        replacement = manager.reserve(proposed)
+    manager.forget(replacement, force=True)
     absent()
     if store.durable:
         separate = RunStore(store.directory)
@@ -575,7 +583,7 @@ def test_preprocessing_recovery_observes_foreign_owner_without_claiming_busy_fil
         latest = record.update_files(file_state=RunFileState.PREPROCESSING, file_message="newer")
         assert manager.refresh((record,)) == (latest,)
         with pytest.raises(RuntimeError, match="A live client owns this run"):
-            manager.forget(record, force=True)
+            manager.forget(record)
         assert not store.observation_lock(record).acquire(blocking=False)
     finally:
         owner.release()

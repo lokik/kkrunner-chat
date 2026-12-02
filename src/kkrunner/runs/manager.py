@@ -18,7 +18,7 @@ from kkrunner.runs import files as run_files, observation as run_observation
 from kkrunner.runs.processing import (
     ProcessingPending, captured_outcome, complete_processing,
 )
-from kkrunner.runs.records import RunRecord, _now
+from kkrunner.runs.records import CorruptRunRecord, RunRecord, _now
 from kkrunner.runs.stores import claim_file_ownership, resolve_record, store_for, try_file_ownership
 
 # Internal, process-wide reservations are not application run history.
@@ -98,8 +98,7 @@ class RunManager:
             yield reservation
         finally:
             # Lock exit may fail after registration, before the operation starts.
-            with _RESERVATION_LOCK:
-                _TEMPORARY_RESERVATIONS.pop(reservation.key, None)
+            self.forget(reservation, force=True)
 
     @contextmanager
     def _reservation_transaction(self, owner=None):
@@ -121,21 +120,23 @@ class RunManager:
                 yield from temporary_view
 
             def check(record):
-                conflicts = tuple(conflicting_runs(
-                    record, self._conflict_candidates(record, stores, temporary()), all_details=True,
-                ))
+                conflicts = tuple(self._conflicts(record, stores, temporary(), all_details=True))
                 if conflicts:
                     raise DuplicateSubmissionError(record, conflicts)
 
             yield check
 
-    def _conflict_candidates(self, record, stores, temporary):
+    def _conflicts(self, record, stores, temporary, *, all_details):
         key = record.key
         if key[0] is None and self.store is not None:
             key = (self.store.lock_key, key[1])
-        for other in chain(chain.from_iterable(store.runs(active=True) for store in stores), temporary):
-            if other.key != key:
-                yield other
+        unreadable = []
+        records = chain.from_iterable(store.runs(active=True, on_error=unreadable.append) for store in stores)
+        yield from conflicting_runs(
+            record, (other for other in chain(records, temporary) if other.key != key),
+            all_details=all_details,
+        )
+        yield from ((error, ()) for error in unreadable)
 
     def conflicts(self, record, *, all_details=False):
         """Inspect observed reservations; a reservation transaction makes the atomic decision."""
@@ -144,9 +145,7 @@ class RunManager:
         stores = self._reservation_stores(record.store if isinstance(record, RunRecord) else None)
         with _RESERVATION_LOCK:
             temporary = tuple(_TEMPORARY_RESERVATIONS.values())
-        conflicts = conflicting_runs(
-            record, self._conflict_candidates(record, stores, temporary), all_details=all_details,
-        )
+        conflicts = self._conflicts(record, stores, temporary, all_details=all_details)
         return tuple(conflicts) if all_details else tuple(other for other, _ in conflicts)
 
     def reserve(self, record):
@@ -297,10 +296,22 @@ class RunManager:
         )
 
     def forget(self, run, *, force=False):
-        """Remove stored history without touching native processes or result files."""
+        """Forget history or a temporary reservation without stopping its owner."""
+        if type(force) is not bool:
+            raise TypeError("force must be a bool")
+        if isinstance(run, FileReservation):
+            if not force:
+                raise ValueError("Discarding a temporary reservation requires force=True")
+            with _RESERVATION_LOCK:
+                return _TEMPORARY_RESERVATIONS.pop(run.key, None)
+        if force or isinstance(run, CorruptRunRecord):
+            store = store_for(run, self.store)
+            if store is None:
+                raise RuntimeError("No run store is configured")
+            return store.forget(run, force=force)
         store, owner = claim_file_ownership(run, self.store)
         try:
-            return store.forget(run, force=force)
+            return store.forget(run)
         finally:
             owner.release()
 

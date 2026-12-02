@@ -44,7 +44,7 @@ reservations. It does not query their backends or implicitly recover them.
 To reconcile stale tracked runs, call ``manager.refresh()`` explicitly (or
 pass the conflicting store-bound run records), then retry the operation.
 Create a fresh Run for a rejected submission. Temporary file reservations
-are released by their owners and cannot be refreshed. A new tracked Run
+normally expire with their owners and cannot be refreshed. A new tracked Run
 reserves preprocessing paths before any application callback or staging;
 the separate ``RunRecord.begin_submission()`` transaction establishes the
 native submission boundary immediately before contacting the backend.
@@ -205,6 +205,13 @@ Malformed records still raise ``CorruptRunRecord`` by default; an explicit
   retries failed/interrupted processing without constructing an execution
   client or submitting the command again. Receipt cleanup can be reconciled
   separately.
+* ``manager.forget(run, force=True)`` removes history even while a live client
+  owns its files. It also accepts temporary or unreadable-record blockers from
+  ``DuplicateSubmissionError.conflicts``. An unreadable active entry blocks
+  submission even when its accesses are unknown; force removes the exact
+  selected history file, even if it has since become readable. Nothing is
+  stopped and calculation files are not deleted. Ordinary reservation checks
+  remain mandatory.
 
 Waiting on a completed record returns its confirmed execution and file facts.
 An application result already processed by another observer must be loaded
