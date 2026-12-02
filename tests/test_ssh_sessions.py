@@ -99,8 +99,8 @@ def test_idle_or_closed_target_reaps_worker_and_can_reconnect(loopback, retire):
             process = sessions._POOLS[target]._idle[0][1].process
         if retire == "close":
             target.close()
-        asyncio.run(_until(lambda: process.poll() is not None))
-        assert all(stream.closed for stream in (process.stdin, process.stdout, process.stderr))
+        asyncio.run(_until(lambda: process.poll() is not None and all(
+            stream.closed for stream in (process.stdin, process.stdout, process.stderr))))
         assert target.call(operation) != pid
     finally:
         target.close()
