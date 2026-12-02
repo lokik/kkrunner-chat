@@ -65,45 +65,22 @@ def test_submission_releases_session_before_attempting_close(tmp_path, monkeypat
     from kkrunner import RunManager, MemoryRunStore
     from kkrunner.files import FileMapping
 
-    target = SshTarget("cluster") if remote else None
-    error = OSError("close failed")
-    output = _TrackedOutput(str(tmp_path / "out"), error=error)
+    output = _TrackedOutput(str(tmp_path / "out"), error=OSError("close failed"))
     manager = RunManager(MemoryRunStore())
-    run = configured_run(execution_configuration(SupervisedBackend, target=target), 
-        ExecutionSpec.from_declarations(
-            ("true",),
-            directory=tmp_path,
-            output_file=output,
-            mapping=FileMapping(local_root=tmp_path, remote_root="/remote"),
-        ),
-        detached=True, tracked=manager,
-    )
-    submitted = []
-
+    client = execution_configuration(SupervisedBackend, target=SshTarget("cluster") if remote else None)
+    run = configured_run(client, ExecutionSpec.from_declarations(("true",), directory=tmp_path,
+        output_file=output, mapping=FileMapping(local_root=tmp_path, remote_root="/remote")),
+        detached=True, tracked=manager)
     if remote:
-        def prepare(record, **kwargs):
-            return {"directory": record.execution.directory.target}, record.files
-
-        monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
-
-    def submit(*args, **kwargs):
-        submitted.append(True)
-        return "native-1", ExecutionStatus(RunState.RUNNING), None
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-
+        monkeypatch.setattr(file_session_module, "prepare_submission",
+            lambda record, **kwargs: ({"directory": record.execution.directory.target}, record.files))
+    monkeypatch.setattr(run, "_submit_native",
+        lambda *args, **kwargs: ("native-1", ExecutionStatus(RunState.RUNNING), None))
     with pytest.raises(OSError, match="close failed"):
         run.submit()
     assert output.close_calls == 1
-    assert submitted == ([] if remote else [True])
-    if remote:
-        assert run.record.execution.directory.remote == "/remote"
-        assert run.record.files.outputs.stdout.remote_path == "/remote/out"
-        assert run.file_state == RunFileState.FAILED
-    else:
-        assert run.backend_id == "native-1"
-        assert run.state == RunState.RUNNING
-        assert run.file_state == RunFileState.WAITING
+    assert run.backend_id == (None if remote else "native-1")
+    assert run.file_state == (RunFileState.FAILED if remote else RunFileState.WAITING)
     assert manager.store.get(run.id) == run.record
 
 

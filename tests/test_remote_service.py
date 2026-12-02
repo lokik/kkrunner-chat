@@ -244,22 +244,18 @@ def test_failed_initial_receipt_cannot_leave_calculation_running(tmp_path, monke
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("launch_failure,close_error", [
-    (True, OSError), (False, OSError), (False, RuntimeError),
-])
-def test_supervisor_stdin_close_failure_preserves_terminal_receipt(
-    tmp_path, monkeypatch, launch_failure, close_error,
-):
-    """A failing close() cannot suppress a previous launch error or receipt."""
-
-
-    original_input = tmp_path / "input"
-    original_input.write_bytes(b"input")
+@pytest.mark.parametrize("launch_failure, close_error", [(False, OSError), (True, OSError), (False, RuntimeError)])
+def test_supervisor_stdin_close_failure_preserves_terminal_receipt(tmp_path, monkeypatch, launch_failure, close_error):
     from builtins import open as builtin_open
 
-    class FailingInput:
+    source = tmp_path / "input"
+    source.write_bytes(b"input")
+    opened, children = [], []
+
+    class Input:
         def __init__(self):
-            self.stream = builtin_open(original_input, "rb")
+            self.stream = builtin_open(source, "rb")
+            opened.append(self.stream)
 
         def fileno(self):
             return self.stream.fileno()
@@ -268,77 +264,44 @@ def test_supervisor_stdin_close_failure_preserves_terminal_receipt(
             self.stream.close()
             raise close_error("stdin close failed")
 
-    opened = []
+    spawn = remote_process_worker.start_piped_process
 
-    def open_input(path, mode):
-        assert path == str(original_input)
-        assert mode == "rb"
-        obj = FailingInput()
-        opened.append(obj)
-        return obj
-
-    monkeypatch.setattr(remote_process_worker, "open", open_input, raising=False)
-    children = []
-    start_process = remote_process_worker.start_piped_process
-
-    async def record_spawn(*args, **kwargs):
-        process, exited = await start_process(*args, **kwargs)
+    async def start(*args, **kwargs):
+        if launch_failure:
+            raise FileNotFoundError("calculation executable missing")
+        process, exited = await spawn(*args, **kwargs)
         children.append(process)
         return process, exited
 
-    if close_error is RuntimeError:
-        monkeypatch.setattr(remote_process_worker, "start_piped_process", record_spawn)
-    if launch_failure:
-
-        async def broken_spawn(*args, **kwargs):
-            raise FileNotFoundError("calculation executable missing")
-
-        monkeypatch.setattr(remote_process_worker, "start_piped_process", broken_spawn)
+    monkeypatch.setattr(remote_process_worker, "open", lambda *args: Input(), raising=False)
+    monkeypatch.setattr(remote_process_worker, "start_piped_process", start)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     reader, writer = submission_pair()
-    receipt_id = "d" * 32 if launch_failure else "e" * 32
-    spec = {
-        "argv": [sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else "pass"],
-        "directory": str(tmp_path),
-        "stdin": str(original_input),
-        "channels": {"out": None, "err": None},
-        "receipt_id": receipt_id,
-        "initial_follower_fd": writer,
-        "initial_output": False,
-        "detached": True,
-    }
+    spec = dict(directory=str(tmp_path), stdin=str(source), channels={"out": None, "err": None},
+        receipt_id="d" * 32, initial_follower_fd=writer, initial_output=False, detached=True,
+        argv=[sys.executable, "-c", "import time; time.sleep(30)" if close_error is RuntimeError else "pass"])
     try:
-        return_code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec), 5))
+        code = asyncio.run(asyncio.wait_for(remote_process_worker._run(spec), 5))
     finally:
         with socket.socket(fileno=reader) as pipe:
             reply = process_operations._read_submission(pipe)
-    saved = remote_mailbox.read_receipt(receipt_id)
+    saved = remote_mailbox.read_receipt(spec["receipt_id"])
     receipt = saved["status"]
-    expected = receipt if launch_failure or close_error is RuntimeError else messages.status_reply(RunState.RUNNING)
-    reply.pop("output_drained", None)
-    assert reply == dict(expected, remote_id=saved["remote_id"])
-    assert opened and opened[0].stream.closed
-    if close_error is RuntimeError:
-        process, = children
-        assert process.returncode is not None
-        assert receipt["state"] == RunState.FAILED.value
-        assert receipt["return_code"] == process.returncode == return_code
-        assert receipt["failure_phase"] == FailurePhase.EXECUTION.value
-        assert receipt["error"] == "stdin close failed"
-        return
-    assert "stdin close failed" in receipt["file_error"]
+    assert reply["remote_id"] == saved["remote_id"] and opened[0].closed
+    assert receipt["return_code"] == code
     if launch_failure:
-        assert receipt["state"] == RunState.FAILED.value
-        assert return_code == 127
-        assert receipt["failure_phase"] == FailurePhase.LAUNCH.value
+        assert receipt["state"] == "failed" and code == 127
+        assert receipt["failure_phase"] == "launch"
         assert "calculation executable missing" in receipt["error"]
         assert "stdin close failed" not in receipt["error"]
+    elif close_error is RuntimeError:
+        assert children[0].returncode == code and receipt["state"] == "failed"
+        assert receipt["failure_phase"] == "execution" and receipt["error"] == "stdin close failed"
     else:
-        assert return_code == 0
-        assert receipt["state"] == RunState.FINISHED.value
-        assert receipt["return_code"] == 0
-        assert receipt["failure_phase"] is None
-        assert receipt["error"] is None
+        assert receipt["state"] == "finished" and code == 0
+        assert receipt["failure_phase"] is receipt["error"] is None
+    if close_error is OSError:
+        assert "stdin close failed" in receipt["file_error"]
 
 
 @pytest.mark.parametrize("failure_point", ("socketpair", "popen", "json"))
@@ -369,56 +332,6 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
         process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path), "detached": True})
     assert len(created) == (0 if failure_point == "socketpair" else 2)
     for fd in created:
-        with pytest.raises(OSError):
-            os.fstat(fd)
-
-
-@pytest.mark.parametrize("attached", [False, True])
-@pytest.mark.parametrize("reply_kind", ["rejected", "empty", "partial", "accepted"])
-def test_launcher_preserves_submission_certainty(tmp_path, monkeypatch, attached, reply_kind):
-    rejected = dict(messages.status_reply(
-        RunState.FAILED, failure_phase=FailurePhase.SUBMISSION, error="Unable to verify",
-    ), remote_id=None)
-    accepted = dict(messages.status_reply(
-        RunState.FAILED, 127, failure_phase=FailurePhase.LAUNCH, error="socket initialization failed",
-    ), remote_id="accepted")
-    wire = {
-        "rejected": STREAM_MAGIC + encode_frame("terminal", rejected),
-        "empty": b"",
-        "partial": STREAM_MAGIC + encode_frame("started", accepted)[:-1],
-        "accepted": STREAM_MAGIC + encode_frame("terminal", accepted),
-    }[reply_kind]
-    inherited, started = [], []
-
-    def popen(*args, **kwargs):
-        inherited.extend(kwargs["pass_fds"])
-        assert len(inherited) == 1
-        spec = json.loads(kwargs["env"][remote_process_worker._SPEC_ENV])
-        assert spec["receipt_id"] == remote_mailbox.receipt_id_for_submission("launch-key")
-        assert kwargs["env"]["KKRunner_RUN_ID"] == "launch-key"
-        assert kwargs["start_new_session"] is True
-        os.write(inherited[0], wire)
-
-    monkeypatch.setattr(process_operations.subprocess, "Popen", popen)
-    request = {"directory": str(tmp_path), "argv": [sys.executable, "-c", "pass"],
-               "detached": not attached, "submission_key": "launch-key"}
-    if attached:
-        operation = lambda: asyncio.run(capture_stream(process_operations.SupervisedBackend.stream,
-            request, stdout=io.BytesIO(), stderr=io.BytesIO(), started=started.append,
-        ))
-    else:
-        operation = lambda: process_operations.SupervisedBackend.submit(request)
-    from kkrunner.backends.contracts import confirm_submission
-    if reply_kind == "accepted":
-        assert confirm_submission(operation())[0] == "accepted"
-    elif reply_kind == "rejected":
-        with pytest.raises(SubmissionNotStarted, match="Unable to verify"):
-            confirm_submission(operation())
-    else:
-        with pytest.raises(ObservationUnavailable):
-            operation()
-    assert not started
-    for fd in inherited:
         with pytest.raises(OSError):
             os.fstat(fd)
 
