@@ -344,8 +344,9 @@ def test_history_ownership_requires_a_store(tmp_path, operation, by_id):
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_foreign_history_operations_use_record_owner(tmp_path, memory):
+def test_foreign_history_operations_use_record_owner(tmp_path, memory, monkeypatch):
     from kkrunner.execution import FailurePhase
+    from tests._helpers import selected_outputs
 
     disk, transient = RunStore(tmp_path / "runs"), MemoryRunStore()
     owner, other = (transient, disk) if memory else (disk, transient)
@@ -360,7 +361,18 @@ def test_foreign_history_operations_use_record_owner(tmp_path, memory):
         manager.refresh((RunRecord.from_dict(record.to_dict()),))
     ended = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native").update_native(
         ExecutionStatus(RunState.FINISHED, return_code=0))
-    completed = manager.collect_files(ended)
+    failed_download = save_snapshot(ended, file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.DOWNLOAD,
+        files=ended.files.with_outputs(selected_outputs(ended.files.outputs)))
+    owner_manager = RunManager(owner)
+    active = owner_manager.reserve(RunRecord.new(store=owner, directory=tmp_path, files=files))
+    with monkeypatch.context() as patch, owner.observation_lock(active):
+        patch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
+        with pytest.raises(DuplicateSubmissionError) as error:
+            manager.collect_files(failed_download)
+        assert error.value.conflicts == (active,)
+        assert owner.get(record.id) == failed_download and owner.get(active.id) == active
+    owner_manager.forget(active, force=True)
+    completed = manager.collect_files(failed_download)
     assert owner.get(record.id) == completed and completed.file_state == RunFileState.READY
     failed = completed.update_files(file_state=RunFileState.FAILED,
         file_failure_phase=FailurePhase.POSTPROCESSING, file_message="parser failed")

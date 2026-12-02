@@ -39,6 +39,17 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     assert _records(store) == {history_path, store._path(newer)}
     assert peer.runs(active=False) == (finished, newer) and not peer.runs(active=True)
 
+    original = history_path.read_bytes()
+    with monkeypatch.context() as patch:
+        def fail_encoding(self):
+            raise TypeError("cannot encode record")
+
+        patch.setattr(RunRecord, "to_dict", fail_encoding)
+        with peer.submission_lock(), pytest.raises(TypeError, match="cannot encode record"):
+            peer._update(finished, lambda current: replace(current, file_state=RunFileState.FINALIZING))
+    assert history_path.read_bytes() == original and not active_path.exists()
+    assert peer.get(finished.id) == finished
+
     def interrupt(*args, **kwargs):
         raise OSError("interrupted reopening")
 
