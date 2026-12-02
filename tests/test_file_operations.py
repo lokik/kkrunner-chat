@@ -7,7 +7,7 @@ import pytest
 from kkrunner.files import FileOperations
 
 
-def test_metadata_cache_refresh_invalidation(tmp_path):
+def test_metadata_cache_refresh_invalidation(tmp_path, monkeypatch):
     ops = FileOperations()
     path = tmp_path / "file.dat"
     path.write_bytes(b"old")
@@ -19,8 +19,21 @@ def test_metadata_cache_refresh_invalidation(tmp_path):
     path.write_bytes(b"new")
     ops.invalidate()
     assert ops.fingerprint(path).size == 3
+    stat = os.stat
+
+    def denied(source, *args, **kwargs):
+        if source == path or source == str(path):
+            raise PermissionError("inaccessible")
+        return stat(source, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", denied)
+        with pytest.raises(PermissionError):
+            ops.exists(path, refresh=True)
+        with pytest.raises(PermissionError):
+            ops.fingerprint(path)
     path.unlink()
-    assert not ops.exists(path, refresh=True) and not ops.is_file(path)
+    assert not ops.exists(path) and not ops.is_file(path)
     path.write_bytes(b"restored")
     assert ops.fingerprint(path).size == 8
 
@@ -52,27 +65,5 @@ def test_directory_cache_refresh_missing_and_recreation(tmp_path):
     tree.mkdir()
     (tree / "new.dat").write_text("new")
     assert ops.listdir(tree) == ("new.dat",) and ops.exists(tree)
-
-
-def test_failed_refresh_does_not_retain_old_metadata(tmp_path, monkeypatch):
-    ops = FileOperations()
-    path = tmp_path / "result"
-    path.write_bytes(b"data")
-    assert ops.exists(path)
-    original = os.stat
-
-    def denied(source, *args, **kwargs):
-        if source == path or source == str(path):
-            raise PermissionError("inaccessible")
-        return original(source, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "stat", denied)
-        with pytest.raises(PermissionError):
-            ops.exists(path, refresh=True)
-        with pytest.raises(PermissionError):
-            ops.fingerprint(path)
-    path.unlink()
-    assert not ops.exists(path)
 
 

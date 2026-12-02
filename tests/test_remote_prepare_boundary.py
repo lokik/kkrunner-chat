@@ -201,17 +201,3 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     assert run.spec is None
 
 
-@pytest.mark.parametrize("files", [
-    FileManifest(input_declarations=None, input_members=()),
-    FileManifest(outputs=OutputFiles(declarations=None)),
-])
-def test_submission_cannot_remap_materialized_files(tmp_path, files, monkeypatch):
-    def unexpected(*args, **kwargs):
-        pytest.fail("A materialized collection must not resolve a new namespace")
-
-    monkeypatch.setattr(FileMapping, "resolve", unexpected)
-    with pytest.raises(ValueError, match="unmaterialized declarations"):
-        file_session_module.map_submission(
-            SshTarget("cluster"), files, WorkingDirectory(str(tmp_path)), FileMapping(tmp_path), tmp_path.resolve(),
-        )
-

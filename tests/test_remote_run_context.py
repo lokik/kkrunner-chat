@@ -83,7 +83,7 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
             mapping.map_remote(remote)
 
 
-def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path):
+def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path, monkeypatch):
     target = SshTarget("cluster")
     mapping = FileMapping(tmp_path.resolve(), "/remote")
     cache = FileEntry(remote_path="/remote/remote-only")
@@ -95,6 +95,10 @@ def test_submission_preserves_remote_only_cache_and_rejects_remapping(tmp_path):
     assert files.outputs.cache_baselines == baselines
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, files, directory, mapping, tmp_path.resolve())
+    monkeypatch.setattr(FileMapping, "resolve", lambda *a: pytest.fail("A materialized collection must not resolve a new namespace"))
+    for materialized in (FileManifest(input_declarations=None), FileManifest(outputs=OutputFiles(declarations=None))):
+        with pytest.raises(ValueError, match="unmaterialized declarations"):
+            map_submission(target, materialized, directory, mapping, tmp_path.resolve())
 
 
 def test_submission_requires_committed_mapping(tmp_path):

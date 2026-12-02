@@ -77,14 +77,10 @@ def test_corrupt_receipt_does_not_block_other_observations(tmp_path, facts, inva
     assert path.exists()
 
 
-def test_rejects_invalid_receipt_id(tmp_path):
+@pytest.mark.parametrize("override, key", [(True, "../run"), (False, r"run\key"), (True, "run\x00key")])
+def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, override, key):
     with pytest.raises(ValueError, match="receipt ID"):
         remote_mailbox.read_receipt("../outside")
-
-
-@pytest.mark.parametrize("override", (True, False), ids=("explicit", "xdg"))
-def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, override):
-    key = uuid4().hex
     receipt_id = remote_mailbox.receipt_id_for_submission(key)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     if override:
@@ -152,14 +148,6 @@ def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_pat
     assert SupervisedBackend.acknowledge(handle)
     assert remote_mailbox.read_receipt(key) is None
     assert not SupervisedBackend.acknowledge(handle)
-
-
-@pytest.mark.parametrize("key", ["../run", r"run\key", "run\x00key"])
-def test_submission_key_is_not_a_path(tmp_path, key):
-    receipt_id = remote_mailbox.receipt_id_for_submission(key)
-    handle = _handle(tmp_path, receipt_id)
-    remote_mailbox.publish_state(receipt_id, status_reply(RunState.QUEUED), handle)
-    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
 
 
 @pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX supervisor")

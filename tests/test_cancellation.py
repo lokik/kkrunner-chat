@@ -108,9 +108,11 @@ def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, d
 def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatch, backend, detached):
     path = tmp_path / "input"
     path.write_text("data")
+    previous = tmp_path / "out"
+    previous.write_text("previous output")
     run = configured_run(execution_configuration(backend), 
         ExecutionSpec.from_declarations(("true",),
-            directory=tmp_path, input_file=path, output_files=("missing.out", "*.result"),
+            directory=tmp_path, input_file=path, output_file=previous, output_files=("missing.out", "*.result"),
         ),
         detached=detached,
         process_result=lambda outcome: pytest.fail("A cancelled Run cannot process results"),
@@ -136,7 +138,8 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
             start()
     assert run.record == cancelled
     run.close()
-    assert path.read_text() == "data"
+    assert path.read_text() == "data" and previous.read_text() == "previous output"
+    assert cancelled.files.outputs.stdout.availability_state == "skipped"
 
 
 @pytest.mark.parametrize("stage", ["preprocess", "validate", "native"])

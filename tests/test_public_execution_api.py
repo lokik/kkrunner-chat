@@ -449,7 +449,7 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         run.close()
 
 
-@pytest.mark.parametrize("operation", ["close", "cancel", "run"])
+@pytest.mark.parametrize("operation", ["close", "run"])
 def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
     spec = ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),
         directory=tmp_path, output_file="out")
@@ -463,11 +463,10 @@ def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
         assert path.read_text() == ""
     else:
         assert run.backend_id is None
-        assert run.state == (kkrunner.RunState.CANCELLED if operation == "cancel" else kkrunner.RunState.NEW)
-        if operation == "close":
-            from kkrunner.backends.contracts import SubmissionNotStarted
-            with pytest.raises(SubmissionNotStarted, match="observation-only"):
-                run.submit()
+        assert run.state == kkrunner.RunState.NEW
+        from kkrunner.backends.contracts import SubmissionNotStarted
+        with pytest.raises(SubmissionNotStarted, match="observation-only"):
+            run.submit()
         assert path.read_text() == "previous output"
 
 

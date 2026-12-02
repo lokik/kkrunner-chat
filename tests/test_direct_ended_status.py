@@ -55,20 +55,27 @@ def process():
         child.wait(timeout=5)
 
 
-@pytest.mark.parametrize("reference, message", [
-    ("direct", "A verifiable direct process identity is unavailable"),
-    ("direct:linux:42:1", "A verifiable direct process identity is unavailable"),
-    ("direct:linux:42:1:invalid:extra", "A verifiable direct process identity is unavailable"),
-    ("direct:linux:42:1:invalid", "Invalid direct process identity"),
-    ("direct:linux:0:1:00000000-0000-0000-0000-000000000000", "Invalid direct process identity"),
-    ("direct:ps:0:time:0", "Invalid direct process identity"),
-    ("unknown:42:1:boot", "A verifiable direct process identity is unavailable"),
-])
-def test_direct_status_preserves_unverifiable_identity_diagnostics(reference, message):
-    assert DirectBackend.status([reference])[0] == {
-        "state": "unknown", "return_code": None,
-        "failure_phase": None, "error": message,
-    }
+def test_direct_status_preserves_unverifiable_identity_diagnostics():
+    from kkrunner.targets.contracts import Operation
+    from tests.transfer_helpers import LoopbackSshTransport
+
+    cases = [
+        ("direct", "A verifiable direct process identity is unavailable"),
+        ("direct:linux:42:1", "A verifiable direct process identity is unavailable"),
+        ("direct:linux:42:1:invalid:extra", "A verifiable direct process identity is unavailable"),
+        ("direct:linux:42:1:invalid", "Invalid direct process identity"),
+        ("direct:linux:0:1:00000000-0000-0000-0000-000000000000", "Invalid direct process identity"),
+        ("direct:ps:0:time:0", "Invalid direct process identity"),
+        ("unknown:42:1:boot", "A verifiable direct process identity is unavailable"),
+    ]
+    references = [reference for reference, _ in cases]
+    references += ["direct:linux:42:1:00000000-0000-0000-0000-000000000000",
+                   "direct:linux:43:2:00000000-0000-0000-0000-000000000000", references[0]]
+    replies = DirectBackend.status(references)
+    assert LoopbackSshTransport(isolated=True).call(Operation.for_backend(DirectBackend, "status"), references) == replies
+    for (_, message), reply in zip(cases, replies):
+        assert reply == {"state": "unknown", "return_code": None, "failure_phase": None, "error": message}
+    assert replies[-1] == replies[0]
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
