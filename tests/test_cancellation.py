@@ -217,7 +217,7 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
 
         execution.submit = finished
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         outcome = (pool.submit(job.run) if stage == "before_submit" else
                    pool.submit(drive_native, job, request=request, submit_only=submit_only))
         try:
@@ -232,7 +232,7 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
                 import sys
                 independent = configured_run(execution_configuration("direct"),
                     ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path))
-                assert independent.run().return_code == 0
+                assert pool.submit(independent.run).result(timeout=5).return_code == 0
             if mode == "stop":
                 job.stop_observation()
         finally:
