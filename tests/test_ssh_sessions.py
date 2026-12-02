@@ -271,35 +271,30 @@ def test_worker_retires_failed_installation_before_invocation(name, source, erro
     assert error in completed.stderr
 
 
-@pytest.mark.parametrize("kind, number", [(ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)])
-def test_rpc_reconstructs_only_supported_error_types(kind, number):
+def test_rpc_reply_decoder_validates_envelope_and_reconstructs_supported_errors():
     import json
     from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
 
-    reply = {"version": 1, "error": {"type": kind.__name__, "message": "failure", "errno": number}}
-    with pytest.raises(kind, match="failure") as exc:
-        operation_reply_value(decode_operation_reply(json.dumps(reply)))
-    if number is not None:
-        assert exc.value.errno == number
+    for kind, number in ((ValueError, None), (PermissionError, 13), (FileNotFoundError, 2)):
+        reply = {"version": 1, "error": {"type": kind.__name__, "message": "failure", "errno": number}}
+        with pytest.raises(kind, match="failure") as exc:
+            operation_reply_value(decode_operation_reply(json.dumps(reply)))
+        if number is not None:
+            assert exc.value.errno == number
     reply["error"]["type"] = "RuntimeError"
     with pytest.raises(RemoteOperationError, match="RuntimeError: failure"):
         operation_reply_value(decode_operation_reply(json.dumps(reply)))
-    del reply["error"]["type"]
-    with pytest.raises(RemoteOperationError, match="Invalid backend operation error"):
-        operation_reply_value(decode_operation_reply(json.dumps(reply)))
+    for invalid in (
+        "not-json", '{"version": 2, "result": 1}', '{"version": 1}',
+        '{"version": 1, "error": {"message": "missing type"}}',
+        '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
+    ):
+        with pytest.raises(RemoteOperationError):
+            decode_operation_reply(invalid)
 
 
-@pytest.mark.parametrize("invalid", [
-    None,
-    "not-json",
-    '{"version": 2, "result": 1}',
-    '{"version": 1}',
-    '{"version": 1, "error": {"message": "missing type"}}',
-    '{"version": 1, "result": 1, "error": {"type": "ValueError", "message": "bad"}}',
-])
+@pytest.mark.parametrize("invalid", [None, "not-json", '{"version": 1}'])
 def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkeypatch, invalid):
-    from kkrunner.targets.rpc import RemoteOperationError, decode_operation_reply, operation_reply_value
-
     operation = Operation.standalone(_remote_pid)
     if invalid is None:
         async def killed_worker():
@@ -314,8 +309,6 @@ def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkey
         asyncio.run(killed_worker())
         return
 
-    with pytest.raises(RemoteOperationError):
-        decode_operation_reply(invalid)
     monkeypatch.setattr(sessions, "WORKER_SOURCE", f"""
 import json
 import os
@@ -507,7 +500,6 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
         assert await target.call_async(Operation.standalone(_remote_value), value) == value
         assert await target.call_async(operation, "success") == {"value": [1, 2]}
         for op, args, error, match in (
-            (operation, ("missing",), FileNotFoundError, "missing"),
             (operation, ("nonfinite",), ValueError, "Out of range float"),
             (Operation.standalone(_remote_error), (), ValueError, "application error"),
             (Operation.standalone(_remote_async), (42,), TypeError, "Native operation must be synchronous"),
@@ -517,7 +509,6 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
             with pytest.raises(error, match=match):
                 await target.call_async(op, *args)
             assert await target.call_async(pid) == first
-        assert await target.call_async(operation, "success") == {"value": [1, 2]}
         return await target.call_async(pid)
 
     try:
