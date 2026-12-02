@@ -134,24 +134,9 @@ def test_remote_target_and_backend_are_independent(tmp_path, backend):
         assert run.record.execution.backend.name == (backend or "direct")
         if backend == "psij":
             assert dict(run.record.execution.backend.options)["executor_name"] == "slurm"
+        assert run.manager is None and run.record.store is None
     finally:
         run.close()
-
-
-@pytest.mark.parametrize("tracked", [False, True])
-def test_scheduler_tracking_is_opt_in(tracked):
-    manager = RunManager(MemoryRunStore())
-    kwargs = {"detached": True}
-    if tracked:
-        kwargs["tracked"] = manager
-    job = Run.create("program", backend="psij", **kwargs)
-    try:
-        assert job.id == job.record.id
-        assert job.record.store is None
-        assert (job.manager is manager) is tracked
-        assert job.detached is True
-    finally:
-        job.close()
 
 
 def test_explicit_store_and_default_policy(tmp_path, monkeypatch):

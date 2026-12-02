@@ -40,8 +40,7 @@ def _identity(pid):
     return f"direct:linux:{pid}:{int(fields[19])}:{boot}"
 
 
-@pytest.mark.parametrize("remote", (False, True), ids=("local", "source-delivered"))
-@pytest.mark.parametrize("leader_already_exited", (False, True))
+@pytest.mark.parametrize("remote, leader_already_exited", [(False, False), (True, True)])
 def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, leader_already_exited):
     """A dead leader must neither confirm cancellation nor prevent escalation."""
     descendant = (

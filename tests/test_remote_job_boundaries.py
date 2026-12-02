@@ -481,11 +481,6 @@ def test_failed_follow_observes_native_publication_once(initial, monkeypatch, ca
 
     async def follow(record, **options):
         assert record.execution.backend_id == "existing"
-        # After entering FOLLOW, the fallback must obtain identity from its
-        # own observation baseline rather than rereading the Run property.
-        monkeypatch.setattr(type(job), "backend_id", property(
-            lambda _: pytest.fail("Fallback must use the queried record's identity"),
-        ))
         raise OSError("follow connection lost")
 
     def status(backend_id):

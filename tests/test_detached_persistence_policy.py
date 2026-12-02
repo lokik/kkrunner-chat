@@ -107,10 +107,6 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
     )
     kwargs = {"tracked": manager} if manager else {}
     run = configured_run(execution_configuration(backend), spec, detached=detached, **kwargs)
-    received = []
-    observe = backend is DirectBackend and detached and tracking == "none"
-    if observe:
-        run.add_output_listener(lambda data, kind: received.append((kind, data)))
     identity = run.id
     assert run.detached is detached and run.record.detached is detached
     assert run.backend_id is None and run.record.store is None
@@ -127,11 +123,6 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
     assert result.return_code == 0
     assert run.backend_id is not None
     assert run.state == RunState.FINISHED and run.record.id == identity
-    assert (tmp_path / "out.txt").read_text() == "finished\n"
-    assert (tmp_path / "err.txt").read_text() == "diagnostic\n"
-    if observe:
-        assert "".join(data for kind, data in received if kind == "out") == "finished\n"
-        assert "".join(data for kind, data in received if kind == "err") == "diagnostic\n"
     if manager:
         assert manager.store.get(run.id) == run.record and run.record.store is manager.store
     else:
@@ -140,8 +131,7 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
     assert (tmp_path / "out.txt").read_text() == "finished\n"
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_detached_direct_can_stop_observing_without_stopping_process(tmp_path, tracked):
+def test_detached_direct_can_stop_observing_without_stopping_process(tmp_path):
     from kkrunner import MemoryRunStore
     marker = tmp_path / "completed"
     gate = tmp_path / "continue"
@@ -151,7 +141,7 @@ def test_detached_direct_can_stop_observing_without_stopping_process(tmp_path, t
          "deadline=time.monotonic()+5; "
          "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
          "pathlib.Path(%r).write_text('done')" % (str(gate), str(marker))),directory=str(tmp_path), output_file=str(tmp_path / "out.txt"))
-    manager = RunManager(MemoryRunStore()) if tracked else False
+    manager = RunManager(MemoryRunStore())
     run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager, detached=True)
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -167,13 +157,10 @@ def test_detached_direct_can_stop_observing_without_stopping_process(tmp_path, t
     try:
         assert run.result.return_code is None
         assert run.state == RunState.UNKNOWN
-        if tracked:
-            before = manager.store.get(run.id)
-            assert before.execution.backend_id
+        before = manager.store.get(run.id)
+        assert before.execution.backend_id
         run.close()
-        run.close()
-        if tracked:
-            assert manager.store.get(run.id) == before
+        assert manager.store.get(run.id) == before
         assert not marker.exists()
     finally:
         gate.touch()

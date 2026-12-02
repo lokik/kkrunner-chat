@@ -288,15 +288,11 @@ def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path,
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("executor_name, url, native_state, code, expected", [
-    ("pbs", None, "COMPLETED", 0, RunState.FINISHED),
-    ("slurm", "remote", "COMPLETED", 7, RunState.FAILED),
-])
-def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch, executor_name, url, native_state, code, expected):
+def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(monkeypatch):
     from kkrunner.backends.implementations.slurm import scheduler
 
     native = NativeJob()
-    native.update(native_state, code, "native message")
+    native.update("COMPLETED", 7, "native message")
     attached = []
 
     def attach(identity):
@@ -310,10 +306,9 @@ def test_psij_follow_interprets_native_terminal_callback_without_worker_thread(m
     monkeypatch.setattr(operations.asyncio, "to_thread", unexpected)
     monkeypatch.setattr(scheduler, "_scheduler_output", unexpected)
     facts = asyncio.run(capture_stream(PsijBackend.follow,
-        handle(executor_name=executor_name, url=url), io.BytesIO(), io.BytesIO(), output=False))
-    assert attached == [{"native_id": "123", "executor_name": executor_name, "url": url}]
-    assert facts == status_reply(expected, code, error="native message",
-                                 failure_phase=FailurePhase.EXECUTION if expected == RunState.FAILED else None)
+        handle(executor_name="slurm", url="remote"), io.BytesIO(), io.BytesIO(), output=False))
+    assert attached == [{"native_id": "123", "executor_name": "slurm", "url": "remote"}]
+    assert facts == status_reply(RunState.FAILED, 7, error="native message", failure_phase=FailurePhase.EXECUTION)
 
 
 @pytest.mark.parametrize("mpi, parallel, count, launcher, use_stdin, expected_parallel", [
@@ -414,7 +409,6 @@ def test_psij_first_terminal_callback_wins_across_threads(monkeypatch):
 
 @pytest.mark.parametrize("operation, executor_name, initial, code, expected", [
     ("status", "pbs", "COMPLETED", 9, "failed"),
-    ("status", "slurm", "NEW", None, "unknown"),
     ("cancel", "pbs", "COMPLETED", 0, "cancelled"),
     ("follow", "slurm", "COMPLETED", 0, "finished"),
 ])

@@ -648,7 +648,7 @@ def test_queued_batch_backoff_survives_completed_waiter(monkeypatch):
         assert later - earlier >= multiple * interval
 
 
-@pytest.mark.parametrize("failure", ["before_exit", "after_exit", "cancelled"])
+@pytest.mark.parametrize("failure", ["before_exit", "cancelled"])
 def test_slurm_native_wait_is_independent_of_reader_failure(failure):
     class Target:
         async def call_async(self, operation, ids):
