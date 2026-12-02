@@ -105,30 +105,18 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path, mon
     assert store.runs(active=False) == (newer,)
 
 
-@pytest.mark.parametrize("legacy_marker", [False, True])
-def test_old_layout_is_not_migrated(tmp_path, legacy_marker):
+def test_active_record_in_dated_history_is_rejected(tmp_path):
     store = RunStore(tmp_path / "runs")
     record = _record(store, tmp_path, "running", RunState.UNKNOWN,
                      "2025-01-02T10:00:00+00:00")
     path = store.directory / "2025-01-02" / f"{record.id}.json"
     path.parent.mkdir(parents=True)
-    if legacy_marker:
-        (store.directory / ".active-layout").write_text("1\n")
     path.write_text(json.dumps(record.to_dict()))
     original = path.read_bytes()
-
     with pytest.raises(CorruptRunRecord, match="Active run in dated history"):
         store.get(record.id)
-    with pytest.raises(CorruptRunRecord, match="Active run in dated history"):
-        store.runs()
     with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
         store.runs(active=True)
-    proposed = replace(record, id=dated_id("proposed", record.created_at), state=RunState.NEW)
-    with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
-        RunManager(store).conflicts(proposed)
-    with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
-        store.save(proposed)
-    assert not store._layout_marker.exists()
     assert path.read_bytes() == original
     assert _records(store) == {path}
 

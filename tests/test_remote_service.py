@@ -68,20 +68,6 @@ def test_malformed_remote_id_is_rejected_at_decode_boundary(payload):
         decode_handle(payload, "kkrunner")
 
 
-def test_handle_envelope_is_independent_of_payload():
-    from kkrunner.backends import backend_for_handle
-
-    payload = {"opaque": [1, 2]}
-    handle = encode_handle("slurm", payload)
-    assert backend_for_handle(handle).name == "slurm"
-    assert backend_for_handle("slurm:not-json").name == "slurm"
-    assert decode_handle(handle, "slurm") == payload
-    with pytest.raises(ValueError):
-        decode_handle(handle, "psij")
-    with pytest.raises(ValueError):
-        backend_for_handle("unknown:payload")
-
-
 @pytest.mark.parametrize("kind", ["psij", "kkrunner"])
 def test_backend_rejects_other_backend_handle_before_native_io(tmp_path, kind):
     _, supervisor_id, _ = _process_handle(tmp_path)

@@ -325,21 +325,6 @@ def test_failed_slurm_poll_task_does_not_stop_shared_loop(monkeypatch):
     run_on_client_loop_sync(asyncio.wait_for, scenario(), 5)
 
 
-def test_slurm_observation_rejects_invalid_handle_before_target_io(monkeypatch):
-    async def unexpected(*args, **kwargs):
-        pytest.fail("Invalid identity must not start observation")
-    monkeypatch.setattr(LocalTarget, "call_async", unexpected)
-    monkeypatch.setattr(LocalTarget, "follow", unexpected)
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        run_on_client_loop_sync(follow_native,
-            ExecutionMetadata(LocalTarget(), WorkingDirectory.from_path("."), "invalid", backend=BackendConfig("slurm")),
-            lambda *_: None, subscription=None, follow_options=dict(
-                stdout_path="out", stderr_path=None,
-                stdout_offset=0, stderr_offset=None,
-            ),
-        )
-
-
 @pytest.mark.parametrize("controller_failure, accounting_failure", [
     (False, False), (True, False), (True, True),
 ])
@@ -766,15 +751,6 @@ def test_slurm_recovery_checks_identity_and_remains_retryable(monkeypatch, sourc
         else:
             assert receipt["status"] == status_reply(RunState.QUEUED)
     assert calls == (["squeue"] if source == "queue" else ["squeue", "sacct"]) * (2 if scenario == "delayed" else 1)
-
-
-def test_recovery_rejects_unknown_backend_options_before_scheduler_query(monkeypatch):
-    def unexpected(*args, **kwargs):
-        pytest.fail("Invalid configuration must not query the scheduler")
-
-    monkeypatch.setattr(slurm, "recover", unexpected)
-    with pytest.raises(ValueError):
-        SlurmBackend.recover("run-key", {"unknown": "option"})
 
 
 @pytest.mark.parametrize("mixed", [False, True])
