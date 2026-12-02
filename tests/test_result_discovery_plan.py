@@ -206,7 +206,7 @@ def test_failed_discovery_discards_cache_baseline(tmp_path):
 
     old = tmp_path / "cache-old"
     old.touch()
-    declaration = FileEntry(remote_path=str(tmp_path / "cache-*"), kind="pattern")
+    declaration = FileEntry(tmp_path / "local" / "cache-*", str(tmp_path / "cache-*"), kind="pattern")
     files = FileManifest(outputs=OutputFiles(caches=(declaration,),
                          cache_baselines=((str(old), file_fingerprint(old)),)))
     assert not deletion_candidates(files, remote=True)
