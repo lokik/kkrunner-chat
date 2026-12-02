@@ -19,25 +19,13 @@ from kkrunner.files.manifest import (
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
 
-def test_execution_metadata_requires_typed_values():
-    execution = ExecutionMetadata(
-        SshTarget("cluster"), WorkingDirectory("/local/case", "/scratch/case"),
-        backend_id="slurm-42", backend=BackendConfig("psij", {"executor_name": "slurm"}),
-    )
-    for name in ("target", "directory", "backend"):
-        with pytest.raises(TypeError, match=f"ExecutionMetadata.{name}"):
-            replace(execution, **{name: {}})
-
-
 def test_local_working_directory_does_not_need_remote_copy():
     run = ExecutionMetadata(LocalTarget(), WorkingDirectory("/tmp/work"))
     assert run.backend_id is None
     assert run.directory.target == "/tmp/work"
 
 
-def test_empty_backend_identity_and_pathless_file_are_invalid():
-    with pytest.raises(ValueError, match="backend_id"):
-        ExecutionMetadata(LocalTarget(), WorkingDirectory("/tmp"), backend_id="")
+def test_pathless_file_is_invalid():
     with pytest.raises(ValueError, match="location"):
         FileEntry()
 
@@ -77,8 +65,9 @@ def test_manifest_availability_validation_is_shared_with_file_entry(state, messa
 def test_submitted_uses_execution_backend_id_validation():
     execution = ExecutionMetadata(LocalTarget(), WorkingDirectory("/tmp"))
     assert execution.backend_id is None
-    with pytest.raises(ValueError, match="backend_id cannot be empty"):
-        execution.submitted("")
+    for invalid in ("", None):
+        with pytest.raises(ValueError, match="backend_id cannot be empty"):
+            execution.submitted(invalid)
     bound = execution.submitted(42)
     assert execution.backend_id is None
     assert bound.backend_id == "42"

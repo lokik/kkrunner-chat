@@ -8,7 +8,7 @@ from itertools import chain
 from pathlib import Path, PurePosixPath
 import os
 import posixpath
-from typing import Optional
+from typing import Literal, Optional
 
 from kkrunner.files.versions import FileState, FileVersion, directory_state
 from kkrunner.files.fingerprints import FileFingerprint
@@ -21,10 +21,10 @@ class FileEntry:
 
     local_path: Optional[str] = None
     remote_path: Optional[str] = None
-    availability_state: str = "pending"
+    availability_state: Literal["pending", "available", "failed", "skipped"] = "pending"
     availability_message: Optional[str] = None
     optional: bool = False
-    kind: str = "file"
+    kind: Literal["file", "directory", "pattern", "tree"] = "file"
     write: bool = False
     version: Optional[FileVersion] = None
 
@@ -33,12 +33,6 @@ class FileEntry:
             object.__setattr__(self, "local_path", normalized_local_path(self.local_path))
         if self.remote_path is not None:
             object.__setattr__(self, "remote_path", os.fspath(self.remote_path))
-        if type(self.optional) is not bool:
-            raise TypeError("FileEntry.optional must be a bool")
-        if type(self.write) is not bool:
-            raise TypeError("FileEntry.write must be a bool")
-        if self.kind not in ("file", "directory", "pattern", "tree"):
-            raise ValueError("FileEntry kind must be file, directory, pattern or tree")
         if self.local_path is None and self.remote_path is None:
             raise ValueError("A file entry must have at least one location")
         if self.availability_state not in ("pending", "available", "failed", "skipped"):
@@ -48,8 +42,6 @@ class FileEntry:
         if self.availability_message is not None and self.availability_state != "failed":
             raise ValueError("An availability error belongs to a failed file")
         if self.version is not None:
-            if not isinstance(self.version, FileVersion):
-                raise TypeError("FileEntry.version must be a FileVersion or None")
             if self.kind != "file" or self.local_path is None:
                 raise ValueError("A file version must identify its concrete local file")
 
@@ -95,13 +87,11 @@ def _validate_mapping(mapping):
         raise ValueError("filesystem_id must be a nonempty string or None")
 
 
-def _normalize_sync_policy(files, *, shared_filesystem):
-    for name in ("input_sync", "output_sync"):
-        try:
-            value = FileSyncPolicy(getattr(files, name))
-        except ValueError as exc:
-            raise ValueError(f"Invalid {name} file synchronization policy") from exc
-        object.__setattr__(files, name, (FileSyncPolicy.NEVER if shared_filesystem else value).value)
+def _sync_policy(name, value):
+    try:
+        return FileSyncPolicy(value).value
+    except ValueError as exc:
+        raise ValueError(f"Invalid {name} file synchronization policy") from exc
 
 
 @dataclass(frozen=True)
@@ -182,7 +172,7 @@ class FileMapping:
 
 @dataclass(frozen=True)
 class OutputFiles:
-    """Output roles and cache membership, frozen once terminal discovery succeeds."""
+    """Typed output roles and cache membership, frozen by terminal discovery."""
 
     # Exactly one phase owns the collectable names. None means consumed;
     # an empty declaration tuple still requires a discovery checkpoint.
@@ -198,39 +188,6 @@ class OutputFiles:
     # Pre-launch target evidence used only for cache synchronization.
     cache_baselines: tuple[tuple[str, FileFingerprint], ...] = field(default=(), kw_only=True)
     captured_at: Optional[str] = field(default=None, kw_only=True)
-
-    def __post_init__(self):
-        if type(self.cache_baselines) is not tuple or any(
-                type(item) is not tuple or len(item) != 2 or not isinstance(item[0], str)
-                or not isinstance(item[1], FileFingerprint) for item in self.cache_baselines):
-            raise TypeError("Cache baselines must contain pathname/fingerprint pairs")
-        if type(self.failed_declarations) is not tuple:
-            raise TypeError("OutputFiles.failed_declarations must be a tuple")
-        if any(entry.kind not in ("pattern", "tree")
-               or entry.availability_state != "failed"
-               for entry in self.failed_declarations):
-            raise ValueError("Failed declarations require failed collectable expansions")
-        collections = (self.caches, self.members, self.uncollected)
-        if any(type(entries) is not tuple for entries in collections):
-            raise TypeError("Output collections must be tuples")
-        if self.declarations is None:
-            if any(entry.kind not in ("file", "directory")
-                   for entry in chain(self.members, self.caches)):
-                raise ValueError("File collection requires concrete result members")
-        else:
-            if type(self.declarations) is not tuple:
-                raise TypeError("Output declarations must be a tuple or None")
-            if self.members:
-                raise ValueError("Pending declarations cannot contain materialized result members")
-            if self.captured_at is not None:
-                raise ValueError("Final capture requires materialized outputs")
-        indices = tuple(index for index in (self.stdout_index, self.stderr_index)
-                        if index is not None)
-        if any(type(index) is not int for index in indices) or set(indices) != set(range(len(set(indices)))):
-            raise ValueError("Named stream indices must select the output prefix")
-        for index in set(indices):
-            if index >= len(self.entries) or self.entries[index].kind != "file":
-                raise ValueError("Named streams must identify literal files")
 
     @property
     def entries(self):
@@ -386,7 +343,11 @@ class OutputFiles:
 
 @dataclass(frozen=True)
 class FileManifest:
-    """All paths and cache baselines required for transfer and reconnect."""
+    """Typed file plan and captured membership for transfer and reconnect.
+
+    External declarations and history enter through from_declarations() and
+    from_dict(); internal updates use their already established collections.
+    """
 
     # Staging consumes the declaration tuple, publishing concrete members.
     input_declarations: Optional[tuple[FileEntry, ...]] = ()
@@ -510,7 +471,8 @@ class FileManifest:
                                 uncollected=tuple(uncollected.values()),
                                 stdout_index=None if stdout is None else stream_indices[stdout._local_identity()],
                                 stderr_index=None if stderr is None else stream_indices[stderr._local_identity()]),
-            input_sync=input_sync, output_sync=output_sync,
+            input_sync=_sync_policy("input_sync", input_sync),
+            output_sync=_sync_policy("output_sync", output_sync),
         )
 
     @classmethod
@@ -518,54 +480,82 @@ class FileManifest:
         """Decode current persisted file data into the typed runtime model."""
         def entry(value):
             fields = dict(value)
+            for name in ("optional", "write"):
+                if type(fields.get(name, False)) is not bool:
+                    raise TypeError(f"FileEntry.{name} must be a bool")
+            if fields.get("kind", "file") not in ("file", "directory", "pattern", "tree"):
+                raise ValueError("Invalid recorded file entry kind")
             if fields.get("version") is not None:
                 fields["version"] = FileVersion.from_dict(fields["version"])
             return FileEntry(**fields)
 
         def entries(values):
+            if not isinstance(values, (list, tuple)):
+                raise TypeError("Recorded file collections must be arrays")
             return tuple(map(entry, values))
 
         fields = dict(data)
         for name in ("input_declarations", "input_members"):
-            if fields.get(name) is not None:
+            if name in fields and (name != "input_declarations" or fields[name] is not None):
                 fields[name] = entries(fields[name])
+        for name in ("input_sync", "output_sync"):
+            if name in fields:
+                fields[name] = _sync_policy(name, fields[name])
         if "outputs" in fields:
             outputs = dict(fields["outputs"])
             for name in ("declarations", "members", "caches",
                          "uncollected", "failed_declarations"):
-                if outputs.get(name) is not None:
+                if name in outputs and (name != "declarations" or outputs[name] is not None):
                     outputs[name] = entries(outputs[name])
             if "cache_baselines" in outputs:
                 observations = outputs["cache_baselines"]
                 if not isinstance(observations, (list, tuple)) or any(
                         not isinstance(item, (list, tuple)) or len(item) != 2
+                        or not isinstance(item[0], str)
                         or not isinstance(item[1], (list, tuple)) for item in observations):
                     raise TypeError("Recorded cache baselines must be pathname/fingerprint arrays")
                 outputs["cache_baselines"] = tuple((path, FileFingerprint(*fingerprint)) for path, fingerprint in observations)
-            fields["outputs"] = OutputFiles(**outputs)
+            result = OutputFiles(**outputs)
+            if any(entry.kind not in ("pattern", "tree") or entry.availability_state != "failed"
+                   for entry in result.failed_declarations):
+                raise ValueError("Failed declarations require failed collectable expansions")
+            if result.declarations is None:
+                if any(entry.kind not in ("file", "directory")
+                       for entry in chain(result.members, result.caches)):
+                    raise ValueError("File collection requires concrete result members")
+            elif result.members or result.captured_at is not None:
+                raise ValueError("Final capture requires materialized outputs")
+            indices = tuple(index for index in (result.stdout_index, result.stderr_index)
+                            if index is not None)
+            if (any(type(index) is not int for index in indices)
+                    or set(indices) != set(range(len(set(indices))))
+                    or any(index >= len(result.entries) or result.entries[index].kind != "file"
+                           for index in indices)):
+                raise ValueError("Named stream indices must select literal files in the output prefix")
+            fields["outputs"] = result
         if fields.get("mapping") is not None:
             fields["mapping"] = FileMapping(**fields["mapping"])
-        return cls(**fields)
+        manifest = cls(**fields)
+        if manifest.input_declarations is None:
+            if any(entry.kind not in ("file", "directory") for entry in manifest.input_members):
+                raise ValueError("Materialized inputs require literal file or directory entries")
+        else:
+            if manifest.input_members:
+                raise ValueError("Pending inputs require declarations and no materialized members")
+            for name in ("input_path", "stdin_path"):
+                path = getattr(manifest, name)
+                if path is not None and manifest._named_input(path) is None:
+                    raise ValueError(f"{name} must select a literal input declaration")
+        return manifest
 
     def __post_init__(self):
-        if type(self.input_members) is not tuple:
-            raise TypeError("Input members must be a tuple")
-        if self.input_declarations is None:
-            if any(entry.kind not in ("file", "directory") for entry in self.input_members):
-                raise ValueError("Materialized inputs require literal file or directory entries")
-        elif type(self.input_declarations) is not tuple or self.input_members:
-            raise ValueError("Pending inputs require declarations and no materialized members")
-        if not isinstance(self.outputs, OutputFiles):
-            raise TypeError("FileManifest.outputs must be OutputFiles")
         for name in ("input_path", "stdin_path"):
             path = getattr(self, name)
             if path is not None:
                 object.__setattr__(self, name, normalized_local_path(path))
-                if self.input_declarations is not None and self._named_input(getattr(self, name)) is None:
-                    raise ValueError(f"{name} must select a literal input declaration")
-        if self.mapping is not None and not isinstance(self.mapping, FileMapping):
-            raise TypeError("FileManifest.mapping must be a FileMapping or None")
-        _normalize_sync_policy(self, shared_filesystem=self.shared_filesystem)
+        if self.shared_filesystem:
+            object.__setattr__(self, "input_sync", FileSyncPolicy.NEVER.value)
+            object.__setattr__(self, "output_sync", FileSyncPolicy.NEVER.value)
 
     @property
     def inputs(self):

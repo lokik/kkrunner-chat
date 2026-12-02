@@ -481,10 +481,6 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
     version = FileVersion.capture(path, require_digest=True)
     raw = list(version.fingerprint)
 
-    with pytest.raises(TypeError, match="FileFingerprint"):
-        FileVersion(raw, version.digest)
-    with pytest.raises(TypeError, match="FileFingerprint"):
-        FileVersion(version.fingerprint._asdict(), version.digest)
     with pytest.raises(TypeError, match="array"):
         FileVersion.from_dict(dict(fingerprint=version.fingerprint._asdict(),
                                    digest=version.digest))
@@ -506,14 +502,12 @@ def test_file_version_decodes_fingerprint_only_at_history_boundary(tmp_path):
     assert isinstance(restored.fingerprint, FileFingerprint)
     assert restored.fingerprint == version.fingerprint
     encoded = json.loads(json.dumps(stored.to_dict()))
-    assert encoded["files"]["inputs"][0]["version"]["fingerprint"] == raw
+    assert encoded["files"]["input_members"][0]["version"]["fingerprint"] == raw
     assert encoded["files"]["outputs"]["cache_baselines"] == [
         ["/work/cache", list(signature)], ["/work/tree", list(directory)],
     ]
     assert files.outputs == outputs
     assert all(isinstance(value, FileFingerprint) for _, value in files.outputs.cache_baselines)
-    with pytest.raises(TypeError, match="fingerprint"):
-        OutputFiles(cache_baselines=(("/work/cache", list(signature)),))
     encoded["files"]["outputs"]["cache_baselines"][0][1] = "invalid"
     with pytest.raises(TypeError, match="array"):
         FileManifest.from_dict(encoded["files"])

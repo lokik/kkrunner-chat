@@ -76,10 +76,6 @@ class FileVersion:
     fingerprint: FileFingerprint | None
     digest: str | None = None
 
-    def __post_init__(self) -> None:
-        if self.fingerprint is not None and not isinstance(self.fingerprint, FileFingerprint):
-            raise TypeError("FileVersion.fingerprint must be a FileFingerprint or None")
-
     @classmethod
     def from_dict(cls, data):
         """Decode the recorded fingerprint array before constructing the version."""

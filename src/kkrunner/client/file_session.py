@@ -170,7 +170,7 @@ def _observe_staged_files(endpoint, manifest, observation_paths, digests):
     digest = dict.fromkeys(path for path in observation_paths
                            if path in digests and digests[path] is None)
     outputs = manifest.outputs
-    if outputs.caches and FileSyncPolicy(manifest.output_sync) != FileSyncPolicy.NEVER:
+    if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
         caches = [(entry.remote_path, entry.kind) for entry in outputs.caches]
         inputs = [(path, "file") for path in observation_paths]
         requests = dict.fromkeys((*caches, *inputs))
@@ -221,7 +221,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
                     and Path(entry.local_path).is_relative_to(primary.local_path))
             ))
         )
-        verify = FileSyncPolicy(manifest.input_sync) == FileSyncPolicy.NEVER
+        verify = manifest.input_sync == FileSyncPolicy.NEVER
         if not verify:
             remote_root = manifest.mapping.remote_root
             directories = [target for target, entry in plan.items() if entry.kind == "directory"]
@@ -459,7 +459,7 @@ def discover_results(target, files, *, require_outputs, local_stream_decision=No
     if files.outputs.captured_at is not None:
         raise RuntimeError("File finalization requires uncaptured output")
     remote = file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
-    required = require_outputs and (not remote or FileSyncPolicy(files.output_sync) != FileSyncPolicy.NEVER)
+    required = require_outputs and (not remote or files.output_sync != FileSyncPolicy.NEVER)
     try:
         if not remote and local_stream_decision is not None:
             files = files.with_outputs(files.outputs.publish_results({

@@ -82,10 +82,6 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert data["files"]["input_members"][0]["local_path"] == str(path)
     assert data["files"]["input_members"][0]["version"]["digest"] == record.files.inputs[0].version.digest
     assert RunRecord.from_dict(json.loads(json.dumps(data))) == record
-    with pytest.raises(TypeError, match="ExecutionMetadata"):
-        replace(record, execution=data["execution"])
-    with pytest.raises(TypeError, match="FileManifest"):
-        replace(record, files=data["files"])
     loaded = RunStore(store.directory).get(record.id)
     assert loaded == record
     assert data["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
@@ -109,7 +105,7 @@ def test_run_store_rejects_reused_id_and_mismatched_creation_date(tmp_path):
         processing_required=True,
     )
     with pytest.raises(ValueError, match="date must match created_at"):
-        replace(old, created_at="2026-10-19T12:34:56+00:00")
+        RunRecord.from_dict(dict(old.to_dict(), created_at="2026-10-19T12:34:56+00:00"))
     newest = replace(
         old,
         created_at="2026-10-17T13:34:56+00:00",
@@ -200,14 +196,24 @@ def test_unmaterialized_output_cannot_be_captured_on_decode():
         FileManifest.from_dict(data)
 
 
-def test_materialized_output_rejects_unexpanded_cache_on_decode(tmp_path):
+@pytest.mark.parametrize("role", ["members", "caches"])
+def test_materialized_output_rejects_unexpanded_member_on_decode(tmp_path, role):
     from dataclasses import asdict
 
-    files = FileManifest(outputs=OutputFiles(caches=(FileEntry(tmp_path / "*.cache", kind="pattern"),)))
-    data = asdict(files)
+    data = asdict(FileManifest())
     data["outputs"]["declarations"] = None
+    data["outputs"][role] = [asdict(FileEntry(tmp_path / "*.cache", kind="pattern"))]
     with pytest.raises(ValueError, match="concrete"):
-        FileManifest.from_dict(json.loads(json.dumps(data)))
+        FileManifest.from_dict(data)
+
+
+def test_materialized_input_rejects_unexpanded_member_on_decode():
+    from dataclasses import asdict
+
+    data = asdict(FileManifest(input_declarations=None))
+    data["input_members"] = [asdict(FileEntry("*.dat", kind="pattern"))]
+    with pytest.raises(ValueError, match="require literal"):
+        FileManifest.from_dict(data)
 
 
 def test_output_and_cache_membership_round_trip_together(tmp_path):
@@ -252,9 +258,20 @@ _MISSING = object()
     (("execution",), "not an execution", None),
     (("files",), None, None),
     (("created_at",), "yesterday", None),
+    (("updated_at",), "yesterday", None),
+    (("finished_at",), "yesterday", None),
+    (("project_id",), {}, None),
+    (("detached",), "false", None),
+    (("processing_required",), 1, None),
     (("id",), "../another-record", None),
     (("return_code",), "0", None),
     (("message",), {}, None),
+    (("execution", "backend_id"), "", "backend_id"),
+    (("execution", "backend_id"), 42, "backend_id"),
+    (("execution", "submission_key"), "", "submission_key"),
+    (("files", "input_sync"), "unsupported", "input_sync"),
+    (("files", "outputs", "stdout_index"), 1, "Named stream indices"),
+    (("files", "outputs", "caches"), {}, "arrays"),
     (("execution", "backend"), _MISSING, "backend"),
     (("execution", "backend", "name"), _MISSING, "backend"),
     (("execution", "backend", "options"), _MISSING, "backend"),
@@ -292,10 +309,8 @@ def test_history_rejects_malformed_records_without_rewriting(tmp_path, keys, val
     ("state", "running"), ("file_state", "waiting"),
     ("failure_phase", "execution"), ("file_failure_phase", "download"),
 ])
-def test_record_runtime_requires_typed_lifecycle_values(tmp_path, name, value):
+def test_history_decodes_typed_lifecycle_values(tmp_path, name, value):
     record = RunRecord.new(directory=tmp_path)
-    with pytest.raises(TypeError, match="typed"):
-        replace(record, **{name: value})
     data = json.loads(json.dumps(record.to_dict()))
     data[name] = value
     restored = RunRecord.from_dict(data)
