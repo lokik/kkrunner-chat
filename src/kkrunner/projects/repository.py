@@ -308,6 +308,7 @@ class ProjectRepository:
             if any(item.parent_id == canonical for item in projects):
                 raise ProjectDeleteError("Projects with child projects cannot be deleted")
             from kkrunner.runs.records import ActiveRunDeletionError
+            from kkrunner.runs.stores import file_ownership
 
             run_store = self.run_store
             with run_store.submission_lock(), ExitStack() as owners:
@@ -318,10 +319,8 @@ class ProjectRepository:
                 # history even after publishing a terminal state. Never wait
                 # for observation ownership while holding the submission lock.
                 for record in histories:
-                    owner = run_store.observation_lock(record)
-                    if not owner.acquire(blocking=False):
-                        raise ProjectDeleteError("Cannot delete a project while a client owns its runs")
-                    owners.callback(owner.release)
+                    owners.enter_context(file_ownership(
+                        record, busy_error=ProjectDeleteError("Cannot delete a project while a client owns its runs")))
                 try:
                     for record in histories:
                         run_store.forget_under_submission_lock(record)
