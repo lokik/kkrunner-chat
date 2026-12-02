@@ -353,8 +353,7 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
             mark((directories[path],), "available" if present else "pending" if synchronize else "skipped")
 
     download_result_files(
-        target, transfers, source_directory=mapping.remote_root,
-        destination_directory=root, overwrite=policy != FileSyncPolicy.MISSING,
+        target, mapping, transfers, overwrite=policy != FileSyncPolicy.MISSING,
         mark=mark, digest=output and digest_regular_files,
     )
 
