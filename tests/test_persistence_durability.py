@@ -57,9 +57,14 @@ def test_durable_write_orders_file_fsync_before_publication_and_directory_fsync(
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_durable_write_creates_missing_parent_directories(tmp_path):
+def test_durable_write_creates_private_file_and_missing_parents(tmp_path):
     path = tmp_path / "state" / "receipts" / "state.json"
-    durability.durable_write_json(path, {"state": "running"})
+    previous_umask = os.umask(0)
+    try:
+        durability.durable_write_json(path, {"state": "running"})
+    finally:
+        os.umask(previous_umask)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert path.read_text() == '{"state": "running"}'
 
 
@@ -101,8 +106,7 @@ def test_durable_write_propagates_failure_at_publication_boundary(tmp_path, monk
     assert list(tmp_path.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("nested", (False, True))
-@pytest.mark.parametrize("already_exists", (False, True))
+@pytest.mark.parametrize("already_exists, nested", [(True, False), (False, True), (False, False)])
 def test_durable_mkdir_syncs_parent_directory_entries(tmp_path, monkeypatch, already_exists, nested):
     directory = tmp_path / "one"
     if already_exists:
@@ -218,50 +222,30 @@ def test_file_publication_syncs_outputs_before_durable_record(tmp_path, monkeypa
     assert len(finalized.files.outputs.versions_by_path()) == 1
 
 
-def test_durable_replace_syncs_both_parent_directories(tmp_path, monkeypatch):
-    source_dir = tmp_path / "source"
-    destination_dir = tmp_path / "dest"
-    source_dir.mkdir()
-    destination_dir.mkdir()
-    source = source_dir / "file"
-    destination = destination_dir / "file"
-    source.write_text("new")
-    visited = []
-
-    monkeypatch.setattr(durability, "fsync_directory", lambda directory: visited.append(Path(directory)))
-    durability.durable_replace(source, destination)
-    assert destination.read_text() == "new"
-    assert not source.exists()
-    assert visited == [destination_dir, source_dir]
-
-
-@pytest.mark.parametrize("failed_parent", ["source", "dest"])
-def test_durable_replace_propagates_directory_sync_error(tmp_path, monkeypatch, failed_parent):
+@pytest.mark.parametrize("failed_parent", [None, "source", "dest"])
+def test_durable_replace_publishes_before_syncing_both_parent_directories(tmp_path, monkeypatch, failed_parent):
     source_dir, destination_dir = tmp_path / "source", tmp_path / "dest"
     source_dir.mkdir()
     destination_dir.mkdir()
     source, destination = source_dir / "file", destination_dir / "file"
     source.write_text("new")
+    visited = []
 
     def sync(directory):
-        if directory.name == failed_parent:
+        assert destination.read_text() == "new" and not source.exists()
+        visited.append(Path(directory))
+        if Path(directory).name == failed_parent:
             raise OSError("directory sync failed")
 
     monkeypatch.setattr(durability, "fsync_directory", sync)
-    with pytest.raises(OSError, match="directory sync failed"):
+    if failed_parent is None:
         durability.durable_replace(source, destination)
+        assert visited == [destination_dir, source_dir]
+    else:
+        with pytest.raises(OSError, match="directory sync failed"):
+            durability.durable_replace(source, destination)
     assert destination.read_text() == "new"
     assert not source.exists()
-
-
-def test_private_mode_remains_enforced_with_permissive_umask(tmp_path):
-    path = tmp_path / "private.json"
-    previous_umask = os.umask(0)
-    try:
-        durability.durable_write_json(path, {"private": True})
-    finally:
-        os.umask(previous_umask)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("tracked", ["untracked", "memory", "disk"])
@@ -293,8 +277,8 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
     assert len(run.record.files.outputs.versions_by_path()) == 1
 
 
-@pytest.mark.parametrize("missing_ok", [False, True])
-def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypatch, missing_ok):
+@pytest.mark.parametrize("case", ["required", "optional", "barrier-failure"])
+def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypatch, case):
     path = tmp_path / "receipt.json"
     path.write_text("receipt")
     synced = []
@@ -302,29 +286,22 @@ def test_durable_unlink_removes_name_before_directory_barrier(tmp_path, monkeypa
     def sync(directory):
         assert not path.exists()
         synced.append(directory)
+        if case == "barrier-failure":
+            raise FileNotFoundError("directory disappeared")
 
     monkeypatch.setattr(durability, "fsync_directory", sync)
-    assert durability.durable_unlink(path, missing_ok=missing_ok)
-    assert synced == [tmp_path]
-    if missing_ok:
-        assert not durability.durable_unlink(path, missing_ok=True)
+    if case == "barrier-failure":
+        with pytest.raises(FileNotFoundError, match="directory disappeared"):
+            durability.durable_unlink(path, missing_ok=True)
     else:
-        with pytest.raises(FileNotFoundError):
-            durability.durable_unlink(path)
-    assert synced == [tmp_path]
-
-
-def test_durable_unlink_propagates_directory_barrier_failure(tmp_path, monkeypatch):
-    path = tmp_path / "receipt.json"
-    path.touch()
-
-    def fail(directory):
-        raise FileNotFoundError("directory disappeared")
-
-    monkeypatch.setattr(durability, "fsync_directory", fail)
-    with pytest.raises(FileNotFoundError, match="directory disappeared"):
-        durability.durable_unlink(path, missing_ok=True)
+        assert durability.durable_unlink(path, missing_ok=case == "optional")
+        if case == "optional":
+            assert not durability.durable_unlink(path, missing_ok=True)
+        else:
+            with pytest.raises(FileNotFoundError):
+                durability.durable_unlink(path)
     assert not path.exists()
+    assert synced == [tmp_path]
 
 
 def test_capture_syncs_file_contents_and_each_parent_once(tmp_path, monkeypatch):

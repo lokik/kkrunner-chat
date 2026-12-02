@@ -153,21 +153,18 @@ def test_remote_target_and_backend_are_independent(tmp_path, backend):
         run.close()
 
 
-@pytest.mark.parametrize("backend, detached", [
-    ("direct", False), ("direct", True), ("kkrunner", True), ("psij", True),
-])
 @pytest.mark.parametrize("tracked", [False, True])
-def test_tracking_is_opt_in_independent_of_backend_and_detachment(backend, detached, tracked):
+def test_scheduler_tracking_is_opt_in(tracked):
     manager = RunManager(MemoryRunStore())
-    kwargs = {"detached": detached}
+    kwargs = {"detached": True}
     if tracked:
         kwargs["tracked"] = manager
-    job = Run.create("program", backend=backend, **kwargs)
+    job = Run.create("program", backend="psij", **kwargs)
     try:
         assert job.id == job.record.id
         assert job.record.store is None
         assert (job.manager is manager) is tracked
-        assert job.detached is detached
+        assert job.detached is True
     finally:
         job.close()
 

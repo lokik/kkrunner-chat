@@ -766,12 +766,17 @@ def test_live_collection_keeps_classified_failure_and_original_exception(tmp_pat
 
 
 @pytest.mark.parametrize("mode", ["raw", "tracked", "processor", "validator"])
-def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeypatch, mode):
+def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer(tmp_path, monkeypatch, mode):
     from pathlib import Path
     from kkrunner.files import versions
+    from kkrunner import FileSpec
 
     source, output = tmp_path / "input.dat", tmp_path / "out"
     source.write_text("input")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    member = tree / "data"
+    member.write_text("payload")
     original = versions.file_digest
     hashed = []
 
@@ -783,12 +788,14 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     manager = RunManager(MemoryRunStore()) if mode == "tracked" else False
     run = configured_run(execution_configuration(DirectBackend), 
         ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "print('output')"),directory=tmp_path, input_file=source, output_file=output),
+            (sys.executable, "-c", "from pathlib import Path; assert Path('tree/data').is_file(); print('output')"),
+            directory=tmp_path, input_file=source, input_files=(FileSpec(tree, kind="directory"),), output_file=output),
         tracked=manager, process_result=(lambda outcome: outcome) if mode == "processor" else None,
     )
 
     def validate(files):
         assert input_version(files, source).digest is not None
+        assert input_version(files, member).digest == original(member)
 
     result = run.run(validate_inputs=validate if mode == "validator" else None)
     assert result.return_code == 0
@@ -798,44 +805,15 @@ def test_local_regular_file_digest_capture_depends_on_consumer(tmp_path, monkeyp
     assert input_version(run.record.files, source).is_current(source)
     _path, _version = next(iter(run.record.files.outputs.versions_by_path().items()))
     assert _version.is_current(_path)
-    expected = {"raw": [], "tracked": ["input.dat", "out"],
-                "processor": [], "validator": ["input.dat"]}[mode]
-    assert hashed == expected
+    expected = {"raw": [], "tracked": ["data", "input.dat", "out"],
+                "processor": [], "validator": ["data", "input.dat"]}[mode]
+    assert sorted(hashed) == expected
+    assert input_version(run.record.files, tree) is None
+    version = input_version(run.record.files, member)
+    assert version.is_current(member)
+    assert version.digest == (original(member) if mode in ("tracked", "validator") else None)
     assert (input_version(run.record.files, source).digest is not None) == (mode in ("tracked", "validator"))
     assert (tuple(run.record.files.outputs.versions_by_path().values())[0].digest is not None) == (mode == "tracked")
-
-
-@pytest.mark.parametrize("validate", [False, True])
-def test_local_auxiliary_input_tree_does_not_need_provenance_without_consumer(tmp_path, monkeypatch, validate):
-    from kkrunner import FileSpec
-    from kkrunner.files import versions
-
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    (tree / "data").write_text("payload")
-    original = versions.file_digest
-    calls = []
-
-    def observe(path, **kwargs):
-        calls.append(path)
-        return original(path, **kwargs)
-
-    monkeypatch.setattr(versions, "file_digest", observe)
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "from pathlib import Path; assert Path('tree/data').is_file()"),directory=tmp_path, input_files=(FileSpec("tree", kind="directory"),)),
-        tracked=False,
-    )
-
-    def validator(files):
-        assert input_version(files, tree / "data").digest == original(tree / "data")
-
-    assert run.run(validate_inputs=validator if validate else None).return_code == 0
-    assert len(calls) == int(validate)
-    assert input_version(run.record.files, tree) is None
-    version = input_version(run.record.files, tree / "data")
-    assert version.is_current(tree / "data")
-    assert version.digest == (original(tree / "data") if validate else None)
 
 
 @pytest.mark.parametrize("detached", [False, True])

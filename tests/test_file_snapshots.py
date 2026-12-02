@@ -97,16 +97,6 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
     assert manager.store.get(run.id) == run
 
 
-def test_unsubmitted_record_cannot_snapshot_stale_output(tmp_path):
-    manager, run, local, _ = running_run(tmp_path)
-    new = RunRecord.new(store=manager.store, directory=local, target=run.execution.target,
-        backend=run.execution.backend, files=run.files, remote_directory=run.execution.directory.remote)
-    manager.store.save(new)
-    (local / "result.dat").write_bytes(b"stale output")
-    with pytest.raises(RuntimeError, match="not been submitted"):
-        snapshot_file(new, "result.dat")
-
-
 def test_snapshot_cache_and_wildcard_concrete_file(tmp_path):
     manager, run, local, target = running_run(tmp_path, True, "nested/**/*.dat", output_kind="pattern")
     cache = target / "cache.bin"
@@ -169,8 +159,11 @@ def test_snapshot_live_record_without_history_dependency(tmp_path, tracked):
             [sys.executable, "-c", "print('done')"],directory=tmp_path, output_file="stdout.txt"),
         tracked=manager if tracked else False,
     )
+    path = tmp_path / "stdout.txt"
+    path.write_bytes(b"stale output")
     with pytest.raises(RuntimeError, match="not been submitted"):
         snapshot_file(run.record, "stdout.txt")
+    assert path.read_bytes() == b"stale output"
     run.run()
     assert snapshot_file(run.record, "stdout.txt") == b"done\n"
     if not tracked:
@@ -262,16 +255,24 @@ def test_shared_snapshot_rejects_retargeted_recorded_root(tmp_path):
         snapshot_file(run, "result.dat")
 
 
-def test_snapshot_does_not_depend_on_execution_backend(tmp_path, monkeypatch):
-    manager, run, _, source_root = running_run(tmp_path, remote=True)
-    (source_root / "result.dat").write_bytes(b"partial output")
-    # File access uses only the target even when execution cannot be reopened.
-    historical = replace(run, execution=replace(run.execution, backend=BackendConfig("removed-backend")))
-    assert not historical.execution.available
-    other = RunManager(RunStore(tmp_path / "other"))
-    historical = other.store.save(historical)
-    assert snapshot_file(historical, "result.dat") == b"partial output"
+@pytest.mark.parametrize("captured", [False, True])
+def test_snapshot_does_not_require_original_backend_or_captured_native_identity(tmp_path, captured):
+    from tests._helpers import capture_output_fixture
 
+    _, run, _, source_root = running_run(tmp_path, remote=not captured)
+    (source_root / "result.dat").write_bytes(b"result")
+    execution = replace(run.execution, backend=BackendConfig("removed-backend"))
+    if captured:
+        historical = replace(
+            run, state=RunState.FINISHED, file_state=RunFileState.DONE,
+            execution=replace(execution, backend_id=None), files=capture_output_fixture(run.files),
+        )
+    else:
+        historical = replace(run, execution=execution)
+    assert not historical.execution.available
+    reader = RunManager(RunStore(tmp_path / "imported"))
+    historical = reader.store.save(historical)
+    assert snapshot_file(historical, "result.dat") == b"result"
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -368,21 +369,6 @@ def test_snapshot_destination_protects_literal_paths_trees_and_resolved_sources(
                     tmp_path / "tree[2]" / "data", tmp_path / "other"):
         assert check_destination(manifest, source, allowed) == allowed
     assert actual.read_bytes() == b"output"
-
-
-def test_captured_snapshot_without_native_identity(tmp_path):
-    from tests._helpers import capture_output_fixture
-
-    manager, run, local, _ = running_run(tmp_path)
-    (local / "result.dat").write_bytes(b"captured result")
-    historical = replace(
-        run, state=RunState.FINISHED, file_state=RunFileState.DONE,
-        execution=replace(run.execution, backend_id=None, backend=BackendConfig("removed-backend")),
-        files=capture_output_fixture(run.files),
-    )
-    reader = RunManager(RunStore(tmp_path / "imported"))
-    historical = reader.store.save(historical)
-    assert snapshot_file(historical, "result.dat") == b"captured result"
 
 
 def test_snapshot_lookup_prefers_exact_then_eligible_patterns(tmp_path, monkeypatch):

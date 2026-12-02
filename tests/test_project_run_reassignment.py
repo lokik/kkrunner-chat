@@ -72,30 +72,23 @@ def test_move_prevalidates_stale_selection_before_writing(tmp_path, batch):
     assert store.get(stale.id).project_id == second.id
 
 
-def test_move_to_unassigned_and_missing_project(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    store = projects.run_store
-    done = _run(store, tmp_path, project_id=first.id)
-    with pytest.raises((FileNotFoundError, KeyError)):
-        projects.reassign_runs((done.id,), "123456781234123412341234567890ab")
-    assert store.get(done.id).project_id == first.id
-    projects.reassign_runs((done.id,), None)
-    assert store.get(done.id).project_id is None
-
-
-def test_move_missing_run_reports_missing_record_and_releases_lock(tmp_path):
+def test_move_prevalidates_missing_project_and_run_then_releases_lock(tmp_path):
     projects = ProjectRepository(tmp_path / "projects")
     first = projects.create("First")
     second = projects.create("Second")
     store = projects.run_store
     original = _run(store, tmp_path, project_id=first.id)
 
+    with pytest.raises((FileNotFoundError, KeyError)):
+        projects.reassign_runs((original.id,), "123456781234123412341234567890ab")
+    assert store.get(original.id) == original
     with pytest.raises(FileNotFoundError):
         projects.reassign_runs((original.id, dated_id("missing")), second.id)
-    assert store.get(original.id).project_id == first.id
+    assert store.get(original.id) == original
     moved, = projects.reassign_runs((original.id,), second.id)
     assert moved.project_id == second.id
+    projects.reassign_runs((original.id,), None)
+    assert store.get(original.id).project_id is None
 
 
 def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_path):

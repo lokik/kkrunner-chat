@@ -316,28 +316,6 @@ assert filesystem_namespace(remote) == ("ssh", "cluster")
     subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=10)
 
 
-def test_history_reuses_projected_entry_aliases_for_captured_versions(tmp_path, monkeypatch):
-    from kkrunner.files.versions import FileVersion
-    from kkrunner.runs import conflicts
-
-    actual = tmp_path / "actual"
-    alias = tmp_path / "data[1]"
-    alias.symlink_to(actual)
-    record = RunRecord.new(store=None, directory=tmp_path, files=FileManifest(input_declarations=None, input_members=(FileEntry(alias, version=FileVersion(None)),)))
-    original = conflicts.local_path_identities
-    calls = []
-
-    def project(path):
-        calls.append(str(path))
-        return original(path)
-
-    monkeypatch.setattr(conflicts, "local_path_identities", project)
-    assert conflicts.referenced_paths(record, remote=False) == {
-        FileReference(str(alias)), FileReference(str(actual)),
-    }
-    assert calls == [str(alias)]
-
-
 def test_history_relative_entry_has_one_captured_path(tmp_path, monkeypatch):
     from dataclasses import replace
     from kkrunner import RunFileState, RunState
@@ -361,18 +339,20 @@ def test_history_relative_entry_has_one_captured_path(tmp_path, monkeypatch):
         assert submission_conflicts(writer, record) == expected
 
 
-def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
+def test_captured_file_references_preserve_literal_aliases_and_directory_members(tmp_path, monkeypatch):
     from dataclasses import replace
 
     from kkrunner import RunFileState, RunState
     from kkrunner.files.versions import FileVersion
-    from kkrunner.runs.conflicts import referenced_paths
+    from kkrunner.runs import conflicts
 
     actual = tmp_path / "actual"
     actual.mkdir()
     alias = tmp_path / "tree[1]"
     alias.symlink_to(actual, target_is_directory=True)
     literal = tmp_path / "data[1]"
+    actual_file = tmp_path / "actual-file"
+    literal.symlink_to(actual_file)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
         RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True, files=FileManifest(input_declarations=None, input_members=(FileEntry(literal, version=FileVersion(None)),),
@@ -380,14 +360,23 @@ def test_captured_file_references_preserve_literal_directory_aliases(tmp_path):
                                 captured_at="2026-11-29T12:00:00+00:00"))),
         state=RunState.FINISHED, file_state=RunFileState.READY,
     )
-    assert referenced_paths(record, remote=False) == {
+    original = conflicts.local_path_identities
+    calls = []
+
+    def project(path):
+        calls.append(str(path))
+        return original(path)
+
+    monkeypatch.setattr(conflicts, "local_path_identities", project)
+    assert conflicts.referenced_paths(record, remote=False) == {
         FileReference(str(alias), directory=True),
         FileReference(str(actual), directory=True),
-        FileReference(str(literal)),
+        FileReference(str(literal)), FileReference(str(actual_file)),
     }
+    assert calls.count(str(literal)) == 1
 
     for path, expected in ((alias / "child", True), (actual / "child", True),
-                           (literal, True), (tmp_path / "data1", False)):
+                           (literal, True), (actual_file, True), (tmp_path / "data1", False)):
         writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
         assert submission_conflicts(record, writer) == expected
         assert submission_conflicts(writer, record) == expected

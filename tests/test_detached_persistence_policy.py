@@ -135,45 +135,39 @@ def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, m
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     manager = False if tracking == "none" else RunManager(
         MemoryRunStore() if tracking == "memory" else RunStore(tmp_path / "stored"))
-    spec = ExecutionSpec.from_declarations((sys.executable, "-c", "print('finished')"),
-                                            directory=tmp_path, output_file="out.txt")
-    run = configured_run(execution_configuration(backend), spec, tracked=manager, detached=detached)
+    spec = ExecutionSpec.from_declarations(
+        (sys.executable, "-u", "-c", "import sys; print('finished'); print('diagnostic', file=sys.stderr)"),
+        directory=tmp_path, output_file="out.txt", error_file="err.txt",
+    )
+    kwargs = {"tracked": manager} if manager else {}
+    run = configured_run(execution_configuration(backend), spec, detached=detached, **kwargs)
+    received = []
+    observe = backend is DirectBackend and detached and tracking == "none"
+    if observe:
+        run.add_output_listener(lambda data, kind: received.append((kind, data)))
     identity = run.id
     assert run.detached is detached and run.record.detached is detached
     assert RunRecord.from_dict(run.record.to_dict()).detached is detached
     assert bool(run.record.execution.submission_key) == bool(manager)
     assert run.backend_id is None and run.record.store is None
+    assert run.manager is (manager if manager else None)
     if manager:
-        assert run.manager is manager and not manager.store.runs()
+        assert not manager.store.runs()
     result = run.run()
     assert result.return_code == 0
     assert run.backend_id is not None
     assert run.state == RunState.FINISHED and run.record.id == identity
     assert (tmp_path / "out.txt").read_text() == "finished\n"
+    assert (tmp_path / "err.txt").read_text() == "diagnostic\n"
+    if observe:
+        assert "".join(data for kind, data in received if kind == "out") == "finished\n"
+        assert "".join(data for kind, data in received if kind == "err") == "diagnostic\n"
     if manager:
         assert manager.store.get(run.id) == run.record and run.record.store is manager.store
     else:
         assert run.record.store is None
     run.close()
     assert (tmp_path / "out.txt").read_text() == "finished\n"
-
-
-def test_detached_local_delivers_named_output_on_request(tmp_path):
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-u", "-c",
-         "import sys,time; print('first', flush=True); time.sleep(.15); print('second', file=sys.stderr, flush=True)"),
-        directory=str(tmp_path),
-        output_file=str(tmp_path / "out.txt"),
-        error_file=str(tmp_path / "err.txt"),
-    )
-    run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
-    received = []
-    run.add_output_listener(lambda data, kind: received.append((kind, data)))
-    assert run.run().return_code == 0
-    assert ("out", "first\n") in received
-    assert ("err", "second\n") in received
-    assert (tmp_path / "out.txt").read_text() == "first\n"
-    assert (tmp_path / "err.txt").read_text() == "second\n"
 
 
 @pytest.mark.parametrize("tracked", [False, True])
