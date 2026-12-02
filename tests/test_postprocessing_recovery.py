@@ -24,8 +24,13 @@ from kkrunner.runs import FailurePhase
 from kkrunner import ExecutionSpec
 from kkrunner.runs.manager import RunManager
 
-@pytest.mark.parametrize("processor", [None, 42])
-def test_retry_without_processor_preserves_failed_result(tmp_path, processor, monkeypatch):
+@pytest.mark.parametrize("file_state, invalid_processor", [
+    (RunFileState.READY, None), (RunFileState.POSTPROCESSING, None),
+    (RunFileState.FAILED, None), (RunFileState.FAILED, 42),
+])
+def test_retry_preserves_original_failure_until_valid_processor_runs_without_async_runtime(
+    tmp_path, file_state, invalid_processor, monkeypatch,
+):
     from kkrunner.files import FileEntry, FileManifest
 
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -33,31 +38,28 @@ def test_retry_without_processor_preserves_failed_result(tmp_path, processor, mo
     output.write_text("result")
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
+        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0)),
     ))
-    failed = save_snapshot(
-        record,
-        state=RunState.FINISHED,
-        return_code=0,
-        file_state=RunFileState.FAILED,
-        file_failure_phase=FailurePhase.POSTPROCESSING,
-        file_message="original parser error",
-        execution=record.execution.submitted("native"),
-        files=capture_output_fixture(record.files),
-    )
-    with pytest.raises(TypeError, match="callable result processor"):
-        manager.retry_postprocessing(failed, processor)
-    assert manager.store.get(failed.id) == failed
-    assert not manager.store.runs(active=True)
+    failed = file_state == RunFileState.FAILED
+    fields = dict(file_failure_phase=FailurePhase.POSTPROCESSING, file_message="original parser error",
+                  execution=record.execution.submitted("native")) if failed else {}
+    saved = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=file_state,
+                          files=capture_output_fixture(record.files), **fields)
+    if failed:
+        with pytest.raises(TypeError, match="callable result processor"):
+            manager.retry_postprocessing(saved, invalid_processor)
+        assert manager.store.get(saved.id) == saved
+        assert not manager.store.runs(active=True)
+
     def unexpected_loop(*args, **kwargs):
         pytest.fail("Local postprocessing retry must not start an event loop")
 
     monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected_loop)
-    assert manager.retry_postprocessing(failed, lambda outcome: "parsed") == "parsed"
-    completed = manager.store.get(failed.id)
+    assert manager.retry_postprocessing(saved, lambda outcome: output.read_text()) == "result"
+    completed = manager.store.get(saved.id)
     assert completed.file_state == RunFileState.POSTPROCESSED
-    assert completed.file_failure_phase is None
-    assert completed.file_message is None
+    assert completed.file_failure_phase is None and completed.file_message is None
+
 
 @pytest.mark.parametrize("competing", ["forget", "refresh", "retry"])
 def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, competing):
@@ -406,30 +408,6 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         assert completed.file_failure_phase is None and completed.file_message is None
     else:
         assert len(attempts) == 1
-
-
-@pytest.mark.parametrize("file_state", [RunFileState.READY, RunFileState.POSTPROCESSING])
-def test_owned_processing_retry_needs_no_async_runtime(tmp_path, monkeypatch, file_state):
-    from kkrunner.files import FileEntry, FileManifest
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    output.write_text("result")
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, processing_required=True,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)),
-    ))
-    ready = save_snapshot(
-        record, state=RunState.FINISHED, return_code=0, file_state=file_state,
-        files=capture_output_fixture(record.files),
-    )
-
-    def forbid(*args, **kwargs):
-        pytest.fail("A locally reserved processing retry requires no event loop")
-
-    monkeypatch.setattr("kkrunner.support.client_loop._client_loop", forbid)
-    assert manager.retry_postprocessing(ready, lambda outcome: output.read_text()) == "result"
-    assert manager.store.get(ready.id).file_state == RunFileState.POSTPROCESSED
 
 
 @pytest.mark.parametrize("committed", [False, True])

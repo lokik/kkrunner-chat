@@ -189,41 +189,6 @@ def test_store_validates_ids_before_accessing_history(store, bad_id):
     assert not store.runs()
 
 
-def test_store_contract(store, tmp_path):
-    from kkrunner.runs import ActiveRunDeletionError
-    manager = RunManager(store)
-    first = store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    second = save_snapshot(manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path)), state=RunState.FAILED, file_state=RunFileState.DONE)
-    with pytest.raises(ValueError, match="already exists"):
-        store.save(first)
-    assert store.runs(active=True) == (first,)
-    assert store.runs(active=False) == (second,)
-    assert store.runs(newest=True, limit=1) == (second,)
-    assert store.runs(limit=0) == ()
-    with pytest.raises(ValueError):
-        store.runs(limit=-1)
-    for reference in (first.id, first):
-        with pytest.raises(ActiveRunDeletionError, match="Use force=True"):
-            store.forget(reference)
-        with pytest.raises(TypeError, match="force must be a bool"):
-            store.forget(reference, force=1)
-    assert store.get(first.id) == first
-    latest = store.update(first, lambda current: replace(current, message="new observation"))
-    # A no-op updater receives the authoritative snapshot even if its caller
-    # holds an older observation of the same run.
-    assert store.update(first, lambda current: current) == latest
-    assert store.get(first.id) == latest
-    lock = store.observation_lock(first)
-    assert lock.acquire(blocking=False)
-    try:
-        assert not store.observation_lock(first).acquire(blocking=False)
-    finally:
-        lock.release()
-    store.forget(first, force=True)
-    with pytest.raises(FileNotFoundError):
-        store.get(first.id)
-
-
 def test_conflicting_ids_have_distinct_file_details(tmp_path):
     a = RunManager(MemoryRunStore())
     b = RunManager(RunStore(tmp_path / "runs"))
@@ -447,7 +412,31 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
 
     absent()
     saved = store.save(record)
-    assert store.update(saved, lambda current: current) == saved
+    second = save_snapshot(store.save(RunRecord.new(store=store, directory=tmp_path)),
+                           state=RunState.FAILED, file_state=RunFileState.DONE)
+    with pytest.raises(ValueError, match="already exists"):
+        store.save(saved)
+    assert store.runs(active=True) == (saved,)
+    assert store.runs(active=False) == (second,)
+    assert store.runs(newest=True, limit=1) == (second,)
+    assert store.runs(limit=0) == ()
+    with pytest.raises(ValueError):
+        store.runs(limit=-1)
+    for reference in (saved.id, saved):
+        with pytest.raises(ActiveRunDeletionError, match="Use force=True"):
+            store.forget(reference)
+        with pytest.raises(TypeError, match="force must be a bool"):
+            store.forget(reference, force=1)
+    latest = store.update(saved, lambda current: replace(current, message="new observation"))
+    assert store.update(saved, lambda current: current) == latest
+    assert store.get(saved.id) == latest
+    lock = store.observation_lock(saved)
+    assert lock.acquire(blocking=False)
+    try:
+        assert not store.observation_lock(saved).acquire(blocking=False)
+    finally:
+        lock.release()
+    assert store.forget(second) == second
     unknown = saved.update_native(ExecutionStatus(RunState.UNKNOWN), backend_id="job")
     with pytest.raises(ActiveRunDeletionError, match="force=True"):
         manager.forget(unknown.id)

@@ -138,35 +138,26 @@ def test_missing_declared_output_fails_run_but_not_backend_job(tmp_path):
     assert run.record.file_failure_phase is FailurePhase.DISCOVERY
 
 
-def test_local_direct_spec_retains_declared_paths_during_execution(tmp_path):
+@pytest.mark.parametrize("mpi", [False, True])
+def test_local_direct_execution_preserves_declared_spec_and_stream_paths(tmp_path, mpi):
+    argv = (sys.executable, "-c", "print('ready', flush=True)")
+    options = {}
+    if mpi:
+        options = dict(mpi_argv=argv, mpi=MpiSpec(required=True, launcher=(
+            sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])",
+        )))
+        argv = ("unused-serial",)
+    out, err = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
     spec = ExecutionSpec.from_declarations(
-        argv=(sys.executable, "-c", "print('ready', flush=True)"),
-        directory=str(tmp_path),
-        output_file=str(tmp_path / "stdout.txt"),
-        error_file=str(tmp_path / "stderr.txt"),
+        argv=argv, directory=tmp_path, output_file=out, error_file=err, **options,
     )
     run = _run(spec)
     assert run.spec is spec
     assert run.run().return_code == 0
-    assert run.spec is spec
-    assert run.record.files.outputs.stdout.local_path == str(tmp_path / "stdout.txt")
-    assert run.record.files.outputs.stderr.local_path == str(tmp_path / "stderr.txt")
-    assert (tmp_path / "stdout.txt").read_text() == "ready\n"
-
-
-def test_local_direct_mpi_resolution_does_not_replace_declaration(tmp_path):
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused-serial",),
-        mpi_argv=(sys.executable, "-c", "print('from MPI')"),
-        mpi=MpiSpec(required=True, launcher=(
-            sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])",
-        )),directory=str(tmp_path), output_file=str(tmp_path / "output.txt"))
-    run = _run(spec)
-    assert run.spec is spec
-    assert run.run().return_code == 0
-    assert run.spec is spec
-    assert run.spec.argv == ("unused-serial",)
-    assert (tmp_path / "output.txt").read_text() == "from MPI\n"
+    assert run.spec is spec and run.spec.argv == argv
+    assert run.record.files.outputs.stdout.local_path == str(out)
+    assert run.record.files.outputs.stderr.local_path == str(err)
+    assert out.read_text() == "ready\n"
 
 
 def test_named_direct_output_preserves_previous_hardlinked_artifact(tmp_path):
