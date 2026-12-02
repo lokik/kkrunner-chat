@@ -31,68 +31,45 @@ def _eventually_exists(path, timeout=5.0):
     return path.exists()
 
 
-def test_direct_local_detached_outlives_creating_python_process(tmp_path):
-    marker = tmp_path / "marker"
+@pytest.mark.parametrize("raw_worker", [False, True])
+def test_direct_detached_outlives_client(tmp_path, raw_worker):
+    started, marker = tmp_path / "started", tmp_path / "result"
+    command = [sys.executable, "-c",
+        "from pathlib import Path; import time\n"
+        "Path('started').touch()\n"
+        "deadline = time.monotonic() + 15\n"
+        "while not Path('release').exists() and time.monotonic() < deadline: time.sleep(.01)\n"
+        "Path('result').write_text('survived')"]
+    request = dict(directory=str(tmp_path), argv=command, detached=True,
+                   output_file=str(tmp_path / "worker.out"))
     script = """
-from pathlib import Path
-import sys
-from kkrunner import ExecutionSpec
-
-from kkrunner.backends import DirectBackend
-from tests._helpers import configured_run, execution_configuration
-import gc
-root, marker = sys.argv[1:]
-spec = ExecutionSpec.from_declarations(
-    (sys.executable, "-c",
-     "import pathlib,time; time.sleep(.6); pathlib.Path(%r).write_text('survived')" % marker),directory=root, output_file=str(Path(root) / "stdout.txt"))
-configured_run(execution_configuration(DirectBackend), spec, detached=True).submit()
+import gc, json, sys
+from kkrunner import ExecutionSpec, Run
+request = json.loads(sys.argv[1])
+Run.create(ExecutionSpec.from_declarations(request['argv'], directory=request['directory'],
+    output_file=request['output_file']), detached=True).submit()
 gc.collect()
 """
-    child = subprocess.run(
-        [sys.executable, "-c", script, str(tmp_path), str(marker)],
-        capture_output=True, timeout=10, text=True,
-    )
-    assert child.returncode == 0, child.stderr
-    assert _eventually_exists(marker)
-    assert marker.read_text() == "survived"
-
-
-def test_raw_ssh_worker_detached_does_not_require_agent_or_client_streams(tmp_path):
-    started = tmp_path / "remote-started"
-    marker = tmp_path / "remote-result"
-    child_script = (
-        "import pathlib,time; pathlib.Path(%r).write_text('started'); "
-        "time.sleep(.6); pathlib.Path(%r).write_text('remote')"
-    ) % (str(started), str(marker))
-    request = {
-        "directory": str(tmp_path),
-        "argv": [sys.executable, "-c", child_script],
-        "detached": True,
-        "output_file": str(tmp_path / "worker.out"),
-    }
-    worker = subprocess.Popen(
-        [sys.executable, "-u", "-c", WORKER_SOURCE],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        worker.stdin.write(live_payload((request,), {}))
-        worker.stdin.flush()
-        assert _eventually_exists(started), "target child was not launched"
-        # Simulate a broken SSH worker. The child owns separate process and
-        # file descriptors and must complete despite its parent's death.
-        worker.kill()
-        worker.wait(timeout=5)
-        assert _eventually_exists(marker)
-        assert marker.read_text() == "remote"
-    finally:
-        if worker.poll() is None:
-            worker.kill()
-            worker.wait(timeout=5)
-        worker.stdin.close()
-        worker.stdout.close()
-        worker.stderr.close()
+    import json
+    argv = [sys.executable, "-u", "-c", WORKER_SOURCE] if raw_worker else [
+        sys.executable, "-c", script, json.dumps(request)]
+    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+        try:
+            if raw_worker:
+                client.stdin.write(live_payload((request,), {}))
+                client.stdin.flush()
+                assert _eventually_exists(started), "target child was not launched"
+                client.kill()
+            assert client.wait(timeout=10) == (-9 if raw_worker else 0)
+            assert not marker.exists()
+            (tmp_path / "release").touch()
+            assert _eventually_exists(marker)
+            assert marker.read_text() == "survived"
+        finally:
+            (tmp_path / "release").touch()
+            if client.poll() is None:
+                client.kill()
+                client.wait(timeout=5)
 
 
 def test_untracked_detached_supervisor_retires_receipt_after_wait(tmp_path, monkeypatch):
