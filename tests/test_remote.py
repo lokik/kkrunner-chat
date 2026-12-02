@@ -431,8 +431,10 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
     }[policy])
 
 
-def test_output_directory_members_have_individual_versions(tmp_path, transfer_log):
+@pytest.mark.parametrize("required", [True, False])
+def test_output_directory_members_have_individual_versions(tmp_path, transfer_log, required):
     from kkrunner.files import FileEntry, FileManifest
+    from ._helpers import discover_fixture, collect_fixture
 
     local, remote = tmp_path / "local", tmp_path / "remote"
     (remote / "tree/empty").mkdir(parents=True)
@@ -441,15 +443,22 @@ def test_output_directory_members_have_individual_versions(tmp_path, transfer_lo
         (root / "tree/.hidden").write_bytes(b"same")
         (root / "tree/changed").write_bytes(content)
     (local / "tree/extra").write_bytes(b"preserve")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(
-        local / "tree", remote / "tree", kind="tree",
-    ),)), mapping=FileMapping(local, remote))
-    result = discover_and_collect(file_fixture(_OperationLoopbackTransport(), files),
-        ExecutionStatus(RunState.FINISHED, return_code=0), sync=False)
+    entries = tuple(FileEntry(local / name, remote / name, kind=kind, optional=optional)
+        for name, kind, optional in (("tree/changed", "file", True), ("tree/empty", "tree", True),
+                                     ("tree", "tree", not required), ("tree/chang*", "pattern", not required)))
+    files = FileManifest(outputs=OutputFiles(declarations=entries), mapping=FileMapping(local, remote))
+    session = file_fixture(_OperationLoopbackTransport(), files)
+    frozen = discover_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
+    assert {entry.local_path for entry in frozen.outputs.members} == {
+        str(local / "tree" / suffix) for suffix in ("", "empty", ".hidden", "changed")}
+    assert len(frozen.outputs.members) == 4
+    (remote / "tree/changed-later").write_text("not selected")
+    result = collect_fixture(session, sync=False)
     assert {Path(path) for path in result.outputs.versions_by_path()} == {
         local / "tree/.hidden", local / "tree/changed"}
     assert (local / "tree/empty").is_dir()
     assert (local / "tree/extra").read_bytes() == b"preserve"
+    assert not (local / "tree/changed-later").exists()
     assert transfer_log.downloads == [(remote / "tree/changed", local / "tree/changed")]
 
 
