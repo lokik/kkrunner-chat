@@ -247,6 +247,9 @@ def test_version_state_skips_hash_for_different_file_size(tmp_path, monkeypatch)
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
     assert original.state(path) is FileState.OVERWRITTEN
+    from kkrunner.files.versions import FileVersionCaptureError
+    with pytest.raises(FileVersionCaptureError, match="File identity changed"):
+        FileVersion.capture(path, expected=original)
     assert calls == []
     # Remote provenance may carry only a digest, not a local fingerprint.
     assert without_fingerprint.state(path) is FileState.OVERWRITTEN

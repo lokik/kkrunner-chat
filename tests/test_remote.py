@@ -931,7 +931,7 @@ def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatc
         with pytest.raises(OSError, match="File identity changed before capture"):
             discover_and_collect(session, status)
         assert session.files.outputs.captured_at is None
-        assert sorted(hashes) == sorted(expected_hashes + ["exact.dat"])
+        assert sorted(hashes) == sorted(expected_hashes)
         return
 
     files = discover_and_collect(session, status)
