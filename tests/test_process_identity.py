@@ -131,19 +131,23 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
     monkeypatch.setattr(psutil, "Process", lambda *args: pytest.fail("Linux must use procfs"))
     monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Linux must not read wall clock"))
 
-    def write(*, ticks=123456, state="S"):
+    def write(*, ticks=123456, state="S", name=b"synthetic\xff"):
         fields = ["0"] * 50
-        fields[0], fields[19] = state, str(ticks)
-        (process_dir / "stat").write_bytes(b"42 (synthetic\xff) " + (" ".join(fields) + "\n").encode("ascii"))
+        fields[0], fields[2], fields[3], fields[19] = state, "42", "43", str(ticks)
+        (process_dir / "stat").write_bytes(b"42 (" + name + b") " + (" ".join(fields) + "\n").encode("ascii"))
 
     write()
     return write, boot_id
 
 
-@pytest.mark.parametrize("ticks", [123456, 2**53])
-def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic_linux_proc, ticks, monkeypatch):
+@pytest.mark.parametrize("ticks, name", [
+    (123456, b"normal"), (2**53, b"a name with spaces"), (123456, b"name) with (parentheses)"),
+    (2**53, "výpočet".encode("utf-8")), (123456, b"invalid\xff) name"),
+])
+def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic_linux_proc, ticks, name, monkeypatch):
     write, boot_id = synthetic_linux_proc
-    write(ticks=ticks)
+    write(ticks=ticks, name=name)
+    assert procfs.read_proc_stat("/proc/42/stat") == (True, 42, 43, ticks)
     original = ProcessIdentity.read(42)
     assert original == ProcessIdentity(42, ticks, "linux-ticks", boot_id)
     assert original.is_running()
@@ -200,12 +204,3 @@ def test_missing_proc_stat_only_confirms_exit_if_pid_is_absent(synthetic_linux_p
 
         monkeypatch.setattr(os, "kill", denied)
         assert original.is_running() is None
-
-
-@pytest.mark.parametrize("name", [b"normal", b"a name with spaces", b"name) with (parentheses)",
-                                  "výpočet".encode("utf-8"), b"invalid\xff) name"])
-def test_proc_stat_parser_preserves_field_positions(tmp_path, name):
-    path = tmp_path / "stat"
-    fields = ["S", "1", "42", "43"] + ["0"] * 15 + ["12345"]
-    path.write_bytes(b"42 (" + name + b") " + (" ".join(fields) + "\n").encode("ascii"))
-    assert read_proc_stat(path) == (True, 42, 43, 12345)

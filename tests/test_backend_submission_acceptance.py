@@ -4,27 +4,6 @@
 import pytest
 
 from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotStarted, decode_job_status
-from tests._helpers import native_call_run
-
-
-@pytest.mark.parametrize("accepted", [False, True])
-def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
-    import warnings
-    from kkrunner.backends.contracts import confirm_submission
-    from kkrunner.execution import MpiNotFoundWarning
-
-    facts = ({"state": "running", "remote_id": "accepted"} if accepted
-             else {"state": "failed", "failure_phase": "launch", "error": "cannot launch"})
-    facts["mpi_warning"] = "without MPI"
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", MpiNotFoundWarning)
-        with pytest.raises(ObservationUnavailable if accepted else SubmissionNotStarted) as error:
-            confirm_submission(facts)
-    if accepted:
-        assert error.value.backend_id == "accepted"
-        assert isinstance(error.value.__cause__, MpiNotFoundWarning)
-    else:
-        assert str(error.value) == "cannot launch"
 
 
 @pytest.mark.parametrize("facts, certainty", [
@@ -39,23 +18,29 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
       for invalid in (True, 42, "", [])],
     ([], "unknown"), ("invalid", "unknown"),
     ({"remote_id": "accepted"}, "invalid_status"),
+    ({"state": "running", "remote_id": "accepted", "mpi_warning": "without MPI"}, "warning"),
+    ({"state": "failed", "failure_phase": "launch", "error": "cannot launch", "mpi_warning": "without MPI"}, "rejected"),
 ])
 def test_submission_confirmation_preserves_identity_and_certainty(facts, certainty):
+    import warnings
     from kkrunner.backends.contracts import confirm_submission
+    from kkrunner.execution import MpiNotFoundWarning
 
     if certainty == "accepted":
         identity, status = confirm_submission(facts)
         assert identity == "accepted" and status == decode_job_status(facts)
     elif certainty == "rejected":
-        with pytest.raises(SubmissionNotStarted) as exc:
+        with warnings.catch_warnings(), pytest.raises(SubmissionNotStarted) as exc:
+            warnings.simplefilter("error", MpiNotFoundWarning)
             confirm_submission(facts)
         assert exc.value.status == decode_job_status(facts)
         assert str(exc.value) == facts.get("error", "Backend rejected submission")
     else:
-        with pytest.raises(ObservationUnavailable) as exc:
+        with warnings.catch_warnings(), pytest.raises(ObservationUnavailable) as exc:
+            warnings.simplefilter("error", MpiNotFoundWarning)
             confirm_submission(facts)
-        assert exc.value.backend_id == ("accepted" if certainty == "invalid_status" else None)
-        if certainty == "invalid_status":
-            assert isinstance(exc.value.__cause__, ValueError)
+        assert exc.value.backend_id == ("accepted" if certainty in ("invalid_status", "warning") else None)
+        if certainty in ("invalid_status", "warning"):
+            assert isinstance(exc.value.__cause__, ValueError if certainty == "invalid_status" else MpiNotFoundWarning)
 
 
