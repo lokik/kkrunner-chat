@@ -353,7 +353,9 @@ def test_supervisor_creates_its_own_submission_identity(tmp_path, monkeypatch, t
         }
         assert len(list((tmp_path / "state").rglob("*.json"))) == 1
         if tracked:
-            assert process_operations.SupervisedBackend.recover(key, {}) == {"remote_id": remote_id}
+            assert process_operations.SupervisedBackend.recover(key, {}) == {
+                "remote_id": remote_id, "status": messages.status_reply(RunState.QUEUED),
+            }
         remote_process_worker._send_submission(
             os.fdopen(wr, "w", encoding="utf-8"), messages.status_reply(RunState.RUNNING), remote_id,
         )

@@ -83,19 +83,19 @@ def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch):
     drive_native(runner, request=request, submit_only=True)
     handle = runner.backend_id
     assert handle.startswith("kkrunner:")
-    assert SupervisedBackend.recover(RUN_ID, {}) == {"remote_id": handle}
+    assert SupervisedBackend.recover(RUN_ID, {})["remote_id"] == handle
     assert drive_native(runner).return_code == 0
     assert runner.state == RunState.FINISHED
     assert (tmp_path / "out.txt").read_text() == "output\n"
     assert status_executions(_record(tmp_path, handle).execution)[0].state == RunState.FINISHED
     with monkeypatch.context() as patch:
         def unexpected_status(*args, **kwargs):
-            pytest.fail("Recovering a submission receipt must not observe the process")
+            pytest.fail("Recovery must not issue a separate status operation")
 
         patch.setattr(SupervisedBackend, "status", staticmethod(unexpected_status))
-        # Recovery establishes only native identity; the record owns paths.
         recovered = recover_native_submission(_record(tmp_path, None).execution)
-        assert recovered == {"remote_id": handle}
+        assert recovered["remote_id"] == handle
+        assert recovered["status"]["state"] == "finished"
     seen = []
     record = replace(_record(tmp_path, handle), detached=True)
     attached = Run(record=record, output_listener=lambda text, kind: seen.append((text, kind)))

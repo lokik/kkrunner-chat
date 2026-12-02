@@ -141,9 +141,14 @@ class SupervisedBackend(Backend):
         if receipt is None:
             return None
         remote_id = receipt["remote_id"]
-        if decode_supervised_handle(remote_id)["receipt_id"] != receipt_id:
+        handle = decode_supervised_handle(remote_id)
+        if handle["receipt_id"] != receipt_id:
             raise ValueError("Invalid remote execution id")
-        return {"remote_id": remote_id}
+        try:
+            return {"remote_id": remote_id, "status": _status(handle, remote_id)}
+        except (OSError, ValueError):
+            # Keep the recovered identity even if status observation fails.
+            return {"remote_id": remote_id}
 
     @staticmethod
     @framed_operation

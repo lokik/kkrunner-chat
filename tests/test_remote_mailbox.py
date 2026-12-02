@@ -31,12 +31,15 @@ def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch, 
     handle = _handle(tmp_path, key)
     monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: running)
     assert remote_mailbox.read_receipt(key) is None
+    observed_running = running
     running = status_reply(RunState.RUNNING)
     remote_mailbox.publish_state(key, running, handle)
     path = remote_mailbox._path(key)
     assert list(tmp_path.rglob("*.json")) == [path]
     assert remote_mailbox.read_receipt(key)["status"] == running
-    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
+    assert SupervisedBackend.recover(submission, {}) == {
+        "remote_id": handle, "status": running if observed_running else status_reply(RunState.UNKNOWN),
+    }
     assert not SupervisedBackend.acknowledge(handle)
     pending = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, output_pending=True)
     remote_mailbox.publish_state(key, pending, handle)
@@ -46,7 +49,7 @@ def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch, 
     remote_mailbox.publish_state(key, expected, handle)
     assert list(tmp_path.rglob("*.json")) == [path]
     assert remote_mailbox.read_receipt(key)["status"] == expected
-    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
+    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle, "status": expected}
     # The receipt is bound to the opaque identity, not merely its filename.
     wrong = _handle(tmp_path / "other", key)
     assert SupervisedBackend.status([wrong])[0]["state"] == "unknown"
@@ -144,14 +147,28 @@ def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, overrid
     assert SupervisedBackend.recover(key, {}) is None
     remote_mailbox.publish_state(receipt_id, status_reply(RunState.QUEUED), handle)
     assert list(root.rglob("*.json")) == [receipt]
-    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
+    assert SupervisedBackend.recover(key, {})["remote_id"] == handle
     facts = status_reply(RunState.FINISHED, 0)
     remote_mailbox.publish_state(receipt_id, facts, handle)
     assert remote_mailbox.read_receipt(receipt_id) == {"remote_id": handle, "status": facts}
-    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle}
+    assert SupervisedBackend.recover(key, {}) == {"remote_id": handle, "status": facts}
     assert SupervisedBackend.acknowledge(handle) is True
     assert not receipt.exists()
     assert SupervisedBackend.recover(key, {}) is None
+
+
+def test_recovery_keeps_identity_when_status_read_fails(tmp_path, monkeypatch):
+    submission = uuid4().hex
+    key = remote_mailbox.receipt_id_for_submission(submission)
+    handle = _handle(tmp_path, key)
+    remote_mailbox.publish_state(key, status_reply(RunState.RUNNING), handle)
+    def unavailable(self):
+        def fail(_):
+            raise OSError("receipt unavailable")
+        monkeypatch.setattr(remote_mailbox, "read_receipt", fail)
+        return True
+    monkeypatch.setattr(ProcessIdentity, "is_running", unavailable)
+    assert SupervisedBackend.recover(submission, {}) == {"remote_id": handle}
 
 
 def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):
