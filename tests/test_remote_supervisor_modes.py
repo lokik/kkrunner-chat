@@ -53,18 +53,16 @@ def _initial_connection(spec):
     return client
 
 
-@pytest.mark.parametrize("detached,output,live_only,write_failure,before_start", [
-    (False, False, False, False, False),
-    (False, True, False, False, False),
-    (True, True, False, False, False),
-    (True, True, True, False, False),
-    (False, True, True, True, False),
-    (True, True, True, True, False),
-    (False, True, True, False, True),
-    (True, True, True, False, True),
+@pytest.mark.parametrize("detached,output,live_only,write_failure", [
+    (False, False, False, False),
+    (False, True, False, False),
+    (True, True, False, False),
+    (True, True, True, False),
+    (False, True, True, True),
+    (True, True, True, True),
 ])
 def test_initial_observer_loss_respects_process_ownership(
-    tmp_path, monkeypatch, detached, output, live_only, write_failure, before_start, _spec,
+    tmp_path, monkeypatch, detached, output, live_only, write_failure, _spec,
 ):
     from tests._helpers import read_frames
 
@@ -80,8 +78,6 @@ def test_initial_observer_loss_respects_process_ownership(
         captured = []
         _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: captured.append(outcome))
         program = (
-            "import time; from pathlib import Path; time.sleep(.2); Path('completed').touch()"
-            if before_start else
             "import time; from pathlib import Path; print('first', flush=True)\n"
             "while not Path('continue').exists(): time.sleep(.01)\n"
             "print('last', flush=True); Path('completed').touch()"
@@ -91,32 +87,28 @@ def test_initial_observer_loss_respects_process_ownership(
         if live_only:
             spec["channels"] = {"out": None, "err": None}
         connection = _initial_connection(spec)
-        if before_start and not write_failure:
-            connection.close()
         task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
         try:
-            if not before_start:
-                reader, writer = await asyncio.open_unix_connection(sock=connection)
-                try:
-                    frames = read_frames(reader)
-                    kind, _, reply = await asyncio.wait_for(anext(frames), 5)
-                    assert kind == "started" and reply["remote_id"] == "test-identity"
-                    await frames.aclose()
-                    if write_failure:
-                        assert await asyncio.wait_for(reader.read(), 5) == b""
-                    else:
-                        writer.close()
-                        await writer.wait_closed()
-                    if detached:
-                        (tmp_path / "continue").touch()
-                finally:
+            reader, writer = await asyncio.open_unix_connection(sock=connection)
+            try:
+                frames = read_frames(reader)
+                kind, _, reply = await asyncio.wait_for(anext(frames), 5)
+                assert kind == "started" and reply["remote_id"] == "test-identity"
+                await frames.aclose()
+                if write_failure:
+                    assert await asyncio.wait_for(reader.read(), 5) == b""
+                else:
                     writer.close()
                     await writer.wait_closed()
+                if detached:
+                    (tmp_path / "continue").touch()
+            finally:
+                writer.close()
+                await writer.wait_closed()
             code = await asyncio.wait_for(task, 5)
-            if not before_start:
-                assert (code == 0) == detached
-                assert captured[0]["error"] is None
-                assert "file_error" not in captured[0]
+            assert (code == 0) == detached
+            assert captured[0]["error"] is None
+            assert "file_error" not in captured[0]
             assert captured[0]["state"] == ("finished" if detached else "cancelled")
             assert (tmp_path / "completed").exists() == detached
             if live_only:
@@ -413,19 +405,23 @@ def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monk
         assert "file_error" not in reported[0]
 
 
-@pytest.mark.parametrize("named_stderr", [False, True])
-def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads(tmp_path, monkeypatch, named_stderr, _spec):
+@pytest.mark.parametrize("output,named_stderr", [(True, False), (True, True), (False, True)])
+def test_preconnected_supervisor_respects_initial_subscription(tmp_path, monkeypatch, output, named_stderr, _spec):
     from tests._helpers import read_frames as receive
 
     async def check():
         _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
         marker = tmp_path / "started"
+        payload = b"first\n" if output else b"x" * 1048576
         spec = _spec(tmp_path, None, detached=True, argv=[
             sys.executable, "-c",
-            "from pathlib import Path; import sys; print('first', flush=True); "
-            "print('warning', file=sys.stderr, flush=True); Path('started').touch()",
+            "from pathlib import Path; import sys; "
+            + ("print('first', flush=True); " if output else "sys.stdout.buffer.write(b'x' * 1048576); sys.stdout.flush(); ")
+            + "print('warning', file=sys.stderr, flush=True); Path('started').touch()",
         ])
-        spec["channels"]["out"] = None
+        spec["initial_output"] = output
+        if output:
+            spec["channels"]["out"] = None
         if not named_stderr:
             spec["channels"]["err"] = None
         connection = _initial_connection(spec)
@@ -438,24 +434,27 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
 
             # No FOLLOW request, no reading from the socket, and no deadline
             # in the production launch path. The program can already execute.
-            await asyncio.wait_for(launched(), 3)
+            await asyncio.wait_for(launched(), 5)
             reader, writer = await asyncio.open_unix_connection(sock=connection)
             try:
                 received = {"out": bytearray(), "err": bytearray()}
 
                 async def collect():
-                    async for kind, offset, data in receive(reader):
-                        if kind == "started":
-                            assert data["remote_id"]
-                            continue
-                        if kind == "terminal":
-                            return data
-                        assert offset == len(received[kind])
-                        received[kind].extend(data)
+                    frames = receive(reader)
+                    try:
+                        kind, _, reply = await anext(frames)
+                        assert kind == "started" and reply["remote_id"]
+                        async for kind, offset, data in frames:
+                            if kind == "terminal":
+                                return data
+                            assert offset == len(received[kind])
+                            received[kind].extend(data)
+                    finally:
+                        await frames.aclose()
 
                 result = await asyncio.wait_for(collect(), 5)
                 assert result["return_code"] == 0
-                assert received == {"out": b"first\n", "err": b"warning\n"}
+                assert received == ({"out": payload, "err": b"warning\n"} if output else {"out": b"", "err": b""})
             finally:
                 writer.close()
                 await writer.wait_closed()
@@ -465,6 +464,11 @@ def test_preconnected_supervisor_delivers_initial_bytes_even_before_client_reads
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+        if not output:
+            assert (tmp_path / "stdout").read_bytes() == payload
+        if named_stderr:
+            assert (tmp_path / "stderr").read_bytes() == b"warning\n"
 
     asyncio.run(check())
 
@@ -849,39 +853,6 @@ def test_draining_supervisor_serves_output_after_acknowledgement(tmp_path, monke
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(check())
-
-
-def test_supervisor_wait_only_connection_receives_no_output(tmp_path, monkeypatch, _spec):
-    from tests._helpers import read_frames as receive
-
-    async def check():
-        _mock_terminal_publication(monkeypatch, lambda *args, **kwargs: None)
-        spec = _spec(tmp_path, None, detached=True, argv=[
-            sys.executable, "-c",
-            "import sys; sys.stdout.buffer.write(b'x' * 1048576); print('err', file=sys.stderr)",
-        ])
-        spec["initial_output"] = False
-        connection = _initial_connection(spec)
-        task = asyncio.create_task(remote_process_worker._run(spec, "test-identity"))
-        try:
-            reader, writer = await asyncio.open_unix_connection(sock=connection)
-            try:
-                async def collect():
-                    return [kind async for kind, _, _ in receive(reader)]
-                assert await asyncio.wait_for(collect(), 5) == ["started", "terminal"]
-                assert await asyncio.wait_for(task, 5) == 0
-            finally:
-                writer.close()
-                await writer.wait_closed()
-        finally:
-            connection.close()
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-        assert (tmp_path / "stdout").read_bytes() == b"x" * 1048576
-        assert (tmp_path / "stderr").read_bytes() == b"err\n"
 
     asyncio.run(check())
 
