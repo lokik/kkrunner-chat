@@ -54,6 +54,13 @@ def prepare_target_outputs(request):
     import os
     import shutil
     import stat
+    from pathlib import Path
+
+    def mode_at(path):
+        try:
+            return os.lstat(path).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return 0
 
     streams = {p for p in (request.get("output_file"), request.get("error_file")) if p}
     declarations = request.get("output_declarations", ())
@@ -63,10 +70,8 @@ def prepare_target_outputs(request):
     expanded = expand_file_patterns(path for path, kind in (*protection, *declarations) if kind == "pattern")
     candidates = {request["stdin"]: False} if request.get("stdin") else {}
     for path, kind in protection:
-        if kind == "pattern":
-            candidates.update((name, candidates.get(name, False)) for name in expanded[path])
-        else:
-            candidates[path] = candidates.get(path, False) or kind in ("directory", "tree")
+        for name in expanded[path] if kind == "pattern" else (path,):
+            candidates[name] = candidates.get(name, False) or kind in ("directory", "tree")
 
     protected, protected_inodes, protected_directories = set(), set(), set()
     for candidate, directory in candidates.items():
@@ -111,12 +116,10 @@ def prepare_target_outputs(request):
             root = os.path.commonpath((declaration,))
             if root == os.sep or os.path.commonpath((root, request["directory"])) == root:
                 raise ValueError("Refusing to clear a root or working directory: " + declaration)
-            cursor = declaration
-            while cursor != os.path.dirname(cursor):
-                if os.path.islink(cursor):
-                    raise ValueError("Directory output crosses a symbolic link: " + declaration)
-                cursor = os.path.dirname(cursor)
-            if os.path.lexists(declaration) and not os.path.isdir(declaration):
+            mode = mode_at(declaration)
+            if stat.S_ISLNK(mode) or any(stat.S_ISLNK(mode_at(parent)) for parent in Path(declaration).parents[:-1]):
+                raise ValueError("Directory output crosses a symbolic link: " + declaration)
+            if mode and not stat.S_ISDIR(mode):
                 raise ValueError("Declared directory output is not a directory: " + declaration)
             if any(os.path.commonpath((root, candidate)) == root for candidate in protected):
                 raise ValueError("Directory output contains input/cache: " + declaration)
@@ -128,16 +131,16 @@ def prepare_target_outputs(request):
                 if wildcard:
                     continue
                 raise ValueError("Explicit output conflicts with input/cache: " + path)
-            if not directory and os.path.exists(path) and not wildcard and not (
-                os.path.islink(path) or os.path.isfile(path)
-            ):
+            if not directory and not wildcard and (mode := mode_at(path)) and not (
+                    stat.S_ISLNK(mode) or stat.S_ISREG(mode)):
                 raise IsADirectoryError(path)
             removable[path] = directory
 
     for path, directory in removable.items():
-        if directory and os.path.isdir(path):
+        mode = mode_at(path)  # Fresh evidence after preflight.
+        if directory and stat.S_ISDIR(mode):
             shutil.rmtree(path)
-        elif os.path.islink(path) or os.path.isfile(path):
+        elif stat.S_ISLNK(mode) or stat.S_ISREG(mode):
             os.unlink(path)
 
 

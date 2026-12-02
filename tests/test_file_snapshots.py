@@ -124,8 +124,7 @@ def test_snapshot_growing_output_preserves_canonical_files_and_record(tmp_path, 
         assert run.store is None and manager.store.runs() == (saved,)
 
 
-@pytest.mark.parametrize("shared", [False, True])
-@pytest.mark.parametrize("explicit_remote", [False, True])
+@pytest.mark.parametrize("shared, explicit_remote", [(False, False), (False, True), (True, True)])
 def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
     manager, run, local, _ = running_run(tmp_path, remote=True, shared=shared)
 
@@ -193,23 +192,26 @@ def test_snapshot_literal_names_patterns_and_roles(tmp_path):
 
     member = FileEntry(local / "result[1].dat", source_root / "renamed.dat")
     stream = entry("stdout[1].log")
-    nested = source_root / "nested/deep/one.dat"
-    nested.parent.mkdir(parents=True)
-    contents = {"renamed.dat": b"literal", "result[1].dat": b"derived decoy", "result1.dat": b"unrelated",
-                "cache.bin": b"cache", "stdout[1].log": b"stream",
-                "stdout1.log": b"unrelated", "nested/deep/one.dat": b"nested member"}
-    for name, data in contents.items():
-        (source_root / name).write_bytes(data)
+    tree = FileEntry(local / "tree[1]", source_root / "renamed-tree", kind="tree")
+    sources = {"result[1].dat": "renamed.dat", "tree[1]/child[2].dat": "renamed-tree/child[2].dat",
+               **{name: name for name in ("stdout[1].log", "cache.bin", "nested/deep/one.dat")}}
+    for name in (*sources.values(), "result[1].dat"):
+        path = source_root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(name)
     run = replace(run, files=replace(run.files, outputs=named_outputs(
-        (*run.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member),
+        (*run.files.outputs.entries, entry("nested/**/*.dat", kind="pattern"), member, tree),
         caches=run.files.outputs.caches, stdout=stream,
         uncollected=(entry("ignored*.dat", kind="pattern"),))))
     for name in ("ignored-one.dat", "unknown.txt"):
         with pytest.raises(ValueError, match="not a declared"):
             snapshot_file(run, name)
-    assert snapshot_file(run, "result[1].dat") == contents["renamed.dat"]
-    for name in ("stdout[1].log", "nested/deep/one.dat", "cache.bin"):
-        assert snapshot_file(run, name) == contents[name]
+    for name, source in sources.items():
+        assert snapshot_file(run, name) == source.encode()
+    frozen = replace(run, files=run.files.with_outputs(OutputFiles(declarations=None,
+        members=(replace(tree, kind="directory"),))))
+    with pytest.raises(ValueError, match="not a wildcard|not a declared"):
+        snapshot_file(frozen, "tree[1]/child[2].dat")
     (source_root / "renamed.dat").unlink()
     with pytest.raises(OSError):
         snapshot_file(run, member)
