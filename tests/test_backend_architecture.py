@@ -1,3 +1,4 @@
+from tests._helpers import wait_until
 """Behavioral checks for backend/location independence and portable direct I/O."""
 
 import os
@@ -54,10 +55,8 @@ def test_cancel_stops_calculation_while_remote_output_is_blocked(tmp_path):
         time.sleep(.2)  # Let the finite pipe capacity apply backpressure.
         process.stdin.write(b"cancel\n")
         process.stdin.flush()
-        deadline = time.monotonic() + 3
-        while _alive(child_pid) and time.monotonic() < deadline:
-            time.sleep(.01)
-        assert not _alive(child_pid), "Blocked output stalled the cancellation control reader"
+        wait_until(lambda: not _alive(child_pid), timeout=3,
+                   message="Blocked output stalled the cancellation control reader")
 
         def discard(source):
             while source.read(65536):

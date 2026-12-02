@@ -1,3 +1,4 @@
+from tests._helpers import async_wait_until as _until
 """SSH/Python session reuse without an actual SSH server."""
 
 from dataclasses import replace
@@ -51,13 +52,6 @@ def loopback(monkeypatch):
     finally:
         target.close()
 
-
-async def _until(predicate, timeout=5):
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        if time.monotonic() >= deadline:
-            raise AssertionError("Timed out waiting for SSH pool state")
-        await asyncio.sleep(.02)
 
 
 def _registered(target):
