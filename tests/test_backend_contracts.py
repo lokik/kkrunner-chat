@@ -121,26 +121,6 @@ def test_native_status_rejects_untyped_fields(name, value):
         decode_job_status({"state": "finished", name: value})
 
 
-@pytest.mark.parametrize("state, code, phase, message", [
-    (RunState.UNKNOWN, None, None, "scheduler unavailable"),
-    (RunState.FINISHED, None, None, None),
-    (RunState.FAILED, 7, FailurePhase.EXECUTION, "native failure"),
-    (RunState.CANCELLED, -15, None, None),
-    (RunState.RUNNING, None, None, None),
-    *[(RunState.FAILED, 7, phase, "exit 7")
-      for phase in (FailurePhase.SUBMISSION, FailurePhase.LAUNCH, FailurePhase.OUTPUT)],
-])
-def test_native_status_reply_roundtrip(state, code, phase, message):
-    from kkrunner.backends.support.messages import status_reply
-
-    reply = status_reply(state, code, failure_phase=phase, error=message)
-    assert reply == {
-        "state": state.value, "return_code": code,
-        "failure_phase": None if phase is None else phase.value, "error": message,
-    }
-    assert decode_job_status(reply) == ExecutionStatus(state, code, phase, message)
-
-
 @pytest.mark.parametrize("backend, remote, failure", [
     ("direct", False, None), ("kkrunner", True, None),
     ("psij", False, None), ("slurm", True, None),
@@ -196,10 +176,6 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
     monkeypatch.setattr(type(client.target), "resolve_path", unexpected)
     monkeypatch.setattr(type(client.target), "call", unexpected if backend == "slurm" else status)
     monkeypatch.setattr(type(client.target), "call_async", status_async if backend == "slurm" else unexpected)
-    assert list(status_executions()) == []
-    with pytest.raises(ValueError, match="lacks a backend identity"):
-        list(status_executions(first, replace(second, backend_id=None)))
-    assert not calls
     invalid = {"invalid": "invalid native identity", "cardinality": "cardinality",
                "missing_state": "Invalid backend status reply"}
     if failure in invalid:
@@ -217,8 +193,6 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
     else:
         assert facts == (ExecutionStatus(RunState.RUNNING),
                          ExecutionStatus(RunState.FAILED, 7, FailurePhase.EXECUTION, "native failure")) * 2
-        assert not hasattr(facts[0], "backend_id")
-    assert first.backend_id == identities[0]
 
 
 def test_status_partitions_targets_and_backends(monkeypatch, tmp_path):

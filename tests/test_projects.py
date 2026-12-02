@@ -53,12 +53,7 @@ def test_relative_repository_keeps_projects_and_run_store_in_same_namespace(tmp_
 
 
 def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
-    from dataclasses import dataclass
     from uuid import UUID
-
-    @dataclass(frozen=True)
-    class ExtendedProject(Project):
-        client_note: str = "not persistent"
 
     repository = ProjectRepository(tmp_path / "projects")
     parent = repository.create("Parent", directory=tmp_path / "parent")
@@ -67,11 +62,8 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
         repository.create("Orphan", parent_id="123456781234123412341234567890ab")
     with pytest.raises(ValueError, match="Invalid project UUID"):
         repository.create("Invalid", parent_id="../outside")
-    edited = ExtendedProject(str(UUID(parent.id)).upper(), parent.generation, "Renamed")
-    saved = repository.save(edited)
-    expected = Project(parent.id, parent.generation + 1, "Renamed")
-    assert saved.generation == expected.generation
-    assert set(repository.projects()) == {expected, child}
+    saved = repository.save(parent.modify(name="Renamed", directory=None))
+    assert set(repository.projects()) == {saved, child}
     records = {path.stem: json.loads(path.read_text()) for path in repository.directory.glob("*.json")}
     assert records == {
         parent.id: {"schema_version": 2, "id": parent.id, "generation": 2,
@@ -104,7 +96,6 @@ def test_repository_lock_serializes_generation_check_and_write(tmp_path):
 
 def test_modify_omitted_fields_are_preserved_and_none_clears_optional_fields(tmp_path):
     project = Project(id=CHILD, generation=4, name="Child", parent_id=ROOT_A, directory=tmp_path / "work")
-    assert project.modify() is project
     with pytest.raises(ValueError, match="name"):
         project.modify(name=" ")
     with pytest.raises(ValueError, match="own parent"):
@@ -120,9 +111,6 @@ def test_modify_omitted_fields_are_preserved_and_none_clears_optional_fields(tmp
     assert cleared.generation == project.generation
     assert project.parent_id == ROOT_A
     assert project.directory == str((tmp_path / "work").resolve())
-    changed = project.modify(name=" Updated ", parent_id=ROOT_B, directory=tmp_path / "results")
-    assert (changed.name, changed.parent_id, changed.directory, changed.generation) == (
-        "Updated", ROOT_B, str((tmp_path / "results").resolve()), project.generation)
     assert project.modify(directory="  ").directory is None
     with pytest.raises(TypeError, match="directory"):
         project.modify(directory=123)

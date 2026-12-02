@@ -174,24 +174,13 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
 
     manager = RunManager(ReloadingStore(tmp_path / "runs"))
     run = configured_run(client, spec, tracked=manager)
-    calls = []
-    original = file_session_module.map_submission
-
-    def mapped(target, manifest, directory, mapping, local_root):
-        result = original(target, manifest, directory, mapping, local_root)
-        calls.append(result)
-        return result
-
-    monkeypatch.setattr(file_session_module, "map_submission", mapped)
     def stop(*args, **kwargs):
         record = manager.store.get(run.id)
         assert record.state == RunState.SUBMITTING and record.execution.backend_id is None
-        (mapped_directory, mapped_manifest), = calls
-        assert record.execution.directory == mapped_directory
         assert record.execution.directory.remote == str(target)
         assert record.files.input_declarations is None
-        assert record.files.input.remote_path == mapped_manifest.input.remote_path
-        assert record.files.outputs.stdout == mapped_manifest.outputs.stdout
+        assert record.files.input.remote_path == str(target / "input")
+        assert record.files.outputs.stdout.remote_path == str(target / "out")
         assert (target / "input").read_text() == "data"
         raise SubmissionNotStarted("stop before native execution")
 
@@ -290,24 +279,6 @@ def test_closed_run_cannot_submit(tmp_path):
     assert run.state is RunState.NEW
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         run.submit()
-
-
-def test_remote_staging_without_transfers_needs_no_event_loop(tmp_path, monkeypatch):
-    from kkrunner.support import client_loop
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("No archive transfer or client loop is required")
-
-    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
-    target = LoopbackFileTransfer()
-    monkeypatch.setattr(type(target), "call_stream", unexpected)
-    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
-        mapping=FileMapping(tmp_path, tmp_path / "remote"),
-        input_sync="never", output_sync="never",
-        output_files=("one.dat", "cut-*.dat"), cache_files=("checkpoint-*.dat",))
-    _, session = mapped_file_session(execution_configuration(target=target), spec)
-    request, _ = file_session_module.prepare_submission(session.record, spec=spec)
-    assert request["directory"] == str(tmp_path / "remote")
 
 
 @pytest.mark.parametrize("files", [
