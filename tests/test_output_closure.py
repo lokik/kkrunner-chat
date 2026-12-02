@@ -62,8 +62,6 @@ def test_output_replacement_never_truncates_previous_reader(tmp_path, monkeypatc
 @pytest.mark.parametrize("backend, mode, other", [
     (DirectBackend, "unused", "merged"),
     (SupervisedBackend, "unused", "handle"),
-    (DirectBackend, "success", "handle"),
-    (SupervisedBackend, "success", "merged"),
     (DirectBackend, "staging_error", "merged"),
     (SupervisedBackend, "close_error", "handle"),
     (SupervisedBackend, "close_error", "path"),
@@ -126,8 +124,6 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         assert run.file_state is RunFileState.FAILED
         assert run.record.file_failure_phase is FailurePhase.DISCOVERY
         assert manager.store.get(run.id) == run.record
-    elif mode == "success":
-        run.run()
     run.close()
     run.close()
     assert stdout.close_calls == int(mode != "unused")

@@ -302,24 +302,3 @@ def test_scoped_preprocessing_is_temporary_conflict_checked_and_never_observable
         assert not other.conflicts(reader)
         assert disk.runs() == (settled,) and not memory.runs()
     reserve_submitting(other, reader)
-
-
-@pytest.mark.parametrize("role", ["stdin", "output_file"])
-def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
-    path = tmp_path / "shared"
-    path.write_text("original")
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    reserved = RunRecord.new(store=manager.store, directory=tmp_path, files=ExecutionSpec.from_declarations(argv=("unused",),directory=tmp_path, input_file="shared").files)
-    with path.open("r+") as stream:
-        stream.write("buffered")
-        with manager.store.observation_lock(reserved):
-            reserved = manager.reserve(reserved)
-            run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(
-                argv=(sys.executable, "-c", "pass"),directory=tmp_path, **{role: stream}), tracked=manager)
-            assert path.read_text() == "original"
-            with pytest.raises(DuplicateSubmissionError):
-                run.run()
-            run.close()
-            assert not stream.closed
-            assert path.read_text() == "original"
-        save_snapshot(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)

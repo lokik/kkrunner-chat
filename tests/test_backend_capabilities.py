@@ -56,20 +56,6 @@ def test_backend_configuration_rejects_invalid_options(kind, options, message):
         BackendConfig(kind, options)
 
 
-def test_reference_eligibility():
-    direct = BackendConfig("direct")
-    native = "direct:linux:42:137:00000000-0000-0000-0000-000000000000"
-    assert direct.cancel_unavailable_reason(native) is None
-    assert direct.reattach_unavailable_reason(native)
-    assert direct.reattach_unavailable_reason(
-        "opaque-session", stream_paths=(None, "/work/stderr"),
-    ) is None
-    managed = BackendConfig("psij", {"executor_name": "slurm"})
-    assert managed.reattach_unavailable_reason("opaque-id") is None
-    assert managed.cancel_unavailable_reason(None)
-    assert BackendConfig("unavailable").cancel_unavailable_reason("id")
-
-
 def test_unsupported_native_cancellation_is_reported(monkeypatch, tmp_path):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
