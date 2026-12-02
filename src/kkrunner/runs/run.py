@@ -756,14 +756,13 @@ class Run:
             self._control_lock.notify_all()
         interrupted = None
         try:
-            if cancellation is not None:
-                # The requesting caller owns publication. Keep the live invocation
-                # alive until that caller has settled the shared result.
-                while not cancellation.done():
-                    try:
-                        wait((cancellation,))
-                    except KeyboardInterrupt as exc:
-                        interrupted = interrupted or exc
+            # The requesting caller owns publication. Keep the live invocation
+            # alive until that caller has settled the shared result.
+            while cancellation is not None and not cancellation.done():
+                try:
+                    wait((cancellation,))
+                except KeyboardInterrupt as exc:
+                    interrupted = interrupted or exc
         finally:
             error, close_interrupt = self._close_call(receipt_recorded=receipt_recorded)
             if error is not None:
