@@ -52,6 +52,26 @@ def test_active_queries_and_conflicts_do_not_scan_dated_history(tmp_path, monkey
     proposed = replace(running, id=dated_id("proposed", running.created_at), state=RunState.NEW)
     assert RunManager(store).conflicts(proposed) == (running,)
 
+    # Historical point operations use the known dated bucket even while live queries ignore it.
+    history.write_text(json.dumps(old.to_dict()))
+    assert store.get(old.id) == old
+    with pytest.raises(ValueError, match="already exists"):
+        store.save(old)
+    proposed = RunRecord.new(store=store, directory=tmp_path)
+    assert proposed.id.startswith(proposed.created_at[:10].replace("-", "") + "-")
+    saved = store.save(proposed)
+    assert store.get(saved.id) == saved
+    ended = store.update(saved, lambda current: replace(
+        current, state=RunState.FINISHED, file_state=RunFileState.DONE,
+    ))
+    assert store.get(saved.id) == ended
+    moved = store.reassign_project(ended.id, "new-project", expected_project_id=None)
+    assert moved.project_id == "new-project"
+    assert store.forget(moved) == moved
+    assert store.forget(old) == old
+    with pytest.raises(FileNotFoundError):
+        store.get(old.id)
+
 
 def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path):
     store = RunStore(tmp_path / "runs")
@@ -171,31 +191,6 @@ def test_interrupted_reopening_does_not_hide_active_reservation(tmp_path, monkey
         resumed = peer.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
     assert store.runs(active=True) == (resumed,)
     assert len(_records(peer)) == 1
-
-
-def test_point_operations_never_enumerate_dated_history(tmp_path, monkeypatch):
-    store = RunStore(tmp_path / "runs")
-    old = store.save(_record(store, tmp_path, "old", RunState.FINISHED,
-                             "2025-01-01T10:00:00+00:00"))
-    proposed = RunRecord.new(store=store, directory=tmp_path)
-    assert proposed.id.startswith(proposed.created_at[:10].replace("-", "") + "-")
-    monkeypatch.setattr(store, "_day_directories",
-                        lambda: pytest.fail("Point lookup scanned history"))
-    saved = store.save(proposed)
-    assert store.get(old.id) == old
-    assert store.get(saved.id) == saved
-    with pytest.raises(ValueError, match="already exists"):
-        store.save(old)
-    changed = store.update(saved, lambda current: replace(
-        current, state=RunState.FINISHED, file_state=RunFileState.DONE,
-    ))
-    assert store.get(saved.id) == changed
-    reassigned = store.reassign_project(changed.id, "new-project", expected_project_id=None)
-    assert reassigned.project_id == "new-project"
-    assert store.forget(reassigned) == reassigned
-    assert store.forget(old) == old
-    with pytest.raises(FileNotFoundError):
-        store.get(old.id)
 
 
 @pytest.mark.parametrize("newest", [False, True])

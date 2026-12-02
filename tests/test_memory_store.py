@@ -77,25 +77,15 @@ def test_disk_store_updates_do_not_lock_unrelated_records(tmp_path):
             # The transaction must still exclude a second writer of this ID.
             contender = FileLock(store._run_lock_path(first.id))
             assert not contender.acquire(blocking=False)
-            independent = pool.submit(store.update, second,
-                                      lambda current: replace(current, message="second update"))
-            updated = independent.result(timeout=5)
+            with store.submission_lock():
+                independent = pool.submit(store.update, second,
+                                          lambda current: replace(current, message="second update"))
+                updated = independent.result(timeout=5)
             assert updated.message == "second update"
             assert store.get(second.id) == updated
         finally:
             release.set()
         assert held.result(timeout=5).message == "first update"
-
-
-def test_disk_submission_lock_does_not_block_independent_record_updates(tmp_path):
-    store = RunStore(tmp_path / "runs")
-    record = store.save(RunRecord.new(store=store, directory=tmp_path))
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with store.submission_lock():
-            future = pool.submit(store.update, record,
-                                 lambda current: replace(current, message="native progress"))
-            assert future.result(timeout=5).message == "native progress"
 
 
 def test_atomic_conflicts_between_stores(tmp_path):
@@ -615,6 +605,11 @@ def test_foreign_history_operations_use_record_owner_and_durability(tmp_path, mo
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
     ended = running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert ended.store is owner and other.get(record.id) == unrelated
+    with owner.observation_lock(record):
+        progress = record.update_files(file_state=RunFileState.DISCOVERING)
+    assert progress.state == ended.state and progress.return_code == ended.return_code
+    assert progress.store is owner and owner.get(record.id) == progress
+    assert other.get(record.id) == unrelated
     snapshot = availability.snapshot_result_files
     calls = []
 

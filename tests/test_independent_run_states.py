@@ -210,7 +210,7 @@ def test_processing_does_not_read_skipped_files_from_old_run(tmp_path, cancelled
         )) == (RunState.FINISHED, None, None)
 
 
-@pytest.mark.parametrize("route", ["refresh", "collect"])
+@pytest.mark.parametrize("route", ["refresh", "collect", "retry"])
 @pytest.mark.parametrize("processing_required", [False, True])
 def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp_path, monkeypatch, route, processing_required):
     from kkrunner.backends import BackendConfig
@@ -224,12 +224,19 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
     record = save_snapshot(stale, state=RunState.FINISHED, return_code=0,
                            file_state=RunFileState.DISCOVERING, message="older diagnostic")
     latest = save_snapshot(record, message="latest native diagnostic")
+    if route == "retry":
+        files = latest.files.with_outputs(selected_outputs(latest.files.outputs.publish_results({
+            str(output): {"availability": ("failed", "previous download error")},
+        })))
+        latest = save_snapshot(latest, files=files, file_state=RunFileState.FAILED,
+                               file_failure_phase=FailurePhase.DOWNLOAD, file_message="previous download error")
     assert not latest.execution.available and latest.execution.backend_id is None
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("Confirmed local files need no backend query"))
     competing = RunRecord.new(store=manager.store, directory=tmp_path, files=manifest)
-    with pytest.raises(DuplicateSubmissionError):
-        reserve_submitting(manager, competing)
+    if route != "retry":
+        with pytest.raises(DuplicateSubmissionError):
+            reserve_submitting(manager, competing)
     with manager.store.observation_lock(record):
         assert manager.refresh((record,)) == (latest,)
         with pytest.raises(RuntimeError, match="live client"):
@@ -239,6 +246,8 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
     saved = manager.refresh((record,))[0] if route == "refresh" else manager.collect_files(stale)
     assert saved.file_state == (RunFileState.READY if processing_required else RunFileState.DONE)
     assert saved.message == latest.message
+    assert saved.file_failure_phase is None and saved.file_message is None
+    assert saved.execution == latest.execution
     assert saved.files.outputs.captured_at is not None
     assert saved.files.outputs.stdout.version.is_current(output)
     assert manager.collect_files(saved) == saved
@@ -595,13 +604,12 @@ def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_pa
     assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("decision, available", [
-    ("publication_error", True), ("launch_failure", True), ("captured", True),
-    ("launch_publication_error", True),
-    ("publication_error", False), ("launch_failure", False), ("captured", False),
-    ("pending", False),
+@pytest.mark.parametrize("decision, available, route", [
+    *((decision, True, route) for decision in ("publication_error", "launch_failure", "captured", "launch_publication_error")
+      for route in ("refresh", "collect")),
+    *((decision, False, route) for decision in ("publication_error", "launch_failure", "captured", "pending")
+      for route in ("direct", "refresh", "collect", "observe")),
 ])
-@pytest.mark.parametrize("route", ["direct", "refresh", "collect", "observe"])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision, available, route):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files

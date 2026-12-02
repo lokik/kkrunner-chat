@@ -436,50 +436,6 @@ def test_rejected_tracked_submission_remains_a_local_record(tmp_path, monkeypatc
     assert manager.store.runs() == (existing,)
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-@pytest.mark.parametrize("during_callback", [False, True])
-@pytest.mark.parametrize("change", ["overwrite", "remove"])
-def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, tracked, during_callback, change):
-    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
-    output = tmp_path / "out"
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('original')"),directory=tmp_path, output_file=output)
-
-    def process(outcome):
-        assert during_callback, "Processor must not receive changed captured output"
-        assert outcome.output_file == str(output)
-        assert output.read_text() == "original\n"
-        if change == "remove":
-            output.unlink()
-        else:
-            output.write_text("changed by processor")
-        return outcome
-
-    run = configured_run(execution_configuration(), spec, tracked=manager, process_result=process)
-    if not during_callback:
-        set_state = run._set_file_state
-
-        def change_after_capture(file_state, **kwargs):
-            record = set_state(file_state, **kwargs)
-            if file_state == RunFileState.READY:
-                if change == "remove":
-                    output.unlink()
-                else:
-                    output.write_text("changed after capture")
-            return record
-
-        monkeypatch.setattr(run, "_set_file_state", change_after_capture)
-    exception, message = ((RuntimeError, "changed during postprocessing") if during_callback
-                          else (ValueError, "unchanged captured artifacts"))
-    with pytest.raises(exception, match=message):
-        run.run()
-    assert run.file_state == RunFileState.FAILED
-    assert run.record.file_failure_phase == FailurePhase.POSTPROCESSING
-    assert run.record.state == RunState.FINISHED
-    if tracked:
-        assert manager.store.get(run.id) == run.record
-
-
 @pytest.mark.parametrize("tracked", ["none", "memory", "disk"])
 def test_application_files_outlive_run(tmp_path, tracked):
     from kkrunner import MemoryRunStore

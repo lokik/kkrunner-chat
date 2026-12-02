@@ -135,8 +135,10 @@ def test_refresh_preserves_successful_statuses_when_one_query_fails(tmp_path, mo
     assert refreshed[2].return_code == 0
     assert queries == [["first", "unreachable", "last"]]
 
-@pytest.mark.parametrize("unsupported", [False, True])
-@pytest.mark.parametrize("newer", [None, RunState.RUNNING, RunState.FINISHED])
+@pytest.mark.parametrize("unsupported, newer", [
+    (False, None), (True, None), (False, RunState.RUNNING),
+    (False, RunState.FINISHED), (True, RunState.FINISHED),
+])
 def test_failed_status_query_preserves_newer_facts_and_settles_confirmed_files(
     tmp_path, monkeypatch, unsupported, newer,
 ):

@@ -48,16 +48,17 @@ def test_missing_output_respects_optionality(tmp_path, optional):
         assert not record.files.outputs.versions_by_path()
 
 
-@pytest.mark.parametrize("operation, terminal_state", [
-    ("refresh", RunState.FINISHED),
-    ("refresh", RunState.FAILED),
-    ("refresh", RunState.CANCELLED),
-    ("collect", RunState.FINISHED),
-    ("recover", RunState.FINISHED),
+@pytest.mark.parametrize("operation, terminal_state, release_fails, ack_error", [
+    *((route, state, release, None) for route, state in (
+        ("refresh", RunState.FINISHED), ("refresh", RunState.FAILED),
+        ("refresh", RunState.CANCELLED), ("collect", RunState.FINISHED),
+        ("recover", RunState.FINISHED),
+    ) for release in (False, True)),
+    ("collect", RunState.FINISHED, False, OSError),
+    ("collect", RunState.FINISHED, False, CalledProcessError),
 ])
-@pytest.mark.parametrize("release_fails", [False, True])
 def test_history_acknowledges_terminal_receipt_after_commit_and_release(
-    tmp_path, monkeypatch, operation, terminal_state, release_fails,
+    tmp_path, monkeypatch, operation, terminal_state, release_fails, ack_error,
 ):
     manager = RunManager(RunStore(tmp_path / "runs"))
     client = execution_configuration(SupervisedBackend)
@@ -76,7 +77,7 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
     if operation == "collect":
         record = record.update_native(status)
 
-    calls = []
+    calls, acknowledgements = [], []
     reply = {"state": terminal_state.value, "return_code": 0}
     observation_lock = store.observation_lock
     failure = OSError("ownership release failed")
@@ -102,6 +103,9 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
         assert lock.acquire(blocking=False)
         lock.release()
         assert args == ("receipt",)
+        acknowledgements.append(args[0])
+        if ack_error and len(acknowledgements) == 1:
+            raise ack_error(255, ["ssh"]) if ack_error is CalledProcessError else ack_error("temporarily disconnected")
         return True
 
     if release_fails:
@@ -139,6 +143,11 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
         assert manager.collect_files(saved.id) == saved
         assert manager.refresh((record,)) == (saved,)
         assert calls == expected + ["acknowledge"]
+    if ack_error:
+        saved = store.get(record.id)
+        assert manager.reconcile_acknowledgements(saved) is True
+        assert acknowledgements == ["receipt", "receipt"]
+        assert store.get(record.id) == saved
 
 
 @pytest.mark.parametrize("processor", [False, True])
@@ -335,32 +344,6 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
     assert "Completion observer failed" in caplog.text
 
 
-@pytest.mark.parametrize("error", [OSError("temporarily disconnected"), CalledProcessError(255, ["ssh"])])
-def test_failed_ack_is_reconciled_without_changing_terminal_outcome(tmp_path, monkeypatch, error):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    calls = []
-    client = execution_configuration(SupervisedBackend)
-
-    def acknowledge(target, operation, identity):
-        assert operation.method == "acknowledge"
-        calls.append(identity)
-        if len(calls) == 1:
-            raise error
-        return True
-
-    monkeypatch.setattr(type(client.target), "call", acknowledge)
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-    ))
-    record = save_snapshot(record, state=RunState.RUNNING,
-                                execution=record.execution.submitted("receipt"))
-    record = manager.collect_files(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert record.state == RunState.FINISHED
-    assert manager.reconcile_acknowledgements(record) is True
-    assert calls == ["receipt", "receipt"]
-    assert manager.store.get(record.id) == record
-
-
 @pytest.mark.parametrize("when", ["before", "during"])
 @pytest.mark.parametrize("change", ["remove", "replace"])
 @pytest.mark.parametrize("route", ["live", "ready", "retry"])
@@ -512,21 +495,17 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stat
         assert run.record.files.outputs.captured_at is not None
 
 
-@pytest.mark.parametrize("route", ["retry", "claim"])
-def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path, route):
+def test_completed_durable_result_cannot_be_postprocessed_again(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, processing_required=True))
     record = save_snapshot(record, state=RunState.RUNNING)
     completed = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.DONE)
     assert completed.state == RunState.FINISHED
 
-    called = []
     with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
-        if route == "retry":
-            manager.retry_postprocessing(completed.id, lambda outcome: called.append(outcome))
-        else:
-            completed.update_files(file_state=RunFileState.POSTPROCESSING)
-    assert called == []
+        manager.retry_postprocessing(completed.id, lambda _: pytest.fail("Already completed"))
+    with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
+        completed.update_files(file_state=RunFileState.POSTPROCESSING)
     assert manager.store.get(completed.id) == completed
 
 
@@ -759,7 +738,7 @@ def test_interrupted_rejection_publication_settles_without_resubmitting(
 
 @pytest.mark.parametrize("operation", ["processing", "download"])
 @pytest.mark.parametrize("domain", ["same_disk", "same_memory", "foreign", "unconfigured"])
-def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path, operation, domain):
+def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path, monkeypatch, operation, domain):
     from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 
@@ -783,6 +762,7 @@ def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path,
     def retry(processor):
         return manager.retry_postprocessing(failed, processor) if operation == "processing" else manager.collect_files(failed)
 
+    monkeypatch.setattr(manager, "refresh", lambda *_: pytest.fail("Retry must not refresh conflicts"))
     with conflict.observation_lock(active):
         with pytest.raises(DuplicateSubmissionError) as error:
             retry(lambda _: pytest.fail("Conflicting retry started"))
