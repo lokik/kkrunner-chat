@@ -88,29 +88,6 @@ def test_move_prevalidates_missing_and_stale_selection_then_releases_lock(tmp_pa
     assert store.get(original.id).project_id is None
 
 
-def test_project_move_during_preprocessing_does_not_invalidate_submission(tmp_path):
-    projects = ProjectRepository(tmp_path / "projects")
-    first = projects.create("First")
-    second = projects.create("Second")
-    import sys
-
-    from kkrunner import ExecutionSpec
-
-    manager = RunManager(project_repository=projects)
-
-    def preprocess():
-        assert run.record.file_state == RunFileState.PREPROCESSING
-        projects.reassign_runs((run.id,), second.id)
-
-    run = configured_run(execution_configuration(), 
-        ExecutionSpec.from_declarations((sys.executable, "-c", "pass"),directory=tmp_path),
-        tracked=manager, project_id=first.id, preprocess=preprocess,
-    )
-    run.run()
-    assert run.state == RunState.FINISHED
-    assert projects.run_store.get(run.id).project_id == second.id
-
-
 @pytest.mark.parametrize("move_at, fails", [("before_claim", False), ("processing", False), ("processing", True)])
 def test_retry_preserves_project_move_and_processing_outcome(tmp_path, monkeypatch, move_at, fails):
     from kkrunner.runs import FailurePhase
@@ -169,13 +146,18 @@ def test_retry_preserves_project_move_and_processing_outcome(tmp_path, monkeypat
 
 def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, monkeypatch):
     projects = ProjectRepository(tmp_path / "projects")
-    project = projects.create("Project")
+    first, project = projects.create("First"), projects.create("Project")
     manager = RunManager(project_repository=projects)
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
+
+    def preprocess():
+        assert run.record.file_state == RunFileState.PREPROCESSING
+        projects.reassign_runs((run.id,), project.id)
+
     run = Run.create(
         ExecutionSpec.from_declarations((sys.executable, "-c", "print(42)"), directory=tmp_path, output_file="project.out"),
-        backend=SupervisedBackend, tracked=manager, project_id=project.id,
-        process_result=lambda outcome: outcome,
+        backend=SupervisedBackend, tracked=manager, project_id=first.id,
+        preprocess=preprocess, process_result=lambda outcome: outcome,
         metadata={"test": {"task": "DOS", "input_definition": "DOS"}},
     )
     submission_key = run.record.execution.submission_key

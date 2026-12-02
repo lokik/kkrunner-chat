@@ -652,15 +652,28 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
     (("first", "second"), "remote"),
     (("first",), "digest"), (("first",), "rewrite"), (("first",), "collision"),
     (("first",), "dangling_link"),
+    (("first", "second", "third"), "archive"), (("first", "second", "third"), "publication"),
 ])
-def test_download_publication_requires_successful_verified_transfer(tmp_path, names, failure):
+def test_download_publication_requires_successful_verified_transfer(tmp_path, monkeypatch, names, failure):
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
     destination.mkdir()
+    overwrite = failure in ("remote", "rewrite", "archive", "publication")
     for name in names:
         (source / name).write_bytes(b"new")
-        if failure in ("remote", "rewrite"):
+        if overwrite:
             (destination / name).write_bytes(b"old")
+    if failure == "archive":
+        (source / "second").unlink()
+    if failure == "publication":
+        replace = os.replace
+
+        def fail_second(staged, final):
+            if Path(final) == destination / "second":
+                raise OSError("second publication failed")
+            return replace(staged, final)
+
+        monkeypatch.setattr(os, "replace", fail_second)
     expected = hashlib.sha256(b"new").hexdigest()
     digests = {name: "wrong" if failure == "digest" else expected for name in names}
 
@@ -683,23 +696,24 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, na
             return result
 
     message = {"remote": "exit status 7", "digest": "expected digest",
-               "rewrite": "Staged file identity changed before publication", "collision": "", "dangling_link": ""}
+               "rewrite": "Staged file identity changed before publication", "collision": "", "dangling_link": "",
+               "archive": "", "publication": "second publication failed"}
+    published = {}
     with pytest.raises(FileExistsError if failure in ("collision", "dangling_link") else OSError, match=message[failure]):
         file_transport.get_files(Target(compression=None), [(name, name, digests[name]) for name in names], source, destination,
-                                 overwrite=failure in ("remote", "rewrite"))
+                                 overwrite=overwrite, results=published)
+    committed = ("third",) if failure == "publication" else ()
+    assert set(published) == {str(destination / name) for name in committed}
+    assert all(version.is_current(path) for path, version in published.items())
+    assert not list(destination.glob(".*.tmp"))
     if failure == "dangling_link":
         assert (destination / "first").is_symlink() and not (destination / "missing").exists()
         assert list(destination.iterdir()) == [destination / "first"]
         (destination / "first").unlink()
     assert {path.name: path.read_bytes() for path in destination.iterdir()} == (
-        dict.fromkeys(names, b"old") if failure in ("remote", "rewrite") else
+        {name: b"new" if name in committed else b"old" for name in names} if overwrite else
         {"first": b"another producer"} if failure == "collision" else {}
     )
-    versions = file_transport.get_files(_LoopbackSshTransport(compression=None),
-        [(name, name, expected) for name in names], source, destination)
-    assert set(versions) == {str(destination / name) for name in names}
-    assert all(version.digest == expected and version.is_current(path) for path, version in versions.items())
-    assert {path.name: path.read_bytes() for path in destination.iterdir()} == dict.fromkeys(names, b"new")
 
 
 @pytest.mark.parametrize("reply", [{}, {"file": "bad digest"},
@@ -746,42 +760,6 @@ def test_stream_rpc_is_not_an_archive_protocol():
         assert target.call_stream(Operation.standalone(write_stream), prefix,
                                         stream_to=consume) == prefix.encode("utf-8")
     check()
-
-
-@pytest.mark.parametrize("failure", ["publication", "archive"])
-def test_ssh_download_reports_only_committed_publications(tmp_path, monkeypatch, failure):
-    source, destination = tmp_path / "source", tmp_path / "destination"
-    source.mkdir()
-    destination.mkdir()
-    names = ("first", "second", "third")
-    for name in names:
-        (source / name).write_bytes(b"new")
-        (destination / name).write_bytes(b"old")
-    if failure == "archive":
-        (source / "second").unlink()
-    else:
-        replace = os.replace
-
-        def fail_second(staged, final):
-            if Path(final) == destination / "second":
-                raise OSError("second publication failed")
-            return replace(staged, final)
-
-        monkeypatch.setattr(os, "replace", fail_second)
-    published = {}
-    with pytest.raises(OSError):
-        file_transport.get_files(_LoopbackSshTransport(compression=None),
-            [(name, name, True) for name in names], source, destination, results=published,
-        )
-    # The complete archive is checked before any stage is published.
-    # Publication preserves reverse order and stops at the first failure.
-    expected = () if failure == "archive" else ("third",)
-    assert set(published) == {str(destination / name) for name in expected}
-    assert all(version.is_current(path) for path, version in published.items())
-    assert {name: (destination / name).read_bytes() for name in names} == {
-        name: b"new" if name in expected else b"old" for name in names
-    }
-    assert not list(destination.glob(".*.tmp"))
 
 
 @pytest.mark.parametrize("upload, selection, ssh", [
