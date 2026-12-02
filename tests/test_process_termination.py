@@ -203,6 +203,7 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path, exit_code, producer_fai
         received = {}
 
         async def emit(kind, data):
+            assert 0 < len(data) <= 2
             await release.wait()
             if producer_failure and kind == "out":
                 raise OSError("broken producer")
@@ -218,7 +219,7 @@ def test_owned_pipes_publish_exit_before_drain(tmp_path, exit_code, producer_fai
             published.set()
 
         task = asyncio.create_task(collect_piped_process(
-            process, exited, stop, emit, on_exit=native_exit,
+            process, exited, stop, emit, on_exit=native_exit, chunk_size=2,
         ))
         try:
             await asyncio.wait_for(published.wait(), 5)
