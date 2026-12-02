@@ -31,8 +31,7 @@ class Call:
     """Own acceptance, the invocation task and its transport control channel."""
 
     def __init__(self, invoke, send_control, *, on_output=None, retire=None,
-                 observe_only=False, output=True, submitting=True):
-        self.observe_only = observe_only
+                 output=True, submitting=True):
         self._output_enabled = output
         self._on_output = on_output
         self._output_error = None
@@ -154,8 +153,6 @@ class Call:
         await self._write_control(command)
 
     async def cancel(self):
-        if self.observe_only:
-            raise RuntimeError("Observation-only calls do not accept cancellation commands")
         await self._send_control(b"cancel")
 
     async def wait(self, subscription=None, *, completion=None, acceptance=False):

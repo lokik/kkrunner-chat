@@ -53,12 +53,11 @@ async def inspect_invocation(argument, *, emit, control, output, stdout_offset=N
         "output": output, "offset": stdout_offset,
     })
 
-@pytest.mark.parametrize("mode, output, observe_only", [
-    ("execute", True, False), ("execute", False, False),
-    ("execute", True, True), ("observe", None, True),
-    ("observe", True, True), ("observe", False, True),
+@pytest.mark.parametrize("mode, output", [
+    ("execute", True), ("execute", False),
+    ("observe", None), ("observe", True), ("observe", False),
 ])
-def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode, output, observe_only):
+def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode, output):
     from kkrunner.client.output import OutputObservers
 
     async def verify():
@@ -71,9 +70,8 @@ def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode,
 
         if mode == "execute":
             call = await portable_endpoint.open_call(operation, argument, receive,
-                                                     output=output, observe_only=observe_only)
+                                                     output=output)
             try:
-                assert call.observe_only is observe_only
                 assert await call.wait(acceptance=True) == {"remote_id": "test", "state": "running"}
                 facts = await call.wait()
             finally:
@@ -251,10 +249,9 @@ def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable
         subscription = OutputObservers()
         call = await portable_endpoint.open_call(
             Operation.standalone(portable_controlled_follow), "saved", lambda *_: None,
-            submitting=False, observe_only=True, output=False,
+            submitting=False, output=False,
         )
         try:
-            assert call.observe_only
             with pytest.raises(RuntimeError, match="no submission"):
                 await call.wait(acceptance=True)
             subscription.add(lambda *_: None)

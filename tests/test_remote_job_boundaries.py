@@ -563,8 +563,6 @@ def test_live_direct_cancellation_uses_process_owning_call(detached):
         calls = []
 
         class Call:
-            observe_only = False
-
             async def cancel(self):
                 calls.append("control")
 
@@ -863,8 +861,7 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
 
 @pytest.mark.parametrize("drained", [None, False, True])
 @pytest.mark.parametrize("requested", [False, True])
-@pytest.mark.parametrize("observe_only", [False, True])
-def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp_path, drained, requested, observe_only):
+def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp_path, drained, requested):
     import asyncio
     from kkrunner.backends import configured_backend
     from tests._helpers import native_call_run
@@ -889,7 +886,6 @@ def test_completed_live_call_replays_only_unconfirmed_requested_named_output(tmp
     async def exercise():
         binding = native_call_run(configured_backend("kkrunner"), Target(), backend_id="saved", detached=False)
         binding._call = Call()
-        binding._call.observe_only = observe_only
         seen = []
         if requested:
             binding.add_output_listener(lambda text, kind: seen.append(text))

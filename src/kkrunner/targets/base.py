@@ -39,14 +39,13 @@ class Target:
         return target_to_dict(self)
 
     async def open_call(self, operation, argument, on_output, *,
-                        submitting=True, observe_only=False, output=True, **options):
+                        submitting=True, output=True, **options):
         """Open an invocation with explicitly requested local I/O and output.
 
         A submitting invocation publishes acceptance; a follow invocation does not.
         Operation keyword arguments are passed to the implementation; live file
         handles are only supplied to local invocations.
-        An observation-only invocation has no in-band cancellation commands;
-        closing its connection releases the observation.
+        The native operation owns its control command semantics.
         """
         raise NotImplementedError
 
@@ -57,7 +56,7 @@ class Target:
         if subscription is not None:
             enabled = subscription.enabled
         call = await self.open_call(
-            operation, identity, on_output, submitting=False, observe_only=True,
+            operation, identity, on_output, submitting=False,
             output=enabled, **options,
         )
         return await call.follow(subscription, completion=completion)

@@ -646,7 +646,7 @@ class Run:
                 output = not submit_only and self._output_observers.enabled
                 self._call = await execution.target.open_call(
                     operation, request, output_receiver(self._output_observers.emit_bytes, follow_options),
-                    observe_only=not backend.stream_accepts_cancel, output=output,
+                    output=output,
                     **stream_options,
                 )
                 return await self._call.wait(acceptance=True)
@@ -689,7 +689,7 @@ class Run:
         independent request uses the ordinary synchronous transport.
         """
         call = self._call
-        if call is None or call.observe_only:
+        if call is None or not record.execution.backend.implementation.stream_accepts_cancel:
             return backend_execution.cancel_native(record.execution), None, None
         if not record.detached:
             return wait_on_client_loop(call.cancel, cancel_on_interrupt=False)

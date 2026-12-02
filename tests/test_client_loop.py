@@ -202,8 +202,6 @@ def test_only_process_owning_cancellation_uses_shared_loop(monkeypatch):
     caller = get_ident()
 
     class Call:
-        observe_only = False
-
         async def cancel(self):
             loops.append(asyncio.get_running_loop())
             entered.set()

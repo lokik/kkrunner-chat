@@ -38,7 +38,7 @@ async def collect_socket(path, offsets, stdout, stderr, *, paths, connection=Non
     call = await LocalTarget().open_call(
         Operation.standalone(observe), path,
         output_receiver(lambda data, kind: sinks[kind].write(data), cursors),
-        submitting=False, observe_only=True,
+        submitting=False,
     )
     try:
         return await call.wait()
@@ -940,7 +940,7 @@ def test_supervisor_can_unsubscribe_without_closing_owner_connection(tmp_path, d
         from kkrunner.client.output import output_receiver
         call = await LocalTarget().open_call(
             Operation.standalone(observe), client, output_receiver(receive, offsets),
-            submitting=False, observe_only=True, output=failure,
+            submitting=False, output=failure,
         )
         waiter = asyncio.create_task(call.wait(None if failure else subscription))
         try:

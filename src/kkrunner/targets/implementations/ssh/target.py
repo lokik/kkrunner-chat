@@ -56,12 +56,12 @@ class SshTarget(Target):
     supports_file_transfer = True
 
     async def open_call(self, operation, argument, on_output, *,
-                        submitting=True, observe_only=False, output=True, **options):
+                        submitting=True, output=True, **options):
         from .follow import open_framed_call
         options["output"] = output
         command = operation_command(operation, python=self.python_command, live=True)
         process = await self._start_command((*command, operation_payload((argument,), options)))
-        return open_framed_call(process, on_output, observe_only=observe_only, output=output, submitting=submitting)
+        return open_framed_call(process, on_output, output=output, submitting=submitting)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
         if self.pool_size and type(self) is SshTarget:
