@@ -312,6 +312,7 @@ def test_supervisor_stdin_ownership_and_close_failure_preserve_terminal_receipt(
 
 @pytest.mark.parametrize("failure_point", ("socketpair", "popen", "json"))
 def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, failure_point):
+    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     created = []
     real_pair = socket.socketpair
 
@@ -335,7 +336,9 @@ def test_remote_submit_ipc_setup_failure_closes_every_fd(tmp_path, monkeypatch, 
     if failure_point == "json":
         monkeypatch.setattr(process_operations, "json", SimpleNamespace(dumps=fail_json))
     with pytest.raises(TypeError if failure_point == "json" else SubmissionNotStarted):
-        process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path), "detached": True})
+        process_operations.SupervisedBackend.submit({"argv": (sys.executable,), "directory": str(tmp_path),
+            "detached": True, "submission_key": "never-launched"})
+    assert process_operations.SupervisedBackend.recover("never-launched", {}) is None
     assert len(created) == (0 if failure_point == "socketpair" else 2)
     for fd in created:
         with pytest.raises(OSError):

@@ -504,6 +504,8 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
     if cancelled:
         command = "from pathlib import Path; import time; Path('started').touch(); " + command + "; time.sleep(20)"
     spec = _spec(tmp_path, None, detached=detached, argv=[sys.executable, "-c", command])
+    key = "backpressured-run"
+    spec["receipt_id"] = mailbox.receipt_id_for_submission(key)
     if not detached:
         spec["channels"] = {"out": None, "err": None}
     client = _initial_connection(spec, backpressure=True)
@@ -541,17 +543,25 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
         assert native["state"] == expected
         assert (native["return_code"] == 0) is not cancelled
         assert SupervisedBackend.status([remote_id])[0] == native
+        assert SupervisedBackend.recover(key, {}) == {"remote_id": remote_id}
         assert not task.done()
         if detached:
             assert SupervisedBackend.acknowledge(remote_id)
             assert SupervisedBackend.status([remote_id])[0]["state"] == "unknown"
         else:
             assert receipt()["output_pending"] is True
+            assert not SupervisedBackend.acknowledge(remote_id)
+
+        def acknowledge_finished():
+            assert receipt()["state"] == expected
+            assert SupervisedBackend.recover(key, {}) == {"remote_id": remote_id}
+            assert SupervisedBackend.acknowledge(remote_id)
+            assert SupervisedBackend.recover(key, {}) is None
 
         if scenario == "disconnect":
             client.close()
             await asyncio.wait_for(task, 5)
-            assert receipt()["state"] == expected
+            acknowledge_finished()
             return
 
         reader, writer = await asyncio.open_unix_connection(sock=client)
@@ -577,6 +587,8 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, scena
             code = await asyncio.wait_for(task, 5)
             if not cancelled:
                 assert code == 0
+            if not detached:
+                acknowledge_finished()
         finally:
             writer.close()
             await writer.wait_closed()
