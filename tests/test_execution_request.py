@@ -392,7 +392,7 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
         input_files=declarations[::-1] if explicit_first else declarations)
     _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     calls = []
-    original = os.stat
+    original = os.lstat
 
     def observe(path, *args, **kwargs):
         if os.fspath(path) in (str(first), str(second)):
@@ -400,10 +400,10 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
         return original(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(os, "stat", observe)
-        plan, input_targets = materialize_inputs(session.files)
+        patch.setattr(os, "lstat", observe)
+        plan, input_targets, observed = materialize_inputs(session.files)
     assert set(plan) == input_targets == {str(first), str(second)}
-    assert sorted(calls) == sorted(plan)
+    assert sorted(calls) == sorted(plan) == sorted(observed)
     assert not plan[str(first)].optional and plan[str(first)].write
     assert plan[str(second)].optional
 

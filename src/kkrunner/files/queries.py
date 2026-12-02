@@ -21,8 +21,8 @@ def _sources(sources):
 
 @portable
 @depends_on(open_regular_file, stat_identity)
-def observe_file_contents(path, before=None):
-    """Return the final path fingerprint and a digest only for stable contents."""
+def observe_file_contents(path, before=None, *, digest=True, sync=False):
+    """Read and optionally synchronize one stable opened file."""
     import errno
     import hashlib
     import os
@@ -36,13 +36,21 @@ def observe_file_contents(path, before=None):
         opened = stat_identity(info)
         before = opened if before is None else before
         content_digest = None
-        if opened == before:
-            digest = hashlib.sha256()
+        stable = opened == before
+        if stable and digest:
+            hasher = hashlib.sha256()
             while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-            if stat_identity(os.fstat(stream.fileno())) == before:
-                content_digest = digest.hexdigest()
-    after = stat_identity(os.stat(path))
+                hasher.update(chunk)
+            stable = stat_identity(os.fstat(stream.fileno())) == before
+            if stable:
+                content_digest = hasher.hexdigest()
+        if sync and stable:
+            os.fsync(stream.fileno())
+        elif sync and not digest:
+            raise OSError(errno.EAGAIN, "File changed before synchronization", path)
+        after = stat_identity(os.stat(path))
+        if sync and stable and after != before:
+            raise OSError(errno.EAGAIN, "File changed during synchronization", path)
     return after, content_digest if after == before else None
 
 
@@ -256,34 +264,29 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     observed = {}
 
     def remember(path, kind, info):
-        observed[path] = kind if digest is None else info
+        observed[path, False] = kind, info
 
     trees = _directory_members(
         (literal(path) for path, kind in declarations if kind == "tree"),
         boundary=boundary, real_root=real_root, observe=remember,
     )
-    observed.update((path, None) for path, members in trees.items() if not members)
+    observed.update(((path, False), (None, None)) for path, members in trees.items() if not members)
     expanded = expand_file_patterns(
         (path for path, kind in declarations if kind == "pattern"), boundary=boundary,
     )
-    followed = {}
-
-    def kind_of(info):
-        return _file_kind(info.st_mode) if digest is not None and info is not None else info
-
     def observe(path, *, follow=False):
         if follow:
-            info = observe(path)
-            if kind_of(info) != "symlink":
-                return info
-        observations = followed if follow else observed
-        if path not in observations:
+            item = observe(path)
+            if item[0] != "symlink":
+                return item
+        key = path, follow
+        if key not in observed:
             try:
                 info = (os.stat if follow else os.lstat)(path)
-                observations[path] = info if digest is not None else _file_kind(info.st_mode)
+                observed[key] = _file_kind(info.st_mode), info
             except (FileNotFoundError, NotADirectoryError):
-                observations[path] = None
-        return observations[path]
+                observed[key] = None, None
+        return observed[key]
 
     @cache
     def resolve(path):
@@ -295,7 +298,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
         return actual
 
     def regular(path, *, pattern):
-        kind = kind_of(observe(path, follow=True))
+        kind, _ = observe(path, follow=True)
         if real_root is not None and kind is not None:
             actual = resolve(path)
             if pattern and reject_file_aliases and kind == "file" and os.fspath(actual) != path:
@@ -315,7 +318,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
                 if ".." in relative.parts:
                     raise ValueError(f"File outside source root: {member}")
             if kind == "directory":
-                actual = kind_of(observe(member))
+                actual, _ = observe(member)
                 if actual == "directory" and real_root is not None:
                     resolve(member)
                 members = [(member, "directory")] if actual == "directory" else []
@@ -325,7 +328,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     members = [groups[key] for key in declarations]
     if digest is None:
         return members
-    return members, {path: file_observation(path, observe(path, follow=kind == "file"),
+    return members, {path: file_observation(path, observe(path, follow=kind == "file")[1],
                                             digest=digest)
                      for path, kind in dict.fromkeys(member for group in members for member in group)}
 

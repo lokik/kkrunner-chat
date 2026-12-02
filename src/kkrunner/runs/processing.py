@@ -127,7 +127,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
             record = (publish or record.update_files)(file_state=RunFileState.DONE)
         return record, close_error if record.is_active else None
 
-    error = close_error
+    error, observed = close_error, None
     files, target = record.files, record.execution.target
     fields = record.collection_fields(collection_error=error)
     if fields is None:
@@ -144,7 +144,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
                     stream_decision = "failed", record.message or "Output publication failed"
                 elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
                     stream_decision = "skipped", None
-                files, error = discover_results(
+                files, error, observed = discover_results(
                     target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
                     local_stream_decision=stream_decision,
                 )
@@ -159,7 +159,7 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
             try:
                 files, error = collect_results(
                     target, files, sync=record.durable,
-                    digest_regular_files=record.requires_file_digests,
+                    digest_regular_files=record.requires_file_digests, observed=observed if record.requires_file_digests else None,
                 )
             except Exception as exc:
                 files, error = None, exc

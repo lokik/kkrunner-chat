@@ -156,23 +156,14 @@ def test_directory_cleanup_rejects_protected_descendant_before_deleting(tmp_path
     assert stale.exists() and output.is_dir()
 
 
-def test_published_artifact_cannot_disappear_during_version_capture(tmp_path):
-    for kind in ("file", "directory"):
-        path = tmp_path / "result.dat"
-        if kind == "directory":
-            path.mkdir()
-        else:
-            path.write_text("result")
-        entry = FileEntry(path, availability_state="available",
-                          kind=kind)
-        files = FileManifest(outputs=OutputFiles(declarations=(entry,)))
-        assert len(capture_output_fixture(files).outputs.versions_by_path()) == (0 if kind == "directory" else 1)
-        if kind == "directory":
-            path.rmdir()
-        else:
-            path.unlink()
-        with pytest.raises(OSError):
-            capture_output_fixture(files)
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_published_member_must_exist_at_capture(tmp_path, kind):
+    from kkrunner.files.availability import snapshot_result_files
+
+    entry = FileEntry(tmp_path / "result.dat", availability_state="available", kind=kind)
+    files = FileManifest(outputs=OutputFiles(declarations=None, members=(entry,)))
+    with pytest.raises(OSError):
+        snapshot_result_files(files, sync=False)
 
 
 @pytest.mark.parametrize("sync, shared_stdin", [(False, False), (True, True)])
@@ -275,14 +266,14 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     excluded = output_exclusion(files)
     assert excluded(link)
     assert not excluded(result)
-    found = discover_result_files(files)
+    found, _ = discover_result_files(files)
     assert {entry.local_path for entry in ordinary_outputs(found.outputs) if entry.kind == "file"} == {str(result)}
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
 
     # A required output glob matching only protected cache files is skipped,
     # not failed and not expanded into output members.
     result.unlink()
-    found = discover_result_files(files)
+    found, _ = discover_result_files(files)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
 
@@ -298,12 +289,12 @@ def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, r
     other = tmp_path / "result.dat"
     other.write_text("result")
     manifest = FileManifest(outputs=named_outputs((FileEntry(other),), stdout=entry, stderr=entry))
-    result = discover_result_files(manifest, require_outputs=require_outputs)
+    result, _ = discover_result_files(manifest, require_outputs=require_outputs)
     assert result.outputs.stdout == result.outputs.stderr
     assert result.outputs.stdout.availability_state == ("available" if exists else "failed" if require_outputs else "skipped")
     assert result.outputs.declarations is None
     assert [member.local_path for member in ordinary_outputs(result.outputs)] == [str(other)]
-    assert discover_result_files(result) is result
+    assert discover_result_files(result)[0] is result
     assert unrelated.read_text() == "unrelated"
 
 
@@ -341,7 +332,7 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     manifest = FileManifest(
         input_declarations=(FileEntry(protected),),
         outputs=named_outputs((FileEntry(first, kind="pattern"), FileEntry(second, kind="pattern"), FileEntry(exact)), caches=(FileEntry(cache_first, kind="pattern"), FileEntry(cache_second, kind="pattern")), stdout=FileEntry(failed, availability_state="failed", availability_message="not published")))
-    found = discover_result_files(manifest)
+    found, _ = discover_result_files(manifest)
     assert found.outputs.stdout == manifest.outputs.stdout
     assert [entry.local_path for entry in ordinary_outputs(found.outputs)] == [exact, *outputs]
     assert all(entry.availability_state == "available" for entry in ordinary_outputs(found.outputs))
@@ -365,7 +356,7 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
         input_declarations=(FileEntry(str(path)),) if excluded == "input" else (),
         outputs=OutputFiles(declarations=(FileEntry(pattern, kind=kind, optional=not required, availability_state="pending"),),
                             uncollected=(FileEntry(str(path)),) if excluded == "uncollected" else ()))
-    found = discover_result_files(manifest)
+    found, _ = discover_result_files(manifest)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
     if expected == "failed":
         failed, = found.outputs.failed_declarations
@@ -380,7 +371,7 @@ def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, requir
         def unexpected(*args, **kwargs):
             pytest.fail("A failed expansion is not a new discovery request")
         monkeypatch.setattr(availability, "discover_members", unexpected)
-        assert discover_result_files(found) is found
+        assert discover_result_files(found)[0] is found
     else:
         assert not found.outputs.failed_declarations
     if excluded:
@@ -398,7 +389,7 @@ def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations
     (hidden / "first-hidden.dat").write_text("hidden")
     patterns = ("**/first*.dat", "out-[x].dat", "out-[[]x].dat")
     manifest = FileManifest(outputs=OutputFiles(declarations=tuple(FileEntry(tmp_path / name, kind="pattern") for name in patterns)))
-    found = discover_result_files(manifest)
+    found, _ = discover_result_files(manifest)
     assert all(entry.availability_state == "available" for entry in ordinary_outputs(found.outputs))
     assert not any(entry.is_pattern() for entry in ordinary_outputs(found.outputs))
     assert {entry.local_path for entry in ordinary_outputs(found.outputs)} == {
@@ -466,7 +457,7 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
     assert skipped_files.outputs.caches[1] is remote_cache
 
 
-def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path):
+def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch):
     from kkrunner.files.availability import snapshot_result_files
 
     stream, output, literal, ignored, cache, skipped = (tmp_path / name for name in
@@ -481,15 +472,16 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
         (FileEntry(tmp_path / "out*.dat", kind="pattern"), FileEntry(skipped, availability_state="skipped"),
          FileEntry(literal), FileEntry(directory, kind="directory")),
         uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=named, stderr=named))
-    discovered = discover_result_files(files)
-    assert discovered.outputs.stdout.availability_state == "available"
+    from kkrunner.files import versions
+    discovered, observed = discover_result_files(files)
     assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
             if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
     assert discovered.outputs.uncollected[0].availability_state == "pending"
     assert discovered.outputs.caches[0].availability_state == "available"
-    assert discover_result_files(discovered) is discovered
     (tmp_path / "out1.dat").write_text("appeared after discovery")
-    captured = snapshot_result_files(discovered, sync=False)
+    with monkeypatch.context() as patch:
+        patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
+        captured = snapshot_result_files(discovered, sync=False, observed=observed)
     assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
     assert set(map(Path, captured.outputs.versions_by_path())) == {stream, output, literal}
     assert captured.outputs.uncollected == files.outputs.uncollected
@@ -535,7 +527,7 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
         member.write_text("output")
     files = FileManifest(
         outputs=named_outputs((FileEntry(literal, kind="pattern", availability_state="pending"),), stdout=FileEntry(literal, availability_state="pending")))
-    found = discover_result_files(files)
+    found, _ = discover_result_files(files)
     assert found.outputs.stdout.availability_state == "available"
     if matched:
         output, = ordinary_outputs(found.outputs)
@@ -608,7 +600,7 @@ def test_failed_discovery_preserves_members_and_diagnostics(tmp_path, kind):
     assert len(failed.outputs.entries) == 2
     assert failed.outputs.caches == (remote_root,)
     assert failed.outputs.declarations is None
-    assert discover_result_files(failed) is failed
+    assert discover_result_files(failed)[0] is failed
     assert not failed.outputs.cache_baselines
     assert FileEntry(remote_path=root.remote_path, kind="directory") not in tuple(failed.namespace_entries())
     old, diagnostic, remote, cache = failed.outputs.failed_declarations

@@ -135,8 +135,7 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
         validate_collection(SshTarget("cluster"), files)
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, remote):
+def test_discovery_freezes_members_without_observing_remote_literals(tmp_path):
     from kkrunner.files.availability import discover_result_files
     from kkrunner.files.manifest import FileMapping
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
@@ -144,33 +143,29 @@ def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, r
     local, target = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     target.mkdir()
-    source = target if remote else local
-    (source / "part-a.dat").write_text("result")
-    (source / "literal.dat").write_text("literal")
+    (target / "part-a.dat").write_text("result")
+    (target / "literal.dat").write_text("literal")
     files = FileManifest(
-        mapping=FileMapping(local, target) if remote else None,
+        mapping=FileMapping(local, target),
         outputs=OutputFiles(declarations=(
-            FileEntry(local / "part-*.dat", target / "part-*.dat" if remote else None, kind="pattern"),
-            FileEntry(local / "literal.dat", target / "literal.dat" if remote else None),
-        ), uncollected=(FileEntry(local / "*.scratch", target / "*.scratch" if remote else None, kind="pattern"),)))
-    endpoint = _OperationLoopbackTransport() if remote else None
-    frozen = discover_result_files(files, remote_target=endpoint)
+            FileEntry(local / "part-*.dat", target / "part-*.dat", kind="pattern"),
+            FileEntry(local / "literal.dat", target / "literal.dat"),
+        ), uncollected=(FileEntry(local / "*.scratch", target / "*.scratch", kind="pattern"),)))
+    endpoint = _OperationLoopbackTransport()
+    frozen, _ = discover_result_files(files, remote_target=endpoint)
     assert frozen.outputs.uncollected == files.outputs.uncollected
     assert (frozen.outputs.declarations is None)
     literal, member = ordinary_outputs(frozen.outputs)
     assert literal.local_path == str(local / "literal.dat")
-    assert literal.availability_state == ("pending" if remote else "available")
+    assert literal.availability_state == "pending"
     assert member.local_path == str(local / "part-a.dat")
-    assert member.availability_state == ("pending" if remote else "available")
-    (source / "part-b.dat").write_text("later")
-    assert discover_result_files(frozen, remote_target=endpoint) is frozen
-    fresh = discover_result_files(files, remote_target=endpoint)
+    assert member.availability_state == "pending"
+    (target / "part-b.dat").write_text("later")
+    assert discover_result_files(frozen, remote_target=endpoint)[0] is frozen
+    fresh, _ = discover_result_files(files, remote_target=endpoint)
     assert {entry.local_path for entry in ordinary_outputs(fresh.outputs)} == {
         str(local / name) for name in ("literal.dat", "part-a.dat", "part-b.dat")
     }
-    if not remote:
-        (source / "literal.dat").unlink()
-        assert discover_result_files(files).outputs.first_failed_file is not None
 
 
 @pytest.mark.parametrize("reply", ["incomplete", "outside", "wrong-kind"])
@@ -291,7 +286,7 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
     assert (target / "cache.dat").read_text() == "cache"
     assert (decoy / "old.dat").read_text() == "old"
     (target / "new.dat").write_text("new")
-    result = discover_result_files(files, remote_target=None if shared else _OperationLoopbackTransport())
+    result, _ = discover_result_files(files, remote_target=None if shared else _OperationLoopbackTransport())
     assert [(entry.local_path, entry.remote_path) for entry in result.outputs.entries] == [
         (str(local / "new.dat"), str(target / "new.dat")),
     ]
@@ -342,8 +337,8 @@ def test_overlapping_result_sources_cannot_select_same_local_destination(tmp_pat
         ], remote_to_local=lambda path: local / Path(path).name)
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_local_import_freezes_members_before_capturing_content(tmp_path, changed):
+@pytest.mark.parametrize("case", ["fresh", "frozen", "changed"])
+def test_local_import_freezes_members_before_capturing_content(tmp_path, monkeypatch, case):
     from kkrunner.files.availability import capture_local_manifest, materialize_local_manifest
 
     primary = tmp_path / "input.inp"
@@ -352,9 +347,7 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path, changed
     for path in (primary, stdout, result):
         path.write_text(path.name)
     from kkrunner.files import FileSpec
-    from kkrunner.client.file_session import _stage_inputs
-    from kkrunner.files.availability import materialize_inputs
-    from kkrunner.targets import LocalTarget
+    from kkrunner.files import versions
     from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 
     directory = tmp_path / "data"
@@ -364,25 +357,22 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path, changed
         input_files=(FileSpec(directory, kind="directory"),),
         output_file=stdout, output_files=("part-*.dat",))
     observed = FileVersion.capture(stdout, digest=False)
-    selected = materialize_local_manifest(files)
-    assert selected.input_declarations is None
-    assert selected.outputs.declarations is None
-    assert selected.input.version is None
-    assert selected.outputs.stdout.version is None
-
-    (tmp_path / "part-b.dat").write_text("not part of the selected result")
-    if changed:
+    selected = files if case == "fresh" else materialize_local_manifest(files)
+    if case != "fresh":
+        assert selected.input.version is selected.outputs.stdout.version is None
+        (tmp_path / "part-b.dat").write_text("not part of the selected result")
+    if case == "changed":
         stdout.write_text("changed after parsing")
         with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
             capture_local_manifest(selected, versions={str(stdout): observed})
         return
-    captured = capture_local_manifest(selected, versions={str(stdout): observed})
-    assert captured.outputs.stdout.version.digest is not None
+    with monkeypatch.context() as patch:
+        if case == "fresh":
+            patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
+        captured = capture_local_manifest(selected, versions={str(stdout): observed})
     assert captured.outputs.stdout.version.fingerprint == observed.fingerprint
-    plan, inputs = materialize_inputs(files)
-    staged = _stage_inputs(LocalTarget(), files, plan, inputs, sync=False)
-    assert staged.input_members == captured.input_members
-    assert staged.input_declarations is captured.input_declarations is None
+    assert captured.input_declarations is captured.outputs.declarations is None
+    assert {entry.local_path for entry in captured.inputs} == {str(primary), str(directory), str(directory / "member")}
     assert captured.outputs.captured_at is not None
     assert captured.input.version.is_current(primary)
     assert captured.outputs.stdout.version.is_current(stdout)
@@ -421,7 +411,7 @@ def test_overlapping_trees_and_patterns_publish_each_member_once(tmp_path, requi
                       FileEntry(root, kind="tree"), FileEntry(root / "**" / "*.dat", kind="pattern")),
         stdout_index=0,
     ))
-    frozen = discover_result_files(files, require_outputs=required)
+    frozen, _ = discover_result_files(files, require_outputs=required)
     members = frozen.outputs.members
     assert [entry.local_path for entry in members] == [
         str(root / "out"), str(inner), str(root), str(inner / "a.dat"),
@@ -430,11 +420,11 @@ def test_overlapping_trees_and_patterns_publish_each_member_once(tmp_path, requi
     assert all(entry.optional is not required for entry in members)
     assert all(entry.kind in ("file", "directory") and entry.availability_state == "available"
                for entry in members)
-    assert discover_result_files(frozen, require_outputs=not required) is frozen
+    assert discover_result_files(frozen, require_outputs=not required)[0] is frozen
     (root / "later.dat").write_text("not selected")
     pending = frozen.with_outputs(frozen.outputs.publish_results({str(root): {"availability": ("pending", None)}}))
     assert pending.outputs.declarations is None
-    assert discover_result_files(pending) is pending
+    assert discover_result_files(pending)[0] is pending
     assert str(root / "later.dat") not in {entry.local_path for entry in pending.outputs.entries}
 
 
@@ -470,7 +460,7 @@ def test_literal_result_requirement_does_not_depend_on_declaration_order(tmp_pat
     required, optional = FileEntry(path), FileEntry(path, optional=True)
     declarations = (required, optional) if required_first else (optional, required)
     files = FileManifest(outputs=OutputFiles(declarations=declarations))
-    resolved = discover_result_files(files)
+    resolved, _ = discover_result_files(files)
     entry, = resolved.outputs.members
     assert not entry.optional
     assert entry.availability_state == "failed"

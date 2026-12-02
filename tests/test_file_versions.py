@@ -444,7 +444,8 @@ def test_file_manifest_decodes_fingerprints_at_serialization_boundary(tmp_path):
 def test_final_capture_synchronizes_materialized_directory_members(tmp_path, monkeypatch, sync):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
-    from kkrunner.files import availability
+    from kkrunner.files import queries
+    from unittest.mock import Mock
 
     tree = tmp_path / "tree"
     empty = tree / "empty"
@@ -460,13 +461,16 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
                                        (data, "directory"), (member, "file"), (second, "file")))
     files = FileManifest(outputs=OutputFiles(declarations=None,members=entries))
     synced = []
-    monkeypatch.setattr(availability, "sync_file_data",
-                        lambda path, fingerprint: synced.append(("file", path)))
+    names = {path.stat().st_ino: str(path) for path in (member, second)}
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(("file", names[os.fstat(fd).st_ino])))
+    open_file = Mock(wraps=queries.open_regular_file)
+    monkeypatch.setattr(queries, "open_regular_file", open_file)
     from kkrunner.support import durability
     monkeypatch.setattr(durability, "fsync_directory",
                         lambda path: synced.append(("directory", path)))
 
     captured = snapshot_result_files(files, sync=sync)
+    assert [str(call.args[0]) for call in open_file.call_args_list] == list(map(str, (member, second)))
     assert captured.outputs.captured_at is not None
     if sync:
         assert synced == [("file", str(member)), ("file", str(second)), ("directory", str(data)),
