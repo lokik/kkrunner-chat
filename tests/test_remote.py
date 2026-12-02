@@ -163,7 +163,7 @@ def test_remote_input_tree_policies(tmp_path, policy, required, reverse, missing
                     FileSpec("tree/obsolete", optional=not required, write=True))
     if missing_pattern:
         (local / "alias").symlink_to(local, target_is_directory=True)
-        declarations += ("tree/*", FileSpec("missing-*.dat", kind="pattern", optional=True), "alias/missing-*.dat")
+        declarations += ("new-*", FileSpec("missing-*.dat", kind="pattern", optional=True), "alias/missing-*.dat")
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
         input_files=declarations[::-1] if reverse else declarations,
         **_launch(local, remote, input_files=policy))
