@@ -15,7 +15,9 @@ from kkrunner.client import backend_execution
 from kkrunner.client.file_access import download_result_files, plan_result_downloads
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.files.queries import ensure_directories
-from kkrunner.files.versions import FileState, directory_state
+from kkrunner.files.fingerprints import FileFingerprint
+from kkrunner.files.paths import directory_entry_path
+from kkrunner.files.versions import FileState, FileVersion, FileVersionCaptureError, directory_state
 from kkrunner.execution import FailurePhase, NO_EXECUTION_FAILURES, RunFileState
 from kkrunner.runs.conflicts import FileReference, FileReservation, filesystem_namespace
 
@@ -136,6 +138,17 @@ def retrieve_result_files(record, *, reserve):
                     updates[path] = {"availability": ("failed", str(exc))}
                 else:
                     updates[path] = {"availability": ("available", None)}
+            for path in [path for path, (remote, _, _) in transfers.items() if remote is None]:
+                _, expected, aliases = transfers.pop(path)
+                try:
+                    if directory_entry_path(path) != path or expected is None:
+                        raise FileVersionCaptureError(f"Cannot verify historical file: {path}")
+                    FileVersion.capture(path, expected=FileVersion(None, expected),
+                                        fingerprint=FileFingerprint.from_stat(os.lstat(path)))
+                except (OSError, ValueError) as exc:
+                    mark(aliases, "failed", str(exc))
+                else:
+                    mark(aliases, "available")
             download_result_files(
                 record.execution.target, transfers,
                 source_directory=mapping.remote_root,
