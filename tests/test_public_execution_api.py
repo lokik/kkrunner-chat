@@ -72,7 +72,7 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
 
 @pytest.mark.parametrize("tracked, kind, callback_fails", [
     (False, "raw", False), (False, "none", True), (True, "parsed", False),
-    (True, "error", True),
+    (True, "error", True), (True, "native_error", False),
 ])
 def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind, callback_fails, caplog):
     from threading import get_ident
@@ -86,8 +86,13 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     candidate = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
         directory=tmp_path, output_file=output))
     error = ValueError("parser failed")
+    code = 7 if kind == "native_error" else 0
+    state = kkrunner.RunState.FAILED if code else kkrunner.RunState.FINISHED
 
     def process(outcome):
+        assert (outcome.state, outcome.return_code) == (state, code)
+        assert (run.state, run.file_state, run.result) == (state, kkrunner.RunFileState.POSTPROCESSING, None)
+        assert output.read_text() == "result\n"
         threads['process'] = get_ident()
         current = manager.store.get(run.id) if tracked else run.record
         assert current.files.outputs.captured_at is not None
@@ -96,7 +101,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         captured.append(current.files)
         if kind == "error":
             raise error
-        return "parsed" if kind == "parsed" else None
+        return "parsed" if kind in ("parsed", "native_error") else None
 
     def completed(record, result):
         threads['complete'] = get_ident()
@@ -121,7 +126,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         accepted.append(current)
 
     run = Run.create(
-        ExecutionSpec.from_declarations((sys.executable, "-c", "print('result')"), directory=tmp_path, output_file=output),
+        ExecutionSpec.from_declarations((sys.executable, "-c", f"print('result'); raise SystemExit({code})"), directory=tmp_path, output_file=output),
         tracked=manager if tracked else False,
         process_result=None if kind == "raw" else process,
         callback=completed, output_listener=broken,
@@ -149,8 +154,8 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     assert exception is (error if kind == "error" else None)
     if callback_fails:
         assert "Completion observer failed" in caplog.text
-    assert record.state == kkrunner.RunState.FINISHED
-    assert record.return_code == 0
+    from kkrunner.execution import FailurePhase
+    assert (record.state, record.return_code, record.failure_phase) == (state, code, FailurePhase.EXECUTION if code else None)
     if kind != "raw":
         assert captured == [record.files]
     if kind == "error":

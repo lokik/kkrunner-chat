@@ -22,8 +22,11 @@ from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
 
 
-@pytest.mark.parametrize("detached", [False, True])
-def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path, detached):
+@pytest.mark.parametrize("detached, code, download_fails", [(False, 0, False), (True, 0, False), (False, 17, True)])
+def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path, monkeypatch, detached, code, download_fails):
+    from kkrunner import RunFileState
+    from kkrunner.execution import FailurePhase
+    from kkrunner.files import transport
     local = tmp_path / "local"
     remote = tmp_path / "remote"
     directory = local / "job"
@@ -38,7 +41,7 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
               "from pathlib import Path; import sys; "
               "print(Path('input.dat').read_text(), flush=True); "
               "print('error', file=sys.stderr, flush=True); "
-              "Path('answer.dat').write_text('42')"),
+              f"Path('answer.dat').write_text('42'); raise SystemExit({code})"),
         directory=str(directory),
         input_files=("input.dat",),
         output_file="stdout.txt",
@@ -46,12 +49,32 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
         output_files=("answer.dat",),
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     )
-    run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec, tracked=False, detached=detached)
-    observed = []
+    processed, observed = [], []
+    def process(outcome):
+        assert (directory / "stdout.txt").read_text() == "hello\n"
+        assert (directory / "answer.dat").read_text() == "42"
+        assert run.file_state == RunFileState.POSTPROCESSING and run.result is None
+        processed.append(outcome)
+        return outcome
+    run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec,
+                         tracked=False, detached=detached, process_result=process)
     run.add_output_listener(lambda data, kind: observed.append((kind, data)))
+    if download_fails:
+        def fail_transfer(*args, **kwargs):
+            assert (remote / "job/stdout.txt").read_text() == "hello\n"
+            raise OSError("download unavailable")
+        monkeypatch.setattr(transport, "get_files", fail_transfer)
+        with pytest.raises(OSError, match="download unavailable"):
+            run.run()
+        assert (run.state, run.record.return_code, run.record.failure_phase) == (RunState.FAILED, code, FailurePhase.EXECUTION)
+        assert run.file_state == RunFileState.FAILED and run.record.file_failure_phase == FailurePhase.DOWNLOAD
+        assert run.record.files.outputs.stdout.availability_state == "failed"
+        assert run.record.files.outputs.stdout.availability_message == "download unavailable"
+        assert not processed
+        return
     outcome = run.run()
-    assert outcome.return_code == 0
-    assert run.state == RunState.FINISHED
+    assert processed == [outcome] and outcome.return_code == 0
+    assert run.state == RunState.FINISHED and run.file_state == RunFileState.POSTPROCESSED
     assert run.backend_id is not None  # live session identity, not a durable reattach token
     for folder in (directory, remote / "job"):
         assert {name: (folder / name).read_text() for name in ("stdout.txt", "stderr.txt", "answer.dat")} == {
