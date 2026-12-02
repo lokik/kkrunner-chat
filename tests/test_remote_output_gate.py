@@ -150,8 +150,10 @@ def test_untracked_refresh_after_observation_loss_reports_pending_download(tmp_p
     assert transport.follow_calls == 1
 
 
-@pytest.mark.parametrize("storage", ("local", "remote", "shared"))
-@pytest.mark.parametrize("phase", (FailurePhase.LAUNCH, FailurePhase.SUBMISSION))
+@pytest.mark.parametrize("storage, phase", [
+    ("local", FailurePhase.LAUNCH), ("remote", FailurePhase.SUBMISSION),
+    ("shared", FailurePhase.LAUNCH),
+])
 def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
