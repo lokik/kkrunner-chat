@@ -660,7 +660,7 @@ def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypat
         publish = run._begin_native_submission
         expected = RunState.SUBMITTING, RunFileState.WAITING
     run._record = record
-    update = manager.store.update
+    update = manager.store._update
     failure = OSError("progress write uncertain")
 
     def interrupted(*args, **kwargs):
@@ -668,7 +668,7 @@ def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypat
             update(*args, **kwargs)
         raise failure
 
-    monkeypatch.setattr(manager.store, "update", interrupted)
+    monkeypatch.setattr(manager.store, "_update", interrupted)
     with manager.store.observation_lock(record):
         with pytest.raises(OSError) as caught:
             publish()

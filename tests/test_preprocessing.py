@@ -121,9 +121,9 @@ def test_interrupted_reservation_adopts_only_confirmed_history(tmp_path, monkeyp
     )
     save = store.save
 
-    def interrupted(record):
+    def interrupted(record, **kwargs):
         if committed:
-            save(record)
+            save(record, **kwargs)
         raise failure
 
     with monkeypatch.context() as patch:

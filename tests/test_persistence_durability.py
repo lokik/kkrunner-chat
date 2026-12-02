@@ -210,7 +210,7 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
         "disk": RunManager(RunStore(tmp_path / "runs")),
     }[tracked]
     if manager:
-        update = manager.store.update
+        update = manager.store._update
 
         def tracked_update(current, updater):
             def observe(latest):
@@ -220,7 +220,7 @@ def test_run_syncs_file_provenance_only_for_durable_history(tmp_path, monkeypatc
                 return updated
             return update(current, observe)
 
-        monkeypatch.setattr(manager.store, "update", tracked_update)
+        monkeypatch.setattr(manager.store, "_update", tracked_update)
 
     def preprocess():
         assert not events, "The reservation must not synchronize file contents"
@@ -380,7 +380,7 @@ def test_reactivation_does_not_move_history_when_record_encoding_fails(tmp_path,
 
     monkeypatch.setattr(RunRecord, "to_dict", fail_encoding)
     with pytest.raises(TypeError, match="cannot encode record"):
-        store.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+        store._update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
     assert historical.read_bytes() == original
     assert not (store._active_directory / historical.name).exists()
     assert store.get(finished.id) == finished

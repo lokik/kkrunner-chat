@@ -98,7 +98,7 @@ def _update_file_availabilities(record, updates):
         files = latest.files.with_outputs(latest.files.outputs.publish_results(updates))
         return _changed_record(latest, files=files)
 
-    return record.update(update)
+    return record._update(update)
 
 
 def retrieve_result_files(record, *, reserve):

@@ -200,18 +200,9 @@ class RunRecord:
             store=store,
         )
 
-    def update(self, updater):
-        """Apply one transition locally or atomically in the owning store."""
-        if self.store is not None:
-            return self.store.update(self, updater)
-        return self._apply_update(updater)
-
-    def _apply_update(self, updater):
-        """Apply and validate a transition against the authoritative snapshot."""
-        updated = updater(self)
-        if updated is not self:
-            validate_update(self, updated)
-        return updated
+    def _update(self, updater):
+        """Apply a trusted lifecycle transition locally or in the owning store."""
+        return updater(self) if self.store is None else self.store._update(self, updater)
 
     def update_native(self, status, *, before=None, backend_id=None, recover_unobserved=False):
         """Merge native facts; a file owner may recover unobserved publication best effort."""
@@ -251,7 +242,7 @@ class RunRecord:
                                    file_message=status.file_error)
             return _changed_record(latest, **changes)
 
-        return self.update(update)
+        return self._update(update)
 
     @property
     def submission_recovery_pending(self):
@@ -286,7 +277,7 @@ class RunRecord:
         Once captured, file evidence is immutable; historical restoration
         updates availability separately under its own ownership.
         """
-        return self.update(lambda latest: latest._with_files(
+        return self._update(lambda latest: latest._with_files(
             files=files, file_state=file_state, file_failure_phase=file_failure_phase,
             file_message=file_message,
         ))
@@ -305,6 +296,9 @@ class RunRecord:
                 raise ValueError("Only failed downloads of ended jobs can be retried")
             files = self.files.with_outputs(self.files.outputs.publish_results(retry_failed=True))
         if files is not None and self.files.outputs.captured_at is None:
+            if self.store is not None and (files.mapping, files.input_sync, files.output_sync) != (
+                    self.files.mapping, self.files.input_sync, self.files.output_sync):
+                raise ValueError("Reserved filesystem namespace and synchronization policy cannot change")
             changes["files"] = files
         if file_state is not None:
             if file_state == RunFileState.READY and not self.processing_required:
@@ -334,7 +328,7 @@ class RunRecord:
             return _changed_record(latest, state=RunState.SUBMITTING,
                                    file_state=RunFileState.WAITING)
 
-        return self.update(begin)
+        return self._update(begin)
 
     @property
     def is_active(self):
@@ -381,8 +375,8 @@ def _now():
 def _has_record_changes(record, changes):
     # File publication uses the manifest's object identity: FileVersion
     # content equality intentionally ignores refreshed fingerprints.
-    return any(getattr(record, key) is not value if key == "files"
-               else getattr(record, key) != value
+    return any((previous := getattr(record, key)) is not value
+               and (key == "files" or previous != value)
                for key, value in changes.items())
 
 
@@ -472,33 +466,6 @@ def validate_forget(current, reference, *, force):
             "still be active. Use force=True to forget it without "
             "stopping the execution."
         )
-
-
-def validate_update(latest, updated):
-    """Enforce the same immutable identity rules in every store."""
-    if (
-        updated.id != latest.id
-        or updated.created_at != latest.created_at
-        or (updated.metadata is not latest.metadata and updated.metadata != latest.metadata)
-        or updated.processing_required != latest.processing_required
-        or updated.project_id != latest.project_id
-        or updated.detached != latest.detached
-    ):
-        raise ValueError("Run update cannot change persistent identity or metadata")
-    if (updated.execution.target != latest.execution.target
-            or updated.execution.backend != latest.execution.backend):
-        raise ValueError("Execution target and backend configuration cannot change")
-    if latest.store is not None and (
-        updated.execution.directory != latest.execution.directory
-        or updated.files.mapping != latest.files.mapping
-        or updated.files.input_sync != latest.files.input_sync
-        or updated.files.output_sync != latest.files.output_sync
-    ):
-        raise ValueError("Reserved filesystem namespace and synchronization policy cannot change")
-    if updated.execution.submission_key != latest.execution.submission_key:
-        raise ValueError("Submission key cannot change")
-    if latest.execution.backend_id is not None and updated.execution.backend_id != latest.execution.backend_id:
-        raise ValueError("Backend identity cannot change")
 
 
 class RunStore:
@@ -620,10 +587,12 @@ class RunStore:
                 durable_write_text(self._layout_marker, "1\n")
             yield
 
-    def save(self, record: RunRecord):
-        """Create a new record; existing records can change only through update()."""
+    def save(self, record: RunRecord, *, check=None):
+        """Validate a new record, then run the caller's admission check before publication."""
         record.validate_file_namespace()
         data = record.to_dict()
+        if check is not None:
+            check()
         self._ensure_layout()
         with FileLock(self._run_lock_path(record.id)):
             try:
@@ -632,13 +601,13 @@ class RunStore:
                 return self._write_unlocked(record, data=data)
             raise ValueError(f"Run id {record.id!r} already exists")
 
-    def update(self, record: RunRecord, updater):
-        """Update an existing record; a missing record is never recreated."""
+    def _update(self, record: RunRecord, updater):
+        """Apply an internal transition to an existing record under its lock."""
         self._ensure_layout()
         with self._locked_record(record.id) as (previous_path, latest):
             validate_record_identity(latest, record)
             latest = retain_target(latest, record)
-            return self._commit_update(previous_path, latest, latest._apply_update(updater))
+            return self._commit_update(previous_path, latest, updater(latest))
 
     def _commit_update(self, previous_path, current, updated):
         """Publish a change or finish an interrupted move without rewriting."""

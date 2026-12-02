@@ -148,7 +148,7 @@ def test_tracked_run_publishes_finalization_after_native_exit(tmp_path, monkeypa
         try:
             assert entered.wait(5), "Native completion was not observed"
             with monkeypatch.context() as patch:
-                patch.setattr(manager.store, "update", lambda *args: pytest.fail("Reading state must not persist anything"))
+                patch.setattr(manager.store, "_update", lambda *args: pytest.fail("Reading state must not persist anything"))
                 assert run.state == terminal
                 assert run.file_state == RunFileState.COLLECTING
                 stored = manager.store.get(run.id)
@@ -214,7 +214,7 @@ def test_failed_native_commit_is_not_rewritten_as_observation_loss(tmp_path, mon
         attempted.append(updater(record).state)
         raise OSError("history unavailable")
 
-    monkeypatch.setattr(manager.store, "update", fail_commit)
+    monkeypatch.setattr(manager.store, "_update", fail_commit)
     with pytest.raises(OSError, match="history unavailable"):
         run.wait()
     assert attempted == [RunState.FINISHED]

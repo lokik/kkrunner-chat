@@ -47,7 +47,7 @@ def test_active_queries_and_conflicts_do_not_scan_dated_history(tmp_path, monkey
     assert store.runs(active=True) == (running,)
     assert set(store.directory.rglob("*")) == before
     assert store.get(running.id) == running
-    running = store.update(running, lambda current: replace(current, message="observed"))
+    running = store._update(running, lambda current: replace(current, message="observed"))
     assert store.get(running.id) == running
     proposed = replace(running, id=dated_id("proposed", running.created_at), state=RunState.NEW)
     assert RunManager(store).conflicts(proposed) == (running,)
@@ -57,7 +57,7 @@ def test_active_queries_and_conflicts_do_not_scan_dated_history(tmp_path, monkey
     assert store.get(old.id) == old
     with pytest.raises(ValueError, match="already exists"):
         store.save(old)
-    updated = store.update(old, lambda current: replace(current, message="observed"))
+    updated = store._update(old, lambda current: replace(current, message="observed"))
     moved = store.reassign_project(updated.id, "new-project", expected_project_id=None)
     assert moved.project_id == "new-project"
     assert store.forget(moved) == moved
@@ -80,13 +80,13 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path):
     assert all(record.store is peer for record in peer.runs())
     assert peer.get(running.id).store is peer
     assert peer.runs(newest=True, limit=1) == (newer,)
-    finished = store.update(running, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
+    finished = store._update(running, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
     assert _records(store) == {history_path, store._path(newer)}
     assert peer.get(running.id) == finished
     assert peer.runs(active=True) == ()
     assert peer.runs(active=False) == (finished, newer)
     with peer.submission_lock():
-        resumed = peer.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+        resumed = peer._update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
     assert active_path.is_file()
     assert not history_path.exists()
     assert resumed.store is peer
@@ -134,7 +134,7 @@ def test_interrupted_archiving_is_readable_and_repaired_without_rewriting(tmp_pa
             raise OSError("interrupted archive")
         patch.setattr(store, "_move_record", interrupt)
         with pytest.raises(OSError, match="interrupted archive"):
-            store.update(running, lambda current: replace(
+            store._update(running, lambda current: replace(
                 current, state=RunState.FINISHED, file_state=RunFileState.DONE,
             ))
     peer = RunStore(store.directory)
@@ -150,7 +150,7 @@ def test_interrupted_archiving_is_readable_and_repaired_without_rewriting(tmp_pa
 
     def mutate():
         if operation == "update":
-            return peer.update(finished, lambda current: current)
+            return peer._update(finished, lambda current: current)
         return peer.reassign_project(finished.id, finished.project_id,
                                      expected_project_id=finished.project_id)
 
@@ -174,13 +174,13 @@ def test_interrupted_reopening_does_not_hide_active_reservation(tmp_path, monkey
             raise OSError("interrupted reopening")
         patch.setattr(records_module, "durable_write_json", interrupt)
         with store.submission_lock(), pytest.raises(OSError, match="interrupted reopening"):
-            store.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+            store._update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
     peer = RunStore(store.directory)
     assert peer.get(finished.id) == finished
     assert peer.runs(active=True) == ()
     assert peer.runs(active=False) == (finished,)
     with peer.submission_lock():
-        resumed = peer.update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
+        resumed = peer._update(finished, lambda current: replace(current, file_state=RunFileState.COLLECTING))
     assert store.runs(active=True) == (resumed,)
     assert len(_records(peer)) == 1
 
@@ -234,7 +234,7 @@ def test_history_can_report_and_skip_a_corrupt_record(tmp_path):
     # A bad record is rejected by every point operation without retaining its lock.
     from kkrunner.support.file_locks import FileLock
     operations = (lambda: store.get(bad.id),
-                  lambda: store.update(bad, lambda _: pytest.fail("corrupt transition")),
+                  lambda: store._update(bad, lambda _: pytest.fail("corrupt transition")),
                   lambda: store.reassign_project(bad.id, "other", expected_project_id=None),
                   lambda: store.forget(bad, force=True))
     for operation in operations:
@@ -300,14 +300,14 @@ def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_
         import json
         historical.write_text(json.dumps(finished.to_dict()))
     else:
-        finished = store.update(record, lambda _: finished)
+        finished = store._update(record, lambda _: finished)
         historical = store._path(finished)
         (store._active_directory / historical.name).write_bytes(historical.read_bytes())
     stranded = store._active_directory / historical.name
     original = (historical.read_bytes(), stranded.read_bytes())
     good = _named_record(manager, tmp_path, "good")
-    good = store.update(good, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
-    for operation in (lambda: store.get(record.id), lambda: store.update(record, lambda _: finished),
+    good = store._update(good, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
+    for operation in (lambda: store.get(record.id), lambda: store._update(record, lambda _: finished),
                       lambda: store.runs(active=active, newest=newest)):
         with pytest.raises(CorruptRunRecord, match="duplicate run identity"):
             operation()
@@ -353,7 +353,7 @@ def test_unavailable_native_configuration_preserves_history_and_reservations(tmp
     assert loaded.files == files
     if state.is_terminal:
         assert manager.retrieve_result_files(loaded) == loaded
-    manager.store.update(loaded, lambda current: replace(current, message="updated"))
+    manager.store._update(loaded, lambda current: replace(current, message="updated"))
     assert json.loads(path.read_text())["execution"][component] == settings
     competing = RunRecord.new(store=manager.store, directory=tmp_path, files=files)
     if state.is_terminal:

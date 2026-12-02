@@ -390,7 +390,7 @@ def test_restore_results_without_original_execution_backend(tmp_path, monkeypatc
             raise OSError("history is read-only")
 
         with monkeypatch.context() as patch:
-            patch.setattr(manager.store, "update", fail_history_write)
+            patch.setattr(manager.store, "_update", fail_history_write)
             with pytest.raises(OSError, match="history is read-only"):
                 reader.retrieve_result_files(record)
         assert path.read_text() == "historical result"

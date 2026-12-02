@@ -620,7 +620,7 @@ def test_collection_transfer_policy_comes_from_committed_manifest(tmp_path, monk
         pytest.fail("Deferred remote collection must not open a session or write history")
 
     if mode == "remote":
-        monkeypatch.setattr(store, "update", unexpected)
+        monkeypatch.setattr(store, "_update", unexpected)
         monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
     with store.observation_lock(record):
         confirmed, error = finish_files(record, retrieve_ended=False)

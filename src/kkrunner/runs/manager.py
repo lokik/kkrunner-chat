@@ -149,8 +149,6 @@ class RunManager:
 
     def reserve(self, record):
         """Reserve preprocessing atomically, before the native submission boundary."""
-        from kkrunner.targets import require_persistable_target
-        require_persistable_target(record.execution.target)
         if self.store is None:
             raise ValueError("Reservation requires a run store")
         if record.store is not None and record.store.lock_key != self.store.lock_key:
@@ -158,11 +156,9 @@ class RunManager:
 
         if record.state != RunState.NEW or record.file_state != RunFileState.NEW:
             raise ValueError("Only a new run can be reserved; use attach()")
-        record.validate_file_namespace()
         # New records are written through this manager's store even when
         # the caller's snapshot is bound to an equivalent store instance.
         with self._reservation_transaction() as check:
-            check(record)
             # Project deletion and reassignment use the same submission lock.
             # Only a new tracked run introduces a project reference.
             project_id = record.project_id
@@ -173,6 +169,7 @@ class RunManager:
             return self.store.save(
                 replace(record, file_state=RunFileState.PREPROCESSING, updated_at=_now(),
                         project_id=project_id, store=self.store),
+                check=lambda: check(record),
             )
 
     @contextmanager
@@ -216,7 +213,7 @@ class RunManager:
                     check(candidate)
                 return candidate
 
-            return record.update(update)
+            return record._update(update)
 
     def collect_files(self, run):
         """Finish confirmed output collection, including an explicit download retry.

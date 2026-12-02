@@ -236,17 +236,17 @@ def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, 
     manager = RunManager(store)
     record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
     running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    original = store.update
+    original = store._update
 
     status = ExecutionStatus(RunState.FINISHED, return_code=0, message="complete")
 
     def interleave(reference, updater):
-        monkeypatch.setattr(store, "update", original)
+        monkeypatch.setattr(store, "_update", original)
         running.update_native(status)
         return original(reference, updater)
 
     if concurrent:
-        monkeypatch.setattr(store, "update", interleave)
+        monkeypatch.setattr(store, "_update", interleave)
     else:
         running = running.update_native(status)
     with store.observation_lock(running):
@@ -300,22 +300,6 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
         assert invalid_input.file_failure_phase == FailurePhase.PREPROCESSING
         assert invalid_input.file_message == "invalid input"
         assert invalid_input.finished_at is not None
-
-
-@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
-def test_record_transition_validation_is_independent_of_storage(tmp_path, storage):
-    from kkrunner import MemoryRunStore
-    from kkrunner.runs.records import RunRecord
-
-    record = RunRecord.new(directory=tmp_path)
-    if storage != "local":
-        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
-        record = store.save(record)
-    with pytest.raises(ValueError, match="persistent identity or metadata"):
-        record.update(lambda latest: replace(latest, project_id="unapproved"))
-    assert record.update(lambda latest: latest) == record
-    if storage != "local":
-        assert store.get(record.id) == record
 
 
 @pytest.mark.parametrize("storage", ["local", "memory", "disk"])
@@ -487,7 +471,7 @@ def test_record_transactions_keep_the_callers_target(tmp_path, memory):
     reference = replace(initial, execution=replace(initial.execution, target=caller))
 
     # Concurrent writes supply the facts, not a replacement runtime target.
-    peer = initial.update(lambda latest: replace(latest, message="peer"))
+    peer = initial._update(lambda latest: replace(latest, message="peer"))
     resolved = resolve_record(reference, store)
     assert resolved.message == peer.message
     assert resolved.execution.target is caller
@@ -497,25 +481,24 @@ def test_record_transactions_keep_the_callers_target(tmp_path, memory):
         assert latest.message == "peer"
         return replace(latest, message="updated")
 
-    updated = reference.update(change)
+    updated = reference._update(change)
     assert updated.execution.target is caller
     assert updated.execution.target.runtime_cache["marker"] is marker
-    assert updated.update(lambda latest: latest).execution.target is caller
+    assert updated._update(lambda latest: latest).execution.target is caller
     assert store.get(initial.id).message == "updated"
 
     # A stale/incorrect configuration never replaces the authoritative one.
     wrong = replace(reference, execution=replace(reference.execution, target=SshTarget("other")))
     assert resolve_record(wrong, store).execution.target == target
-    assert wrong.update(lambda latest: latest).execution.target == target
+    assert wrong._update(lambda latest: latest).execution.target == target
     if not memory:
         assert "marker" not in store.get(initial.id).execution.target.runtime_cache
 
 
 @pytest.mark.parametrize("memory", [False, True])
-def test_reserved_namespace_cannot_be_changed_by_record_update(tmp_path, memory):
+def test_reserved_namespace_cannot_be_changed_by_file_update(tmp_path, memory):
     from kkrunner import MemoryRunStore
     from kkrunner.files import FileMapping, FileManifest
-    from kkrunner.runs import WorkingDirectory
     from kkrunner.targets import SshTarget
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
@@ -524,14 +507,12 @@ def test_reserved_namespace_cannot_be_changed_by_record_update(tmp_path, memory)
         directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
         files=FileManifest(mapping=FileMapping(tmp_path, "/work", filesystem_id="fs")),
     ))
-    changes = (
-        dict(execution=replace(record.execution, directory=WorkingDirectory(tmp_path, "/other"))),
-        dict(files=replace(record.files, mapping=replace(record.files.mapping, filesystem_id="other"))),
-        dict(files=replace(record.files, mapping=replace(record.files.mapping, remote_root="/other"))),
-        dict(files=replace(record.files, input_sync="never")),
-        dict(files=replace(record.files, output_sync="never")),
-    )
-    for change in changes:
+    for files in (
+        replace(record.files, mapping=replace(record.files.mapping, filesystem_id="other")),
+        replace(record.files, mapping=replace(record.files.mapping, remote_root="/other")),
+        replace(record.files, input_sync="never"),
+        replace(record.files, output_sync="never"),
+    ):
         with pytest.raises(ValueError, match="Reserved filesystem namespace"):
-            record.update(lambda current: replace(current, **change))
+            record.update_files(files=files)
         assert store.get(record.id) == record

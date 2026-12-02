@@ -278,8 +278,6 @@ def test_record_persists_immutable_json_metadata(tmp_path):
         "items": [{"value": 42}, ["text", True, None, 1.5]],
     }
     manager.store.save(record)
-    with pytest.raises(ValueError, match="identity or metadata"):
-        manager.store.update(record, lambda current: replace(current, metadata={"other": {}}))
     with pytest.raises(ValueError):
         manager.store.save(replace(record, metadata={"other": {}}))
     loaded = manager.store.get(record.id)

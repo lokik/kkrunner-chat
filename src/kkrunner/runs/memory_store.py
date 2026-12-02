@@ -50,21 +50,23 @@ class MemoryRunStore:
         self._records[record.id] = record
         return record
 
-    def save(self, record: RunRecord):
+    def save(self, record: RunRecord, *, check=None):
         from kkrunner.targets import require_persistable_target
         require_persistable_target(record.execution.target)
         record.validate_file_namespace()
+        if check is not None:
+            check()
         with self._lock:
             if record.id in self._records:
                 raise ValueError(f"Run id {record.id!r} already exists")
             return self._write(record)
 
-    def update(self, record: RunRecord, updater):
+    def _update(self, record: RunRecord, updater):
         with self._lock:
             latest = self.get(record.id)
             validate_record_identity(latest, record)
             latest = retain_target(latest, record)
-            updated = latest._apply_update(updater)
+            updated = updater(latest)
             return latest if updated is latest else self._write(updated)
 
     def runs(self, *, active=None, limit=None, newest=False, on_error=None):
