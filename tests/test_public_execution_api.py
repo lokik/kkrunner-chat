@@ -73,8 +73,12 @@ def test_reused_target_and_named_streams(tmp_path, capsys):
 @pytest.mark.parametrize("tracked, kind, callback_fails", [
     (False, "raw", False), (False, "none", True), (True, "parsed", False),
     (True, "error", True), (True, "native_error", False),
+    (True, "pending", True), (True, "missing", False), (True, "transfer", False),
 ])
-def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked, kind, callback_fails, caplog):
+def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, monkeypatch, tracked, kind, callback_fails, caplog):
+    from kkrunner import ProcessingPending
+    from kkrunner.execution import FailurePhase
+    from kkrunner.client import file_session
     from threading import get_ident
     from kkrunner.client.output import OutputObserverWarning
 
@@ -85,7 +89,11 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     output = tmp_path / "out"
     candidate = RunRecord.new(directory=tmp_path, files=FileManifest.from_declarations(
         directory=tmp_path, output_file=output))
-    error = ValueError("parser failed")
+    error = OSError("raw transfer exception") if kind == "transfer" else ValueError("parser failed")
+    processor = kind in ("none", "parsed", "error", "native_error")
+    raises = {"error": ValueError, "pending": ProcessingPending, "missing": OSError, "transfer": OSError}.get(kind)
+    if kind == "transfer":
+        monkeypatch.setattr(file_session, "collect_results", lambda *args, **kwargs: (args[1], error))
     code = 7 if kind == "native_error" else 0
     state = kkrunner.RunState.FAILED if code else kkrunner.RunState.FINISHED
 
@@ -107,7 +115,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         threads['complete'] = get_ident()
         delivered.append((record, result))
         if manager is not None:
-            assert not manager.conflicts(candidate)
+            assert manager.conflicts(candidate) == ((record,) if kind == "pending" else ())
         # A completion callback cannot accidentally enter observation again.
         with pytest.raises(RuntimeError, match="observation already completed"):
             run.wait()
@@ -126,24 +134,27 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         accepted.append(current)
 
     run = Run.create(
-        ExecutionSpec.from_declarations((sys.executable, "-c", f"print('result'); raise SystemExit({code})"), directory=tmp_path, output_file=output),
+        ExecutionSpec.from_declarations((sys.executable, "-c", f"print('result'); raise SystemExit({code})"),
+            directory=tmp_path, output_file=output, output_files=("missing",) if kind == "missing" else ()),
         tracked=manager if tracked else False,
-        process_result=None if kind == "raw" else process,
+        process_result=process if processor else None, processing_required=processor or kind == "pending",
         callback=completed, output_listener=broken,
     )
     run.add_output_listener(receive)
     options = dict(on_submitted=submitted, validate_inputs=lambda _: threads.update(validate=get_ident()))
     with pytest.warns(OutputObserverWarning, match='observer failed'):
-        if kind == 'error':
-            with pytest.raises(ValueError) as caught:
+        if raises:
+            with pytest.raises(raises) as caught:
                 run.run(**options)
-            assert caught.value is error
+            assert run.exception is caught.value and run.result is None
+            if kind in ("error", "transfer"):
+                assert caught.value is error
         else:
             assert run.run(**options) is run.result
     assert accepted == [run]
     assert ''.join(seen) == output.read_text() == 'result\n'
     assert threads.pop('output') != caller
-    assert threads == dict.fromkeys(('accepted', 'validate', 'complete') + (() if kind == 'raw' else ('process',)), caller)
+    assert threads == dict.fromkeys(('accepted', 'validate', 'complete') + (('process',) if processor else ()), caller)
     result, exception, record = run.result, run.exception, run.record
     with pytest.raises(RuntimeError, match="observation already completed"):
         run.run()
@@ -151,22 +162,18 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     assert run.exception is exception
     assert run.record is record
     assert delivered == [(record, result)]
-    assert exception is (error if kind == "error" else None)
-    if callback_fails:
-        assert "Completion observer failed" in caplog.text
-    from kkrunner.execution import FailurePhase
+    assert exception is (caught.value if raises else None)
+    assert ("Completion observer failed" in caplog.text) is callback_fails
     assert (record.state, record.return_code, record.failure_phase) == (state, code, FailurePhase.EXECUTION if code else None)
-    if kind != "raw":
-        assert captured == [record.files]
-    if kind == "error":
-        from kkrunner.runs import FailurePhase
-        assert record.file_state == kkrunner.RunFileState.FAILED
-        assert record.file_failure_phase == FailurePhase.POSTPROCESSING
+    assert captured == ([record.files] if processor else [])
+    phase = {"error": FailurePhase.POSTPROCESSING, "missing": FailurePhase.DISCOVERY, "transfer": FailurePhase.FILES}.get(kind)
+    expected = (kkrunner.RunFileState.FAILED if phase else kkrunner.RunFileState.READY if kind == "pending"
+                else kkrunner.RunFileState.POSTPROCESSED if processor else kkrunner.RunFileState.DONE)
+    assert record.file_state == expected and record.file_failure_phase == phase
+    if kind in ("error", "transfer"):
         assert record.file_message == str(error)
-    else:
-        assert record.file_state == (kkrunner.RunFileState.DONE if kind == "raw" else kkrunner.RunFileState.POSTPROCESSED)
     if tracked:
-        assert record.finished_at is not None
+        assert (record.finished_at is None) == (kind == "pending")
         assert manager.store.get(run.id) == record
 
 
