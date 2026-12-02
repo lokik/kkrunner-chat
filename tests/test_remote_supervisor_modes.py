@@ -171,12 +171,19 @@ def test_cancel_reads_complete_ack_and_reobserves_status(tmp_path, monkeypatch, 
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("failure", ["publish", "sync", "publish_and_native_receipt"])
+@pytest.mark.parametrize("failure", ["publish", "sync", "publish_and_native_receipt",
+                                     "terminal_receipt", "native_oserror", "native_runtimeerror"])
 def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monkeypatch, failure, _spec):
     from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
     from kkrunner.backends.implementations.supervised.mailbox import read_receipt
 
     original = remote_process_worker.publish_state
+    observed = []
+    original_finish = SupervisorStreams.finish
+
+    async def record_finish(self, outcome=None):
+        observed.append(outcome)
+        await original_finish(self, outcome)
 
     async def fail_output(*args, **kwargs):
         raise OSError("disk full during output")
@@ -185,79 +192,59 @@ def test_supervisor_persists_file_diagnosis_separately_from_exit(tmp_path, monke
         raise OSError("cannot fsync output")
 
     def publish_state(receipt_id, facts, remote_id):
-        if facts.get("output_pending"):
-            raise OSError("cannot publish native state")
+        if facts.get("output_pending") and failure in ("publish_and_native_receipt", "native_oserror", "native_runtimeerror"):
+            error_type = RuntimeError if failure == "native_runtimeerror" else OSError
+            raise error_type("cannot publish native state")
         original(receipt_id, facts, remote_id)
 
+    monkeypatch.setattr(remote_process_worker, "publish_state", publish_state)
+    monkeypatch.setattr(SupervisorStreams, "finish", record_finish)
     if failure == "sync":
         monkeypatch.setattr(SupervisorStreams, "sync", fail_sync)
-    else:
+    if failure.startswith("publish"):
         monkeypatch.setattr(SupervisorStreams, "publish", fail_output)
-        if failure == "publish_and_native_receipt":
-            monkeypatch.setattr(remote_process_worker, "publish_state", publish_state)
+    if failure == "terminal_receipt":
+        def fail_receipt(*args, **kwargs):
+            raise OSError("mailbox fsync failed")
+        _mock_terminal_publication(monkeypatch, fail_receipt)
 
     async def check():
         rd, wr = submission_pair()
-        program = "print('payload', flush=True)" if failure == "sync" else (
-            "import time; print('payload', flush=True); time.sleep(20)"
-        )
+        program = ("raise SystemExit(7)" if failure.startswith("native_") else
+                   "import time; print('payload', flush=True); time.sleep(20)" if failure.startswith("publish") else
+                   "print('payload', flush=True)")
         spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", program])
         with socket.socket(fileno=rd) as pipe:
             result = await asyncio.wait_for(remote_process_worker._run(spec), 5)
             assert _read_submission(pipe)["remote_id"] == _remote_id(spec)
-        outcome = read_receipt(spec["receipt_id"])["status"]
-        assert outcome["return_code"] == result
-        assert not outcome.get("output_pending")
-        if failure == "sync":
+        if failure == "terminal_receipt":
             assert result == 0
-            assert outcome["state"] == "finished"
-            assert outcome["failure_phase"] is None and outcome["error"] is None
-            assert outcome["file_error"] == "Failed to sync process output: cannot fsync output"
-            assert (tmp_path / "stdout").read_bytes() == b"payload\n"
+            assert observed == [{"state": "unknown", "return_code": None, "failure_phase": None,
+                                 "error": "Unable to persist terminal receipt: mailbox fsync failed"}]
         else:
-            assert result != 0
-            assert outcome["state"] == "failed"
-            assert outcome["failure_phase"] == "execution"
-            assert outcome["error"] == f"Process exited with status {result}"
-            assert outcome["file_error"] == "Failed to write process output: disk full during output"
+            outcome = read_receipt(spec["receipt_id"])["status"]
+            assert outcome["return_code"] == result
+            assert not outcome.get("output_pending")
+            if failure == "sync":
+                assert result == 0
+                assert outcome["state"] == "finished"
+                assert outcome["failure_phase"] is None and outcome["error"] is None
+                assert outcome["file_error"] == "Failed to sync process output: cannot fsync output"
+            else:
+                assert result != 0
+                assert outcome["state"] == "failed"
+                assert outcome["failure_phase"] == "execution"
+                assert outcome["error"] == f"Process exited with status {result}"
+                if failure.startswith("publish"):
+                    assert outcome["file_error"] == "Failed to write process output: disk full during output"
+                elif failure == "native_runtimeerror":
+                    assert result == 7 and outcome["file_error"] == "cannot publish native state"
+                else:
+                    assert result == 7 and "file_error" not in outcome
+        if failure in ("sync", "terminal_receipt"):
+            assert (tmp_path / "stdout").read_bytes() == b"payload\n"
 
     asyncio.run(check())
-
-
-def test_receipt_write_failure_never_emits_durable_terminal_claim(tmp_path, monkeypatch, _spec):
-    from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
-
-    observed = []
-    original_finish = SupervisorStreams.finish
-
-    async def record_finish(self, outcome=None):
-        observed.append(outcome)
-        await original_finish(self, outcome)
-
-    monkeypatch.setattr(SupervisorStreams, "finish", record_finish)
-
-    def fail_receipt(*args, **kwargs):
-        raise OSError("mailbox fsync failed")
-
-    _mock_terminal_publication(monkeypatch, fail_receipt)
-
-    async def check():
-        rd, wr = submission_pair()
-        spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "print('payload', flush=True)"])
-        assert await asyncio.wait_for(remote_process_worker._run(spec), 5) == 0
-        with socket.socket(fileno=rd) as read_pipe:
-            assert _read_submission(read_pipe)["remote_id"] == _remote_id(spec)
-
-    asyncio.run(check())
-    assert observed == [
-        {
-            "state": "unknown",
-            "return_code": None,
-            "failure_phase": None,
-            "error": "Unable to persist terminal receipt: mailbox fsync failed",
-        }
-    ]
-    assert (tmp_path / "stdout").read_bytes() == b"payload\n"
 
 
 @pytest.mark.parametrize("merged", [False, True])
@@ -381,40 +368,6 @@ def test_failed_launch_publishes_same_failure_and_clears_old_output(tmp_path, mo
         assert not Path(_socket_path(spec)).exists()
 
     asyncio.run(check())
-
-
-@pytest.mark.parametrize("error_type", [OSError, RuntimeError])
-def test_supervisor_state_publication_failure_preserves_exit_code(tmp_path, monkeypatch, error_type, _spec):
-    reported = []
-    original = remote_process_worker.publish_state
-
-    def publish_state(active, facts, remote_id):
-        if facts.get("output_pending"):
-            raise error_type("cannot publish native state")
-        original(active, facts, remote_id)
-
-    monkeypatch.setattr(remote_process_worker, "publish_state", publish_state)
-    _mock_terminal_publication(monkeypatch, lambda _receipt, outcome: reported.append(outcome)
-    )
-
-    async def check():
-        rd, wr = submission_pair()
-        spec = _spec(tmp_path, wr, detached=True, argv=[sys.executable, "-c", "raise SystemExit(7)"])
-        with socket.socket(fileno=rd) as pipe:
-            result = await asyncio.wait_for(remote_process_worker._run(spec), 5)
-            assert _read_submission(pipe)["remote_id"] == _remote_id(spec)
-        return result
-
-    assert asyncio.run(check()) == 7
-    assert len(reported) == 1
-    assert reported[0]["state"] == "failed"
-    assert reported[0]["return_code"] == 7
-    assert reported[0]["failure_phase"] == "execution"
-    assert reported[0]["error"] == "Process exited with status 7"
-    if error_type is RuntimeError:
-        assert reported[0]["file_error"] == "cannot publish native state"
-    else:
-        assert "file_error" not in reported[0]
 
 
 @pytest.mark.parametrize("output,named_stderr", [(True, False), (True, True), (False, True)])

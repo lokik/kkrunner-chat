@@ -243,7 +243,11 @@ def test_foreign_attach_observes_and_completes_in_own_store(tmp_path):
 
 def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_path, monkeypatch):
     manager = RunManager(store)
-    record = store.save(RunRecord.new(store=store, directory=tmp_path))
+    from kkrunner.backends import DirectBackend
+    from kkrunner.runs import run as run_module
+    client = execution_configuration(DirectBackend)
+    record = store.save(RunRecord.new(store=store, directory=tmp_path,
+        target=client.target, backend=client.backend, detached=True))
     stale = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
     owner = store.observation_lock(stale)
 
@@ -269,34 +273,22 @@ def test_attach_is_lazy_and_failed_wait_releases_ownership_for_retry(store, tmp_
             attached.wait()
     assert owner.acquire(blocking=False)
     owner.release()
-    save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
-    assert attached.wait().return_code == 0
+    with monkeypatch.context() as patch:
+        patch.setattr("kkrunner.client.backend_execution.status_executions",
+                      lambda *args: ((0, ExecutionStatus(RunState.RUNNING)),))
+        patch.setattr(run_module, "finish_files",
+                      lambda *a, **k: pytest.fail("Failed native observation must not collect files"))
+        def fail_observer(**kwargs):
+            raise OSError("observer configuration failed")
+        patch.setattr(attached, "_configure_observation", fail_observer)
+        with pytest.raises(OSError, match="observer configuration failed"):
+            attached.wait()
     assert owner.acquire(blocking=False)
     owner.release()
-
-
-def test_failed_native_observation_releases_claim_without_file_collection(tmp_path, monkeypatch):
-    from kkrunner.backends import DirectBackend
-    from kkrunner.runs import run as run_module
-
-    manager = RunManager(MemoryRunStore())
-    client = execution_configuration(DirectBackend)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        target=client.target, backend=client.backend, detached=True))
-    record = save_snapshot(record, state=RunState.RUNNING, execution=record.execution.submitted("native"))
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
-                        lambda *args: ((0, ExecutionStatus(RunState.RUNNING)),))
-    monkeypatch.setattr(run_module, "finish_files",
-                        lambda *a, **k: pytest.fail("Failed native observation must not collect files"))
-    run = manager.attach(record)
-    def fail(**kwargs):
-        raise OSError("observer configuration failed")
-    monkeypatch.setattr(run, "_configure_observation", fail)
-    with pytest.raises(OSError, match="observer configuration failed"):
-        run.wait()
-    lock = manager.store.observation_lock(record)
-    assert lock.acquire(blocking=False)
-    lock.release()
+    save_snapshot(stale, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0)
+    assert manager.attach(stale).wait().return_code == 0
+    assert owner.acquire(blocking=False)
+    owner.release()
 
 
 def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path):

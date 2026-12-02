@@ -989,33 +989,6 @@ def test_frozen_file_disappearance_is_a_concrete_decision(tmp_path, published, o
     assert not (local / "result-later.dat").exists()
 
 
-def test_remote_collection_does_not_publish_uncollected_declaration_by_literal_name(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
-    local, remote = _roots(tmp_path)
-    path = "out[1]"
-    (remote / path).write_text("literal output")
-    target = SshTarget("loopback")
-    stream = FileEntry(local / path, remote / path, availability_state="pending")
-    # This declaration has no target-side location and cannot participate in
-    # remote collection. Its spelling is also a literal stdout pathname.
-    declaration = FileEntry(local / path, kind="pattern")
-    record = RunRecord.new(
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest( outputs=OutputFiles(declarations=None,members=(stream,), stdout_index=0, uncollected=(declaration,)),
-                           mapping=FileMapping(local, remote), output_sync=FileSyncPolicy.ALWAYS),
-    )
-    record = replace(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)),
-                     file_state=RunFileState.COLLECTING)
-    confirmed, error = finish_files(record)
-    assert error is None
-    files = confirmed.files
-    assert files.outputs.stdout.availability_state == "available"
-    assert files.outputs.stdout.version.is_current(files.outputs.stdout.local_path)
-    assert files.outputs.uncollected == (declaration,)
-    assert (local / path).read_text() == "literal output"
-
-
 @pytest.mark.parametrize("case", ["same", "changed", "metadata-only", "retained"])
 def test_collection_preserves_previous_identity(tmp_path, case):
     from kkrunner.execution import ExecutionStatus

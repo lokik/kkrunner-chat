@@ -100,8 +100,8 @@ def test_file_comparison_reports_only_current_matching_content(tmp_path, case):
         assert version.is_current(local)
 
 
-@pytest.mark.parametrize("request_digests, shared_source", [(False, False), (True, True)])
-def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source):
+@pytest.mark.parametrize("request_digests, shared_source, disappear", [(False, False, False), (True, True, False), (False, False, True)])
+def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source, disappear):
     from .transfer_helpers import LoopbackFileTransfer
     from kkrunner.files.queries import file_digest
     from pathlib import Path
@@ -127,7 +127,10 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
         calls.append((list(paths), digest))
         result = query_target_files(LocalTarget(), paths, digest=digest)
         for path in sources:
-            Path(path).write_text("same")
+            if disappear:
+                Path(path).unlink()
+            else:
+                Path(path).write_text("same")
         return result
 
     def upload(target, pairs, **kwargs):
@@ -140,11 +143,15 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     monkeypatch.setattr(file_session_module, "_local_stat", observe_local)
     files = FileManifest(mapping=FileMapping(tmp_path, tmp_path))
     digests = dict.fromkeys(entries) if request_digests else {}
-    file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests)
+    from contextlib import nullcontext
+    with pytest.raises(FileNotFoundError) if disappear else nullcontext():
+        file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests)
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size")))]
     assert local_reads == list(sources)
     assert uploads == [(entry.local_path, path, request_digests) for path, entry in entries.items()]
     assert digests == ({path: file_digest(path) for path in entries} if request_digests else {})
+    if disappear:
+        assert all(Path(path).read_text() == "same" for path in entries)
 
 
 def test_input_comparison_does_not_retry_unstable_local_content(tmp_path, monkeypatch):

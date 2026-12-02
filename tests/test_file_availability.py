@@ -460,14 +460,17 @@ def test_output_exclusion_without_relevant_declarations_needs_no_alias_lookup(tm
     (False, False, "skipped"),
     (True, "input", "skipped"), (True, "uncollected", "skipped"),
 ])
-def test_local_pattern_without_collectable_members(tmp_path, required, excluded, expected):
-    pattern = str(tmp_path / "result-*.dat")
+@pytest.mark.parametrize("kind", ["pattern", "tree"])
+def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, required, excluded, expected, kind):
+    if kind == "tree" and excluded:
+        pytest.skip("Only file patterns can match excluded files")
+    pattern = str(tmp_path / ("result-*.dat" if kind == "pattern" else "tree"))
     path = tmp_path / "result-input.dat"
     if excluded:
         path.write_bytes(b"input")
     manifest = FileManifest(
         input_declarations=(FileEntry(str(path)),) if excluded == "input" else (),
-        outputs=OutputFiles(declarations=(FileEntry(pattern, kind="pattern", optional=not required, availability_state="pending"),),
+        outputs=OutputFiles(declarations=(FileEntry(pattern, kind=kind, optional=not required, availability_state="pending"),),
                             uncollected=(FileEntry(str(path)),) if excluded == "uncollected" else ()))
     found = discover_result_files(manifest)
     assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
@@ -476,6 +479,15 @@ def test_local_pattern_without_collectable_members(tmp_path, required, excluded,
         assert failed.availability_state == expected
         assert failed.availability_message is not None
         assert found.outputs.first_failed_file is failed
+        assert failed.kind == kind and failed.local_path == pattern
+        assert not found.outputs.entries
+        assert not any(entry.kind == kind for entry in found.namespace_entries())
+        assert found.with_outputs(found.outputs.publish_results(retry_failed=True)) is found
+        from kkrunner.files import availability
+        def unexpected(*args, **kwargs):
+            pytest.fail("A failed expansion is not a new discovery request")
+        monkeypatch.setattr(availability, "discover_members", unexpected)
+        assert discover_result_files(found) is found
     else:
         assert not found.outputs.failed_declarations
     if excluded:
@@ -669,27 +681,6 @@ def test_stream_publication_does_not_resolve_same_spelling_pattern(tmp_path, mat
         assert found.outputs.availability_state == "failed"
         assert found.outputs.availability_message == output.availability_message
 
-
-
-@pytest.mark.parametrize("kind", ["pattern", "tree"])
-def test_failed_expansion_is_not_a_concrete_member_or_retry_candidate(tmp_path, monkeypatch, kind):
-    from kkrunner.files import availability
-
-    path = tmp_path / ("result-*.dat" if kind == "pattern" else "tree")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(path, kind=kind),)))
-    failed = discover_result_files(files)
-    diagnostic, = failed.outputs.failed_declarations
-    assert diagnostic.kind == kind
-    assert diagnostic.local_path == str(path)
-    assert diagnostic.availability_state == "failed"
-    assert failed.outputs.first_failed_file is diagnostic
-    assert not failed.outputs.entries
-    assert not tuple(failed.namespace_entries())
-    assert failed.with_outputs(failed.outputs.publish_results(retry_failed=True)) is failed
-    def unexpected(*args, **kwargs):
-        pytest.fail("A failed expansion is not a new discovery request")
-    monkeypatch.setattr(availability, "discover_members", unexpected)
-    assert discover_result_files(failed) is failed
 
 
 @pytest.mark.parametrize("outcome,phase,code,expected", [
