@@ -259,10 +259,13 @@ def test_failed_slurm_batch_releases_all_waiters_without_stopping_shared_loop(mo
 
     async def exercise():
         target = LocalTarget()
-        errors = await asyncio.gather(
-            *(waits.follow_slurm(target, handle(str(i)), lambda *_: None) for i in (1, 2)),
-            return_exceptions=True,
-        )
+        async def observe(i):
+            try:
+                return await waits.follow_slurm(target, handle(str(i)), lambda *_: None)
+            except (ValueError, SystemExit) as exc:
+                return exc
+
+        errors = await asyncio.gather(observe(1), observe(2))
         if invalid == "base_exception":
             assert all(isinstance(exc, SystemExit) and exc.code == 42 for exc in errors)
         else:
