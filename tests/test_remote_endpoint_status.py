@@ -1,6 +1,5 @@
 """Backend execution status and recovery remain separate from client file transfer."""
 
-from kkrunner.backends.contracts import decode_reply
 from kkrunner.files import FileMapping
 
 from tests._helpers import named_outputs
@@ -96,35 +95,28 @@ def test_slurm_explicit_and_historical_status_join_live_poll(monkeypatch):
 
 
 @pytest.mark.parametrize("from_start", [False, True])
-def test_read_only_live_follow_uses_saved_execution_and_streams(monkeypatch, from_start):
+def test_read_only_confirmed_follow_needs_no_native_backend(monkeypatch, from_start):
     from dataclasses import replace
     from kkrunner.files.manifest import FileEntry
-    from kkrunner.runs.observation import follow_record
+    from kkrunner.runs.observation import follow_record, record_facts
 
-    record = _run("native")
-    stream = FileEntry(local_path="/local/case/out", remote_path="/work/case/out")
-    record = replace(record, files=replace(
-        record.files, outputs=replace(record.files.outputs, entries=(stream,), stdout_index=0),
-    ))
-    received = []
+    record = _run(None, backend="old-backend")
+    record = replace(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.COLLECTING,
+        files=replace(record.files, outputs=named_outputs(
+            concrete=True, stdout=FileEntry(local_path="/local/case/out", remote_path="/work/case/out"),
+        )))
+    seen = []
 
-    async def follow(target, operation, identity, on_output, **options):
-        assert target is record.execution.target
-        assert operation.method == "follow"
-        assert identity == record.execution.backend_id
-        assert options == {
-            "subscription": None, "stdout_path": "/work/case/out", "stderr_path": None,
-            "stdout_offset": 0 if from_start else None, "stderr_offset": None,
-        }
-        on_output(b"output", "out")
-        return decode_reply({"state": "finished", "return_code": 0, "output_drained": True})
+    async def follow(target, operation, identity, receive, **options):
+        assert from_start and operation.backend is None and identity is True
+        assert options["stdout_path"] == "/work/case/out" and options["stdout_offset"] == 0
+        receive(b"output", "out", offset=0)
+        return options["decode"]({"output_drained": True})
 
     monkeypatch.setattr(SshTarget, "follow", follow)
-    facts = follow_record(record, lambda data, kind: received.append((kind, data)), from_start=from_start)
-    assert facts == {"state": "finished", "return_code": 0, "failure_phase": None,
-                     "error": None, "output_drained": True}
-    assert received == [("out", b"output")]
-    assert record.state == RunState.RUNNING
+    facts = follow_record(record, lambda data, kind: seen.append((data, kind)), from_start=from_start)
+    assert facts == dict(record_facts(record), **({"output_drained": True} if from_start else {}))
+    assert seen == ([(b"output", "out")] if from_start else [])
 
 
 @pytest.mark.parametrize("reason", ["terminal", "unsubmitted", "unavailable", "unsupported"])
