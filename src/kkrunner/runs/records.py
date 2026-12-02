@@ -679,23 +679,15 @@ class RunStore:
                 return latest
             return self._write_unlocked(updated, data=updated.to_dict(), previous_path=previous_path)
 
-    def forget(self, run, *, force=False):
-        """Forget persisted metadata, never the running process or result files.
+    def forget(self, run, *, force=False, _submission_locked=False):
+        """Forget history, never the running process or result files.
 
-        Force permits removal of active history, including an explicitly
-        selected unreadable active file. Updates never recreate missing records.
-        """
-        with self.submission_lock():
-            return self.forget_under_submission_lock(run, force=force)
-
-    def forget_under_submission_lock(self, run, *, force=False):
-        """Forget a run while the caller holds this store's submission lock.
-
-        Project deletion already holds the lock for the entire project/history
-        operation. Reuse normal record deletion without reacquiring that lock.
+        Project deletion already holds the submission lock for the batch.
+        Other callers acquire it before the per-record lock.
         """
         if type(force) is not bool:
             raise TypeError("force must be a bool")
+        submission = nullcontext() if _submission_locked else self.submission_lock()
         if isinstance(run, CorruptRunRecord):
             if not force:
                 raise ValueError("Discarding corrupt history requires force=True")
@@ -707,11 +699,11 @@ class RunStore:
                 lock = FileLock(self._run_lock_path(path.stem))
             except ValueError:
                 lock = nullcontext()  # No run can own an invalid ID.
-            with lock:
+            with submission, lock:
                 durable_unlink(path)
             return path
         run_id = run if isinstance(run, str) else run.id
-        with self._locked_record(run_id) as (path, record):
+        with self._locked_record(run_id, submission=submission) as (path, record):
             validate_forget(record, run, force=force)
             durable_unlink(path)
             return record
@@ -721,12 +713,12 @@ class RunStore:
             return record
 
     @contextmanager
-    def _locked_record(self, run_id):
-        """Keep lookup, decoding and the caller's operation under one per-ID lock."""
+    def _locked_record(self, run_id, *, submission=None):
+        """Validate identity before acquiring locks, then keep the record transaction under its lock."""
         lock_path = self._run_lock_path(run_id)
         if not self.directory.is_dir():
             raise FileNotFoundError(run_id)
-        with FileLock(lock_path):
+        with (nullcontext() if submission is None else submission), FileLock(lock_path):
             path = self._path_for_id(run_id)
             yield path, self._decode(path)
 
