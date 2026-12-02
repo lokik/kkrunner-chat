@@ -7,7 +7,7 @@ from dataclasses import replace
 from itertools import chain
 from threading import Lock
 
-from kkrunner.files.paths import file_references
+from kkrunner.files.paths import file_references, is_canonical_path
 from kkrunner.files.transport import requires_file_transfer
 from kkrunner.execution import RunFileState, RunState
 from kkrunner.runs.conflicts import (
@@ -181,26 +181,21 @@ class RunManager:
         returns. Unrelated submissions remain possible. Other processes cannot
         see the temporary reservation; no run is added to history.
         """
+        remote = remote_of is not None
+        if remote and not requires_file_transfer(remote_of.execution.target, shared_filesystem=remote_of.files.shared_filesystem):
+            raise ValueError("File mutation requires a separate target filesystem")
         entries = tuple(entries)
-        if remote_of is None:
-            if any(entry.local_path is None or entry.remote_path is not None for entry in entries):
-                raise ValueError("File mutation requires absolute local paths")
-            scope = FileReservation(
-                local=(frozenset(), file_references(entries)),
-            )
-            owner = None
-        else:
-            execution = remote_of.execution
-            if not requires_file_transfer(execution.target, shared_filesystem=remote_of.files.shared_filesystem):
-                raise ValueError("File mutation requires a separate target filesystem")
-            if any(entry.remote_path is None or entry.local_path is not None
-                   for entry in entries):
-                raise ValueError("Remote file mutation requires remote-only paths")
-            scope = FileReservation(
-                target=(frozenset(), file_references(entries, remote=True)),
-                namespace=filesystem_namespace(remote_of),
-            )
+        if any((entry.local_path if remote else entry.remote_path) is not None
+               or not is_canonical_path(entry.remote_path if remote else entry.local_path, remote=remote)
+               for entry in entries):
+            raise ValueError("File mutation requires canonical absolute paths on one filesystem")
+        accesses = (frozenset(), file_references(entries, remote=remote))
+        if remote:
+            scope = FileReservation(target=accesses, namespace=filesystem_namespace(remote_of))
             owner = store_for(remote_of, self.store)
+        else:
+            scope = FileReservation(local=accesses)
+            owner = None
         with self._scoped_reservation(scope, owner=owner):
             yield
 

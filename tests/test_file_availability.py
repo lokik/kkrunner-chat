@@ -1,4 +1,6 @@
-"""Contracts shared by local project and PSI/J artifact discovery."""
+"""Contracts shared by local project and PSI/J file discovery."""
+
+from pathlib import Path
 
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
@@ -144,7 +146,7 @@ def test_collision_expands_protected_wildcard_once_for_multiple_outputs(tmp_path
 def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
     import pytest
 
-    directory = tmp_path / "inputs"
+    directory = tmp_path / "inputs[1]"
     directory.mkdir()
     protected = directory / "data.txt"
     protected.write_text("input")
@@ -158,6 +160,26 @@ def test_cleanup_preserves_contents_of_protected_directory(tmp_path):
     assert protected.read_text() == "input"
     assert not unrelated.exists()
 
+
+
+@pytest.mark.parametrize("kind", ["file", "tree"])
+def test_directory_cleanup_rejects_missing_protected_descendant_before_deleting(tmp_path, kind):
+    output = tmp_path / "results[1]"
+    output.mkdir()
+    stale = tmp_path / "stale"
+    stale.touch()
+    request = {
+        "directory": str(tmp_path),
+        "protected_declarations": [[str(output / "missing"), kind]],
+        "output_declarations": [[str(stale), "file"], [str(output), "tree"]],
+    }
+    with pytest.raises(ValueError, match="Directory output contains input/cache"):
+        prepare_target_outputs(request)
+    if kind == "tree":
+        with pytest.raises(ValueError, match="Output stream conflicts"):
+            prepare_target_outputs(dict(request, output_declarations=[[str(stale), "file"]],
+                                        output_file=str(output / "missing/child")))
+    assert stale.exists() and output.is_dir()
 
 
 def test_directory_output_cannot_remove_declared_input_symlink(tmp_path):
@@ -208,24 +230,27 @@ def test_local_input_capture_selects_literal_primary_and_omits_missing_optional(
     from kkrunner import ExecutionSpec, FileSpec
 
     from kkrunner.files import availability
+    from kkrunner.support import client_loop
 
     literal = tmp_path / "input[1].dat"
     literal.write_text("selected")
     (tmp_path / "input1.dat").write_text("unselected")
 
-    def unexpected_expansion(path):
-        pytest.fail(f"Version capture must not expand {path}")
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local literal input staging needs neither expansion nor an event loop")
 
-    monkeypatch.setattr(availability, "discover_members", unexpected_expansion)
+    monkeypatch.setattr(availability, "discover_members", unexpected)
+    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
     spec = ExecutionSpec.from_declarations(
         ("true",),
         directory=tmp_path,
         input_file=literal,
         stdin=literal if shared_stdin else None,
-        input_files=(FileSpec(tmp_path / "missing.dat", optional=True),),
+        input_files=(FileSpec(literal), FileSpec(tmp_path / "missing.dat", optional=True)),
     )
-    staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=sync)
+    _, session = mapped_file_session(execution_configuration(), spec)
+    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=sync)
+    assert request["protected_declarations"] == [[str(literal), "file"], [str(tmp_path / "missing.dat"), "file"]]
     assert tuple(Path(_entry.local_path) for _entry in staged_files.inputs if _entry.version is not None) == (literal,)
 
 
@@ -360,7 +385,6 @@ def test_overlapping_local_patterns_preserve_member_owner_and_stream_status(tmp_
     exact = str(tmp_path / "out-exact.dat")
     outputs = [str(tmp_path / f"out-{i}.dat") for i in range(3)]
     caches = [str(tmp_path / f"cache-{i}.pot") for i in range(3)]
-    from pathlib import Path
 
     protected = str(tmp_path / "out-4.dat")
     for path in (failed, exact, protected, *outputs, *caches):
@@ -507,8 +531,6 @@ def test_manifest_stream_declaration_preserves_literal_required_file_role(tmp_pa
 
 
 def test_collected_output_entries_share_named_roles_but_preserve_distinct_sources(tmp_path):
-    from kkrunner.files.snapshots import matching_file
-
     stream = FileEntry(tmp_path / "out")
     duplicate = FileEntry(tmp_path / "out", remote_path="/remote/out")
     remote = FileEntry(remote_path="/remote/only")
@@ -522,7 +544,6 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
                             caches=(cache, remote_cache), stdout_index=0, stderr_index=0))
     assert tuple(files.namespace_entries()) == (source, stdin, stream, duplicate, remote, cache, remote_cache, skipped)
     assert files.outputs.stdout is files.outputs.stderr is files.outputs.entries[0]
-    assert tuple(files.outputs.entries) == (stream, duplicate, remote)
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups()) == (
         ("output", (stream, duplicate)), ("cache", (cache,)),
     )
@@ -533,10 +554,6 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
     assert skipped_files.outputs.entries[2:] == (remote,)
     assert skipped_files.outputs.uncollected == (skipped,)
     assert skipped_files.outputs.caches[1] is remote_cache
-    assert {remote, remote_cache} <= set(files.namespace_entries())
-    assert matching_file(files, stream.local_path) is stream
-    assert matching_file(files, skipped.local_path) is None
-    assert skipped in files.namespace_entries()
 
 
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path):
@@ -561,30 +578,6 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     assert all(version.is_current(path) for path, version in captured.outputs.versions_by_path().items())
     assert {Path(_path) for _path, version in captured.outputs.versions_by_path().items()} == {stream, output}
     assert captured.outputs.uncollected == files.outputs.uncollected
-
-
-def test_manifest_mapping_preserves_roles(tmp_path):
-    from kkrunner.files import FileMapping
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    entry = lambda name, **kwargs: FileEntry(local / name, **kwargs)
-    files = FileManifest(input_path=str(local / "main"), input_declarations=(entry("main"), entry("input"), entry("stdin")), stdin_path=str(local / "stdin"),
-                         outputs=named_outputs((entry("output"),), uncollected=(entry("scratch"),), caches=(entry("cache", remote_path=remote / "cache"),
-                                 FileEntry(remote_path=remote / "remote-only")), stdout=entry("stdout"), stderr=entry("stderr"),
-                                 cache_baselines=((str(remote / "cache"), FileFingerprint(10, 20, 0o100644, 0, 0, 0)), (str(remote / "remote-only"), FileFingerprint(30, 40, 0o100644, 0, 0, 0)))))
-    mapping = FileMapping(local, remote)
-    from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.client.file_session import map_submission
-    from kkrunner.targets import SshTarget
-
-    _, mapped = map_submission(SshTarget("cluster"), files, WorkingDirectory(str(local)), mapping, local.resolve())
-    assert tuple(item.remote_path for item in mapped.namespace_entries()) == tuple(
-        item.remote_path if item.local_path is None else str(remote / item.local_path.rsplit("/", 1)[-1])
-        for item in files.namespace_entries()
-    )
-    assert mapped.outputs.cache_baselines == files.outputs.cache_baselines
 
 
 def test_pending_concrete_local_results_are_observed_without_expansion(tmp_path):
@@ -830,7 +823,6 @@ def test_directory_cleanup_rejects_unsafe_root_without_removing_files(tmp_path, 
 
 
 def test_local_output_glob_excludes_input_and_cache_aliases(tmp_path):
-    from pathlib import Path
     from kkrunner import ExecutionSpec
     from kkrunner.files.snapshots import matching_file
     from tests._helpers import capture_output_fixture

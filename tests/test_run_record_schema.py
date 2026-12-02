@@ -139,6 +139,27 @@ def test_empty_output_membership_round_trips_independently_of_publication():
         assert FileManifest.from_dict(json.loads(json.dumps(asdict(files)))) == files
 
 
+@pytest.mark.parametrize("field, name", [
+    ("local_path", "relative"), ("local_path", "/local/../input"),
+    ("remote_path", "~/input"), ("remote_path", "/remote/../input"),
+    ("input_path", "relative"), ("stdin_path", "/local/../input"),
+])
+def test_file_decoder_rejects_noncanonical_names(field, name):
+    from dataclasses import asdict
+
+    data = asdict(FileManifest(input_declarations=(FileEntry("/local/input", "/remote/input"),),
+                               input_path="/local/input", stdin_path="/local/input"))
+    if field in ("local_path", "remote_path"):
+        data["input_declarations"][0][field] = name
+    else:
+        data[field] = name
+        with pytest.raises(ValueError, match="literal input declaration"):
+            FileManifest.from_dict(data)
+        data["input_declarations"] = None
+    with pytest.raises(ValueError, match="canonical absolute pathname"):
+        FileManifest.from_dict(data)
+
+
 def test_unmaterialized_output_cannot_be_captured_on_decode():
     from dataclasses import asdict
 
@@ -163,7 +184,7 @@ def test_materialized_input_rejects_unexpanded_member_on_decode():
     from dataclasses import asdict
 
     data = asdict(FileManifest(input_declarations=None))
-    data["input_members"] = [asdict(FileEntry("*.dat", kind="pattern"))]
+    data["input_members"] = [asdict(FileEntry("/local/*.dat", kind="pattern"))]
     with pytest.raises(ValueError, match="require literal"):
         FileManifest.from_dict(data)
 

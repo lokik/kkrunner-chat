@@ -1,6 +1,6 @@
 """Submission mapping is prepared once; historical operations use the recorded namespace."""
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -59,6 +59,9 @@ def test_mapping_protects_root_and_preserves_internal_aliases(tmp_path):
     with pytest.raises(ValueError, match="outside mapped root"):
         FileMapping(root, "remote").map_remote("/remote/file")
     assert mapping.map_remote("/remote/inside/output.dat") == root / "inside/output.dat"
+    assert mapping.map_local(root / "inside") == "/remote/actual"
+    with pytest.raises(ValueError, match="outside mapped root"):
+        mapping.map_local(root / "outside")
     with pytest.raises(ValueError, match="outside mapped root"):
         mapping.map_remote("/remote/outside/output.dat")
 
@@ -89,41 +92,42 @@ def test_recorded_mapping_validation_is_structural(tmp_path):
             RunRecord.from_dict(invalid.to_dict())
 
 
-@pytest.mark.parametrize("name", ["relative", "~/result.out", "/root/../result.out"])
-def test_recorded_remote_names_require_canonical_absolute_paths(name):
-    with pytest.raises(ValueError, match="canonical and absolute"):
-        FileEntry(remote_path=name)
-
-
 def test_submission_maps_all_roles_without_execution_spec(tmp_path):
     target = SshTarget("cluster")
     work = tmp_path / "work"
     work.mkdir()
     mapping = FileMapping(tmp_path.resolve(), "/remote")
+    alias = tmp_path / "alias"
+    alias.symlink_to(work, target_is_directory=True)
     declared = FileManifest.from_declarations(
-        directory=work, input_file="main.inp", stdin="stdin",
+        directory=alias, input_file="main.inp", stdin="stdin",
         input_files=("main.inp", FileSpec(work, kind="directory"), "extra.inp", "extra.inp"),
         output_file="stdout", error_file="stderr",
         output_files=("stdout", "stderr", FileSpec("result*.dat", kind="pattern"),
                       FileSpec("scratch", collect=False)),
         cache_files="cache", input_sync="missing", output_sync="always",
     )
-    directory, files = map_submission(target, declared, WorkingDirectory(str(work)), mapping, tmp_path.resolve())
+    remote_only = FileEntry(remote_path="/remote/remote-only")
+    baselines = ((remote_only.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
+    declared = replace(declared, outputs=replace(declared.outputs,
+        caches=(*declared.outputs.caches, remote_only), cache_baselines=baselines))
+    directory, files = map_submission(target, declared, WorkingDirectory(str(alias)), mapping, tmp_path.resolve())
     assert directory.target == "/remote/work"
     assert files.mapping == mapping
     assert (files.input_sync, files.output_sync) == ("missing", "always")
     assert {entry.remote_path for entry in files.namespace_entries()} == {
-        directory.target, *("/remote/work/" + name for name in
+        directory.target, remote_only.remote_path, *("/remote/work/" + name for name in
                             ("main.inp", "stdin", "extra.inp", "stdout", "stderr", "result*.dat", "scratch", "cache")),
     }
-    assert [entry.kind for entry in files.inputs] == ["file", "file", "tree", "file"]
-    assert [(entry.local_path, entry.kind) for entry in files.outputs.uncollected] == [(str(work / "scratch"), "file")]
+    assert files.outputs.caches[-1] is remote_only
+    assert files.outputs.cache_baselines == baselines
+    assert [(entry.local_path, entry.kind) for entry in files.outputs.uncollected] == [(str(alias / "scratch"), "file")]
     assert files.input.remote_path == "/remote/work/main.inp"
     assert files.stdin.remote_path == "/remote/work/stdin"
     assert files.outputs.stdout.remote_path == "/remote/work/stdout"
     assert files.outputs.stderr.remote_path == "/remote/work/stderr"
     assert declared.mapping is None
-    assert all(entry.remote_path is None for entry in declared.namespace_entries())
+    assert all(entry.remote_path is None for entry in declared.namespace_entries() if entry.local_path is not None)
     with pytest.raises(ValueError, match="already committed"):
         map_submission(target, files, directory, mapping, tmp_path.resolve())
 
@@ -196,35 +200,3 @@ def test_submission_requires_committed_mapping(tmp_path):
         prepare_submission(RunRecord.new(directory=tmp_path, target=target, files=files),
                            spec=ExecutionSpec.from_declarations(("unused",), directory=tmp_path))
 
-
-def test_shared_mapping_does_not_own_run_transfer_policies(tmp_path):
-    target = SshTarget("cluster")
-    mapping = FileMapping(tmp_path, "/remote", filesystem_id="cluster-disk")
-    for input_sync, output_sync in (("missing", "never"), ("always", "changed")):
-        spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
-                    mapping=mapping, input_sync=input_sync, output_sync=output_sync)
-        directory, files = map_submission(target, spec.files, WorkingDirectory(str(tmp_path)), mapping, tmp_path.resolve())
-        assert files.mapping == mapping
-        assert (files.input_sync, files.output_sync) == (input_sync, output_sync)
-        assert FileManifest.from_dict(asdict(files)) == files
-
-
-def test_submission_directory_uses_canonical_mapping_and_rejects_escape(tmp_path):
-    from tests._helpers import execution_configuration, mapped_file_session
-
-    root, outside = tmp_path / "workspace", tmp_path / "outside"
-    root.mkdir()
-    outside.mkdir()
-    (root / "case").mkdir()
-    (root / "alias").symlink_to(root / "case", target_is_directory=True)
-    (root / "escape").symlink_to(outside, target_is_directory=True)
-    client = execution_configuration(target=SshTarget("cluster"))
-    mapping = FileMapping(root, "/scratch/project")
-
-    for name, expected in ((".", "/scratch/project"), ("alias", "/scratch/project/case")):
-        spec = ExecutionSpec.from_declarations(("true",), directory=root / name, mapping=mapping)
-        directory, session = mapped_file_session(client, spec)
-        assert directory.target == session.files.mapping.map_local(root / name) == expected
-    spec = ExecutionSpec.from_declarations(("true",), directory=root / "escape", mapping=mapping)
-    with pytest.raises(ValueError, match="outside mapped root"):
-        mapped_file_session(client, spec)

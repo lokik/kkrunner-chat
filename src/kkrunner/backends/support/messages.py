@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import List, Optional, TypedDict
 
 from kkrunner.execution import RunState, validate_command, validate_mpi_options
+from kkrunner.files.paths import is_canonical_path
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -79,15 +80,11 @@ RecoveryReply = Optional[RecoveryReceipt]
 
 
 @portable
-@depends_on(validate_command, validate_mpi_options)
+@depends_on(validate_command, validate_mpi_options, is_canonical_path)
 def validate_request(request):
     """Check prepared target values without changing their meaning or copying them."""
-    import os
-
     def path(value):
-        if not isinstance(value, str) or not value:
-            raise ValueError("Target file paths must be nonempty strings")
-        if not os.path.isabs(value) or os.path.normpath(value) != value:
+        if not is_canonical_path(value):
             raise ValueError("Target file paths must be canonical absolute paths")
 
     path(request["directory"])

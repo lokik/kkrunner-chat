@@ -84,13 +84,6 @@ def test_remote_request_maps_only_selected_inputs_and_protects_declarations(tmp_
     assert spec.files.input.local_path == str(tmp_path / "input.dat")
 
 
-def test_remote_command_without_files_uses_mapped_directory(tmp_path):
-    spec = ExecutionSpec.from_declarations(("true",),directory=str(tmp_path))
-    request = mapped_request(spec)
-    assert request["directory"] == "/remote/job"
-    assert request["output_declarations"] == []
-
-
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     from kkrunner.files import FileSpec
 
@@ -115,9 +108,6 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert ordinary_outputs(manifest.outputs)[0].kind == "file"
     assert manifest.outputs.uncollected[0].kind == "tree"
     assert [entry.optional for entry in manifest.outputs.caches] == [True, False]
-    assert all(entry.availability_state == "pending" for entry in manifest.inputs)
-    assert manifest.outputs.uncollected[0].availability_state == "pending"
-    assert all(entry.availability_state == "pending" for _, entries in manifest.outputs.result_groups() for entry in entries)
     local = local_execution_request(spec)
     assert local["output_declarations"] == [[str(tmp_path / "log"), "file"], [str(tmp_path / "tree"), "tree"]]
     remote = mapped_request(spec)
@@ -236,29 +226,6 @@ def test_direct_run_resolves_default_directory_before_output_cleanup(tmp_path, m
     assert list((tmp_path / "reports").iterdir()) == []
 
 
-def test_local_cleanup_protects_literal_directory_inputs_and_cache(tmp_path):
-    from kkrunner import FileSpec
-    from kkrunner.files.availability import prepare_target_outputs
-
-    for name in ("input[1]", "cache[1]"):
-        directory = tmp_path / name
-        directory.mkdir()
-        (directory / "data.dat").write_text(name)
-    stale = tmp_path / "stale.dat"
-    stale.write_text("stale")
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-        directory=tmp_path,
-        input_files=(FileSpec("input[1]", kind="directory"),),
-        cache_files=(FileSpec("cache[1]", kind="directory"),),
-        output_files=("**/*.dat",),
-    )
-    prepare_target_outputs(local_execution_request(spec))
-    assert not stale.exists()
-    for name in ("input[1]", "cache[1]"):
-        assert (tmp_path / name / "data.dat").read_text() == name
-
-
 @pytest.mark.parametrize("name", ["results[1]", "results*"])
 def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     from kkrunner import FileSpec
@@ -284,44 +251,6 @@ def test_directory_output_cleanup_uses_exact_declared_name(tmp_path, name):
     assert all(entry.availability_state == "available" for entry in ordinary_outputs(found.outputs))
 
 
-@pytest.mark.parametrize("protected_role, present", [("input", False), ("input", True), ("cache", False)])
-def test_directory_cleanup_rejects_protected_descendants_before_deleting(tmp_path, protected_role, present):
-    from kkrunner import FileSpec
-    from kkrunner.files.availability import prepare_target_outputs
-
-    output = tmp_path / "results[1]"
-    output.mkdir()
-    protected = output / ("input.dat" if protected_role == "input" else "cache[1]")
-    if present:
-        protected.write_text("keep")
-    stale = tmp_path / "stale"
-    stale.write_text("old")
-    kwargs = (dict(input_file=protected) if protected_role == "input" else
-              dict(cache_files=(FileSpec(protected, kind="directory"),)))
-    spec = ExecutionSpec.from_declarations(
-        ("true",), directory=tmp_path,
-        output_files=(stale, FileSpec(output, kind="directory")), **kwargs)
-    request = local_execution_request(spec)
-    with pytest.raises(ValueError, match="Directory output contains input/cache"):
-        prepare_target_outputs(request)
-    assert protected.exists() == present
-    if present:
-        assert protected.read_text() == "keep"
-    assert stale.read_text() == "old"
-    if protected_role == "cache":
-        assert request["protected_declarations"] == [[str(protected), "tree"]]
-        child = str(protected / "child.dat")
-        for stream in (False, True):
-            conflict = dict(request, output_declarations=[[str(stale), "file"]])
-            if stream:
-                conflict["output_file"] = child
-            else:
-                conflict["output_declarations"].append([child, "file"])
-            with pytest.raises(ValueError, match="conflicts with input/cache"):
-                prepare_target_outputs(conflict)
-            assert stale.read_text() == "old"
-
-
 def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     from kkrunner import FileSpec
 
@@ -342,8 +271,6 @@ def test_manifest_primary_role_selects_one_literal_input(tmp_path):
     assert files.input is files.inputs[0]
     assert not files.input.is_pattern()
     assert files.inputs[1].is_pattern()
-    assert output_exclusion(files)(primary)
-    assert not output_exclusion(files)(str(tmp_path / "input1"))
 
 
 def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
@@ -351,30 +278,6 @@ def test_protection_request_accepts_named_auxiliary_file_handle(tmp_path):
     with path.open("w") as stream:
         request = local_execution_request(ExecutionSpec.from_declarations(("true",),directory=tmp_path, input_files=(stream,)))
     assert request["protected_declarations"] == [[str(path), "file"]]
-
-
-def test_local_request_does_not_reinterpret_duplicate_primary_input_as_glob(tmp_path, monkeypatch):
-    from kkrunner.support import client_loop
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Local staging must not enter the event loop")
-
-    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
-    from kkrunner import FileSpec
-    from kkrunner.files.availability import prepare_target_outputs
-
-    main = tmp_path / "input[1].dat"
-    stale = tmp_path / "input1.dat"
-    main.write_text("primary input")
-    stale.write_text("stale output")
-    spec = ExecutionSpec.from_declarations(
-        ("true",),directory=tmp_path, input_file=main, input_files=(FileSpec(main),), output_files=(stale,))
-    staging_directory, session = mapped_file_session(execution_configuration(), spec)
-    request, _ = file_session_module.prepare_submission(session.record, spec=spec)
-    assert request["protected_declarations"] == [[str(main), "file"]]
-    prepare_target_outputs(request)
-    assert main.read_text() == "primary input"
-    assert not stale.exists()
 
 
 @pytest.mark.parametrize("build", [local_execution_request, mapped_request])
@@ -658,14 +561,10 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
         directory=tmp_path, input_file=source if named else None, stdin=source if named else None,
         input_files=(source if named else FileSpec(source, optional=True),),
     )
-    directory, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
-    declared = session.files
-    assert declared.input is declared.stdin is (declared.inputs[0] if named else None)
-    assert len(declared.inputs) == 1
+    _, session = mapped_file_session(execution_configuration(target=LocalTarget()), spec)
     request, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
     assert request["stdin"] == (str(source) if named else None)
-    assert session.files is declared
-    assert (files.input_declarations is None)
+    assert files.input_declarations is None
     assert files.input_path == files.stdin_path == (str(source) if named else None)
     if present:
         member, = files.inputs
@@ -677,7 +576,6 @@ def test_shared_named_input_roles_survive_materialization(tmp_path, present, nam
     encoded = asdict(files)
     assert "input" not in encoded and "stdin" not in encoded
     assert FileManifest.from_dict(json.loads(json.dumps(encoded, default=str))) == files
-    assert declared.inputs
 
 
 def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):

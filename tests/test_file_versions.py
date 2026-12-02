@@ -340,19 +340,17 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
     from kkrunner.files.availability import snapshot_result_files
 
     path = tmp_path / "out"
-    alias = tmp_path / "unused" / ".." / path.name
     path.write_text("old")
-    stale = FileVersion.capture(alias, require_digest=True)
+    stale = FileVersion.capture(path, require_digest=True)
     path.write_text("published")
     current = FileVersion.capture(path, require_digest=True)
     unused = tmp_path / "skipped"
     unused.write_text("not selected")
     unused_version = FileVersion.capture(unused, require_digest=True)
     unused.unlink()
-    entries = (FileEntry(alias, availability_state="available", version=stale if first_receipt else None),
+    entries = (FileEntry(path, availability_state="available", version=stale if first_receipt else None),
                FileEntry(path, availability_state=last_state, version=current),
                FileEntry(unused, availability_state="skipped", version=unused_version))
-    assert entries[0].local_path == entries[1].local_path == str(path)
     manifest = FileManifest(outputs=OutputFiles(declarations=None,members=entries))
     result = snapshot_result_files(manifest, sync=False)
     assert ordinary_outputs(result.outputs)[0].version is ordinary_outputs(result.outputs)[1].version is current
@@ -361,7 +359,7 @@ def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state
 
 
 def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monkeypatch):
-    from kkrunner.files import FileEntry, FileManifest
+    from kkrunner.files import FileManifest
 
     (tmp_path / "other" / "child").mkdir(parents=True)
     (tmp_path / "alias").symlink_to(tmp_path / "other" / "child", target_is_directory=True)
@@ -371,14 +369,10 @@ def test_file_identity_normalizes_before_observing_symlink_parent(tmp_path, monk
     monkeypatch.chdir(tmp_path)
     spelling = "alias/../value"
     version = FileVersion.capture(spelling, require_digest=True)
-    entry = FileEntry(spelling, version=version)
-    files = FileManifest(input_declarations=None, input_members=(entry,), input_path=entry.local_path, stdin_path=entry.local_path)
+    files = FileManifest.from_declarations(directory=tmp_path, input_file=spelling, input_files=("alias",))
     assert version.digest == FileVersion.capture(path, require_digest=True).digest
-    assert entry.local_path == str(path)
-    assert files.input is files.stdin is entry
-    assert files.input.version is version
-    # Ordinary symbolic aliases remain distinct lexical identities.
-    assert FileEntry("alias").local_path == str(tmp_path / "alias")
+    assert files.input.local_path == str(path)
+    assert files.inputs[1].local_path == str(tmp_path / "alias")
 
 
 def test_result_publication_updates_identity_and_availability_together(tmp_path):

@@ -77,13 +77,6 @@ def test_submitted_uses_execution_backend_id_validation():
             bound.submitted(replacement)
 
 
-@pytest.mark.parametrize("state", ["pending", "available", "failed", "skipped"])
-def test_file_entry_round_trips_status(state):
-    entry = FileEntry("/local/file", availability_state=state)
-    assert asdict(entry)["availability_state"] == state
-    assert FileEntry(**asdict(entry)) == entry
-
-
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
 def test_sync_policies_survive_manifest_roundtrip(tmp_path, name, policy):

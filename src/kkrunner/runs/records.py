@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import posixpath
 import re
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -18,6 +17,7 @@ if TYPE_CHECKING:
     from kkrunner.runs.stores import RunStoreProtocol
 
 from kkrunner.files.manifest import FileManifest
+from kkrunner.files.paths import is_canonical_path
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunFileState, RunState, merge_terminal_outcome
 from kkrunner.runs.metadata import freeze_metadata
 from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -88,12 +88,9 @@ class RunRecord:
         if target.is_local or not target.available:
             return
         mapping = self.files.mapping
-        if (mapping is None or not os.path.isabs(mapping.local_root or "")
-                or os.path.normpath(mapping.local_root) != mapping.local_root
-                or not posixpath.isabs(mapping.remote_root or "")
-                or not posixpath.isabs(self.execution.directory.remote or "")
-                or posixpath.normpath(mapping.remote_root) != mapping.remote_root
-                or posixpath.normpath(self.execution.directory.remote) != self.execution.directory.remote):
+        if (mapping is None or not is_canonical_path(mapping.local_root)
+                or not is_canonical_path(mapping.remote_root, remote=True)
+                or not is_canonical_path(self.execution.directory.remote, remote=True)):
             raise ValueError("Remote reservation requires a committed file mapping and working directory")
 
     @classmethod
