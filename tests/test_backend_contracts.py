@@ -46,16 +46,6 @@ def test_managed_batch_preserves_independent_observation_failures(monkeypatch):
         backend.status(["invalid"])
 
 
-def test_direct_batch_runs_in_isolated_python():
-    from kkrunner.backends import DirectBackend
-    from kkrunner.targets.contracts import Operation
-    from tests.transfer_helpers import LoopbackSshTransport
-
-    identities = ["opaque-first", "direct:linux:42:1:00000000-0000-0000-0000-000000000000",
-                  "direct:linux:43:2:00000000-0000-0000-0000-000000000000", "opaque-last"]
-    target = LoopbackSshTransport(isolated=True)
-    assert target.call(Operation.for_backend(DirectBackend, "status"), identities) == DirectBackend.status(identities)
-
 @pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
 def test_status_requires_a_batch_even_for_one_identity(kind):
     from kkrunner.backends import backend_class

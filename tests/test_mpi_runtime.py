@@ -45,7 +45,7 @@ def test_mpi_launcher_selection_and_probe_order(monkeypatch, tmp_path, slurm, av
     assert prepared_argv(monkeypatch, tmp_path, MpiSpec.from_value(True), *available) == (expected, "parallel")
 
 
-def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
+def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers(tmp_path):
     required = MpiSpec.from_value(True)
     automatic = MpiSpec.from_value("auto")
     explicit = MpiSpec.from_value(("custom-mpi", "--bind"))
@@ -61,6 +61,15 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
         MpiSpec(launcher=("custom-mpi",))
     with pytest.raises(ValueError, match="requires MPI"):
         MpiSpec(process_count=4)
+    launcher = tmp_path / "custom-mpi"
+    direct = MpiSpec(required=True, launcher=launcher)
+    assert MpiSpec.from_value(launcher) == direct
+    assert MpiSpec.from_value(str(launcher)) == direct
+    args = (launcher, "--bind")
+    assert MpiSpec.from_value(iter(args)) == MpiSpec(required=True, launcher=args)
+    assert MpiSpec.from_value(args).launcher == (str(launcher), "--bind")
+    with pytest.raises(ValueError, match="nonempty strings"):
+        MpiSpec.from_value((launcher, ""))
 
 
 @pytest.mark.parametrize("affinity", [None, {2, 7}, {3}])
@@ -118,36 +127,30 @@ def test_missing_mpi_launcher_respects_required_and_warning_policy(monkeypatch, 
             assert "without MPI" in warning
 
 
-@pytest.mark.parametrize("parallel", [False, True])
-def test_local_direct_mpi_stdin_selection_with_borrowed_stream(tmp_path, parallel):
+@pytest.mark.parametrize("parallel, named", [(False, False), (True, False), (True, True)])
+def test_local_direct_mpi_stdin_selection_and_protection(tmp_path, parallel, named):
     import io
     from kkrunner.backends import DirectBackend
 
     command = (sys.executable, "-c", "import sys; print(sys.stdin.read())")
     launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
+    source = tmp_path / "input.dat"
+    if named:
+        source.write_bytes(b"payload")
     spec = ExecutionSpec.from_declarations(
         command,
         mpi_argv=command,
         mpi=MpiSpec.from_value(launcher if parallel else False),
-        mpi_uses_stdin=False,stdin=io.BytesIO(b"payload"), output_file="out", error_file="err", directory=tmp_path)
+        mpi_uses_stdin=False, stdin=source if named else io.BytesIO(b"payload"),
+        output_files=("*.dat",) if named else (), output_file="out", error_file="err", directory=tmp_path)
     run = configured_run(execution_configuration(DirectBackend), spec, detached=False)
     assert run.run().return_code == 0
     assert spec.argv == command and spec.mpi_argv == command
     assert run.record.files.outputs.stdout.local_path == str(tmp_path / "out")
     assert run.record.files.outputs.stderr.local_path == str(tmp_path / "err")
     assert (tmp_path / "out").read_text() == ("\n" if parallel else "payload\n")
-
-
-def test_explicit_mpi_launcher_uses_common_path_normalization(tmp_path):
-    launcher = tmp_path / "custom-mpi"
-    direct = MpiSpec(required=True, launcher=launcher)
-    assert MpiSpec.from_value(launcher) == direct
-    assert MpiSpec.from_value(str(launcher)) == direct
-    args = (launcher, "--bind")
-    assert MpiSpec.from_value(iter(args)) == MpiSpec(required=True, launcher=args)
-    assert MpiSpec.from_value(args).launcher == (str(launcher), "--bind")
-    with pytest.raises(ValueError, match="nonempty strings"):
-        MpiSpec.from_value((launcher, ""))
+    if named:
+        assert source.read_bytes() == b"payload"
 
 
 def test_direct_mpi_fallback_warning_is_returned_to_client_once(monkeypatch, tmp_path):
@@ -170,17 +173,3 @@ def test_direct_mpi_fallback_warning_is_returned_to_client_once(monkeypatch, tmp
     assert (tmp_path / "out").read_text() == "serial\n"
 
 
-def test_direct_ignored_stdin_remains_protected(tmp_path):
-    from kkrunner.backends import DirectBackend
-
-    source = tmp_path / "input.dat"
-    source.write_text("original")
-    command = (sys.executable, "-c", "import sys; assert sys.stdin.read() == ''")
-    launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
-    spec = ExecutionSpec.from_declarations(
-        command, directory=tmp_path, stdin=source, output_files=("*.dat",),
-        mpi_argv=command, mpi=launcher, mpi_uses_stdin=False,
-    )
-    result = configured_run(execution_configuration(DirectBackend), spec, detached=False).run()
-    assert result.return_code == 0
-    assert source.read_text() == "original"
