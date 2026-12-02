@@ -485,7 +485,8 @@ def test_failed_control_close_still_retires_invocation(outcome, caplog):
 
 
 @pytest.mark.parametrize("terminal", [False, True])
-def test_interrupted_follow_keeps_only_confirmed_exit(terminal):
+@pytest.mark.parametrize("interruption", ["cancel", "control"])
+def test_interrupted_follow_keeps_only_confirmed_exit(terminal, interruption):
     from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation
 
@@ -500,15 +501,34 @@ def test_interrupted_follow_keeps_only_confirmed_exit(terminal):
             except asyncio.CancelledError:
                 await emit("terminal", facts)
 
-        task = asyncio.create_task(LocalTarget().follow(
+        from kkrunner.client.output import OutputObservers
+
+        class Target(LocalTarget):
+            async def open_call(self, *args, **kwargs):
+                call = await super().open_call(*args, **kwargs)
+
+                async def fail(command):
+                    raise RuntimeError("control failed")
+
+                if interruption == "control":
+                    call._write_control = fail
+                return call
+
+        subscription = OutputObservers()
+        task = asyncio.create_task(Target().follow(
             Operation.standalone(invoke), "saved", lambda *_: None,
+            subscription=subscription,
         ))
         await asyncio.wait_for(entered.wait(), 2)
-        task.cancel()
+        if interruption == "cancel":
+            task.cancel()
+        else:
+            subscription.add(lambda *_: None)
         if terminal:
             assert await asyncio.wait_for(task, 2) == facts
         else:
-            with pytest.raises(asyncio.CancelledError):
+            expected = asyncio.CancelledError if interruption == "cancel" else RuntimeError
+            with pytest.raises(expected):
                 await asyncio.wait_for(task, 2)
 
     asyncio.run(exercise())

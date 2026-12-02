@@ -50,11 +50,13 @@ class _FinishedCommand:
 
 
 async def observe_command(process, on_output):
-    call = open_framed_call(process, on_output, submitting=False)
-    try:
-        return await call.wait()
-    finally:
-        await call.close()
+    from kkrunner.targets import Target
+
+    class CommandTarget(Target):
+        async def open_call(self, operation, identity, on_output, **options):
+            return open_framed_call(process, on_output, **options)
+
+    return await CommandTarget().follow(None, None, on_output)
 
 
 def test_framed_transport_delivers_distinct_channels_without_diagnostic_leak():

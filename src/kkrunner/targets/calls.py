@@ -105,6 +105,22 @@ class Call:
         facts = self._receipt.result()
         return dict(facts, output_error=self._output_error) if self._output_error is not None else facts
 
+    async def follow(self, subscription=None, *, completion=None):
+        """Own an independent observation through transport retirement."""
+        try:
+            result = await self.wait(subscription, completion=completion)
+        except BaseException as error:
+            try:
+                received = await self.close()
+            except (Exception, asyncio.CancelledError):
+                logging.getLogger(__name__).warning("Observation cleanup failed", exc_info=True)
+            else:
+                if isinstance(error, (Exception, asyncio.CancelledError)) and self._confirmed():
+                    return received
+            raise
+        await self.close()
+        return result
+
     async def close(self):
         """Retire the invocation and return its reply if one survived."""
         error = None
@@ -116,7 +132,10 @@ class Call:
         finally:
             if not self._task.done():
                 self._task.cancel()
-                await asyncio.gather(self._task, return_exceptions=True)
+                try:
+                    await asyncio.gather(self._task, return_exceptions=True)
+                except asyncio.CancelledError as exc:
+                    error = error or exc
             task_error = None if self._task.cancelled() else self._task.exception()
         result = None
         if self._confirmed() or (not self._task.cancelled() and task_error is None):

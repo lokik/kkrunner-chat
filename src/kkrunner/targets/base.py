@@ -60,29 +60,7 @@ class Target:
             operation, identity, on_output, submitting=False, observe_only=True,
             output=enabled, **options,
         )
-        from kkrunner.backends.contracts import confirmed_response
-        import logging
-
-        facts = error = None
-        try:
-            facts = await call.wait(subscription, completion=completion)
-        except BaseException as exc:
-            error = exc
-
-        try:
-            retired = await call.close()
-            if isinstance(error, (Exception, asyncio.CancelledError)) and retired is not None:
-                if confirmed_response(retired):
-                    if not isinstance(error, asyncio.CancelledError):
-                        logging.getLogger(__name__).warning("Observation failed before native receipt: %s", error)
-                    return retired
-        except (Exception, asyncio.CancelledError):
-            if error is None and not confirmed_response(facts):
-                raise
-            logging.getLogger(__name__).warning("Observation cleanup failed", exc_info=True)
-        if error is not None:
-            raise error
-        return facts
+        return await call.follow(subscription, completion=completion)
 
     def run(self, argv, *, cwd=None, input=None, check=True):
         raise NotImplementedError
