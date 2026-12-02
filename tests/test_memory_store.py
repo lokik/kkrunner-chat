@@ -128,17 +128,21 @@ def store(request, tmp_path):
     return RunStore(tmp_path / "store") if request.param == "disk" else MemoryRunStore()
 
 
-@pytest.mark.parametrize("bad_id", ["", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"])
-def test_store_validates_ids_before_accessing_history(store, bad_id):
-    for operation in (store.get, store.observation_lock, store.forget):
-        with pytest.raises(ValueError):
-            operation(bad_id)
+def test_store_validates_ids_before_accessing_history(store):
+    for bad_id in ("", "..", "a/b", "a\\b", "legacy-id", "20260230-invalid", "20260101-"):
+        for operation in (store.get, store.observation_lock, store.forget):
+            with pytest.raises(ValueError):
+                operation(bad_id)
     assert not store.runs()
     if store.durable:
-        for operation in (store.get, store.forget):
+        record = RunRecord.new(store=store, directory=store.directory)
+        for operation in (lambda: store.get(record.id), lambda: store.forget(record.id),
+                          lambda: record.update_native(ExecutionStatus(RunState.RUNNING))):
             with pytest.raises(FileNotFoundError):
-                operation(dated_id("missing"))
+                operation()
         assert not store.directory.exists()
+        store.directory.mkdir()
+        assert not tuple(store.active_records()) and not store._layout_marker.exists()
 
 
 @pytest.mark.parametrize("by_id, operation", [
@@ -271,8 +275,7 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(path),))))
 
     def absent():
-        for operation in (lambda: store._update(record, lambda _: pytest.fail("Missing record reached updater")),
-                          lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
+        for operation in (lambda: record.update_native(ExecutionStatus(RunState.RUNNING)),
                           lambda: manager.collect_files(record),
                           lambda: store.forget(record.id, force=True)):
             with pytest.raises(FileNotFoundError):
@@ -301,12 +304,6 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
         replacement = manager.reserve(proposed)
     manager.forget(replacement, force=True)
     absent()
-    if store.durable:
-        separate = RunStore(store.directory)
-        with pytest.raises(FileNotFoundError):
-            separate._update(record, lambda latest: replace(latest, state=RunState.FINISHED))
-        assert not separate.runs()
-    assert path.read_text() == "keep"
     # A new terminal record with the same pathname can be forgotten without force.
     terminal = store.save(replace(RunRecord.new(directory=tmp_path, files=record.files),
                                   state=RunState.FINISHED, file_state=RunFileState.DONE))

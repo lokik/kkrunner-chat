@@ -100,7 +100,7 @@ def test_active_record_in_dated_history_is_rejected(tmp_path):
         store.get(record.id)
     with pytest.raises(CorruptRunRecord, match="Unsupported unmarked run store"):
         store.runs(active=True)
-    assert path.read_bytes() == original
+    assert path.read_bytes() == original and not store._layout_marker.exists()
     assert _records(store) == {path}
 
 
