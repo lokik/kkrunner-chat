@@ -76,9 +76,6 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(
                 return None if reply == "missing" else {"remote_id": "existing-job"}
             saved = manager.store.get(submitting.id)
             assert saved.execution.backend_id == "existing-job"
-            if operation.method == "acknowledge_submission":
-                assert identity == submitting.execution.submission_key
-                return True
             assert operation.method == "status"
             assert identity == ["existing-job"]
             return [{"state": "queued"}]
@@ -94,7 +91,7 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(
                 "unsupported": RunState.UNKNOWN}[recovery]
     assert refreshed.state == expected
     assert refreshed.execution.backend_id == ("existing-job" if recovery == "known" else None)
-    assert calls == (["recover", "acknowledge_submission", "status"] if recovery == "known" else ["recover"])
+    assert calls == (["recover", "status"] if recovery == "known" else ["recover"])
     assert manager.store.get(submitting.id) == refreshed
     with pytest.raises(DuplicateSubmissionError):
         reserve_submitting(peer, replacement)
@@ -102,7 +99,7 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(
         reply = "known"
         recovered, = peer.refresh((refreshed,))
         assert (recovered.state, recovered.execution.backend_id) == (RunState.QUEUED, "existing-job")
-        assert calls == ["recover", "recover", "acknowledge_submission", "status"]
+        assert calls == ["recover", "recover", "status"]
     assert owner.acquire(blocking=False)
     owner.release()
 
@@ -140,7 +137,7 @@ def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, ba
     ({"state": "queued", "error": 123}, TypeError),
     (None, None),
 ])
-def test_recovered_identity_is_durable_before_ack_and_failed_status(tmp_path, monkeypatch, reply, error):
+def test_recovered_identity_is_durable_before_failed_status(tmp_path, monkeypatch, reply, error):
     client = execution_configuration(SupervisedBackend)
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = reserve_submitting(manager, _record(manager, client, tmp_path))
@@ -156,9 +153,6 @@ def test_recovered_identity_is_durable_before_ack_and_failed_status(tmp_path, mo
             return result
         saved = manager.store.get(record.id)
         assert saved.execution.backend_id == "late-job"
-        if operation.method == "acknowledge_submission":
-            assert identity == record.execution.submission_key
-            return True
         assert operation.method == "status" and identity == ["late-job"]
         assert reply is None
         raise ConnectionError("status unavailable")
@@ -167,13 +161,13 @@ def test_recovered_identity_is_durable_before_ack_and_failed_status(tmp_path, mo
     if error is not None:
         with pytest.raises(error):
             manager.refresh((record,))
-        assert calls == ["recover", "acknowledge_submission"]
+        assert calls == ["recover"]
         assert manager.store.get(record.id).state == RunState.SUBMITTING
     else:
         recovered, = manager.refresh((record,))
         assert recovered.state == RunState.UNKNOWN
         assert "status unavailable" in recovered.message
-        assert calls == ["recover", "acknowledge_submission", "status"]
+        assert calls == ["recover", "status"]
         assert manager.store.get(record.id) == recovered
     saved = manager.store.get(record.id)
     assert saved.execution.backend_id == "late-job"
@@ -280,9 +274,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
             return result
         saved = manager.store.get(record.id)
         assert saved.execution.backend_id == "native-job"
-        if method == "acknowledge_submission":
-            assert identity == record.execution.submission_key
-        elif method == "status":
+        if method == "status":
             assert identity == ["native-job"]
             return [terminal]
         elif method == "acknowledge":
@@ -310,7 +302,7 @@ def test_refresh_collects_recovered_remote_completion_according_to_policy(
     recovered, = manager.refresh((record,), retrieve_ended=retrieve_ended)
     assert recovered.state == RunState.FINISHED
     assert recovered.execution.backend_id == "native-job"
-    expected = ["recover", "acknowledge_submission"]
+    expected = ["recover"]
     if not with_status:
         expected.append("status")
     if retrieve_ended:
@@ -352,12 +344,8 @@ def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_p
                 return {"remote_id": "missing"}
             assert identity == supplied.execution.submission_key
             return {"remote_id": "supplied", "status": {"state": "running"}}
-        if operation.method == "acknowledge_submission":
-            record, backend_id = ((missing, "missing") if identity == missing.execution.submission_key
-                                  else (supplied, "supplied"))
-            assert manager.store.get(record.id).execution.backend_id == backend_id
-            return True
         assert operation.method == "status"
+        assert manager.store.get(supplied.id).execution.backend_id == "supplied"
         assert identity == ["known", "missing"]
         saved = manager.store.get(missing.id)
         assert saved.execution.backend_id == "missing"
@@ -375,4 +363,4 @@ def test_recovered_identities_without_status_join_the_normal_refresh_batch(tmp_p
         RunState.RUNNING, RunState.QUEUED, RunState.RUNNING, RunState.QUEUED,
     )
     assert current[1] is current[3]
-    assert calls == ["recover", "acknowledge_submission", "recover", "acknowledge_submission", "status"]
+    assert calls == ["recover", "recover", "status"]
