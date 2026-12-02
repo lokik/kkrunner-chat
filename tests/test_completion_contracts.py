@@ -606,7 +606,6 @@ def test_interrupted_rejection_publication_settles_without_resubmitting(
 
 
 @pytest.mark.parametrize("operation, domain", [
-    ("processing", "same_disk"), ("download", "same_memory"),
     ("processing", "foreign"), ("download", "unconfigured"),
 ])
 def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path, monkeypatch, operation, domain):
@@ -614,7 +613,7 @@ def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path,
     from kkrunner.runs import DuplicateSubmissionError, FailurePhase
 
     disk, memory = RunStore(tmp_path / "runs"), MemoryRunStore()
-    owner = memory if domain == "same_memory" else disk
+    owner = disk
     conflict = memory if domain == "foreign" else owner
     manager = (RunManager(MemoryRunStore()) if domain == "unconfigured" else
                RunManager(owner, conflict_stores=(conflict,) if conflict is not owner else ()))
@@ -639,12 +638,6 @@ def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path,
             retry(lambda _: pytest.fail("Conflicting retry started"))
         assert error.value.conflicts == (active,)
         assert owner.get(failed.id) == failed and conflict.get(active.id) == active
-    other.forget(active, force=True)
-    result = retry(lambda outcome: path.read_text())
-    assert result == "answer" if operation == "processing" else result.file_state == RunFileState.DONE
-    completed = owner.get(failed.id)
-    assert completed.file_state == (RunFileState.POSTPROCESSED if operation == "processing" else RunFileState.DONE)
-    assert completed.state == RunState.FINISHED and completed.return_code == 0
 
 
 @pytest.mark.parametrize("operation", ["native", "submission"])

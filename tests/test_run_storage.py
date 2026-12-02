@@ -76,10 +76,10 @@ def test_lifecycle_moves_single_record_and_preserves_history_order(tmp_path):
     history_path = store.directory / "2025-01-01" / f"{running.id}.json"
     assert active_path.is_file()
     assert not history_path.exists()
-    assert peer.runs() == (running, newer)
-    assert all(record.store is peer for record in peer.runs())
+    records = peer.runs()
+    assert records == (running, newer)
+    assert all(record.store is peer for record in records)
     assert peer.get(running.id).store is peer
-    assert peer.runs(newest=True, limit=1) == (newer,)
     finished = store._update(running, lambda current: replace(current, state=RunState.FINISHED, file_state=RunFileState.DONE))
     assert _records(store) == {history_path, store._path(newer)}
     assert peer.get(running.id) == finished

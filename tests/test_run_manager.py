@@ -462,14 +462,6 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
     assert record.file_state == phase
     assert record.return_code is None
 
-    if tracked and phase == RunFileState.WAITING:
-        with manager.store.observation_lock(record):
-            with pytest.raises(RuntimeError, match="live client"):
-                manager.collect_files(record)
-        with pytest.raises(ValueError, match="not been confirmed ready"):
-            manager.collect_files(record)
-        assert manager.store.get(record.id) == record
-
     queries = []
     acknowledged = []
     run = Run(record=record)

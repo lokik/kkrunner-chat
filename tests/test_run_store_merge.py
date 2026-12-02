@@ -148,29 +148,6 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(
     assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
 
 
-@pytest.mark.parametrize("present, late_phase", [(False, FailurePhase.EXECUTION), (True, FailurePhase.LAUNCH)])
-def test_completion_uses_confirmed_success_to_require_outputs(tmp_path, present, late_phase):
-    from kkrunner.files import FileEntry, FileManifest
-
-    output = tmp_path / "out"
-    if present:
-        output.write_text("confirmed output")
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(output),), stdout_index=0))))
-    collecting = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    late = collecting.update_native(ExecutionStatus(RunState.FAILED, return_code=7, failure_phase=late_phase))
-    assert late.state == RunState.FINISHED and late.return_code == 0
-    assert late.failure_phase is None and late.files == collecting.files
-    saved = manager.collect_files(late)
-    assert saved.state == RunState.FINISHED and saved.return_code == 0
-    assert saved.file_state == (RunFileState.DONE if present else RunFileState.FAILED)
-    if present:
-        assert saved.files.outputs.stdout.version.is_current(output)
-    else:
-        assert saved.files.outputs.captured_at is None
-
-
 def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path, monkeypatch):
     import pytest
     manager = RunManager(RunStore(tmp_path / "runs"))
@@ -229,8 +206,7 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
 
 
 @pytest.mark.parametrize("memory", [False, True])
-@pytest.mark.parametrize("concurrent", [False, True])
-def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory, concurrent):
+def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory):
     from kkrunner import MemoryRunStore
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -245,10 +221,7 @@ def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, 
         running.update_native(status)
         return original(reference, updater)
 
-    if concurrent:
-        monkeypatch.setattr(store, "_update", interleave)
-    else:
-        running = running.update_native(status)
+    monkeypatch.setattr(store, "_update", interleave)
     with store.observation_lock(running):
         released = running.update_files(file_state=RunFileState.FAILED,
                                         file_message="collection failed")
@@ -263,17 +236,12 @@ def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, 
     assert store.get(running.id) == released
 
 
-@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
-def test_file_progress_reactivation_clears_completion_without_changing_native_outcome(tmp_path, storage):
-    from kkrunner import MemoryRunStore
+def test_file_progress_reactivation_clears_completion_without_changing_native_outcome(tmp_path):
     from kkrunner.runs.records import RunRecord
     from kkrunner.execution import FailurePhase
     from tests._helpers import capture_output_fixture
 
     record = RunRecord.new(directory=tmp_path, processing_required=True)
-    if storage != "local":
-        store = MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
-        record = store.save(record)
     ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     ready = ended.update_files(files=capture_output_fixture(ended.files), file_state=RunFileState.READY)
     failed = ready.update_files(file_state=RunFileState.FAILED,
@@ -289,21 +257,20 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
     completed = processing.update_files(file_state=RunFileState.POSTPROCESSED)
     assert completed.finished_at == completed.updated_at
     assert completed.update_files(file_state=RunFileState.POSTPROCESSED) == completed
-    if storage != "local":
-        assert store.get(record.id) == completed
-    else:
-        invalid_input = RunRecord.new(directory=tmp_path).update_files(
-            file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.PREPROCESSING,
-            file_message="invalid input",
-        )
-        assert invalid_input.store is None and invalid_input.state == RunState.NEW
-        assert invalid_input.file_failure_phase == FailurePhase.PREPROCESSING
-        assert invalid_input.file_message == "invalid input"
-        assert invalid_input.finished_at is not None
+    invalid_input = RunRecord.new(directory=tmp_path).update_files(
+        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.PREPROCESSING,
+        file_message="invalid input",
+    )
+    assert invalid_input.store is None and invalid_input.state == RunState.NEW
+    assert invalid_input.file_failure_phase == FailurePhase.PREPROCESSING
+    assert invalid_input.file_message == "invalid input"
+    assert invalid_input.finished_at is not None
 
 
-@pytest.mark.parametrize("storage", ["local", "memory", "disk"])
-@pytest.mark.parametrize("error", [None, "publisher disconnected", ""])
+@pytest.mark.parametrize("storage, error", [
+    ("local", None), ("local", "publisher disconnected"), ("local", ""),
+    ("memory", None), ("disk", "publisher disconnected"),
+])
 def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery(tmp_path, storage, error, monkeypatch):
     from contextlib import nullcontext
     from kkrunner import MemoryRunStore

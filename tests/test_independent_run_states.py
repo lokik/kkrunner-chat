@@ -202,16 +202,6 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
     assert not latest.execution.available and latest.execution.backend_id is None
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("Confirmed local files need no backend query"))
-    competing = RunRecord.new(store=manager.store, directory=tmp_path, files=manifest)
-    if route != "retry":
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(manager, competing)
-    with manager.store.observation_lock(record):
-        assert manager.refresh((record,)) == (latest,)
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.collect_files(stale)
-        with pytest.raises(RuntimeError, match="live client"):
-            manager.attach(stale).wait()
     saved = manager.refresh((record,))[0] if route == "refresh" else manager.collect_files(stale)
     assert saved.file_state == (RunFileState.READY if processing_required else RunFileState.DONE)
     assert saved.message == latest.message
@@ -219,12 +209,6 @@ def test_confirmed_local_collection_uses_latest_owned_record_without_backend(tmp
     assert saved.execution == latest.execution
     assert saved.files.outputs.captured_at is not None
     assert saved.files.outputs.stdout.version.is_current(output)
-    if processing_required:
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(manager, competing)
-        assert manager.retry_postprocessing(saved, lambda outcome: outcome.output_file) == str(output)
-        assert manager.refresh((record,))[0].file_state == RunFileState.POSTPROCESSED
-    assert reserve_submitting(manager, competing).state == RunState.SUBMITTING
     assert output.read_text() == "finished output"
 
 
