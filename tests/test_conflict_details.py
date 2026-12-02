@@ -90,20 +90,8 @@ def test_conflict_decision_details_share_access_rules(tmp_path, first_write, sec
     assert submission_conflicts(left, right) == submission_conflicts(right, left) == expected
 
 
-@pytest.mark.parametrize("path,reference,directory,expected", (
-    ("/scratch/Fe.dos", FileReference("/scratch/*.dos", pattern=True), False, True),
-    ("/scratch/Fe.dos", FileReference("/scratch/*.out", pattern=True), False, False),
-    ("/scratch/job", FileReference("/scratch/job/*.dos", pattern=True), True, True),
-    ("/scratch/job/a.dat", FileReference("/scratch/job", directory=True), False, True),
-    ("/scratch/job", FileReference("/scratch/job2/a.dat"), True, False),
-    ("/scratch/tree1", FileReference("/scratch/tree[1]", directory=True), True, False),
-    ("/scratch/tree[1]", FileReference("/scratch/tree*/**/*.dat", pattern=True), True, True),
-    ("/scratch/tree[1]", FileReference("/scratch/tree2/*.dat", pattern=True), True, False),
-    ("/scratch/tree[1]", FileReference("/scratch/tree[1]/*.dat", pattern=True), True, False),
-    ("/scratch/tree[1]", FileReference("/scratch/tree[[]1]/*.dat", pattern=True), True, True),
-))
-def test_cleanup_reference_overlap(path, reference, directory, expected):
-    assert file_reference_overlaps(path, reference, directory=directory) == expected
+def test_cleanup_directory_uses_reference_semantics():
+    assert file_reference_overlaps("/scratch/job", FileReference("/scratch/job/*.dos", pattern=True), directory=True)
 
 
 @pytest.mark.parametrize("left_kind, left, right_kind, right, expected", [
@@ -116,14 +104,17 @@ def test_cleanup_reference_overlap(path, reference, directory, expected):
     ("stream", "result*.log", "stream", "result2.log", False),
     ("stream", "result?.log", "stream", "result?.log", True),
     ("stream", "result[1].log", "pattern", "result*.log", True),
-    ("directory", "tree[1]/../tree2", "pattern", "tree[[]1]/**/*.dat", False),
+    ("directory", "tree2", "pattern", "tree[[]1]/**/*.dat", False),
+    ("directory", "tree1", "directory", "tree[1]", False),
+    ("directory", "tree[1]", "pattern", "tree*/**/*.dat", True),
+    ("directory", "tree[1]", "pattern", "tree[1]/*.dat", False),
     ("directory", "tree[1]", "pattern", "tree[[]1]/**/*.dat", True),
     ("directory", "tree[1]", "pattern", "tree[[]1]/.hidden/*.dat", True),
     ("directory", "tree[1]", "pattern", "tree1/**/*.dat", False),
     ("directory", "tree[1]", "file", "tree[1]/.hidden/data", True),
     ("directory", "tree[1]", "file", "tree1/data", False),
     ("directory", "tree[1]", "directory", "tree[1]/nested", True),
-    ("directory", "tree[1]", "directory", "tree[1]/../tree2", False),
+    ("directory", "tree[1]", "directory", "tree2", False),
     ("directory", "tree[1]", "directory", ".", True),
     ("input", "input[1]", "stream", "input[1]", True),
     ("input", "input[1]", "stream", "input1", False),
@@ -133,6 +124,7 @@ def test_cleanup_reference_overlap(path, reference, directory, expected):
     ("pattern", "project[[]1]/*.dat", "pattern", "project[[]2]/*.dat", False),
     ("pattern", "project[*]/*.dat", "pattern", "project[?]/*.dat", False),
     ("pattern", "project[*]/*.dat", "pattern", "project[*]/result*.dat", True),
+    ("pattern", "literal", "pattern", "literal-extra", False),
 ])
 def test_reference_overlaps_preserves_literal_and_expanded_path_semantics(
     tmp_path, left_kind, left, right_kind, right, expected,

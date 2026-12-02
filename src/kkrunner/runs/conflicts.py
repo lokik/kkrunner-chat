@@ -176,7 +176,7 @@ class FileConflict:
     second_access: str
 
 
-def _conflicting_accesses(first, second, namespace, *, first_aliases=None, second_aliases=None):
+def _conflicting_accesses(first, second, namespace, prepare):
     """Yield conflicting read/write pairs in one filesystem namespace."""
     reads1, writes1 = first
     reads2, writes2 = second
@@ -187,13 +187,9 @@ def _conflicting_accesses(first, second, namespace, *, first_aliases=None, secon
     ):
         if not paths1 or not paths2:
             continue
-        if first_aliases is not None:
-            paths1 = first_aliases(paths1)
-        if second_aliases is not None:
-            paths2 = second_aliases(paths2)
-        # Exact paths already include their local aliases. Only patterns
-        # and directories need pairwise tests.
-        special = tuple(ref for ref in paths2 if ref.pattern or ref.directory)
+        paths1, _ = prepare(paths1, namespace)
+        paths2, special = prepare(paths2, namespace)
+        # Exact names use set membership; only special references need pairwise tests.
         for ref1 in paths1:
             if ref1.pattern or ref1.directory:
                 candidates = paths2
@@ -206,12 +202,10 @@ def _conflicting_accesses(first, second, namespace, *, first_aliases=None, secon
                     yield FileConflict(namespace, ref1.path, access1, ref2.path, access2)
 
 
-def _candidate_conflicts(left, right, aliases):
-    yield from _conflicting_accesses(
-        left.local, right.local, "local", first_aliases=aliases, second_aliases=aliases,
-    )
+def _candidate_conflicts(left, right, prepare):
+    yield from _conflicting_accesses(left.local, right.local, "local", prepare)
     if same_filesystem_namespace(left.namespace, right.namespace):
-        yield from _conflicting_accesses(left.target, right.target, "target")
+        yield from _conflicting_accesses(left.target, right.target, "target", prepare)
 
 
 def conflicting_runs(left, candidates, *, all_details=False):
@@ -222,13 +216,18 @@ def conflicting_runs(left, candidates, *, all_details=False):
 
     # Alias resolution is scan-local, not part of a persistent footprint.
     identities = lru_cache(maxsize=None)(local_path_identities)
-    # Only the four local role sets of the current pair need projections.
-    aliases = lru_cache(maxsize=4)(lambda refs: set(local_references(refs, identities)))
+    # Retain the current pair's local and target role sets, not all of history.
+    @lru_cache(maxsize=8)
+    def prepare(refs, namespace):
+        if namespace == "local":
+            refs = set(local_references(refs, identities))
+        return refs, tuple(ref for ref in refs if ref.pattern or ref.directory)
+
     for right in candidates:
         footprint = _reservation(right, other_namespace=left.namespace)
         if footprint.empty:
             continue
-        matches = _candidate_conflicts(left, footprint, aliases)
+        matches = _candidate_conflicts(left, footprint, prepare)
         if all_details:
             details = tuple(sorted(set(matches), key=lambda item: (
                 item.namespace, item.first_access != "write", item.second_access != "write",
