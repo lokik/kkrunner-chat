@@ -159,30 +159,28 @@ def deletion_candidates(files, *, remote=False, selected=None):
     return declared
 
 
-def _remote_cleanup(run, paths, *, expected=None):
+def _remote_cleanup(run, expected=None):
     """Operate on declared remote files, including TAUDIR outside the run directory."""
     target = run.execution.target
     if not transport.requires_file_transfer(target, shared_filesystem=run.files.shared_filesystem):
         raise ValueError("Remote-file cleanup requires a separate target filesystem")
-    paths = tuple(paths)
-    if not paths:
+    declared = deletion_candidates(run.files, remote=True, selected=expected)
+    if expected is not None and declared.keys() != expected.keys():
+        raise ValueError("Only declared remote manifest paths may be deleted")
+    if not declared:
         return ()
-    selected = set(paths)
-    declared = deletion_candidates(run.files, remote=True, selected=selected)
-    if selected != declared.keys() or len(paths) != len(selected):
-        raise ValueError("Only distinct, declared remote manifest paths may be inspected or deleted")
     # Authorization uses the persisted names. Only the target resolves
     # those names to filesystem paths; confirmation keys remain unchanged.
     return tuple(target.call(
         Operation.standalone(remote_file_cleanup),
-        paths, expected=expected, kinds=declared,
+        declared, expected=expected,
         rpc_timeout=45 if expected is not None else 15,
     ))
 
 
-def inspect_remote_files(run, paths):
-    """Retrieve exact remote file identities for a deletion confirmation."""
-    return _remote_cleanup(run, paths)
+def inspect_remote_files(run):
+    """Review all declared remote files."""
+    return _remote_cleanup(run)
 
 
 def delete_remote_files(run, expected):
@@ -191,4 +189,4 @@ def delete_remote_files(run, expected):
     A transport timeout does not establish whether the remote deletion
     occurred. Inspect the paths again before making another request.
     """
-    return _remote_cleanup(run, expected, expected=expected)
+    return _remote_cleanup(run, expected)
