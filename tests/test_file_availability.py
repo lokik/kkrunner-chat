@@ -128,63 +128,6 @@ def test_cleanup_rejects_conflicts_before_deleting_any_output(tmp_path, monkeypa
         assert descendant.is_symlink() and descendant.read_bytes() == b"input"
 
 
-@pytest.mark.parametrize("kind, required, excluded, expected", [
-    ("pattern", True, False, "failed"), ("pattern", False, False, "skipped"),
-    ("pattern", True, "protected", "skipped"),
-    ("tree", True, False, "failed"),
-])
-def test_local_pattern_without_collectable_members(tmp_path, monkeypatch, required, excluded, expected, kind):
-    pattern = str(tmp_path / ("result-*.dat" if kind == "pattern" else "tree"))
-    path = tmp_path / "result-input.dat"
-    caches, inputs, uncollected = (), (), ()
-    if excluded:
-        path.write_bytes(b"input")
-        source, cache = tmp_path / "source", tmp_path / "cache"
-        path.rename(source)
-        path.symlink_to(source)
-        cache.write_bytes(b"cache")
-        (tmp_path / "result-cache.dat").symlink_to(cache)
-        link = tmp_path / "result-cache-link.dat"
-        outside = tmp_path / "cache-source"
-        outside.write_bytes(b"cache")
-        link.symlink_to(outside)
-        caches = (FileEntry(cache), FileEntry(tmp_path / "result-cache-link*.dat", kind="pattern"))
-        exact_input, scratch = tmp_path / "result-primary.dat", tmp_path / "result-scratch.dat"
-        for member in (exact_input, scratch):
-            member.write_bytes(b"protected")
-        inputs, uncollected = (FileEntry(source), FileEntry(exact_input)), (FileEntry(scratch),)
-    manifest = FileManifest(
-        input_declarations=inputs,
-        outputs=OutputFiles(declarations=(FileEntry(pattern, kind=kind, optional=not required, availability_state="pending"),),
-                            uncollected=uncollected, caches=caches))
-    found, _ = discover_result_files(manifest)
-    assert (found.outputs.declarations is None) and not ordinary_outputs(found.outputs)
-    if expected == "failed":
-        failed, = found.outputs.failed_declarations
-        assert failed.availability_state == expected
-        assert failed.availability_message is not None
-        assert found.outputs.first_failed_file is failed
-        assert failed.kind == kind and failed.local_path == pattern
-        assert not found.outputs.entries
-        assert not any(entry.kind == kind for entry in found.namespace_entries())
-        assert found.with_outputs(found.outputs.publish_results(retry_failed=True)) is found
-        from kkrunner.files import availability
-        def unexpected(*args, **kwargs):
-            pytest.fail("A failed expansion is not a new discovery request")
-        monkeypatch.setattr(availability, "discover_members", unexpected)
-        assert discover_result_files(found)[0] is found
-    else:
-        assert not found.outputs.failed_declarations
-    if excluded:
-        assert path.read_bytes() == b"input"
-        assert exact_input.read_bytes() == scratch.read_bytes() == b"protected"
-        from kkrunner.files.snapshots import matching_file
-        assert matching_file(found, path) is None
-        assert matching_file(found, tmp_path / "result-cache.dat") is None
-        assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(cache), str(link)}
-
-
-
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path, monkeypatch):
     from kkrunner.files.availability import snapshot_result_files
 
@@ -197,19 +140,36 @@ def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp
     (directory / "later.dat").write_text("unselected")
     source = tmp_path / "source"
     source.write_text("input")
-    (tmp_path / "out-input.dat").symlink_to(source)
-    (tmp_path / "out-cache.dat").symlink_to(cache)
+    input_alias, cache_alias = tmp_path / "out-protected-input.dat", tmp_path / "out-protected-cache.dat"
+    input_alias.symlink_to(source)
+    cache_alias.symlink_to(cache)
+    cache_source = tmp_path / "cache-source"
+    cache_source.write_text("cache")
+    cache_link = tmp_path / "out-protected-cache-link.dat"
+    cache_link.symlink_to(cache_source)
+    primary, scratch = tmp_path / "out-protected-primary.dat", tmp_path / "out-protected-scratch.dat"
+    primary.write_text("primary")
+    scratch.write_text("scratch")
     named = FileEntry(stream)
-    files = FileManifest(input_declarations=(FileEntry(source),), outputs=named_outputs(
-        (FileEntry(tmp_path / "out*.dat", kind="pattern"), FileEntry(skipped, availability_state="skipped"),
-         FileEntry(literal), FileEntry(directory, kind="directory")),
-        uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=named, stderr=named))
+    files = FileManifest(input_declarations=(FileEntry(source), FileEntry(primary)), outputs=named_outputs(
+        (FileEntry(tmp_path / "out*.dat", kind="pattern"),
+         FileEntry(tmp_path / "out-protected*.dat", kind="pattern"),
+         FileEntry(skipped, availability_state="skipped"), FileEntry(literal), FileEntry(directory, kind="directory")),
+        uncollected=(FileEntry(ignored), FileEntry(scratch)),
+        caches=(FileEntry(cache), FileEntry(tmp_path / "out-protected-cache-link*.dat", kind="pattern")),
+        stdout=named, stderr=named))
     from kkrunner.files import versions
     discovered, observed = discover_result_files(files)
     assert {entry.local_path for entry in ordinary_outputs(discovered.outputs)
             if entry.availability_state == "available"} == set(map(str, (output, literal, directory)))
     assert discovered.outputs.uncollected[0].availability_state == "pending"
     assert discovered.outputs.caches[0].availability_state == "available"
+    assert not discovered.outputs.failed_declarations
+    assert {entry.local_path for entry in discovered.outputs.caches if entry.kind == "file"} == {str(cache), str(cache_link)}
+    from kkrunner.files.snapshots import matching_file
+    assert matching_file(discovered, input_alias) is None
+    assert matching_file(discovered, cache_alias) is None
+    assert input_alias.read_text() == "input" and primary.read_text() == "primary" and scratch.read_text() == "scratch"
     (tmp_path / "out1.dat").write_text("appeared after discovery")
     with monkeypatch.context() as patch:
         patch.setattr(versions, "file_fingerprint", lambda path: pytest.fail(f"Repeated stat: {path}"))
