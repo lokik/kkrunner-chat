@@ -97,6 +97,9 @@ def test_run_dispatches_complete_request(tmp_path, monkeypatch, backend, detache
         return Call()
 
     def call(self, operation, request):
+        if operation.method == "acknowledge":
+            assert request == "accepted"
+            return True
         assert operation.method == "submit"
         captured.append(request)
         return accepted

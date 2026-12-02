@@ -189,8 +189,8 @@ def test_default_run_store_uses_existing_user_state_directory(tmp_path, monkeypa
 @pytest.mark.parametrize("backend", ["direct", "supervised", "psij", "slurm"])
 @pytest.mark.parametrize("invalid", ["path", "detachment", "mpi_stdin"])
 def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, invalid):
-    import io
     import sys
+    from tests._helpers import capture_stream
 
     from kkrunner.backends import DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend
     from kkrunner.backends.contracts import SubmissionNotStarted
@@ -211,10 +211,8 @@ def test_backend_rejects_invalid_request_before_cleanup(tmp_path, backend, inval
         request["mpi_argv"] = request["argv"]
         diagnostic = "mpi_uses_stdin must be bool"
     if backend == "direct":
-        async def submit():
-            return await DirectBackend.stream(request, stdout=io.BytesIO(),
-                                              stderr=io.BytesIO(), control=asyncio.StreamReader())
-        reply = asyncio.run(submit())
+        reply = asyncio.run(capture_stream(DirectBackend.stream, request,
+                                           control=asyncio.StreamReader()))
         assert reply["remote_id"] is None
         assert diagnostic in reply["error"]
     else:
