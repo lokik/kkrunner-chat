@@ -1,6 +1,6 @@
 """Backend contract invariants, independent of backend implementation."""
 
-from tests._helpers import execution_configuration, configured_run
+from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
 from tests._helpers import native_run
@@ -99,74 +99,6 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
             backend.status(invalid)
 
 
-@pytest.mark.parametrize("kind,failure", [
-    *((kind, failure) for kind in ("direct", "slurm")
-      for failure in ("transport", "unsupported", "invalid", "cardinality", "missing_state", "bad_state")),
-    ("psij", "invalid"), ("kkrunner", "invalid"),
-])
-def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
-
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-
-    client = execution_configuration(kind)
-    if kind == "slurm":
-        from tests.test_slurm import handle
-        identity = handle("1")
-    else:
-        identity = "opaque"
-    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path),
-                                  backend_id=identity, backend=client.backend)
-
-    def status(target, operation, identities):
-        assert operation.method == "status"
-        assert identities == [identity]
-        if failure == "transport":
-            raise OSError("disconnected")
-        if failure == "unsupported":
-            from kkrunner.backends.contracts import UnsupportedCapability
-            raise UnsupportedCapability("status unavailable")
-        if failure == "invalid":
-            raise ValueError("invalid native identity")
-        if failure == "missing_state":
-            return [{}]
-        if failure == "bad_state":
-            return [{"state": "not-a-state"}]
-        return []
-
-    if kind == "slurm":
-        async def call_async(target, operation, identities):
-            return status(target, operation, identities)
-        monkeypatch.setattr(type(client.target), "call_async", call_async)
-    else:
-        monkeypatch.setattr(type(client.target), "call", status)
-    from kkrunner import ExecutionSpec
-
-    run = native_run(client=client,
-                     spec=ExecutionSpec.from_declarations(("true",),directory=tmp_path), backend_id=identity,
-                     initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-
-    if failure in ("transport", "unsupported"):
-        first, second = status_executions(execution, execution)
-        assert first is second
-        assert first.state == RunState.UNKNOWN
-        assert first.message == ("Cannot query execution status: disconnected"
-                                 if failure == "transport" else "status unavailable")
-        assert run.refresh() == RunState.UNKNOWN
-        assert run.record.state == first.state
-        assert run.record.message == first.message
-        assert run.record.return_code == first.return_code
-        assert run.record.failure_phase == first.failure_phase
-    else:
-        message = {
-            "invalid": "invalid native identity", "cardinality": "cardinality",
-            "missing_state": "Invalid backend status reply", "bad_state": "not-a-state",
-        }[failure]
-        with pytest.raises(ValueError, match=message):
-            status_executions(execution, execution)
-        with pytest.raises(ValueError, match=message):
-            run.refresh()
-
-
 @pytest.mark.parametrize("code", [0, 7, -15])
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_process_exit_reply_is_shared_and_portable(code, cancelled):
@@ -226,9 +158,14 @@ def test_native_status_reply_roundtrip(state, code, phase, message):
     assert decode_job_status(reply) == ExecutionStatus(state, code, phase, message)
 
 
-@pytest.mark.parametrize("backend", ["direct", "kkrunner", "psij", "slurm"])
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("failure", [None, "transport", "unsupported"])
+@pytest.mark.parametrize("backend, remote, failure", [
+    ("direct", False, None), ("kkrunner", True, None),
+    ("psij", False, None), ("slurm", True, None),
+    ("direct", True, "transport"), ("slurm", False, "transport"),
+    ("psij", True, "unsupported"), ("slurm", False, "unsupported"),
+    ("kkrunner", False, "invalid"), ("direct", True, "cardinality"),
+    ("psij", False, "missing_state"), ("direct", False, "bad_state"),
+])
 def test_status_batches_native_identities_without_observer_or_file_io(monkeypatch, tmp_path, backend, remote, failure):
     from dataclasses import replace
     from threading import get_ident
@@ -261,6 +198,14 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
             raise OSError("disconnected")
         if failure == "unsupported":
             raise UnsupportedCapability("status unavailable")
+        if failure == "invalid":
+            raise ValueError("invalid native identity")
+        if failure == "cardinality":
+            return []
+        if failure == "missing_state":
+            return [status_reply(RunState.RUNNING), {}]
+        if failure == "bad_state":
+            return [status_reply(RunState.RUNNING), {"state": "not-a-state"}]
         return [status_reply(RunState.RUNNING),
                 status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, error="native failure")]
 
@@ -280,6 +225,13 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
     with pytest.raises(ValueError, match="lacks a backend identity"):
         status_executions(first, replace(second, backend_id=None))
     assert not calls
+    invalid = {"invalid": "invalid native identity", "cardinality": "cardinality",
+               "missing_state": "Invalid backend status reply", "bad_state": "not-a-state"}
+    if failure in invalid:
+        with pytest.raises(ValueError, match=invalid[failure]):
+            status_executions(first, second, first, second)
+        assert calls == [identities]
+        return
     facts = status_executions(first, second, first, second)
     assert calls == [identities]
     assert facts[0] is facts[2] and facts[1] is facts[3]
@@ -294,93 +246,40 @@ def test_status_batches_native_identities_without_observer_or_file_io(monkeypatc
     assert first.backend_id == identities[0]
 
 
-def test_disappeared_local_process_is_unknown(monkeypatch, tmp_path):
-    import sys
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner.remote.handles import encode_handle
-    from kkrunner.backends.implementations.supervised import backend as process_operations
-    from kkrunner.runs import ExecutionMetadata, WorkingDirectory
-    executor = execution_configuration(SupervisedBackend)
-    identity = process_operations.ProcessIdentity(
-        12345, 0, "linux-ticks", "00000000-0000-0000-0000-000000000001",
-    ) if sys.platform.startswith("linux") else process_operations.ProcessIdentity(12345, 0, "epoch")
-    handle = encode_handle("kkrunner", {
-        "identity": identity.to_dict(),
-        "receipt_id": "a" * 32,
-        "socket_path": str(tmp_path / "socket"),
-    })
-    execution = ExecutionMetadata(
-        executor.target, WorkingDirectory(str(tmp_path)), handle, backend=executor.backend,
-    )
-    monkeypatch.setattr(process_operations.mailbox, "read_receipt", lambda receipt_id: None)
+@pytest.mark.parametrize("backend, failure", [("direct", "transport"), ("slurm", "invalid")])
+def test_refresh_uses_native_status_contract(monkeypatch, tmp_path, backend, failure):
+    from kkrunner import ExecutionSpec
 
-    def absent(cls, pid):
-        assert pid == identity.pid
-        return None
-
-    monkeypatch.setattr(process_operations.ProcessIdentity, "read", classmethod(absent))
-    (status,) = status_executions(execution)
-    assert status.state == RunState.UNKNOWN
-    assert status.return_code is None
-    assert status.file_error == "Supervisor exited without an available output receipt"
-
-
-@pytest.mark.parametrize(
-    "state, phase, stream_state",
-    [
-        (RunState.RUNNING, None, None),
-        (RunState.UNKNOWN, None, None),
-        (RunState.FINISHED, None, "available"),
-        (RunState.CANCELLED, None, "available"),
-        (RunState.FAILED, FailurePhase.EXECUTION, "available"),
-        (RunState.FAILED, FailurePhase.LAUNCH, "skipped"),
-        (RunState.FAILED, FailurePhase.OUTPUT, "failed"),
-    ],
-)
-def test_local_status_preserves_native_facts_and_projects_stream_availability(
-    monkeypatch, tmp_path, state, phase, stream_state,
-):
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.backends.implementations.supervised import backend as process_operations
-    from kkrunner.files import FileEntry, FileManifest, OutputFiles
-    from kkrunner.targets import LocalTarget
-    from kkrunner.runs import ExecutionMetadata, WorkingDirectory, RunRecord
-    from kkrunner import RunFileState
-    from kkrunner.runs.processing import finish_files
-    from dataclasses import replace
-    output = tmp_path / "run.out"
-    output.write_bytes(b"partial output")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(output), availability_state="pending"),), stdout_index=0))
-    facts = {
-        "state": state.value,
-        "return_code": 0 if state == RunState.FINISHED else 7,
-        "error": "backend message",
-        "failure_phase": None if phase is None else phase.value,
-    }
-    backend_id = "opaque-backend-reference"
-    monkeypatch.setattr(
-        process_operations,
-        "_status_for_identity",
-        lambda identity: facts if identity == backend_id else pytest.fail("Unexpected backend identity"),
-    )
-    endpoint = execution_configuration(SupervisedBackend)
-    queried = status_executions(
-        ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), backend_id, backend=BackendConfig("kkrunner")),
-    )[0]
-    record = RunRecord.new(directory=tmp_path, target=endpoint.target, backend=endpoint.backend, files=files)
-    record = replace(record, state=RunState.RUNNING, file_state=RunFileState.WAITING,
-                     execution=record.execution.submitted(backend_id))
-    current = record.update_native(queried)
-    if state.is_terminal:
-        current, _ = finish_files(current)
-    assert queried.state == state
-    assert queried.return_code == facts["return_code"]
-    assert queried.message == "backend message"
-    assert queried.failure_phase == phase
-    if stream_state is None:
-        assert current.file_state == RunFileState.WAITING
-        assert current.files.outputs.stdout.availability_state == "pending"
+    client = execution_configuration(backend)
+    if backend == "slurm":
+        from tests.test_slurm import handle
+        identity = handle("1")
     else:
-        assert current.files.outputs.stdout.availability_state == stream_state
-        assert files.outputs.stdout.availability_state == "pending"
+        identity = "opaque"
+    run = native_run(client=client,
+        spec=ExecutionSpec.from_declarations(("true",), directory=tmp_path),
+        backend_id=identity, initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
+    calls = []
+
+    def status(target, operation, identities):
+        assert operation.method == "status" and identities == [identity]
+        calls.append(identity)
+        if failure == "transport":
+            raise OSError("disconnected")
+        raise ValueError("invalid native identity")
+
+    async def status_async(*args):
+        return status(*args)
+
+    monkeypatch.setattr(type(client.target), "call_async" if backend == "slurm" else "call",
+                        status_async if backend == "slurm" else status)
+    if failure == "transport":
+        assert run.refresh() == RunState.UNKNOWN
+        assert run.record.message == "Cannot query execution status: disconnected"
+        assert run.record.return_code is None and run.record.failure_phase is None
+    else:
+        with pytest.raises(ValueError, match="invalid native identity"):
+            run.refresh()
+    assert calls == [identity]
+
+

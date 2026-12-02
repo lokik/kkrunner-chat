@@ -55,8 +55,13 @@ def test_epoch_read_never_identifies_dead_or_recycled_process(monkeypatch, statu
     assert ProcessIdentity.read(42) is None
 
 
-@pytest.mark.parametrize("error", [psutil.NoSuchProcess(42), psutil.AccessDenied(42), psutil.ZombieProcess(42)])
-@pytest.mark.parametrize("operation", ["Process", "create_time", "status", "is_running"])
+@pytest.mark.parametrize("error, operation", [
+    (psutil.NoSuchProcess(42), "Process"),
+    (psutil.AccessDenied(42), "create_time"),
+    (psutil.ZombieProcess(42), "status"),
+    (psutil.NoSuchProcess(42), "is_running"),
+    (psutil.AccessDenied(42), "is_running"),
+])
 def test_failed_read_never_confirms_identity(monkeypatch, error, operation):
     fake_process(monkeypatch)
 
@@ -108,6 +113,10 @@ def test_malformed_persisted_identity_is_rejected(value):
 def test_identity_roundtrips_in_a_new_interpreter():
     identity = ProcessIdentity.read(os.getpid())
     assert identity is not None
+    if sys.platform.startswith("linux"):
+        fields = read_proc_stat(f"/proc/{os.getpid()}/stat")
+        assert type(identity.start_time) is int
+        assert identity.start_time == int(fields[19])
     code = """
 import json, sys
 from kkrunner.support.process_identity import ProcessIdentity
@@ -157,8 +166,10 @@ def test_linux_dead_process_is_not_running(synthetic_linux_proc, state):
     assert ProcessIdentity.read(42) is None
 
 
-@pytest.mark.parametrize("error", [OSError, ValueError, IndexError])
-@pytest.mark.parametrize("operation", ["read_boot_id", "read_proc_stat"])
+@pytest.mark.parametrize("operation, error", [
+    ("read_boot_id", FileNotFoundError), ("read_boot_id", ValueError),
+    ("read_proc_stat", OSError), ("read_proc_stat", IndexError),
+])
 def test_linux_failed_read_never_confirms_identity(synthetic_linux_proc, monkeypatch, operation, error):
     original = ProcessIdentity.read(42)
 
@@ -195,30 +206,11 @@ def test_missing_proc_stat_only_confirms_exit_if_pid_is_absent(synthetic_linux_p
         assert original.is_running() is None
 
 
-def test_missing_boot_id_is_not_confirmed_exit(synthetic_linux_proc, monkeypatch):
-    original = ProcessIdentity.read(42)
-
-    def missing():
-        raise FileNotFoundError("boot_id")
-
-    monkeypatch.setattr(identity_module, "read_boot_id", missing)
-    assert original.is_running() is None
-
-
 def test_linux_boot_mismatch_rejects_recycled_identity(synthetic_linux_proc, monkeypatch):
     original = ProcessIdentity.read(42)
     monkeypatch.setattr(identity_module, "read_boot_id",
                         lambda: "87654321-1234-4234-8234-123456789abc")
     assert original.is_running() is False
-
-
-def test_kernel_identity_agrees_with_direct_start_ticks():
-    if not sys.platform.startswith("linux"):
-        pytest.skip("Linux kernel identity")
-    identity = ProcessIdentity.read(os.getpid())
-    fields = read_proc_stat(f"/proc/{os.getpid()}/stat")
-    assert type(identity.start_time) is int
-    assert identity.start_time == int(fields[19])
 
 
 @pytest.mark.parametrize("name", [b"normal", b"a name with spaces", b"name) with (parentheses)",

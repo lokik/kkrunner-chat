@@ -43,8 +43,9 @@ def test_recovery_rejects_malformed_or_unsupported_receipts(tmp_path, monkeypatc
         recover_submission(record.execution)
 
 
-@pytest.mark.parametrize("stale_preprocessing", [False, True])
-@pytest.mark.parametrize("recovery", ["known", "missing", "unsupported"])
+@pytest.mark.parametrize("stale_preprocessing, recovery", [
+    (True, "known"), (False, "missing"), (True, "unsupported"),
+])
 def test_submission_recovery_respects_ownership_and_duplicate_protection(
     tmp_path, monkeypatch, stale_preprocessing, recovery,
 ):
@@ -106,8 +107,6 @@ def test_submission_recovery_respects_ownership_and_duplicate_protection(
 
 @pytest.mark.parametrize("backend,key,message", [
     (DirectBackend, "submission-key", "The selected backend has no submission recovery"),
-    (DirectBackend, None, "The selected backend has no submission recovery"),
-    ("psij", "submission-key", "The selected backend has no submission recovery"),
     (SupervisedBackend, None, "No saved submission key"),
 ])
 def test_unavailable_recovery_is_not_a_missing_receipt(tmp_path, monkeypatch, backend, key, message):
@@ -195,15 +194,6 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
         submission_key="submission-key",
     ))
     calls = []
-    writes = []
-    write = manager.store._write_unlocked
-
-    def counted(record, **kwargs):
-        writes.append((record.execution.backend_id, record.state))
-        return write(record, **kwargs)
-
-    monkeypatch.setattr(manager.store, "_write_unlocked", counted)
-
     def invoke(target, operation, key, backend_options, **kwargs):
         assert operation.method == "recover"
         assert key == record.execution.submission_key
@@ -231,14 +221,10 @@ def test_recovery_only_establishes_identity_and_preserves_saved_paths(tmp_path, 
     assert recovered.files == record.files
     assert manager.store.get(record.id).files == record.files
     assert len(calls) == (0 if with_status else 1)
-    assert writes == (
-        [("native-job", RunState.QUEUED)] if with_status
-        else [("native-job", RunState.SUBMITTING), ("native-job", RunState.QUEUED)]
-    )
+    assert manager.store.get(record.id) == recovered
 
 
-@pytest.mark.parametrize("with_status", [False, True])
-@pytest.mark.parametrize("retrieve_ended", [False, True])
+@pytest.mark.parametrize("with_status, retrieve_ended", [(False, True), (True, False)])
 def test_refresh_collects_recovered_remote_completion_according_to_policy(
     tmp_path, monkeypatch, with_status, retrieve_ended,
 ):

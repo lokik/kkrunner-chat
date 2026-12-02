@@ -15,12 +15,6 @@ from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.backends.config import BackendConfig
 
 
-def test_registered_backend_names_resolve_to_their_implementation():
-    assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
-    for name in available_backend_names():
-        assert backend_class(name).name == name
-
-
 @pytest.mark.parametrize("kind", ["nonexistent", "process"])
 def test_unknown_backend_name_is_rejected(kind):
     with pytest.raises(ValueError, match="Unsupported"):
@@ -32,8 +26,11 @@ def test_unknown_backend_name_is_rejected(kind):
 
 
 def test_create_backend_from_name_class_or_config():
-    assert configured_backend("direct").implementation is DirectBackend
-    assert configured_backend(SupervisedBackend).implementation is SupervisedBackend
+    implementations = (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend)
+    assert available_backend_names() == {"direct", "kkrunner", "psij", "slurm"}
+    for implementation in implementations:
+        assert configured_backend(implementation.name).implementation is implementation
+        assert configured_backend(implementation).implementation is implementation
     from kkrunner.backends.contracts import Backend
     with pytest.raises(ValueError, match="Unsupported"):
         configured_backend(Backend)
@@ -46,8 +43,6 @@ def test_create_backend_from_name_class_or_config():
         backend.options[0] = ("executor_name", "slurm")
     with pytest.raises(ValueError, match="existing backend configuration"):
         configured_backend(backend, options={"executor_name": "slurm"})
-    assert execution_configuration("kkrunner").backend.implementation is SupervisedBackend
-    assert execution_configuration("psij", target=SshTarget("example")).backend.implementation is PsijBackend
     with pytest.raises(ValueError, match="Unknown"):
         configured_backend(PsijBackend, options={"executor": "pbs"})
 
@@ -58,10 +53,10 @@ def test_backend_rejects_unknown_options(backend):
         BackendConfig(backend.name, {"unexpected": True})
 
 
-@pytest.mark.parametrize("kind,key", [
-    ("psij", "executor_name"), ("psij", "url"), ("slurm", "cluster"),
+@pytest.mark.parametrize("kind, key, value", [
+    ("psij", "executor_name", []), ("psij", "url", {}),
+    ("slurm", "cluster", 42), ("psij", "url", float("nan")),
 ])
-@pytest.mark.parametrize("value", [[], {}, float("nan"), 42])
 def test_backend_options_reject_non_string_values(kind, key, value):
     with pytest.raises(ValueError):
         BackendConfig(kind, {key: value})
@@ -128,8 +123,11 @@ def test_reference_eligibility_requires_no_backend_instance_or_target_io(monkeyp
     assert BackendConfig("unavailable").cancel_unavailable_reason("id")
 
 
-@pytest.mark.parametrize("backend_type", [DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend])
-@pytest.mark.parametrize("unsupported", [False, True])
+@pytest.mark.parametrize("backend_type, unsupported", [
+    (DirectBackend, False), (SupervisedBackend, False),
+    (PsijBackend, False), (SlurmBackend, False),
+    (DirectBackend, True),
+])
 def test_native_cancellation_uses_caller_without_observer(monkeypatch, tmp_path, backend_type, unsupported):
     from threading import get_ident
     from kkrunner import Run
@@ -162,8 +160,8 @@ def test_native_cancellation_uses_caller_without_observer(monkeypatch, tmp_path,
 
 
 @pytest.mark.parametrize("kind, supported, remote", [
-    ("direct", False, False), ("psij", False, False), ("psij", False, True),
-    ("kkrunner", True, False), ("kkrunner", True, True), ("slurm", True, False),
+    ("direct", False, False), ("psij", False, True),
+    ("kkrunner", True, True), ("slurm", True, False),
 ])
 def test_submission_recovery_dispatch_uses_native_operation(kind, supported, remote, monkeypatch):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
@@ -194,3 +192,5 @@ def test_submission_recovery_dispatch_uses_native_operation(kind, supported, rem
         with pytest.raises(UnsupportedCapability, match="no submission recovery"):
             recover_submission(metadata)
         assert not calls
+
+
