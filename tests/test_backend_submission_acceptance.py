@@ -196,7 +196,7 @@ def test_submission_dispatch_preserves_confirmation_and_request_ownership(backen
 ])
 def test_backend_controls_cancellation_and_retirement(backend, detached, write_fails, observe, monkeypatch):
     import asyncio
-    from kkrunner.execution import RunState
+    from unittest.mock import Mock
     from kkrunner.targets.calls import Call
 
     async def exercise():
@@ -226,12 +226,7 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
 
         call = Call(invoke, send, retire=retire)
         run._call = call
-        published, record_native = [], run._record_native
-
-        def publish(status, **kwargs):
-            published.append(status)
-            return record_native(status, **kwargs)
-
+        publish = Mock(wraps=run._record_native)
         monkeypatch.setattr(run, "_record_native", publish)
         cancel = asyncio.create_task(asyncio.to_thread(run._cancel_native, run.record))
         try:
@@ -247,8 +242,7 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
                 status, error, interrupted = await asyncio.wait_for(cancel, 5)
             assert error is interrupted is None
             if detached or backend == "kkrunner":
-                assert status.state == RunState(facts["state"])
-                assert status.return_code == facts["return_code"]
+                assert status == decode_job_status(facts)
             else:
                 assert status is None
             assert not retired
@@ -258,9 +252,8 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
                 await call.wait()
                 run.stop_observation()
             await asyncio.to_thread(run._execute_native)
-            assert run.state == RunState(facts["state"])
-            assert run.record.return_code == facts["return_code"]
-            assert published == [decode_job_status(facts)]
+            assert (run.state.value, run.record.return_code) == (facts["state"], facts["return_code"])
+            assert publish.call_count == 1 and publish.call_args.args == (decode_job_status(facts),)
         finally:
             if not terminal.done():
                 terminal.set_result(facts)

@@ -568,7 +568,7 @@ class Run:
             publish(status, **facts)
         except KeyboardInterrupt as exc:
             publish(status, **facts)
-            interrupted = interrupted or exc
+            return interrupted or exc
         return interrupted
 
     def _submit_native(self, record, request, *, follow_options, submit_only=False):
@@ -616,11 +616,10 @@ class Run:
             call.close, cancel_on_interrupt=False,
         )
         self._call = None
-        record = self.record
-        if (facts is not None and (not receipt_recorded or facts[0].output_pending is None)
-                and record.execution.backend_id is not None
-                and (record.native_observation_pending or record.return_code is None)):
-            interrupted = self._record_received(self._record_native, facts[0], before=record, interrupted=interrupted)
+        if facts is not None and (not receipt_recorded or facts[0].output_pending is None):
+            record = self.record
+            if record.execution.backend_id is not None and (record.native_observation_pending or record.return_code is None):
+                interrupted = self._record_received(self._record_native, facts[0], before=record, interrupted=interrupted)
         return error, interrupted
 
     def _cancel_native(self, record):

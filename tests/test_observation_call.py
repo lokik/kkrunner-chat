@@ -598,7 +598,6 @@ def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypat
     assert binding._close_call() == (error, interrupt)
     monkeypatch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
     assert binding._close_call() == (None, None)
-    assert binding._close_call() == (None, None)
     assert calls == ["close"]
 
 
