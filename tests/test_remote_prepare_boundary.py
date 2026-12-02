@@ -147,8 +147,9 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
         return LocalTarget().run(argv, **kwargs)
 
     monkeypatch.setattr(SshTarget, "run", local_run)
+    upload = file_transport.put_files
     def local_upload(self, *args, **kwargs):
-        return LoopbackFileTransfer().put_files(*args, **kwargs)
+        return upload(LoopbackFileTransfer(), *args, **kwargs)
 
     monkeypatch.setattr(file_transport, "put_files", local_upload)
     monkeypatch.setattr(file_transport, "query_target_files", local_query_files)

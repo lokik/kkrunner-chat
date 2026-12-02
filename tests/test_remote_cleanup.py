@@ -14,7 +14,7 @@ from kkrunner.files.manifest import FileEntry, FileManifest
 from kkrunner.files.queries import remote_file_cleanup
 from kkrunner.runs import WorkingDirectory
 
-from .test_ssh_direct import LoopbackSshTransport
+from .transfer_helpers import LoopbackSshTransport
 
 
 def _identity(reply):
@@ -167,7 +167,6 @@ def test_rootless_operation_rejects_symlinked_tau_paths(tmp_path):
     replies = remote_file_cleanup((str(alias / "Fe.tau"),))
     assert replies[0]["status"] == "skipped"
     assert tau.exists()
-
 
 
 def test_explicit_directory_removes_complete_tree_but_not_adjacent_files(tmp_path):

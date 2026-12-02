@@ -10,19 +10,8 @@ import pytest
 
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets import LocalTarget, SshTarget
+from .transfer_helpers import LoopbackSshTransport
 from kkrunner.support.decorators import portable
-
-
-class LoopbackSshTransport(SshTarget):
-    """Execute the real target Python commands without an SSH daemon."""
-
-    def __init__(self, *, isolated=False):
-        python = (sys.executable, "-I", "-S") if isolated else (sys.executable,)
-        super().__init__("loopback", python_command=python)
-
-    def _command(self, argv, cwd=None):
-        assert cwd is None
-        return tuple(argv)
 
 
 @pytest.fixture(params=[LocalTarget, LoopbackSshTransport])

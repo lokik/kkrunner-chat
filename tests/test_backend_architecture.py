@@ -20,22 +20,12 @@ import pytest
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import DirectBackend, PsijBackend, SupervisedBackend, SlurmBackend
 from kkrunner.targets import LocalTarget, SshTarget
+from .transfer_helpers import LoopbackSshTransport
 from kkrunner.files import FileManifest, FileMapping
 from kkrunner.backends.config import BackendConfig
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from kkrunner.targets.rpc import operation_payload
-
-
-class LoopbackSshTransport(SshTarget):
-    """Execute the actual SSH payload locally, without replacing its protocol."""
-
-    def __init__(self):
-        super().__init__("loopback", python_command=(sys.executable,))
-
-    def _command(self, argv, cwd=None):
-        assert cwd is None
-        return argv
 
 
 @pytest.mark.parametrize("backend, options, location", [

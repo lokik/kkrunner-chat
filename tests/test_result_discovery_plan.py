@@ -169,7 +169,7 @@ def test_collection_mapping_validation_uses_result_membership(tmp_path, kind):
 def test_discovery_freezes_members_without_observing_remote_literals(tmp_path, remote):
     from kkrunner.files.availability import discover_result_files
     from kkrunner.files.manifest import FileMapping
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, target = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
@@ -266,7 +266,7 @@ def test_missing_remote_literal_uses_frozen_output_requirement(tmp_path, return_
     from kkrunner.execution import ExecutionStatus, RunState
     from kkrunner.files.manifest import FileMapping
     from ._helpers import discover_fixture
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, remote = tmp_path / "local.out", tmp_path / "remote.out"
     files = FileManifest(
@@ -293,7 +293,7 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
     from kkrunner.files.availability import discover_result_files, prepare_target_outputs
     from kkrunner.files import FileMapping
     from kkrunner.runs import WorkingDirectory
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local = tmp_path / "local[1]"
     target = tmp_path / "remote[1]"
@@ -328,7 +328,6 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
     assert [(entry.local_path, entry.remote_path) for entry in result.outputs.caches] == [
         (str(local / "cache.dat"), str(target / "cache.dat")),
     ]
-
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -402,7 +401,6 @@ def test_local_import_freezes_members_before_capturing_content(tmp_path):
     assert member.local_path == str(result)
     assert member.version.is_current(result)
     assert capture_local_manifest(captured) is captured
-
 
 
 @pytest.mark.parametrize("role", ["input", "output"])
@@ -488,7 +486,7 @@ def test_overlapping_trees_and_patterns_publish_each_member_once(tmp_path, requi
 def test_cache_expansion_cannot_reclassify_explicit_output(tmp_path, remote, kind):
     from kkrunner.files.availability import discover_result_files
     from kkrunner.files.manifest import FileMapping
-    from .test_remote import _OperationLoopbackTransport
+    from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
     local, target = tmp_path / "local", tmp_path / "target"
     root = target if remote else local

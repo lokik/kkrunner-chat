@@ -19,7 +19,7 @@ from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
 from kkrunner.files import transport as file_transport, OutputFiles
 from kkrunner.runs import RunManager
 
-from .test_transport import _LoopbackSshTransport
+from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
 
 
 @pytest.fixture(autouse=True)
