@@ -19,31 +19,25 @@ def relative_transfer_name(value, directory, path_type=PurePath):
     return path.as_posix()
 
 
-def relative_file_map(files, source_directory, destination_directory, *,
-                        source_path=PurePath, destination_path=PurePath):
-    """Map exact relative destinations to sources without resolving identities.
-
-    A single name denotes the same relative path on both sides. A pair
-    explicitly specifies a rename. Absolute paths must be within their root.
-    """
+def archive_file_maps(files, source_directory, destination_directory, *,
+                      source_path=PurePath, destination_path=PurePath):
+    """Project (source, destination, digest policy) members to TAR names."""
     source_directory = source_path(source_directory)
     destination_directory = destination_path(destination_directory)
-
-    if isinstance(files, (str, bytes, os.PathLike)):
-        files = (files,)
-    pairs = {}
-    for value in files:
-        if isinstance(value, (str, bytes, os.PathLike)):
-            source = relative_transfer_name(value, source_directory, source_path)
-            destination = source
-        else:
-            source, destination = value
-            source = relative_transfer_name(source, source_directory, source_path)
-            destination = relative_transfer_name(destination, destination_directory, destination_path)
-        previous = pairs.setdefault(destination, source)
-        if previous != source:
+    members, hashed, publication = {}, set(), {}
+    for source, destination, digest in files:
+        source = relative_transfer_name(source, source_directory, source_path)
+        destination = relative_transfer_name(destination, destination_directory, destination_path)
+        if members.setdefault(destination, source) != source:
             raise ValueError(f"Different sources map to {destination}")
-    return pairs
+        if isinstance(digest, str):
+            if publication.setdefault(destination, digest) != digest:
+                raise ValueError(f"Conflicting expected digests for {destination}")
+        elif type(digest) is not bool:
+            raise TypeError("Transfer digest policy must be bool or an expected digest")
+        if digest is not False:
+            hashed.add(destination)
+    return members, hashed, publication
 
 
 @portable

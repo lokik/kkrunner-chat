@@ -97,7 +97,7 @@ stdout/stderr use nonblocking descriptor writes so output backpressure cannot
 stall its cancellation reader. Pending output may continue draining after
 calculation termination.
 
-File-layer operations are asynchronous and transfer exact files. Wildcards are
+File-layer operations are synchronous and transfer exact files. Wildcards are
 expanded on the source side and paths remain relative to the selected root.
 Durable run completion, synchronization and receipt acknowledgements remain
 client responsibilities. See :doc:`persistent-runs` for recovery requirements.
@@ -105,18 +105,23 @@ client responsibilities. See :doc:`persistent-runs` for recovery requirements.
 Exact batch transfers
 ---------------------
 
-File-layer batch functions take exact relative paths, or explicit
-source/destination pairs, with one directory per filesystem. For example::
+File-layer batch functions take one iterable of
+(source, destination, digest policy) tuples, with one directory
+per filesystem. The paths are exact, not patterns. For example::
 
     from kkrunner.files.transport import put_files
 
-    await put_files(
-        target, ["TAU/a.dat", "TAU/b.dat", ("input.pot", "start.pot")],
+    put_files(
+        target, [("TAU/a.dat", "TAU/a.dat", False),
+                 ("TAU/b.dat", "TAU/b.dat", False),
+                 ("input.pot", "start.pot", True)],
         source_directory="/home/user/project",
         destination_directory="/scratch/project",
     )
 
-The same contract applies to ``get_files()``. The file context expands patterns;
+False omits hashing; True requests the content digest. For ``get_files()``
+a SHA-256 digest string requires matching contents before publication.
+The file layer expands patterns;
 targets never expand them a second time. SSH streams the compact file list
 through standard input, not command-line arguments, and sends one archive per
 batch. Each received file is staged on its destination filesystem and published

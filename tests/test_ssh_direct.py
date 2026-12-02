@@ -208,14 +208,13 @@ def test_direct_ssh_cancellation_stops_remote_process(tmp_path):
 def test_direct_ssh_query_source_reports_metadata(tmp_path):
     target = tmp_path / "a.txt"
     target.write_bytes(b"123")
-    req = json.dumps({"paths": [str(target)], "root": None, "digest": True})
     result = LocalTarget().run((sys.executable, "-c", _QUERY_SOURCE), input=json.dumps({
-        "args": [[str(target)]], "kwargs": {"root": None, "digest": True},
+        "args": [[str(target)]], "kwargs": {"digest": True},
     }).encode())
-    value = operation_result(result.stdout.decode())
-    assert value[0]["status"] == "ok"
-    assert value[0]["size"] == 3
-    assert len(value[0]["digest"]) == 64
+    value = operation_result(result.stdout.decode())[str(target)]
+    assert value["status"] == "ok"
+    assert value["fingerprint"][3] == 3
+    assert len(value["digest"]) == 64
 
 
 def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):

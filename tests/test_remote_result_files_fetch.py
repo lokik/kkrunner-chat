@@ -6,6 +6,7 @@ from ._helpers import input_versions
 from tests._helpers import execution_configuration
 
 from kkrunner.files import OutputFiles
+from kkrunner.files.fingerprints import FileFingerprint
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
 
 import asyncio
@@ -61,23 +62,22 @@ def _batch_download(download):
     """Explicit per-file failure/locking spies, not the default transport."""
     from pathlib import Path
     from subprocess import SubprocessError
-    from kkrunner.files.transfer import relative_file_map, transfer_path
+    from kkrunner.files.transfer import archive_file_maps, transfer_path
 
     def get_files(self, files, source_directory, destination_directory, *,
-                        results=None, digest=True, overwrite=True, expected_digests=None, best_effort=False):
+                        results=None, overwrite=True, best_effort=False):
         source_root = Path(source_directory).resolve()
         destination_root = Path(destination_directory).resolve()
         result = {} if results is None else results
-        for name, source in relative_file_map(files, source_root, destination_root).items():
+        members, hashed, publication = archive_file_maps(files, source_root, destination_root)
+        for name, source in members.items():
             source = transfer_path(source_root, source, source=True)
             destination = transfer_path(destination_root, name, source=False)
             options = {} if overwrite else {"overwrite": False}
-            if expected_digests:
-                expected = expected_digests.get(str(destination), expected_digests.get(name))
-                if expected is not None:
-                    options["expected_digests"] = {destination.name: expected}
+            if name in publication:
+                options["expected_digest"] = publication[name]
             try:
-                version = download(self, source, destination, digest=digest, **options)
+                version = download(self, source, destination, digest=name in hashed, **options)
             except (OSError, SubprocessError, RuntimeError) as exc:
                 if not best_effort:
                     raise
@@ -93,8 +93,8 @@ def _download_resolved(target, destination, source, *, source_directory, expecte
     from pathlib import Path
     path = Path(destination)
     return file_transport.get_files(
-        target, [(source, path.name)], source_directory, path.parent,
-        overwrite=False, expected_digests={path.name: expected_digest} if expected_digest is not None else None,
+        target, [(source, path.name, expected_digest if expected_digest is not None else True)], source_directory, path.parent,
+        overwrite=False,
     )
 
 
@@ -1067,7 +1067,7 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
                      FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending")) if fail_kind == "output"
                     else (FileEntry(local / "first*.dat", remote / "first*.dat", kind="pattern", availability_state="pending"),), caches=((FileEntry(local / "bad*.dat", remote / "bad*.dat", kind="pattern", availability_state="pending"),)
                     if fail_kind == "cache" else ()) + initial, stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending"),
-                    cache_baselines=tuple((entry.remote_path, (1, 2)) for entry in initial)),
+                    cache_baselines=tuple((entry.remote_path, FileFingerprint(1, 2, 0o100644, 0, 0, 0)) for entry in initial)),
             mapping=FileMapping(local, remote)),
     )
     from kkrunner.files.queries import discover_members
@@ -1679,14 +1679,14 @@ def test_remote_partial_collection_publishes_entry_progress_without_projections(
     record = record.update_native(ExecutionStatus(RunState.CANCELLED))
     record = record.update_files(file_state=RunFileState.COLLECTING)
 
-    def download(self, pairs, source_directory, destination_directory, *, results=None, digest=True,
-                 overwrite=True, expected_digests=None, best_effort=False):
-        assert overwrite and not best_effort and not expected_digests
-        for source, destination in pairs:
+    def download(self, pairs, source_directory, destination_directory, *, results=None,
+                 overwrite=True, best_effort=False):
+        assert overwrite and not best_effort
+        for source, destination, expected in pairs:
             if str(source) == str(remote / "err"):
                 raise OSError("second transfer failed")
             results[str(destination)] = LoopbackFileTransfer.get_file(
-                self, source, destination, digest=digest,
+                self, source, destination, digest=expected is not False,
             )
 
     monkeypatch.setattr(file_transport, "get_files", download)
@@ -1765,13 +1765,14 @@ def test_collection_checks_previous_identity_before_and_after_publication(tmp_pa
     failure = OSError("transport failed after publication")
 
     if transport != "real":
-        def download(target, pairs, source_directory, destination_directory, *, results, digest=True,
-                     overwrite=True, expected_digests=None, best_effort=False):
+        def download(target, pairs, source_directory, destination_directory, *, results,
+                     overwrite=True, best_effort=False):
             assert overwrite and not best_effort
-            assert expected_digests == {str(first): original.digest}
-            assert [str(source) for source, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
+            pairs = list(pairs)
+            assert {destination: policy for _, destination, policy in pairs if isinstance(policy, str)} == {str(first): original.digest}
+            assert [str(source) for source, _, _ in pairs] == [str(remote / first.name), str(remote / second.name)]
             # Deliberately violate the transfer guard to exercise receipt validation.
-            for source, destination in pairs:
+            for source, destination, _ in pairs:
                 results[str(destination)] = LoopbackFileTransfer.get_file(
                     target, source, destination, digest=True,
                 )

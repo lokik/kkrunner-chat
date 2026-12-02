@@ -12,7 +12,7 @@ from kkrunner.files.queries import _sources, checked_files, query_files
 from kkrunner.files.snapshots import stream_snapshot
 from kkrunner.files.staging import atomic_writer
 from kkrunner.files.transfer import (
-    archive_compressions, relative_file_map, relative_transfer_name, send_archive, receive_archive,
+    archive_compressions, archive_file_maps, send_archive, receive_archive,
     publish_archive, discard_archive, receive_and_publish_archive,
 )
 from kkrunner.files.fingerprints import FileFingerprint
@@ -47,32 +47,20 @@ def archive_compression(target):
 
 
 def _transfer_files(target, files, source_directory, destination_directory, *, upload,
-                          overwrite=True, expected_digests=None, results=None, best_effort=False, digest=True):
+                          overwrite=True, results=None, best_effort=False):
     if not target.supports_file_transfer:
         raise NotImplementedError("Target does not transfer files")
     local = Path(source_directory if upload else destination_directory).expanduser().resolve()
     remote = PurePosixPath(posixpath.normpath(os.fspath(destination_directory if upload else source_directory)))
     source_root, destination_root = (local, remote) if upload else (remote, local)
     source_path, destination_path = (Path, PurePosixPath) if upload else (PurePosixPath, Path)
-    members = relative_file_map(
+    members, hashed, publication = archive_file_maps(
         files, source_root, destination_root,
         source_path=source_path, destination_path=destination_path,
     )
     expected = members.keys()
-    hashed = (expected if digest else set()) if isinstance(digest, bool) else {
-        relative_transfer_name(path, destination_root, destination_path)
-        for path in _sources(digest)
-    }
-    if not hashed <= expected:
-        raise ValueError("Digest requested for a file outside the transfer")
-    publication = {}
-    for path, expected_digest in (expected_digests or {}).items():
-        name = relative_transfer_name(path, destination_root, destination_path)
-        if name not in expected or name in publication:
-            raise ValueError(f"Invalid expected digest destination: {path}")
-        if digest is not True:
-            hashed.add(name)
-        publication[name] = expected_digest
+    if upload and publication:
+        raise ValueError("Expected digests apply to download publication only")
     if not members:
         return {} if results is None else results
     selection = True if hashed == expected else sorted(hashed)
@@ -128,27 +116,26 @@ def _transfer_files(target, files, source_directory, destination_directory, *, u
     return results
 
 
-def put_files(target, files, source_directory, destination_directory, *, digest=True):
-    """Upload files; hash all, none, or selected exact destination paths."""
-    return _transfer_files(target, files, source_directory, destination_directory,
-                                 upload=True, digest=digest)
+def put_files(target, files, source_directory, destination_directory):
+    """Upload (source, destination, hash contents: bool) members."""
+    return _transfer_files(target, files, source_directory, destination_directory, upload=True)
 
 
-def get_files(target, files, source_directory, destination_directory, *, results=None, digest=True,
-                    overwrite=True, expected_digests=None, best_effort=False):
+def get_files(target, files, source_directory, destination_directory, *, results=None,
+                    overwrite=True, best_effort=False):
     """Return one absolute-destination map of FileVersions or error messages.
 
     An optional results mapping is populated and returned, preserving
     committed publications even when a later publication raises. Best-effort
     transfers record independent member errors as strings in the same map.
     Invalid archives and transport failures still raise for the entire batch.
-    Overwrite applies to the whole batch; expected_digests maps exact destination paths to digests.
-    Expected digests always require hashing; digest selects additional files
-    whose content identity the caller wants to retain.
+    Each member is (source, destination, digest policy): False omits hashing,
+    True hashes the contents, a string requires that digest before publication.
+    Overwrite applies to the whole batch.
     """
     return _transfer_files(target, files, source_directory, destination_directory,
-                                 upload=False, results=results, digest=digest,
-                                 overwrite=overwrite, expected_digests=expected_digests, best_effort=best_effort)
+                                 upload=False, results=results,
+                                 overwrite=overwrite, best_effort=best_effort)
 
 
 def query_target_files(target, sources, *, digest=False):

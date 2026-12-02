@@ -17,7 +17,7 @@ from functools import cache, partial
 from kkrunner.files.versions import FileVersion, FileVersionCaptureError
 from kkrunner.support.durability import sync_directories, sync_file_data
 from kkrunner.files.paths import directory_entry_path, discovered_paths, mapped_member_path
-from kkrunner.files.queries import discover_members, expand_file_patterns
+from kkrunner.files.queries import checked_files, discover_members, expand_file_patterns
 from kkrunner.support.decorators import depends_on, portable
 
 
@@ -330,7 +330,7 @@ def observe_members(requests, *, target=None, root=None, reject_file_aliases=Fal
                    for name, kind in members):
                 raise ValueError(f"Discovery returned a member outside its declaration: {path}")
     requests.update(zip(requests, observations, strict=True))
-    return evidence
+    return checked_files(evidence) if evidence is not None else None
 
 
 def materialize_inputs(manifest, *, remote_target=None, separate=False, observations=None):

@@ -310,8 +310,8 @@ the application, not by FileOperations.
 
 Portable `query_files()` observes concrete paths only, including literal
 wildcard characters in filenames. Its optional digest selection hashes only
-the requested regular files. Each observation contains a pathname and an
-`ok`, `missing`, or `error` status. Successful observations include the
+the requested regular files. Observations are keyed by exact pathname, with an
+`ok`, `missing`, or `error` status in each value. Successful observations include the
 fingerprint (device, inode, mode, size, mtime and ctime in nanoseconds).
 OS errors retain their errno and message and are raised by the transport.
 
@@ -319,8 +319,8 @@ Portable `discover_members()` resolves typed file, directory, pattern and tree
 declarations into concrete membership. It confines rooted discovery, follows
 regular-file aliases within the root and rejects unsafe tree members. The
 root itself is literal. During cache baseline capture the same operation
-returns selected fingerprints and requested input digests from its existing
-observations, without a second target request. An observation batch is not an
+returns the same path-keyed observation format from its existing
+metadata, without a second target request. An observation batch is not an
 atomic filesystem snapshot.
 
 `kkrunner.files.queries` owns these filesystem operations and imports no

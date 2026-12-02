@@ -107,15 +107,27 @@ def expand_file_patterns(sources, *, root=None):
 
 
 @portable
-@depends_on(_sources, file_digest, stat_identity)
+@depends_on(file_digest, stat_identity)
+def file_observation(path, info, *, digest=False):
+    """Represent one filesystem observation using its existing stat evidence."""
+    import stat
+
+    fingerprint = stat_identity(info)
+    item = {"status": "ok", "fingerprint": list(fingerprint)}
+    if digest and stat.S_ISREG(info.st_mode):
+        item["digest"] = file_digest(path, before=fingerprint)
+    return item
+
+
+@portable
+@depends_on(_sources, file_observation)
 def query_files(sources, *, digest=False):
-    """Observe distinct literal paths, without expanding declarations.
+    """Observe distinct literal paths in a path-keyed map, without expansion.
 
     A digest mapping selects concrete paths to hash: None means unconditional,
     an integer means only when the observed file size matches that value.
     """
     import os
-    import stat
 
     results = {}
     for source in _sources(sources):
@@ -124,20 +136,17 @@ def query_files(sources, *, digest=False):
             continue
         try:
             info = os.stat(path)
-            fingerprint = stat_identity(info)
-            item = {"path": path, "status": "ok", "fingerprint": list(fingerprint)}
             needs_digest = (
                 path in digest and (digest[path] is None or digest[path] == info.st_size)
                 if isinstance(digest, dict) else digest
             )
-            if needs_digest and stat.S_ISREG(info.st_mode):
-                item["digest"] = file_digest(path, before=fingerprint)
+            item = file_observation(path, info, digest=needs_digest)
         except FileNotFoundError:
-            item = {"path": path, "status": "missing"}
+            item = {"status": "missing"}
         except OSError as exc:
-            item = {"path": path, "status": "error", "error": {"errno": exc.errno, "message": str(exc)}}
+            item = {"status": "error", "error": {"errno": exc.errno, "message": str(exc)}}
         results[path] = item
-    return list(results.values())
+    return results
 
 
 @portable
@@ -202,12 +211,14 @@ def directory_members(paths, *, root=None, metadata=None):
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError(f"Declared directory is not a directory: {path}")
             members = [(path, "directory")]
+            if metadata is not None:
+                metadata[os.fspath(path)] = info
             for relative, kind, info in directory_entries(path):
                 member = path / relative
                 if kind not in ("file", "directory"):
                     raise ValueError(f"Invalid directory member: {member}")
                 members.append((member, kind))
-                if metadata is not None and kind == "file":
+                if metadata is not None:
                     metadata[os.fspath(member)] = info
         trees[path] = members
 
@@ -216,7 +227,7 @@ def directory_members(paths, *, root=None, metadata=None):
 
 
 @portable
-@depends_on(directory_members, expand_file_patterns, _file_kind, stat_identity, file_digest)
+@depends_on(directory_members, expand_file_patterns, _file_kind, file_observation)
 def discover_members(declarations, *, root=None, reject_file_aliases=False, digest=None):
     """Resolve typed declarations into ordered lists of (absolute path, kind).
 
@@ -270,7 +281,7 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
         try:
             info = (os.stat if follow else os.lstat)(path)
             observations[path] = _file_kind(info.st_mode)
-            if metadata is not None and observations[path] == "file":
+            if metadata is not None and observations[path] in ("file", "directory"):
                 metadata[path] = info
         except (FileNotFoundError, NotADirectoryError):
             observations[path] = None
@@ -317,14 +328,8 @@ def discover_members(declarations, *, root=None, reject_file_aliases=False, dige
     members = [groups[key] for key in declarations]
     if metadata is None:
         return members
-    evidence = {}
-    for path, kind in dict.fromkeys(member for group in members for member in group):
-        if kind == "directory":
-            evidence[path] = (("directory",), None)
-        else:
-            signature = stat_identity(metadata[path])
-            evidence[path] = (signature, file_digest(path, before=signature) if path in digest else None)
-    return members, evidence
+    return members, {path: file_observation(path, metadata[path], digest=path in digest)
+                     for path, _ in dict.fromkeys(member for group in members for member in group)}
 
 
 @portable
@@ -366,10 +371,10 @@ def ensure_directories(paths, *, root, create=True):
 
 def checked_files(results):
     """Decode target fingerprints and raise filesystem errors, keeping missing entries."""
-    for item in results:
+    for path, item in results.items():
         if item["status"] == "error":
             error = item["error"]
-            raise OSError(error.get("errno") or errno.EIO, error["message"], item["path"])
+            raise OSError(error.get("errno") or errno.EIO, error["message"], path)
         if item["status"] == "ok":
             item["fingerprint"] = FileFingerprint(*item["fingerprint"])
     return results

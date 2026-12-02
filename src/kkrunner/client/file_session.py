@@ -51,27 +51,25 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
         return {}, {}
     sources = dict.fromkeys(entry.remote_path for entry in entries)
 
-    def observe_local():
-        return {path: local_observe(path)
-                for path in dict.fromkeys(entry.local_path for entry in entries)}
-
-    local_info = observe_local() if local_observe is not None else {}
-    digest = {}
-    for entry in entries:
-        if (info := local_info.get(entry.local_path)) is not None:
-            remote = entry.remote_path
-            size = info.st_size if stat.S_ISREG(info.st_mode) else None
-            digest[remote] = size if digest.get(remote, size) == size else None
+    local_info, digest = {}, {}
+    if local_observe is not None:
+        local_info = {path: local_observe(path)
+                      for path in dict.fromkeys(entry.local_path for entry in entries)}
+        for entry in entries:
+            if (info := local_info[entry.local_path]) is not None:
+                remote = entry.remote_path
+                size = info.st_size if stat.S_ISREG(info.st_mode) else None
+                digest[remote] = size if digest.get(remote, size) == size else None
     for remote in digest_paths:
         if remote in sources:
             digest.setdefault(remote, None)
     selection = (True if local_observe is None and len(digest) == len(sources)
                  else digest or False)
-    observed = {item["path"]: item for item in
-                file_transport.query_target_files(target, list(sources), digest=selection)}
+    observed = file_transport.query_target_files(target, list(sources), digest=selection)
     if local_observe is not None:
         while True:
-            local_info = observe_local()
+            for path in local_info:
+                local_info[path] = local_observe(path)
             needed = list(dict.fromkeys(
                 remote for entry in entries
                 for remote, info in ((entry.remote_path, local_info[entry.local_path]),)
@@ -81,8 +79,7 @@ def _observe_file_pairs(target, entries, *, local_observe=None, digest_paths=())
             ))
             if not needed:
                 break
-            observed.update((item["path"], item) for item in
-                            file_transport.query_target_files(target, needed, digest=True))
+            observed.update(file_transport.query_target_files(target, needed, digest=True))
     return observed, local_info
 
 
@@ -174,10 +171,9 @@ def _stage_regular_inputs(endpoint, manifest, plan, digests):
         # Resolve source aliases only at the transfer boundary.
         received = file_transport.put_files(
             endpoint,
-            [(os.path.realpath(source), target) for source, target in uploads],
+            ((os.path.realpath(source), target, target in digests) for source, target in uploads),
             source_directory=Path(manifest.mapping.local_root),
             destination_directory=manifest.mapping.remote_root,
-            digest=[target for _, target in uploads if target in digests],
         )
         digests.update((target, digest) for target, digest in received.items()
                        if digest is not None)
@@ -192,25 +188,22 @@ def _observe_staged_files(endpoint, manifest, observation_paths, digests):
         caches = [(entry.remote_path, entry.kind) for entry in outputs.caches]
         inputs = [(path, "file") for path in observation_paths]
         requests = dict.fromkeys((*caches, *inputs))
-        evidence = observe_members(requests, target=endpoint,
-                                   root=manifest.mapping.remote_root, digest=digest)
-        signatures = {path: tuple(evidence[path][0])
-                      for request in caches for path, _ in requests[request]}
-        for path in digest:
-            if path in evidence:
-                digests[path] = evidence[path][1]
-        present = {path for request in inputs for path, _ in requests[request]}
-        return replace(outputs, cache_baselines=tuple(signatures.items())), present
-    if not observation_paths:
+        observations = observe_members(requests, target=endpoint,
+                                       root=manifest.mapping.remote_root, digest=digest)
+        baselines = tuple((path, observations[path]["fingerprint"]) for path in dict.fromkeys(
+            path for request in caches for path, _ in requests[request]))
+        outputs = replace(outputs, cache_baselines=baselines)
+    elif observation_paths:
+        observations = file_transport.query_target_files(
+            endpoint, observation_paths,
+            digest=True if len(digest) == len(observation_paths) else digest or False,
+        )
+    else:
         return outputs, set()
-    observations = file_transport.query_target_files(
-        endpoint, observation_paths,
-        digest=True if len(digest) == len(observation_paths) else digest or False,
-    )
     present = set()
-    for item in observations:
-        if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode):
-            path = item["path"]
+    for path in observation_paths:
+        item = observations.get(path)
+        if item is not None and item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode):
             present.add(path)
             if "digest" in item:
                 digests[path] = item["digest"]
@@ -397,7 +390,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
         create = synchronize
         if synchronize and not output:
             create = [path for path, entry in directories.items()
-                      if baselines.get(entry.remote_path) != ("directory",)]
+                      if entry.remote_path not in baselines or not stat.S_ISDIR(baselines[entry.remote_path].mode)]
         existing = ensure_directories(directories, root=root, create=create)
 
     downloads = {}
@@ -415,7 +408,7 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
                 version = None
             available = transfer or version is not None
         else:
-            signature = (tuple(item["fingerprint"])
+            signature = (item["fingerprint"]
                          if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
             available = transfer = signature is not None and signature != baselines.get(remote)
         if transfer:

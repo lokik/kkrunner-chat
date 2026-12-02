@@ -82,9 +82,9 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
         local.write_text("longer" if case == "unequal-size" else
                          "diff" if case == "unequal-content" else "data")
     info = local.stat() if local.exists() and policy != FileSyncPolicy.ALWAYS else None
-    observation, = query_target_files(LocalTarget(), [str(remote)], digest=(
+    observation = query_target_files(LocalTarget(), [str(remote)], digest=(
         info is not None and info.st_size == 4
-    ))
+    ))[str(remote)]
     if case == "disappeared":
         local.unlink()
     elif case == "replaced":
@@ -176,7 +176,7 @@ def test_changed_inputs_recheck_new_content_matches_in_one_batch(
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size"))),
                      (list(entries), True)]
     assert local_reads == list(sources) * 3
-    assert digests == {item["path"]: item["digest"] for item in query_target_files(LocalTarget(), list(entries), digest=True)}
+    assert digests == {path: item["digest"] for path, item in query_target_files(LocalTarget(), list(entries), digest=True).items()}
 
 
 @pytest.mark.parametrize("required", [False, True])
@@ -232,8 +232,8 @@ def test_input_comparison_retries_unstable_local_content(tmp_path, monkeypatch):
     def observe(target, paths, *, digest=False):
         return query_target_files(LocalTarget(), paths, digest=digest)
 
-    def upload(target, pairs, *, source_directory, destination_directory, digest):
-        assert pairs == [(str(local), str(remote))]
+    def upload(target, pairs, *, source_directory, destination_directory):
+        assert list(pairs) == [(str(local), str(remote), True)]
         remote.write_bytes(local.read_bytes())
         return {str(remote): original(remote)}
 
@@ -268,9 +268,10 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
         calls.append(("query", list(paths), digest))
         return query_target_files(LocalTarget(), paths, digest=digest)
 
-    def upload(target, pairs, *, source_directory, destination_directory, digest):
-        calls.append(("upload", pairs, digest))
-        return {destination: "new-digest" for _, destination in pairs}
+    def upload(target, pairs, *, source_directory, destination_directory):
+        pairs = list(pairs)
+        calls.append(("upload", pairs))
+        return {destination: "new-digest" for _, destination, _ in pairs}
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     monkeypatch.setattr(transport, "put_files", upload)
@@ -284,11 +285,10 @@ def test_always_inputs_observe_only_unavailable_optional_sources(tmp_path, monke
     destinations = [str(remote / name) for name in ("one", "two")]
     assert calls == [
         ("query", [retained, absent], True),
-        ("upload", [(str(local / name), str(remote / name)) for name in ("one", "two")],
-         destinations),
+        ("upload", [(str(local / name), str(remote / name), True) for name in ("one", "two")]),
     ]
     assert group == {path: entry for path, entry in original_group.items() if path != absent}
-    assert digests == {retained: query_target_files(LocalTarget(), [retained], digest=True)[0]["digest"],
+    assert digests == {retained: query_target_files(LocalTarget(), [retained], digest=True)[retained]["digest"],
                        **dict.fromkeys(destinations, "new-digest")}
 
 
@@ -318,7 +318,7 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
     file_session_module._stage_regular_inputs(session.target, session.files, plan, digests)
     if remote_kind == "empty":
         assert plan == {path: entry}
-        assert digests == {path: query_target_files(LocalTarget(), [path], digest=True)[0]["digest"]}
+        assert digests == {path: query_target_files(LocalTarget(), [path], digest=True)[path]["digest"]}
     else:
         assert not plan
         assert not digests
@@ -415,7 +415,7 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     assert calls == [query_files]
     assert [entry.remote_path for entry in captured.inputs] == [first, second]
     assert [entry.version.digest for entry in captured.inputs] == [
-        item["digest"] for item in query_target_files(LocalTarget(), [first, second], digest=True)
+        item["digest"] for item in query_target_files(LocalTarget(), [first, second], digest=True).values()
     ]
     assert all(entry.availability_state == "available" for entry in captured.inputs)
     assert list(plan) == [first, second, cache]
@@ -454,11 +454,11 @@ def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tm
     member, = captured.inputs
     assert member.remote_path == present
     if digest_inputs:
-        assert member.version.digest == query_target_files(LocalTarget(), [present], digest=True)[0]["digest"]
+        assert member.version.digest == query_target_files(LocalTarget(), [present], digest=True)[present]["digest"]
     else:
         assert member.version is None
     if with_cache:
-        assert dict(captured.outputs.cache_baselines) == {cache: tuple(query_target_files(LocalTarget(), [cache])[0]["fingerprint"])}
+        assert dict(captured.outputs.cache_baselines) == {cache: query_target_files(LocalTarget(), [cache])[cache]["fingerprint"]}
     else:
         assert captured.outputs.caches == ()
 
@@ -484,7 +484,7 @@ def test_collection_returns_verified_receipts_after_partial_transfer(tmp_path, m
     failure = error_type("partial transfer")
 
     def get_files(target, pairs, *, results, **kwargs):
-        source, destination = pairs[0]
+        source, destination, _ = next(iter(pairs))
         Path(destination).write_bytes(Path(source).read_bytes())
         results[destination] = FileVersion.capture(destination, require_digest=True)
         raise failure
@@ -528,9 +528,8 @@ def test_materialized_download_shares_aliases_and_partial_receipts(
     assert not errors
     failure = OSError("interrupted batch")
 
-    def get_files(target, pairs, *, results, expected_digests, digest, **kwargs):
-        assert pairs == [(source, first), (str(remote / "second"), second)]
-        assert expected_digests == {first: version.digest}
+    def get_files(target, pairs, *, results, **kwargs):
+        assert list(pairs) == [(source, first, version.digest), (str(remote / "second"), second, True)]
         assert kwargs["overwrite"] is overwrite
         assert kwargs["best_effort"] is not overwrite
         results[first] = version
@@ -664,3 +663,4 @@ def test_collection_observes_one_source_and_publishes_all_destinations(tmp_path,
         if entry.local_path in receipts:
             assert entry.version is receipts[entry.local_path]
     assert set(receipts) == ({str(first)} if aliases else {str(first), str(second)})
+

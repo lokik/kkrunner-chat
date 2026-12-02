@@ -1,6 +1,7 @@
 from tests._helpers import selected_outputs
 from tests._helpers import named_outputs
 from kkrunner.files import OutputFiles
+from kkrunner.files.fingerprints import FileFingerprint
 import json
 from dataclasses import replace
 
@@ -66,7 +67,7 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     path = tmp_path / "input.dat"
     path.write_text("input")
     cache = FileEntry(remote_path="/remote/cache")
-    baselines = ((cache.remote_path, (1, 2, 3, 4, 5, 6)),)
+    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     record = replace(record, files=FileManifest(input_declarations=None, input_members=(FileEntry(path, None if target.is_local else "/work/input.dat",
                                                     version=FileVersion.capture(path)),),
         outputs=OutputFiles(caches=(cache,), cache_baselines=baselines),
@@ -255,7 +256,7 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
 
     output = FileEntry(tmp_path / "result")
     cache = FileEntry(tmp_path / "cache", "/remote/cache")
-    baselines = ((cache.remote_path, (1, 2)),)
+    baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
     stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
     declared = FileManifest(outputs=named_outputs((output,), (cache,), stdout=stream, stderr=stream,
                                                      cache_baselines=baselines))
@@ -264,7 +265,9 @@ def test_output_and_cache_membership_round_trip_together(tmp_path):
     assert "stdout" not in data["outputs"] and "stderr" not in data["outputs"]
     assert data["outputs"]["stdout_index"] == data["outputs"]["stderr_index"] == 0
     assert len(data["outputs"]["declarations"]) == 2
-    assert FileManifest.from_dict(json.loads(json.dumps(data))) == declared
+    decoded = FileManifest.from_dict(json.loads(json.dumps(data)))
+    assert decoded == declared
+    assert isinstance(decoded.outputs.cache_baselines[0][1], FileFingerprint)
     frozen = declared.with_outputs(selected_outputs(declared.outputs))
     assert frozen.outputs == named_outputs((output,), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines, concrete=True)
     assert frozen.outputs.cache_baselines == baselines

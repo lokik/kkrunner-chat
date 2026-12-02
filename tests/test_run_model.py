@@ -8,6 +8,7 @@ import pytest
 import kkrunner.client.file_session as file_session_module
 from kkrunner.targets import LocalTarget, SshTarget
 from kkrunner.files import OutputFiles
+from kkrunner.files.fingerprints import FileFingerprint
 from kkrunner.backends.config import BackendConfig
 from kkrunner.files.manifest import (
     FileEntry,
@@ -56,9 +57,9 @@ def test_manifest_roles_availability_and_cache_baseline_roundtrip():
     manifest = FileManifest(
         input_path="/local/in",
         input_declarations=(FileEntry("/local/in", "/remote/in"),),
-        outputs=named_outputs((FileEntry("/local/data", "/remote/data", availability_state="pending"),), caches=(FileEntry("/local/cache", "/remote/cache"),), cache_baselines=(("/remote/cache", (100, 123)),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")))
+        outputs=named_outputs((FileEntry("/local/data", "/remote/data", availability_state="pending"),), caches=(FileEntry("/local/cache", "/remote/cache"),), cache_baselines=(("/remote/cache", FileFingerprint(100, 123, 0o100644, 0, 0, 0)),), stdout=FileEntry("/local/stdout", "/remote/stdout", availability_state="pending"), stderr=FileEntry("/local/stderr", "/remote/stderr", availability_state="pending")))
     restored = FileManifest.from_dict(json.loads(json.dumps(asdict(manifest))))
-    assert restored.outputs.cache_baselines == (("/remote/cache", (100, 123)),)
+    assert restored.outputs.cache_baselines == (("/remote/cache", FileFingerprint(100, 123, 0o100644, 0, 0, 0)),)
     assert restored == manifest
     assert restored.input_path == "/local/in"
     assert restored.outputs.stdout.local_path == "/local/stdout"
