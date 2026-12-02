@@ -30,6 +30,7 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
     for name, value in initial.items():
         (local / name).write_text(value)
     (remote / "part-stale.dat").write_text("stale")
+    (local / "alias").symlink_to(local, target_is_directory=True)
     generated = {"bands.dat": "exact", "part-a.dat": "a", "part-b.dat": "b",
                  "restart-a.dat": "new", "restart-b.dat": "created", "separate.dat": "after", "fresh-cache.dat": "fresh"}
     code = (
@@ -45,11 +46,11 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
             FileSpec("optional-*.pot", kind="pattern", optional=True),
         ),
         declared_output_files=(
-            local / "bands.dat", local / "part-a.dat", local / "part-*.dat",
+            local / "bands.dat", local / "part-a.dat", local / "alias" / "part-*.dat",
             FileSpec("optional-result.dat", optional=True),
             FileSpec("*_SCFSTART.dos", kind="pattern", optional=True),
         ),
-        declared_cache_files=(local / "restart-a.dat", local / "restart-*.dat", local / "separate.dat",
+        declared_cache_files=(local / "restart-a.dat", local / "alias" / "restart-*.dat", local / "separate.dat",
                               local / "fresh-cache.dat", local / "not-present-*.pot"),
         output_files=policy, code=code,
     )
@@ -78,6 +79,7 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
         retain = policy == FileSyncPolicy.MISSING and name in ("restart-a.dat", "separate.dat")
         entry = outputs[name] if name in expected_outputs else caches[name]
         assert entry.kind == "file"
+        assert entry.local_path == str(local / name)
         assert entry.availability_state == ("skipped" if retain else "available")
         assert (local / name).read_text() == (initial[name] if retain else value)
         assert (remote / name).read_text() == value
@@ -176,28 +178,6 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     assert first.availability_state == ("skipped" if policy == FileSyncPolicy.MISSING else "available")
     assert second.availability_state == "available"
     assert not runner.record.files.outputs.failed_declarations
-
-
-def test_mapped_wildcards_retire_original_output_and_cache_declarations(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    (workdir / "alias").symlink_to(workdir, target_is_directory=True)
-    executor, spec, _, _ = _text_run(
-        tmp_path, declared_output_files=(workdir / "alias" / "part-*.dat",),
-        declared_cache_files=(workdir / "alias" / "cache-*.dat",),
-        code="from pathlib import Path; Path('part-one.dat').write_text('result'); Path('cache-one.dat').write_text('cache')",
-    )
-    run = _processed_run(executor, spec)
-    assert run.run().return_code == 0
-    for entries, prefix, content in (
-        (ordinary_outputs(run.record.files.outputs), "part", "result"),
-        (run.record.files.outputs.caches, "cache", "cache"),
-    ):
-        concrete = workdir / (prefix + "-one.dat")
-        declared = {entry.local_path: entry for entry in entries if entry.local_path is not None}
-        assert set(declared) == {str(concrete)}
-        assert declared[str(concrete)].kind == "file"
-        assert concrete.read_text() == content
 
 
 def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):

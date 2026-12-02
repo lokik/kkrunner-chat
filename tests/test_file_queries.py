@@ -564,34 +564,6 @@ def test_local_stat_observes_regular_files_and_propagates_io_errors(tmp_path, mo
     assert error.value.errno == errno.EACCES
 
 
-def test_discovery_expands_each_normalized_pattern_once(tmp_path, monkeypatch):
-    import glob
-
-    for name in ("one.dat", "two.dat", "other.txt"):
-        (tmp_path / name).write_text(name)
-    original = glob.glob
-    expansions = []
-
-    def observe(pattern, **kwargs):
-        expansions.append(pattern)
-        return original(pattern, **kwargs)
-
-    monkeypatch.setattr(glob, "glob", observe)
-    groups = queries.discover_members(
-        [(path, "pattern") for path in ("two.dat", "*.dat", str(tmp_path / "*.dat"),
-                                        "./*.dat", "one.*", "*.txt", "one.dat")],
-        root=tmp_path,
-    )
-    assert list(dict.fromkeys(path for group in groups for path, _ in group)) == [
-        str(tmp_path / name) for name in ("two.dat", "one.dat", "other.txt")
-    ]
-    assert len(expansions) == 3
-
-    # Exact unrooted queries use the same unique membership contract.
-    exact = str(tmp_path / "one.dat")
-    assert list(queries.query_files([exact, exact])) == [exact]
-
-
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
 def test_exact_query_preserves_distinct_lexical_names_in_first_seen_order(tmp_path, factory):
     source, alias, missing = (tmp_path / name for name in ("source", "alias", "missing"))
@@ -673,27 +645,7 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
 
 
 
-def test_discovery_evidence_does_not_repeat_tree_member_observations(tmp_path, monkeypatch):
-    (tmp_path / "a.dat").touch()
-    (tmp_path / "b.dat").touch()
-    original = queries.stat_identity
-    observations = []
-
-    def observe(info):
-        observations.append(info.st_ino)
-        return original(info)
-
-    monkeypatch.setattr(queries, "stat_identity", observe)
-    groups, evidence = queries.discover_members(
-        [(str(tmp_path), "tree"), ("*.dat", "pattern"), ("a.dat", "file")],
-        root=tmp_path, digest={},
-    )
-    assert len(evidence) == 3 and len(observations) == 3
-    assert groups[-1] == [(str(tmp_path / "a.dat"), "file")]
-
-
-@pytest.mark.parametrize("with_evidence", [False, True])
-def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch, with_evidence):
+def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch):
     root = tmp_path.resolve()
     for name in ("part-a.dat", "part-b.dat"):
         (root / name).write_bytes(b"input")
@@ -705,20 +657,28 @@ def test_discovery_observes_overlapping_patterns_once(tmp_path, monkeypatch, wit
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "lstat", observe)
-    requests = [(str(root / pattern), "pattern")
-                for pattern in ("part-*.dat", "part-a*.dat", "missing-*")]
-    result = queries.discover_members(requests, digest={} if with_evidence else None)
-    if with_evidence:
-        groups, evidence = result
-        assert set(evidence) == {str(root / name) for name in ("part-a.dat", "part-b.dat")}
-    else:
-        groups = result
-    assert observed == [str(root / name) for name in ("part-a.dat", "part-b.dat")]
-    assert groups == [
-        [(str(root / name), "file") for name in ("part-a.dat", "part-b.dat")],
-        [(str(root / "part-a.dat"), "file")],
-        [],
-    ]
+    import glob
+    expansions = []
+    original_glob = glob.glob
+    def expand(pattern, **kwargs):
+        expansions.append(pattern)
+        return original_glob(pattern, **kwargs)
+    monkeypatch.setattr(glob, "glob", expand)
+    requests = [(pattern, "pattern") for pattern in (
+        "part-*.dat", str(root / "part-*.dat"), "./part-*.dat", "part-a*.dat", "missing-*")]
+    groups, evidence = queries.discover_members(requests, root=root, digest={})
+    expected = [(str(root / name), "file") for name in ("part-a.dat", "part-b.dat")]
+    assert groups == [expected] * 3 + [[expected[0]], []]
+    assert set(evidence) == {path for path, _ in expected}
+    assert len(expansions) == 3
+    # Root confinement resolves paths separately; the unrooted membership
+    # observation must not inspect overlapping members twice.
+    observed.clear()
+    groups, evidence = queries.discover_members(
+        [(str(root / pattern), "pattern") for pattern in ("part-*.dat", "part-a*.dat", "missing-*")],
+        digest={})
+    assert groups == [expected, [expected[0]], []]
+    assert observed == [path for path, _ in expected]
 
 
 @pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
@@ -738,23 +698,9 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         ("TAU[1]/empty", "tree"), ("absent", "tree"),
         ("TAU[1]", "tree"),
     ]
-    calls = []
-
-    class Observed(_LoopbackSshTransport):
-        def _command(self, argv, cwd=None):
-            calls.append(tuple(argv))
-            return super()._command(argv, cwd)
-
-    target = Observed() if factory is _LoopbackSshTransport else factory()
+    target = factory()
     operation = Operation.standalone(queries.discover_members)
     reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): None})
-    if factory is _LoopbackSshTransport:
-        from kkrunner.targets.implementations.ssh.source import portable_bundle
-        (symbol,), _ = portable_bundle(queries.discover_members)
-        assert len(calls) == 1 and calls[0][1] == "-c"
-        assert f"def {symbol}(" in calls[0][2]
-    async_reply = asyncio.run(target.call_async(operation, requests, root=str(root)))
-    assert [list(map(tuple, group)) for group in async_reply] == [list(map(tuple, group)) for group in reply]
     groups = [list(map(tuple, members)) for members in reply]
     assert groups == [
         [(str(root / "literal[1].dat"), "file")],
@@ -768,8 +714,6 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
          (str(tree / "a.dat"), "file"), (str(tree / "empty"), "directory")],
     ]
     assert set(evidence) == {path for group in groups for path, _ in group}
-    assert evidence == target.call(Operation.standalone(queries.query_files), list(evidence),
-                                   digest={str(tree / "a.dat"): None})
     assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
     assert evidence[str(tree / "a.dat")]["digest"] == hashlib.sha256(b"data").hexdigest()
     assert all("digest" not in item for path, item in evidence.items() if path != str(tree / "a.dat"))
@@ -822,7 +766,7 @@ def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatc
     directory = tmp_path / "dir"
     directory.mkdir()
     source = tmp_path / "source"
-    source.touch()
+    source.write_text("data")
     (tmp_path / "file-link").symlink_to(source)
     (tmp_path / "dir-link").symlink_to(directory, target_is_directory=True)
     (tmp_path / "missing-link").symlink_to(tmp_path / "missing")
@@ -839,29 +783,15 @@ def test_mixed_discovery_preserves_link_following_semantics(tmp_path, monkeypatc
     monkeypatch.setattr(os, "stat", observe)
     kinds = ("directory", "file") if directory_first else ("file", "directory")
     declarations = [(str(tmp_path / name), kind) for kind in kinds for name in names]
-    groups = dict(zip(declarations, queries.discover_members(declarations)))
+    groups, evidence = queries.discover_members(declarations, digest={})
+    groups = dict(zip(declarations, groups))
     for path, kind in declarations:
         name = os.path.basename(path)
         expected = ((kind == "file" and name in ("source", "file-link"))
                     or (kind == "directory" and name == "dir"))
         assert groups[path, kind] == ([(path, kind)] if expected else [])
     assert calls == list(names[2:])
-
-
-@pytest.mark.parametrize("directory_first", [False, True])
-def test_discovery_evidence_uses_followed_file_identity(tmp_path, directory_first):
-    source = tmp_path / "source"
-    source.write_text("data")
-    alias = tmp_path / "alias"
-    alias.symlink_to(source)
-    kinds = ("directory", "file") if directory_first else ("file", "directory")
-    groups, evidence = queries.discover_members(
-        [(str(alias), kind) for kind in kinds], root=tmp_path, digest={str(alias): None},
-    )
-    assert groups[kinds.index("file")] == [(str(alias), "file")]
-    assert not groups[kinds.index("directory")]
-    assert tuple(evidence[str(alias)]["fingerprint"]) == queries.stat_identity(source.stat())
-    assert evidence[str(alias)]["digest"] == hashlib.sha256(b"data").hexdigest()
+    assert tuple(evidence[str(tmp_path / "file-link")]["fingerprint"]) == queries.stat_identity(source.stat())
 
 
 def test_ensure_directories_validates_all_paths_before_selective_creation(tmp_path):

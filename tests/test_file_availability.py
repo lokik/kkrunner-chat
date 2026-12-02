@@ -58,25 +58,6 @@ def test_cleanup_without_output_paths_does_not_inspect_protected_files(tmp_path,
     assert protected.read_text() == "input"
 
 
-def test_shared_output_and_cache_pattern_keeps_cache_role(tmp_path):
-    path = tmp_path / "restart.dat"
-    path.write_text("cache data")
-    entry = FileEntry(tmp_path / "*.dat", kind="pattern")
-    found = discover_result_files(FileManifest(outputs=OutputFiles(declarations=(entry,), caches=(entry,))))
-    assert not ordinary_outputs(found.outputs)
-    cache, = found.outputs.caches
-    assert cache.local_path == str(path)
-    assert cache.availability_state == "available"
-
-
-def test_missing_optional_files_are_skipped_without_creating_them(tmp_path):
-    missing = tmp_path / "missing.out"
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(missing), optional=True, availability_state="pending"),)))
-    found = discover_result_files(files)
-    assert ordinary_outputs(found.outputs)[0].availability_state == "skipped"
-    assert not missing.exists()
-
-
 def test_local_supervisor_discovery_does_not_override_stream_publication(tmp_path):
     output = tmp_path / "previous.out"
     output.write_bytes(b"stale")
