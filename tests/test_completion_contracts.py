@@ -948,44 +948,38 @@ def test_settlement_resolves_unconfirmed_publication_before_release(tmp_path, mo
     assert notified == [run.result]
 
 
-@pytest.mark.parametrize("terminal, observation_fails", [(False, True), (True, False)])
+@pytest.mark.parametrize("terminal, observation_fails, interrupted", [
+    (False, True, False), (True, False, False), (True, False, True),
+])
 def test_file_completion_closes_streams_before_pending_or_incomplete_result(
-    tmp_path, monkeypatch, terminal, observation_fails,
+    tmp_path, monkeypatch, terminal, observation_fails, interrupted,
 ):
     from kkrunner.runs.base import ExecutionSpec
     from types import SimpleNamespace
-    from kkrunner.runs.files import acknowledge_receipt
+    from kkrunner.runs import run as run_module
 
-    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(("true",),directory=tmp_path))
+    run = configured_run(execution_configuration(), ExecutionSpec.from_declarations(("true",), directory=tmp_path))
     original = OSError("observation failed")
-    close_error = OSError("stream close failed")
-    closed = []
-
-    status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True)
+    close_error = KeyboardInterrupt("stream closure interrupted") if interrupted else OSError("stream close failed")
+    status = (ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=not interrupted)
               if terminal else ExecutionStatus(RunState.UNKNOWN))
     run._record_native(status)
 
     def close():
-        closed.append(True)
         raise close_error
 
-    run._finish(handles=(SimpleNamespace(close=close),),
-                error=original if observation_fails else None)
-
-    assert closed == [True]
+    monkeypatch.setattr(run_module, "acknowledge_receipt",
+                        lambda *_: pytest.fail("Incomplete collection cannot acknowledge a receipt"))
+    run._finish(handles=(SimpleNamespace(close=close),), error=original if observation_fails else None)
     assert run.exception is (original if observation_fails else close_error)
-    assert run.state == (RunState.FINISHED if terminal else RunState.UNKNOWN)
-    assert run.file_state == (RunFileState.WAITING if terminal else RunFileState.NEW)
-    assert run.record.is_active
-    assert run.record.file_failure_phase is None
-    assert run.record.file_message is None
-    with monkeypatch.context() as patch:
-        patch.setattr("kkrunner.client.backend_execution.acknowledge_native",
-                      lambda *_: pytest.fail("Unconfirmed publication cannot be acknowledged"))
-        assert not acknowledge_receipt(run.record)
+    assert run.state == status.state
+    assert run.file_state == (RunFileState.DISCOVERING if interrupted else
+                              RunFileState.WAITING if terminal else RunFileState.NEW)
+    assert run.record.is_active and run.record.file_failure_phase is None and run.record.file_message is None
     if terminal:
         assert run.record.files.outputs.captured_at is None
-        run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        if not interrupted:
+            run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
         assert run.refresh() == RunState.FINISHED
         assert run.file_state == RunFileState.DONE
         assert run.record.files.outputs.captured_at is not None
@@ -1089,25 +1083,6 @@ def test_unconfirmed_ownership_release_prevents_receipt_ack(tmp_path, monkeypatc
         assert run.record == manager.store.get(run.id)
     finally:
         release()
-
-
-def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from kkrunner import ExecutionSpec
-
-    run = configured_run(execution_configuration(DirectBackend), 
-        ExecutionSpec.from_declarations(("true",),directory=tmp_path),
-    )
-    run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-
-    def close():
-        raise KeyboardInterrupt("stream closure interrupted")
-
-    run._finish(handles=(SimpleNamespace(close=close),))
-    assert isinstance(run.exception, KeyboardInterrupt)
-    assert run.state == RunState.FINISHED
-    assert run.file_state == RunFileState.DISCOVERING
-    assert run.record.file_failure_phase is None
 
 
 @pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.COLLECTING), (False, RunFileState.READY)])
