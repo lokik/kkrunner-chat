@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from kkrunner.backends.contracts import Backend, SubmissionNotStarted
 from kkrunner.backends.support.messages import validate_request, status_reply, validate_status_ids
-from kkrunner.backends.support.process import mpi_launcher_arguments
+from kkrunner.backends.support.process import mpi_command
 from kkrunner.backends.support.scheduler import prepare_outputs, scheduler_payload
 from kkrunner.execution import RunState
 from kkrunner.remote.handles import decode_handle, encode_handle
@@ -42,7 +42,7 @@ def _submission(request, options, name):
         raise ValueError("Select one Slurm cluster using the backend cluster option")
     argv, stdin, mpi = scheduler_payload(request)
     if mpi is not None:
-        argv = [*mpi_launcher_arguments(mpi.get("launcher") or ["srun"], mpi.get("process_count")), *argv]
+        argv = mpi_command(mpi.get("launcher") or ("srun",), mpi.get("process_count"), argv)
     # Slurm interprets percent substitutions in I/O filename patterns.
     def filename(path):
         return (path or "/dev/null").replace("%", "%%")
@@ -79,7 +79,7 @@ class SlurmBackend(Backend):
     @staticmethod
     def submit(request):
         try:
-            options = SlurmBackend.validate_options(**dict(request.get("backend_options") or {}))
+            options = SlurmBackend.validate_options(**(request.get("backend_options") or {}))
             validate_request(request)
             name = scheduler.submission_marker(request.get("submission_key") or uuid4().hex)
             args, script = _submission(request, options, name)

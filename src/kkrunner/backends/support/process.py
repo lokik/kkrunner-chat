@@ -47,29 +47,28 @@ def validate_executable(executable, *, directory=None):
 
 
 @portable
-def mpi_launcher_arguments(launcher, process_count):
-    """Materialize an explicit launcher without consulting the host."""
+def mpi_command(launcher, process_count, argv):
+    """Build the final MPI command without consulting the host."""
     import os
 
-    arguments = list(launcher)
-    if process_count is not None:
-        option = "-n" if os.path.basename(os.fspath(arguments[0])) == "srun" else "-np"
-        arguments.extend((option, str(process_count)))
-    return arguments
+    if process_count is None:
+        return [*launcher, *argv]
+    option = "-n" if os.path.basename(launcher[0]) == "srun" else "-np"
+    return [*launcher, option, str(process_count), *argv]
 
 
 @portable
 def select_payload(request):
     """Select the requested command and stdin policy before host-specific MPI resolution."""
-    mpi = request.get("mpi") or {}
+    mpi = request.get("mpi")
     parallel = request.get("mpi_argv")
-    if parallel is not None and (mpi.get("required") or mpi.get("autodetect") or mpi.get("launcher")):
+    if parallel is not None and mpi and (mpi.get("required") or mpi.get("autodetect")):
         return parallel, request["mpi_uses_stdin"], mpi
     return request["argv"], True, None
 
 
 @portable
-@depends_on(validate_executable, mpi_launcher_arguments, select_payload)
+@depends_on(validate_executable, mpi_command, select_payload)
 def prepare_mpi(request):
     """Return argv, whether to use stdin, and an optional warning on the execution host."""
     import errno
@@ -77,13 +76,11 @@ def prepare_mpi(request):
     import shutil
 
     argv, use_stdin, mpi = select_payload(request)
-    mpi = mpi or {}
     warning = None
-    launcher = tuple(mpi.get("launcher") or ())
-    if not launcher and (mpi.get("required") or mpi.get("autodetect")):
+    launcher = mpi.get("launcher") if mpi is not None else None
+    if mpi is not None and not launcher:
         affinity = getattr(os, "sched_getaffinity", None)
-        serial = (mpi.get("autodetect") and not mpi.get("required")
-                  and affinity is not None and len(affinity(0)) == 1)
+        serial = not mpi.get("required") and affinity is not None and len(affinity(0)) == 1
         if not serial:
             if os.environ.get("SLURM_NODELIST") and shutil.which("srun"):
                 launcher = ("srun",)
@@ -92,20 +89,19 @@ def prepare_mpi(request):
                     if shutil.which(candidate):
                         launcher = (candidate,)
                         break
-    if not launcher:
+    if launcher:
+        # MPI can hide an exec failure behind launcher-specific diagnostics.
+        validate_executable(launcher[0], directory=request.get("directory"))
+        validate_executable(argv[0], directory=request.get("directory"))
+        return mpi_command(launcher, mpi.get("process_count"), argv), use_stdin, warning
+    if mpi is not None:
         if mpi.get("required"):
             raise FileNotFoundError(errno.ENOENT, "MPI was requested but no MPI launcher was found")
-        if mpi.get("autodetect") and mpi.get("warning", True):
+        if mpi.get("warning", True):
             warning = "MPI autodetection did not find an MPI launcher; the calculation will run without MPI."
-        argv = request["argv"]
-        validate_executable(argv[0], directory=request.get("directory"))
-        return argv, True, warning
-    # MPI can hide an exec failure behind launcher-specific diagnostics.
-    # Validate the selected payload before handing it to the launcher.
-    validate_executable(launcher[0], directory=request.get("directory"))
+        argv, use_stdin = request["argv"], True
     validate_executable(argv[0], directory=request.get("directory"))
-    launcher = mpi_launcher_arguments(launcher, mpi.get("process_count"))
-    return [*launcher, *argv], use_stdin, warning
+    return argv, use_stdin, warning
 
 
 @portable

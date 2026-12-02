@@ -55,12 +55,7 @@ def prepare_target_outputs(request):
     import shutil
     import stat
 
-    if any(name in request for name in ("input_file", "input_files", "cache_files",
-                                       "protected_files", "protected_patterns")):
-        raise ValueError("Target cleanup requires typed protected_declarations")
     streams = {p for p in (request.get("output_file"), request.get("error_file")) if p}
-    if "output_files" in request or "output_directories" in request:
-        raise ValueError("Target cleanup requires typed output_declarations")
     declarations = request.get("output_declarations", ())
     if not streams and not declarations:
         return
