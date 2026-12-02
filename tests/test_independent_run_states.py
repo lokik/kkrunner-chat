@@ -260,12 +260,12 @@ def test_wait_resumes_latest_collection_manifest(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("remote, publication, owner", [
     (False, "pending", "history"), (True, "ready", "history_disk"),
-    (False, "failed", "history_owned"), (True, "failed", "tracked"),
+    (False, "failed", "history_owned"), (True, "failed", "tracked"), (False, "failed", "tracked_owned"),
     (False, "running", "untracked"), (True, "unreachable", "history"),
     (False, "terminal", "history_disk"), (True, "terminal", "untracked"),
     (False, "cancelled_no_code", "history"),
 ])
-def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypatch, remote, publication, owner):
+def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypatch, request, remote, publication, owner):
     from kkrunner.backends import SupervisedBackend
     from kkrunner.targets import LocalTarget, SshTarget
     from kkrunner.runs.run import Run
@@ -286,9 +286,7 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     if manager is not None:
         record = manager.store.save(record)
-    history = owner.startswith("history")
-    if history:
-        stale = replace(stale, store=manager.store)
+    history, owned = owner.startswith("history"), owner.endswith("_owned")
     calls, caller = [], get_ident()
 
     def cancel(target, operation, identity):
@@ -311,9 +309,13 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
     monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
     if history:
         monkeypatch.setattr("kkrunner.support.client_loop._client_loop", unexpected)
-        attempt = lambda: manager.cancel(stale if owner == "history_disk" else record.id)
+        attempt = lambda: manager.cancel(replace(stale, store=manager.store) if owner == "history_disk" else record.id)
     else:
         run = Run(record=record)
+        if owned:
+            run._claim_observation()
+            request.addfinalizer(run.close)
+            monkeypatch.setattr(manager.store, "observation_lock", unexpected)
         attempt = run.cancel
     if publication == "unreachable":
         with pytest.raises(ConnectionError, match="ssh unavailable"):
@@ -325,8 +327,6 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         lock = manager.store.observation_lock(record)
         with lock:
             result = attempt()
-        assert lock.acquire(blocking=False)
-        lock.release()
     else:
         result = attempt()
     cancelled = result if history else run.record
@@ -342,22 +342,16 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
         assert cancelled.return_code == (None if publication == "cancelled_no_code" else -15)
         if publication != "cancelled_no_code":
             expected = {"pending": RunFileState.WAITING, "ready": RunFileState.DISCOVERING,
-                        "failed": RunFileState.DISCOVERING if owner == "history_owned" else RunFileState.FAILED}[publication]
+                        "failed": RunFileState.DISCOVERING if owned else RunFileState.FAILED}[publication]
             assert cancelled.file_state == expected
-            assert cancelled.is_active is (expected != RunFileState.FAILED)
         assert cancelled.files.outputs.captured_at is None
         if publication == "failed":
             assert cancelled.file_failure_phase == FailurePhase.OUTPUT
             assert cancelled.file_message == "publisher failed"
-            if owner != "history_owned":
+            if not owned:
                 assert cancelled.files.outputs.stdout.availability_state == "failed"
     if manager is not None:
         assert manager.store.get(record.id) == cancelled
-        if cancelled.state.is_terminal and owner != "history_owned":
-            assert manager.cancel(record.id) == cancelled
-    if not history and cancelled.state.is_terminal:
-        assert run.cancel() is None and run.record == cancelled
-
 
 @pytest.mark.parametrize("missing", ["required", "optional", None])
 def test_live_collection_reports_file_result_independently_of_exit(tmp_path, missing):

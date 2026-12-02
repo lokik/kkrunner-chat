@@ -884,7 +884,7 @@ class Run:
                 self._commit_record(run_observation.apply_file_observation, status=status, before=before)
                 return
             record = self._record_native(status, before=before)
-            if record.file_completion_pending and self._native_scope is None:
+            if record.store is None and self._native_scope is None:
                 run_observation.apply_file_observation(record, publish=self._set_file_state)
 
     def cancel(self):
