@@ -235,7 +235,6 @@ def test_split_utf8_and_incomplete_eof_are_independent_per_channel():
 ])
 @pytest.mark.parametrize("sink_fails", [False, True])
 def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, source_offset, rejected, sink_fails):
-    from kkrunner.remote.stream import StreamProtocolError
     from kkrunner.targets import LocalTarget
     from kkrunner.targets.contracts import Operation
 
@@ -259,12 +258,11 @@ def test_client_cursor_commits_only_after_receiver_accepts_chunk(path, initial, 
             submitting=False,
         )
         try:
-            if rejected:
-                with pytest.raises(StreamProtocolError, match="offset mismatch"):
-                    await call.wait()
-            else:
-                facts = await call.wait()
-                assert facts.get("output_error") == ("receiver rejected chunk" if sink_fails else None)
+            status, delivery = await call.wait()
+            assert status.state.value == "finished" and status.return_code == 0
+            assert delivery.get("output_error") == (
+                "Output offset mismatch" if rejected else "receiver rejected chunk" if sink_fails else None
+            )
         finally:
             await call.close()
         position = initial if source_offset is None else source_offset

@@ -497,7 +497,7 @@ def test_psij_invalid_native_observation_reaches_waiting_client(monkeypatch, ini
     ("FAILED", 7, object(), RunState.UNKNOWN, "message must be a string"),
 ])
 def test_submit_preserves_native_identity_and_initial_status(monkeypatch, tmp_path, initial, code, message, expected, diagnostic):
-    from kkrunner.client.backend_execution import confirm_submission
+    from kkrunner.backends.contracts import confirm_submission
 
     class Executor(NativeExecutor):
         def submit(self, job):

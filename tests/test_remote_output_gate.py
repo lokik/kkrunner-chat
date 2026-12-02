@@ -1,5 +1,6 @@
 """Backend outcome and client file delivery have independent lifecycles."""
 
+from kkrunner.backends.contracts import decode_reply
 from kkrunner.runs.records import RunRecord
 from tests._helpers import execution_configuration
 
@@ -68,7 +69,7 @@ class _Transport(LoopbackFileTransfer):
             raise self.status_error
         if subscription is None or subscription.enabled:
             on_output(b"streamed\n", "out")
-        return self.facts()
+        return decode_reply(dict(self.facts(), output_drained=True))
 
 
 def _session(tmp_path, transport, spec, *, files=None):
@@ -245,7 +246,7 @@ def test_publication_error_never_collects_and_marks_pending_files(tmp_path, monk
 
     async def follow(target, operation, identity, receive, **options):
         assert identity == record.execution.backend_id
-        return facts
+        return decode_reply(facts)
 
     def call(target, operation, identity, *args, **kwargs):
         if operation.method == "status":

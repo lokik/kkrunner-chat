@@ -96,10 +96,12 @@ def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, outp
             lambda data, kind, offset: received.append((kind, data)), output=output,
         )
         try:
-            assert (await asyncio.wait_for(call.wait(acceptance=True), 5))["state"] == "running"
-            facts = await asyncio.wait_for(call.wait(), 5)
-            assert facts["state"] == "finished"
-            assert facts["return_code"] == 0
+            from kkrunner.backends.contracts import confirm_submission
+            _, accepted = confirm_submission(*(await asyncio.wait_for(call.wait(acceptance=True), 5)))
+            assert accepted.state.value == "running"
+            status, _ = await asyncio.wait_for(call.wait(), 5)
+            assert status.state.value == "finished"
+            assert status.return_code == 0
         finally:
             await call.close()
         assert (tmp_path / "out").read_bytes() == b"out\n"

@@ -1,6 +1,8 @@
 """A backend operation has the same contract in both execution locations."""
 
 
+from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_reply
+from kkrunner.client.output import decode_delivery
 import asyncio
 import sys
 
@@ -42,37 +44,48 @@ def test_portable_call(portable_endpoint):
 @portable
 async def inspect_invocation(argument, *, emit, control, output, stdout_offset=None):
     submitting = isinstance(argument, dict)
+    assert argument in ({"argv": ["program"]}, {"argv": ["program"], "invalid": True}, "identity")
+    assert control is not None
+    assert stdout_offset == (None if submitting else 7)
     if submitting:
-        await emit("started", {"remote_id": "test", "state": "running"})
+        await emit("started", {"remote_id": "test", "state": "invalid" if argument.get("invalid") else "running"})
     if output:
         await emit("out", b"saved output")
         await emit("err", b"diagnostic")
     await emit("terminal", {
-        "state": "finished", "return_code": 0 if submitting else None, "argument": argument,
-        "controlled": control is not None, "execution": submitting,
-        "output": output, "offset": stdout_offset,
+        "state": "finished", "return_code": 0 if submitting else None, "output_drained": output,
     })
 
 @pytest.mark.parametrize("mode, output", [
-    ("execute", True), ("execute", False),
+    ("execute", True), ("execute", False), ("invalid_acceptance", True),
     ("observe", None), ("observe", True), ("observe", False),
 ])
 def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode, output):
     from kkrunner.client.output import OutputObservers
 
     async def verify():
-        argument = {"argv": ["program"]} if mode == "execute" else "identity"
+        submitting = mode != "observe"
+        argument = {"argv": ["program"]} if submitting else "identity"
+        if mode == "invalid_acceptance":
+            argument["invalid"] = True
         received = []
         operation = Operation.standalone(inspect_invocation)
 
         def receive(data, kind, offset):
             received.append((kind, data))
 
-        if mode == "execute":
+        if submitting:
             call = await portable_endpoint.open_call(operation, argument, receive,
                                                      output=output)
             try:
-                assert await call.wait(acceptance=True) == {"remote_id": "test", "state": "running"}
+                acceptance = await call.wait(acceptance=True)
+                if mode == "invalid_acceptance":
+                    with pytest.raises(ObservationUnavailable) as error:
+                        confirm_submission(*acceptance)
+                    assert error.value.backend_id == "test"
+                else:
+                    identity, status = confirm_submission(*acceptance)
+                    assert identity == "test" and status.state.value == "running"
                 facts = await call.wait()
             finally:
                 await call.close()
@@ -80,12 +93,10 @@ def test_invocation_modes_preserve_arguments_and_output(portable_endpoint, mode,
             subscription = None if output is None else OutputObservers((lambda *_: None) if output else None)
             facts = await portable_endpoint.follow(operation, argument, receive,
                                                    subscription=subscription, stdout_offset=7)
-        assert facts == {
-            "state": "finished", "return_code": 0 if mode == "execute" else None, "argument": argument,
-            "controlled": True, "execution": mode == "execute",
-            "output": True if output is None else output,
-            "offset": None if mode == "execute" else 7,
-        }
+        assert facts == decode_reply({
+            "state": "finished", "return_code": 0 if submitting else None,
+            "output_drained": True if output is None else output,
+        })
         assert received == ([] if output is False else [("out", b"saved output"), ("err", b"diagnostic")])
 
     asyncio.run(verify())
@@ -121,9 +132,9 @@ def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, 
             output, output=False,
         )
         try:
-            assert await asyncio.wait_for(call.wait(acceptance=True), 5) == {
+            assert await asyncio.wait_for(call.wait(acceptance=True), 5) == ({
                 "remote_id": "test", "state": "running",
-            }
+            }, None)
             waiter = asyncio.create_task(call.wait(subscription))
             await asyncio.sleep(0)
             if cancel_waiter:
@@ -132,7 +143,7 @@ def test_subscription_roundtrip_survives_waiter_cancellation(portable_endpoint, 
                     await waiter
                 waiter = asyncio.create_task(call.wait(subscription))
             subscription.add(listener)
-            assert await asyncio.wait_for(waiter, 5) == {"state": "finished", "return_code": 0}
+            assert await asyncio.wait_for(waiter, 5) == decode_reply({"state": "finished", "return_code": 0})
             assert received == b"following"
         finally:
             await call.close()
@@ -183,11 +194,11 @@ def test_class_backend_operation_runs_locally_and_over_ssh(transport_type, tmp_p
 
 def test_local_live_invocation_preserves_native_message_objects():
     accepted = {"state": "running", "remote_id": "test"}
-    result = {"state": "finished", "return_code": 0, "native_object": object()}
-    data = b"output"
+    result = {"state": "finished", "return_code": 0}
+    native_argument, data = object(), b"output"
 
     async def produce(argument, *, emit, **options):
-        assert argument is result
+        assert argument is native_argument
         await emit("started", accepted)
         await emit("out", data)
         await emit("terminal", result)
@@ -195,12 +206,16 @@ def test_local_live_invocation_preserves_native_message_objects():
     async def check():
         received = []
         call = await LocalTarget().open_call(
-            Operation.standalone(produce), result,
+            Operation.standalone(produce), native_argument,
             lambda chunk, kind, offset: received.append(chunk),
         )
         try:
-            assert await call.wait(acceptance=True) is accepted
-            assert await call.wait() is result
+            assert await call.wait(acceptance=True) == (accepted, None)
+            reply = await call.wait()
+            from kkrunner.execution import ExecutionStatus, RunState
+            assert reply == (ExecutionStatus(RunState.FINISHED, 0), {})
+            assert await call.wait() is reply
+            assert await call.close() is reply
             assert received[0] is data
         finally:
             await call.close()
@@ -239,7 +254,8 @@ def test_ordinary_operations_do_not_execute_coroutines(portable_endpoint):
 async def portable_controlled_follow(identity, *, emit, control, output=True):
     if output or await control.readline() != b"follow\n":
         raise RuntimeError("Expected output subscription")
-    await emit("terminal", {"state": "finished", "return_code": 0, "identity": identity})
+    assert identity == "saved"
+    await emit("terminal", {"state": "finished", "return_code": 0})
 
 
 def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable_endpoint):
@@ -255,9 +271,9 @@ def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable
             with pytest.raises(RuntimeError, match="no submission"):
                 await call.wait(acceptance=True)
             subscription.add(lambda *_: None)
-            assert await asyncio.wait_for(call.wait(subscription), 5) == {
-                "state": "finished", "return_code": 0, "identity": "saved",
-            }
+            assert await asyncio.wait_for(call.wait(subscription), 5) == decode_reply({
+                "state": "finished", "return_code": 0,
+            })
         finally:
             await call.close()
 
@@ -270,22 +286,22 @@ def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_
 
     path = tmp_path / "out"
     path.write_bytes(b"saved output")
-    facts = {"state": "finished", "return_code": 0}
     seen = []
 
     async def completion():
         seen.append("completion")
-        return facts
+        return object()  # The native result is not forwarded to the reader.
 
     async def verify():
         chunks = []
         reply = await asyncio.wait_for(portable_endpoint.follow(
-            Operation.standalone(observe_named_files), facts if known else None,
+            Operation.standalone(observe_named_files), known,
             lambda data, kind, offset: chunks.append((kind, offset, data)),
-            completion=None if known else asyncio.create_task(completion()), output=output, stdout_path=str(path),
+            completion=None if known else asyncio.create_task(completion()), decode=decode_delivery,
+            output=output, stdout_path=str(path),
             stdout_offset=start, stderr_offset=None,
         ), 5)
-        assert reply == dict(facts if known else {}, output_drained=output)
+        assert reply == (None, {"output_drained": output})
         assert chunks == ([("out", start, b"saved output"[start:])] if output else [])
         assert seen == ([] if known else ["completion"])
 

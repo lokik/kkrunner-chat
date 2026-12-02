@@ -13,6 +13,7 @@ from subprocess import SubprocessError
 from time import monotonic
 
 from kkrunner.backends.contracts import decode_status_batch
+from kkrunner.client.output import decode_delivery
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend, decode_slurm_handle
 from kkrunner.backends.support.messages import status_query_error
 from kkrunner.execution import ExecutionStatus, RunState
@@ -184,9 +185,9 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
         try:
             if options.get("stdout_path") or options.get("stderr_path"):
                 try:
-                    delivery = await target.follow(
-                        Operation.standalone(observe_named_files), None, receive,
-                        subscription=subscription, completion=native, **options,
+                    _, delivery = await target.follow(
+                        Operation.standalone(observe_named_files), False, receive,
+                        subscription=subscription, completion=native, decode=decode_delivery, **options,
                     )
                 except Exception as exc:
                     # Output observation is optional; the scheduler still owns completion.

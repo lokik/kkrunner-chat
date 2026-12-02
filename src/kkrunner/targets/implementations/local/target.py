@@ -25,7 +25,7 @@ class LocalTarget(Target):
             raise ValueError("LocalTarget.kind must be 'local'")
 
     async def open_call(self, operation, argument, on_output, *,
-                        submitting=True, output=True, **options):
+                        submitting=True, output=True, decode=None, **options):
         from ...calls import Call
         from kkrunner.remote.stream import FrameDecoder
 
@@ -44,7 +44,7 @@ class LocalTarget(Target):
             control.feed_data(command + b"\n")
 
         return Call(invoke, send, on_output=on_output,
-                    output=output, submitting=submitting)
+                    output=output, submitting=submitting, decode=decode)
 
     def call(self, operation: Operation, *args, rpc_timeout=None, **kwargs):
         if rpc_timeout is not None:

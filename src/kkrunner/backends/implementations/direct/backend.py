@@ -258,7 +258,9 @@ class DirectBackend(Backend):
                     if output and output_error is None:
                         try:
                             await emit(kind, data)
-                        except Exception as exc:
+                        except OSError as exc:
+                            # Only failure of the transport write belongs here.
+                            # The receiving invocation owns callback errors.
                             output_error = str(exc) or type(exc).__name__
 
                 async def feed_input():

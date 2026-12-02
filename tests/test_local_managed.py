@@ -1,6 +1,7 @@
 import kkrunner.client.file_session as file_session_module
 """Local projects and SSH use the same detached supervisor and submission ticket."""
 
+from kkrunner.backends.contracts import decode_reply
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions, recover_submission as recover_native_submission, acknowledge_native
@@ -372,7 +373,7 @@ def test_monitor_preserves_native_outcome_and_observation_diagnostics(tmp_path, 
         facts = {"state": "finished", "return_code": 0}
         if failure == "output":
             facts["output_error"] = "cannot read stdout"
-        return facts
+        return decode_reply(facts)
 
     def status(execution):
         assert execution.backend_id == job.backend_id

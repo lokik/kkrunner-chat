@@ -11,7 +11,7 @@ from kkrunner.backends.support.messages import status_query_error, status_reply
 from kkrunner.targets.contracts import Operation
 from kkrunner.support.client_loop import run_on_client_loop_sync
 from kkrunner.execution import ExecutionStatus, FailurePhase, RunState
-from kkrunner.client.output import output_receiver
+from kkrunner.client.output import decode_delivery, output_receiver
 
 
 def status_executions(*executions):
@@ -97,17 +97,15 @@ def cancel_native(execution):
 async def follow_native(execution, on_output, *, subscription, follow_options, call=None):
     """Observe through the existing invocation or the saved execution identity."""
     if call is not None:
-        facts = await call.wait(subscription)
-    else:
-        backend, target = execution.backend.implementation, execution.target
-        receive = output_receiver(on_output, follow_options)
-        if backend.name == "slurm":
-            from kkrunner.client.slurm import follow_slurm
-            return await follow_slurm(target, execution.backend_id, receive,
-                                      subscription=subscription, **follow_options)
-        facts = await target.follow(Operation.for_backend(backend, "follow"), execution.backend_id,
-                                    receive, subscription=subscription, **follow_options)
-    return decode_job_status(facts), {key: facts[key] for key in ("output_drained", "output_error") if key in facts}
+        return await call.wait(subscription)
+    backend, target = execution.backend.implementation, execution.target
+    receive = output_receiver(on_output, follow_options)
+    if backend.name == "slurm":
+        from kkrunner.client.slurm import follow_slurm
+        return await follow_slurm(target, execution.backend_id, receive,
+                                  subscription=subscription, **follow_options)
+    return await target.follow(Operation.for_backend(backend, "follow"), execution.backend_id,
+                               receive, subscription=subscription, **follow_options)
 
 
 def complete_output(target, status, delivery, on_output, *, subscription=None,
@@ -135,11 +133,11 @@ def complete_output(target, status, delivery, on_output, *, subscription=None,
 
         try:
             observed = wait(
-                target.follow, Operation.standalone(observe_named_files), {}, output_receiver(on_output, options),
-                subscription=subscription, required=lost, **options,
+                target.follow, Operation.standalone(observe_named_files), True, output_receiver(on_output, options),
+                subscription=subscription, required=lost, decode=decode_delivery, **options,
             )
             if observed is not None:
-                delivery.update(observed)
+                delivery.update(observed[1])
         except Exception as exc:
             delivery["output_error"] = str(exc) or type(exc).__name__
     if error is not None:

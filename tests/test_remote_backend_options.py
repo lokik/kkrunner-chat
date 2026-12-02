@@ -2,6 +2,7 @@ import kkrunner.client.file_session as file_session_module
 from tests._helpers import ordinary_outputs
 from tests._helpers import execution_configuration
 
+from kkrunner.backends.contracts import decode_reply
 from ._helpers import mapped_file_session
 from kkrunner.backends.config import BackendConfig
 """Backend selection and file staging have one target-only wire request."""
@@ -85,8 +86,8 @@ def test_run_dispatches_complete_request(tmp_path, monkeypatch, backend, detache
     class Call:
         async def wait(self, subscription=None, *, acceptance=False):
             if acceptance:
-                return accepted
-            return dict(accepted, state="finished", return_code=0, output_drained=True)
+                return accepted, None
+            return decode_reply(dict(accepted, state="finished", return_code=0, output_drained=True))
 
         async def close(self):
             return None

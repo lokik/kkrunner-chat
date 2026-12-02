@@ -14,7 +14,7 @@ from dataclasses import replace
 from functools import partial
 from threading import Condition, Event, RLock
 
-from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission, decode_job_status
+from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
 from kkrunner.client import backend_execution
 from kkrunner.client.output import OutputObservers, output_receiver
 
@@ -647,9 +647,9 @@ class Run:
                 if interrupted is not None and not isinstance(error, (SubmissionNotStarted, ObservationUnavailable)):
                     raise interrupted from error
                 raise error
+            identity, status = confirm_submission(*facts)
         else:
-            facts = execution.target.call(operation, request)
-        identity, status = confirm_submission(facts)
+            identity, status = confirm_submission(execution.target.call(operation, request))
         return identity, status, interrupted
 
     def _close_call(self):
@@ -664,13 +664,8 @@ class Run:
         record = self.record
         if (facts is not None and record.execution.backend_id is not None
                 and (record.native_observation_pending or record.return_code is None)):
-            try:
-                status = decode_job_status(facts)
-            except (TypeError, ValueError) as exc:
-                return error or exc, interrupted
-            if status.state.is_terminal:
-                publication_interrupt = self._record_received(self._record_native, status, before=record)
-                interrupted = interrupted or publication_interrupt
+            publication_interrupt = self._record_received(self._record_native, facts[0], before=record)
+            interrupted = interrupted or publication_interrupt
         return error, interrupted
 
     def _cancel_native(self, record):
@@ -692,7 +687,8 @@ class Run:
                 await call.cancel()
             except OSError:
                 pass
-            return decode_job_status(await call.wait())
+            status, _ = await call.wait()
+            return status
 
         return wait_on_client_loop(cancel_detached, cancel_on_interrupt=False)
 

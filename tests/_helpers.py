@@ -310,47 +310,42 @@ def emit_to(stdout, stderr):
 
 
 async def capture_stream(operation, argument, stdout=None, stderr=None, *, started=None, **options):
-    """Exercise the actual receiving contract, using test output sinks."""
+    """Observe producer messages directly; client receipt semantics have their own tests."""
     from kkrunner.remote.stream import FrameDecoder
-    from kkrunner.targets.calls import Call
+    from kkrunner.backends.contracts import ObservationUnavailable
     from kkrunner.targets.contracts import Operation
 
     sink = emit_to(stdout, stderr)
+    terminal = None
 
-    async def invoke(send):
-        async def emit(kind, data, *, offset=None):
-            # Direct producer tests inject failures at its message boundary,
-            # before the invocation owner accepts the message.
-            if kind == "started" and started is not None:
+    async def emit(kind, data, *, offset=None):
+        nonlocal terminal
+        if kind == "started":
+            if started is not None:
                 started(data)
-            elif kind in ("out", "err"):
-                await sink(kind, data)
-            await send(kind, data, offset=offset)
-
-        if Operation.standalone(operation).framed:
-            decoder = FrameDecoder(emit)
-            await operation(argument, write=decoder.write, **options)
-            decoder.finish()
+        elif kind == "terminal":
+            terminal = data
         else:
-            await operation(argument, emit=emit, **options)
+            await sink(kind, data)
 
-    call = Call(invoke, None)
-    try:
-        return await call.wait()
-    finally:
-        await call.close()
+    if Operation.standalone(operation).framed:
+        decoder = FrameDecoder(emit)
+        await operation(argument, write=decoder.write, **options)
+        decoder.finish()
+    else:
+        await operation(argument, emit=emit, **options)
+    if terminal is None:
+        raise ObservationUnavailable("Execution stream ended without terminal frame")
+    return terminal
 
 
 async def read_frames(source, *, inherited=False):
     """Decode a stream or the inherited body of an already started stream."""
     from kkrunner.remote.stream import FrameDecoder, MAX_CHUNK, STREAM_MAGIC
-    from kkrunner.targets.calls import validate_message
-
     decoder = FrameDecoder(None)
     if inherited:
         list(decoder.feed(STREAM_MAGIC))
     while chunk := await source.read(MAX_CHUNK):
         for kind, offset, data in decoder.feed(chunk):
-            validate_message(kind, data)
             yield kind, offset, data
     decoder.finish()

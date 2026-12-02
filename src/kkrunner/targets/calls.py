@@ -6,32 +6,16 @@ import asyncio
 import inspect
 import logging
 
-from kkrunner.backends.contracts import ObservationUnavailable, confirmed_response
-from kkrunner.execution import RunState
+from kkrunner.backends.contracts import ObservationUnavailable, decode_reply
 from kkrunner.remote.stream import StreamProtocolError
-
-
-def validate_message(kind, data):
-    if kind in ("started", "terminal"):
-        if not isinstance(data, dict):
-            raise StreamProtocolError("Invalid terminal frame outcome")
-        if kind == "terminal" and "state" not in data:
-            if not confirmed_response(data):
-                raise StreamProtocolError("Invalid terminal frame outcome")
-        else:
-            try:
-                RunState(data.get("state"))
-            except (TypeError, ValueError) as exc:
-                raise StreamProtocolError("Invalid terminal frame outcome") from exc
-    elif kind not in ("out", "err") or not isinstance(data, bytes):
-        raise StreamProtocolError("Invalid output message")
 
 
 class Call:
     """Own acceptance, the invocation task and its transport control channel."""
 
     def __init__(self, invoke, send_control, *, on_output=None, retire=None,
-                 output=True, submitting=True):
+                 output=True, submitting=True, decode=None):
+        self._decode = decode or decode_reply
         self._output_enabled = output
         self._on_output = on_output
         self._output_error = None
@@ -47,27 +31,41 @@ class Call:
                 raise ObservationUnavailable("Execution stream ended without terminal frame")
 
         self._task = None
-        self._task = asyncio.ensure_future(run())
+        self._task = asyncio.create_task(run())
 
     async def emit(self, kind, data, *, offset=None):
         """Own acceptance, delivery and the one terminal reply of this call."""
         async with self._message_lock:
             if self._receipt.done():
                 raise StreamProtocolError("Remote stream contains data after terminal frame")
-            validate_message(kind, data)
-            if kind == "terminal":
-                self._receipt.set_result(data)
-            elif kind == "started":
+            if kind == "started":
                 if self._accepted is None or self._accepted.done():
                     raise StreamProtocolError("Unexpected execution-start frame")
-                self._accepted.set_result(data)
+                self._accepted.set_result((data, None))
+            elif kind == "terminal":
+                submitting = self._accepted is not None and not self._accepted.done()
+                try:
+                    reply = self._decode(data)
+                except (TypeError, ValueError) as exc:
+                    if submitting and isinstance(data, dict) and data.get("remote_id") is not None:
+                        self._accepted.set_result((data, None))
+                    raise StreamProtocolError("Invalid terminal frame outcome") from exc
+                if submitting and data.get("remote_id") is not None:
+                    # A final response can also be the only submission reply.
+                    # Share its decoded state, without carrying identity through observation.
+                    self._accepted.set_result((
+                        {key: data[key] for key in ("remote_id", "mpi_warning") if key in data}, reply[0],
+                    ))
+                if self._output_error is not None:
+                    reply[1]["output_error"] = self._output_error
+                self._receipt.set_result(reply)
+            elif kind not in ("out", "err") or not isinstance(data, bytes):
+                raise StreamProtocolError("Invalid output message")
             elif self._output_error is None and self._on_output is not None:
                 try:
                     pending = self._on_output(data, kind, offset)
                     if inspect.isawaitable(pending):
                         await pending
-                except StreamProtocolError:
-                    raise
                 except Exception as exc:
                     self._output_error = str(exc) or type(exc).__name__
                     await self._set_output(False)
@@ -85,7 +83,10 @@ class Call:
         return True
 
     def _confirmed(self):
-        return self._receipt.done() and confirmed_response(self._receipt.result())
+        if not self._receipt.done():
+            return False
+        status, _ = self._receipt.result()
+        return status is None or status.state.is_terminal
 
     def _ready(self, acceptance=False):
         return ((acceptance and self._accepted.done())
@@ -101,8 +102,8 @@ class Call:
                 if self._output_error is not None:
                     raise OSError(self._output_error) from exc
                 raise
-        facts = self._receipt.result()
-        return dict(facts, output_error=self._output_error) if self._output_error is not None else facts
+        reply = self._receipt.result()
+        return ({}, reply[0]) if acceptance else reply
 
     async def follow(self, subscription=None, *, completion=None):
         """Own an independent observation through transport retirement."""
@@ -114,14 +115,14 @@ class Call:
             except (Exception, asyncio.CancelledError):
                 logging.getLogger(__name__).warning("Observation cleanup failed", exc_info=True)
             else:
-                if isinstance(error, (Exception, asyncio.CancelledError)) and self._confirmed():
+                if isinstance(error, (Exception, asyncio.CancelledError)) and received is not None:
                     return received
             raise
         await self.close()
         return result
 
     async def close(self):
-        """Retire the invocation and return its reply if one survived."""
+        """Retire the invocation and return only authoritative completion facts."""
         error = None
         try:
             if self._retire is not None:
@@ -136,16 +137,14 @@ class Call:
                 except asyncio.CancelledError as exc:
                     error = error or exc
             task_error = None if self._task.cancelled() else self._task.exception()
-        result = None
-        if self._confirmed() or (not self._task.cancelled() and task_error is None):
-            result = self._result()
-        if error is not None and not self._confirmed():
+        if self._confirmed():
+            if error is not None or task_error is not None:
+                logging.getLogger(__name__).warning(
+                    "Transport failed after response: %s", error or task_error,
+                )
+            return self._receipt.result()
+        if error is not None:
             raise error
-        if result is not None and (error is not None or task_error is not None):
-            logging.getLogger(__name__).warning(
-                "Transport failed after response: %s", error or task_error,
-            )
-        return result
 
     async def _send_control(self, command):
         if self._task is not None and self._task.done():
