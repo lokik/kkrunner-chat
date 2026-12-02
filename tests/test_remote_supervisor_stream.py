@@ -920,42 +920,47 @@ def test_supervisor_syncs_named_streams_before_their_distinct_parent_directories
 
     asyncio.run(run())
 
-@pytest.mark.parametrize("missing", [False, True])
-def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path, monkeypatch, missing):
-    import io
+@pytest.mark.parametrize("scenario, offset", [
+    ("available", 5), ("missing", 5), ("launch_failure", None),
+    ("launch_failure", 0), ("launch_failure", 1),
+])
+def test_retired_supervisor_replays_named_output_using_confirmed_facts(tmp_path, monkeypatch, scenario, offset):
     from kkrunner.backends.implementations.supervised import backend
 
     output = tmp_path / "out"
-    if not missing:
+    if scenario != "missing":
         output.write_bytes(b"firstsecond")
-    facts = {"state": "finished", "return_code": 0}
+    facts = ({"state": "failed", "return_code": 127, "failure_phase": "launch", "error": "Executable not found"}
+             if scenario == "launch_failure" else {"state": "finished", "return_code": 0})
+    original = facts.copy()
+    handle = {"socket_path": str(tmp_path / "retired.sock")}
     calls = []
 
-    def status(handle):
-        calls.append(handle)
+    def status(value):
+        calls.append(value)
         return facts
 
-    handle = {"socket_path": str(tmp_path / "retired.sock")}
     monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: handle)
     monkeypatch.setattr(backend, "_status", status)
 
     async def check():
         sink = io.BytesIO()
         reply = await asyncio.wait_for(follow_backend(backend.SupervisedBackend,
-            "unused", sink, io.BytesIO(), stdout_path=str(output),
-            stdout_offset=5, stderr_offset=None,
+            "saved", sink, io.BytesIO(), stdout_path=str(output),
+            stdout_offset=offset, stderr_offset=None,
         ), 2)
-        if missing:
-            assert sink.getvalue() == b""
-            error = reply["output_error"]
-            assert str(output) in error
-            assert reply == dict(facts, failure_phase=None, error=None,
-                                 output_error=error, output_drained=False)
+        assert sink.getvalue() == (b"second" if scenario == "available" else b"")
+        if scenario == "launch_failure":
+            expected = dict(facts)
+            if offset == 1:
+                expected["output_error"] = "Offset is beyond the spool of a calculation that never started"
         else:
-            assert sink.getvalue() == b"second"
-            assert reply == dict(facts, failure_phase=None, error=None, output_drained=True)
-        assert calls == [handle]
-        assert facts == {"state": "finished", "return_code": 0}
+            expected = dict(facts, failure_phase=None, error=None, output_drained=scenario == "available")
+            if scenario == "missing":
+                assert str(output) in reply["output_error"]
+                expected["output_error"] = reply["output_error"]
+        assert reply == expected
+        assert calls == [handle] and facts == original
 
     asyncio.run(check())
 
@@ -1212,38 +1217,3 @@ def test_supervisor_follow_cleanup_preserves_received_facts(_socket_path, monkey
 
     asyncio.run(check())
 
-
-@pytest.mark.parametrize("offset", [None, 0, 1])
-def test_retired_supervisor_launch_failure_preserves_native_receipt(tmp_path, monkeypatch, offset):
-    from kkrunner.backends.implementations.supervised import backend
-
-    facts = {"state": "failed", "return_code": 127, "failure_phase": "launch",
-             "error": "Executable not found"}
-    handle = {"socket_path": str(tmp_path / "retired")}
-    monkeypatch.setattr(backend, "decode_supervised_handle", lambda *args, **kwargs: handle)
-    queried = []
-
-    def status(value):
-        queried.append(value)
-        return facts
-
-    monkeypatch.setattr(backend, "_status", status)
-    # A previous calculation's file must never be replayed after launch failure.
-    path = tmp_path / "out"
-    path.write_bytes(b"old output")
-
-    async def exercise():
-        sink = io.BytesIO()
-        reply = await follow_backend(backend.SupervisedBackend,
-            "saved", sink, io.BytesIO(), stdout_path=path,
-            stdout_offset=offset, stderr_offset=None,
-        )
-        expected = dict(facts)
-        if offset == 1:
-            expected["output_error"] = "Offset is beyond the spool of a calculation that never started"
-        assert reply == expected
-        assert sink.getvalue() == b""
-        assert queried == [handle]
-        assert "output_error" not in facts
-
-    asyncio.run(exercise())

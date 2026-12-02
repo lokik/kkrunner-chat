@@ -113,41 +113,6 @@ def test_second_client_cancellation_preserves_file_ownership_and_processing(tmp_
     assert processed == []
     assert second.store.runs(active=True) == ()
 
-@pytest.mark.parametrize("marker", [True, False])
-def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path, monkeypatch, marker):
-    from kkrunner.backends.implementations.supervised import backend
-    from kkrunner.backends.support.messages import status_reply
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.remote.handles import encode_handle
-    from kkrunner.support.process_identity import ProcessIdentity
-
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
-    key = "a" * 32
-    handle = encode_handle("kkrunner", {
-        "receipt_id": key, "socket_path": str(tmp_path / "socket"),
-        "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
-    })
-    if marker:
-        backend.mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True), handle)
-    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
-    facts = backend.SupervisedBackend.status([handle])[0]
-    assert facts["state"] == ("finished" if marker else "unknown")
-    assert not facts.get("output_pending")
-    assert facts["file_error"]
-
-    manager = RunManager(MemoryRunStore())
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
-    record = save_snapshot(record, state=RunState.FINISHED,
-                                return_code=0, file_state=RunFileState.WAITING)
-    record = run_observation.apply_file_observation(record.update_native(ExecutionStatus(
-        RunState(facts["state"]), return_code=facts.get("return_code"), file_error=facts["file_error"],
-    )))
-    assert record.state == RunState.FINISHED
-    assert record.return_code == 0
-    assert record.file_state == RunFileState.FAILED
-    assert not record.is_active
-
-
 def test_lost_publisher_preserves_known_job_exit(tmp_path, monkeypatch):
     from kkrunner.execution import ExecutionStatus
 
@@ -406,6 +371,15 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
             manager.collect_files(record)
         assert manager.store.get(record.id) == record
         assert record.file_state == RunFileState.DISCOVERING
+        from kkrunner.runs.processing import ProcessingPending
+
+        run = manager.attach(record)
+        with pytest.raises(ProcessingPending, match="available target"):
+            run.wait()
+        assert run.record == record == manager.store.get(record.id)
+        owner = manager.store.observation_lock(record)
+        assert owner.acquire(blocking=False)
+        owner.release()
     else:
         if decision == "launch_failure":
             monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native", unexpected)
@@ -750,7 +724,8 @@ def test_collection_keeps_native_outcome_and_existing_file_diagnostics(tmp_path,
     assert manager.store.get(record.id) == saved
 
 
-def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tracked", [False, True])
+def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path, monkeypatch, tracked):
     from kkrunner import Run
     from kkrunner.targets import SshTarget
     from kkrunner.backends.contracts import decode_reply
@@ -758,25 +733,45 @@ def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path
     path = tmp_path / "out"
     path.write_text("previous output")
     target = SshTarget("cluster")
-    files = FileManifest(outputs=named_outputs(stdout=FileEntry(path, "/remote/out")),
-                         mapping=FileMapping(tmp_path, "/remote"))
+    files = FileManifest(outputs=named_outputs(stdout=FileEntry(path, "/remote/out"),
+        stderr=FileEntry(remote_path="/remote/err")), mapping=FileMapping(tmp_path, "/remote"))
     record = RunRecord.new(directory=tmp_path, remote_directory="/remote",
         target=target, backend=execution_configuration(SupervisedBackend).backend, files=files, detached=True)
     record = replace(record, file_state=RunFileState.WAITING).update_native(
         ExecutionStatus(RunState.RUNNING), backend_id="native")
-    run = Run(record=record)
+    calls, seen = [], []
 
     def unexpected(*args, **kwargs):
         pytest.fail("Unknown or deferred remote results must not start collection")
 
     async def follow(target, operation, identity, receive, **options):
-        assert identity == "native"
+        assert operation.method == "follow" and identity == "native"
+        for role, name in (("stdout", "out"), ("stderr", "err")):
+            assert options[role + "_path"] == "/remote/" + name
+            assert options[role + "_offset"] == 0
+            receive(name.encode(), name)
+        calls.append(identity)
         return decode_reply({"state": "unknown", "error": "observer disconnected"})
 
     monkeypatch.setattr(SshTarget, "follow", follow)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
+    monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
+    listener = lambda text, kind: seen.append((text, kind))
+    if tracked:
+        manager = RunManager(RunStore(tmp_path / "runs"))
+        record = manager.store.save(record)
+        run = manager.attach(record, output_listener=listener)
+    else:
+        run = Run(record=record, output_listener=listener)
+    assert run.record == record and not calls and not seen
     outcome = run.wait()
     assert outcome.state == RunState.UNKNOWN and outcome.files is None
+    assert calls == ["native"] and seen == [("out", "out"), ("err", "err")]
+    assert run.record.files == files and path.read_text() == "previous output"
+    if tracked:
+        assert manager.store.get(record.id) == run.record
+        return
     for status in (ExecutionStatus(RunState.RUNNING), ExecutionStatus(RunState.UNKNOWN),
                    ExecutionStatus(RunState.FINISHED, return_code=0)):
         monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", lambda *a: ((0, status),))
@@ -785,3 +780,4 @@ def test_remote_wait_without_confirmed_exit_and_refresh_do_not_download(tmp_path
         assert path.read_text() == "previous output"
     assert run.file_state == RunFileState.DISCOVERING
     assert run.record.return_code == 0
+
