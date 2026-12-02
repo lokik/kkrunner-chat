@@ -280,8 +280,8 @@ def test_existing_observation_rejects_submission_wait_but_can_subscribe(portable
     asyncio.run(verify())
 
 
-@pytest.mark.parametrize("known, output", [(True, True), (False, True), (False, False)])
-def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_endpoint, tmp_path, known, output):
+@pytest.mark.parametrize("known, output, start", [(True, True, 0), (True, True, 6), (False, True, 0), (False, False, 0)])
+def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_endpoint, tmp_path, known, output, start):
     from kkrunner.support.growing_file_tail import observe_named_files
 
     path = tmp_path / "out"
@@ -297,12 +297,12 @@ def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_
         chunks = []
         reply = await asyncio.wait_for(portable_endpoint.follow(
             Operation.standalone(observe_named_files), facts if known else None,
-            lambda data, kind, offset: chunks.append((kind, data)),
+            lambda data, kind, offset: chunks.append((kind, offset, data)),
             completion=None if known else asyncio.create_task(completion()), output=output, stdout_path=str(path),
-            stdout_offset=0, stderr_offset=None,
+            stdout_offset=start, stderr_offset=None,
         ), 5)
         assert reply == dict(facts if known else {}, output_drained=output)
-        assert chunks == ([("out", b"saved output")] if output else [])
+        assert chunks == ([("out", start, b"saved output"[start:])] if output else [])
         assert seen == ([] if known else ["completion"])
 
     asyncio.run(verify())

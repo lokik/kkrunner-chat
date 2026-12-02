@@ -52,14 +52,14 @@ def test_growing_reader_continues_from_committed_cursor(tmp_path, sources, initi
         offsets = {"out": None if initial == "live_only" else 0}
         with output_notifications(paths) as changed:
             assert list(read_output_chunks(paths, offsets, sources)) == (
-                [("out", b"first")] if initial == "existing" else []
+                [("out", 0, b"first")] if initial == "existing" else []
             )
             assert offsets == {"out": 0 if initial == "missing" else 5}
             assert list(read_output_chunks(paths, offsets, sources)) == []
             with path.open("ab") as stream:
                 stream.write(b"second")
             await wait_for_output_change(.01, changed=changed)
-            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
+            assert list(read_output_chunks(paths, offsets, sources)) == [("out", 0 if initial == "missing" else 5, b"second")]
             assert offsets == {"out": 6 if initial == "missing" else 11}
             assert list(read_output_chunks(paths, offsets, sources)) == []
 
@@ -91,8 +91,8 @@ def test_bounded_chunks(tmp_path, sources):
     path = tmp_path / "out"
     path.write_bytes(b"123456")
     paths, offsets = {"out": path}, {"out": 0}
-    for chunk in (b"12", b"34", b"56"):
-        assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == [("out", chunk)]
+    for offset, chunk in zip(range(0, 6, 2), (b"12", b"34", b"56")):
+        assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == [("out", offset, chunk)]
     assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == []
 
 
@@ -115,8 +115,8 @@ def test_read_batch_respects_observed_end_during_append(tmp_path, monkeypatch, s
         patch.setattr(os, "fstat", observe)
         assert list(read_output_chunks(
             paths, offsets, sources, max_sizes=limits if frozen else None,
-        )) == [("out", b"first")]
-    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
+        )) == [("out", 0, b"first")]
+    assert list(read_output_chunks(paths, offsets, sources)) == [("out", 5, b"second")]
 
 
 @pytest.mark.parametrize("replace_path", [False, True])
@@ -126,13 +126,13 @@ def test_growing_reader_keeps_original_inode_after_path_change(tmp_path, sources
     path.write_bytes(b"old")
     paths, offsets = {"out": path}, {"out": 0}
     with path.open("ab") as original:
-        assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"old")]
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", 0, b"old")]
         path.rename(moved)
         if replace_path:
             path.write_bytes(b"new content")
         original.write(b" remainder")
         original.flush()
-        assert list(read_output_chunks(paths, offsets, sources)) == [("out", b" remainder")]
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", 3, b" remainder")]
         assert list(read_output_chunks(paths, offsets, sources)) == []
         assert offsets == {"out": len(b"old remainder")}
         assert output_sizes(paths, sources) == offsets
@@ -146,7 +146,7 @@ def _completed(value):
 
 def test_invalid_fallback_interval():
     with pytest.raises(ValueError, match="poll_interval"):
-        asyncio.run(_read_files({}, lambda *_: None, None, poll_interval=0))
+        asyncio.run(_read_files({}, lambda *_, **kw: None, None, poll_interval=0))
 
 
 @pytest.mark.parametrize("channels", ["both", "empty", "missing"])
@@ -158,12 +158,12 @@ def test_follow_growing_files_drains_known_completion(tmp_path, channels):
             for kind, data in (("out", b"123456"), ("err", b"xyz")):
                 paths[kind] = tmp_path / kind
                 paths[kind].write_bytes(data)
-                expected.append((kind, data))
+                expected.append((kind, data, 0))
         elif channels == "missing":
             paths["out"] = tmp_path / "missing"
         seen = []
         drained = await asyncio.wait_for(_read_files(
-            paths, lambda *item: seen.append(item), _completed(None),
+            paths, lambda *item, offset: seen.append((*item, offset)), _completed(None),
             poll_interval=30,
         ), 2)
         assert drained is True
@@ -183,7 +183,7 @@ def test_file_observation_failure_preserves_borrowed_native_completion(tmp_path,
         if failure == "read":
             path.mkdir()
         follower = asyncio.create_task(_read_files(
-            {"out": path}, lambda *_: pytest.fail("No output expected"), completion,
+            {"out": path}, lambda *_, **kw: pytest.fail("No output expected"), completion,
             poll_interval=30,
         ))
         try:
@@ -222,7 +222,7 @@ def test_terminal_output_drain_is_bounded_when_producer_keeps_writing(tmp_path):
         received = []
         finished = asyncio.get_running_loop().create_future()
 
-        def on_chunk(kind, data):
+        def on_chunk(kind, data, *, offset):
             received.append(data)
             with path.open("ab") as sink:
                 sink.write(b"more data")
@@ -248,7 +248,7 @@ def test_terminal_creates_output_after_empty_read(tmp_path):
             path.write_bytes(b"last bytes")
             return "finished"
 
-        def emit(kind, data):
+        def emit(kind, data, *, offset):
             if not seen:
                 with path.open("ab") as stream:
                     stream.write(b"later")
@@ -293,7 +293,7 @@ def test_terminal_drain_when_path_is_removed_or_inode_truncated(tmp_path, monkey
         finished = asyncio.get_running_loop().create_future()
         seen = []
 
-        def emit(kind, data):
+        def emit(kind, data, *, offset):
             seen.append(data)
             if not finished.done():
                 finished.set_result("finished")
@@ -320,7 +320,7 @@ def test_continuous_output_yields_to_scheduler_completion(tmp_path):
         path.write_bytes(b"X" * (65536 * 10))
         received = []
 
-        def on_chunk(kind, data):
+        def on_chunk(kind, data, *, offset):
             received.append(data)
             with path.open("ab") as stream:
                 stream.write(data)
@@ -347,7 +347,7 @@ def test_callback_wakes_silent_file_follower_without_poll_timeout(tmp_path):
         task = asyncio.create_task(
             _read_files(
                 {"out": tmp_path / "does-not-exist"},
-                lambda *args: seen.append(args),
+                lambda *args, **kw: seen.append(args),
                 completed,
                 poll_interval=30,
             )
@@ -411,7 +411,7 @@ def test_output_cursor_advances_only_after_delivery(tmp_path):
 
         finished = _completed("finished")
 
-        def fail(kind, data):
+        def fail(kind, data, *, offset):
             raise OSError("receiver failed")
 
         with pytest.raises(OSError, match="receiver failed"):
@@ -419,7 +419,7 @@ def test_output_cursor_advances_only_after_delivery(tmp_path):
         assert offsets == {"out": 0}
         received = []
         drained = await _read_files(
-            {"out": path}, lambda kind, data: received.append(data), finished, offsets=offsets,
+            {"out": path}, lambda kind, data, *, offset: received.append(data), finished, offsets=offsets,
         )
         assert drained is True
         assert received == [b"output"]
@@ -557,7 +557,7 @@ def test_missing_parent_falls_back_to_polling_and_native_wakeup(tmp_path, source
             path.parent.mkdir()
             path.write_bytes(b"late")
             await wait_for_output_change(.01, changed=changed)
-            assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"late")]
+            assert list(read_output_chunks(paths, offsets, sources)) == [("out", 0, b"late")]
             finished = asyncio.get_running_loop().create_future()
             waiter = asyncio.create_task(wait_for_output_change(30, wakeup=finished))
             await asyncio.sleep(0)
@@ -598,7 +598,7 @@ def test_idle_and_drained_channels_do_not_read_but_still_detect_truncation(tmp_p
         assert list(read_output_chunks(paths, offsets, sources, max_sizes={"out": 5})) == []
         assert calls == []
         assert offsets == {"out": 5}
-        assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"second")]
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", 5, b"second")]
         assert offsets == {"out": 11}
         assert calls == ["seek", "read"]
         path.write_bytes(b"")
@@ -725,7 +725,7 @@ def test_terminal_drain_respects_stop_during_size_snapshot(monkeypatch):
 
         monkeypatch.setattr("kkrunner.support.growing_file_tail.output_sizes", sizes)
         return await follow_growing_files(
-            {}, lambda *_: None, _completed("finished"),
+            {}, lambda *_, **kw: None, _completed("finished"),
             offsets={"out": 0}, sources={}, poll_interval=.02, stop=stop,
         )
 
@@ -862,7 +862,7 @@ def test_stopped_reader_neither_reads_nor_confirms_completion(tmp_path, notifica
         path = tmp_path / "out"
         path.write_bytes(b"output")
         result = await follow_growing_files(
-            {"out": path}, lambda *_: pytest.fail("Unexpected output"), wakeup,
+            {"out": path}, lambda *_, **kw: pytest.fail("Unexpected output"), wakeup,
             offsets={"out": 0}, poll_interval=.02, stop=stop, sources=sources, required=required,
         )
         assert result is False
@@ -893,7 +893,7 @@ def test_observer_owns_sources_and_reader_borrows_them(tmp_path, monkeypatch, ob
                 ) == {"state": "finished", "return_code": 0}
             else:
                 assert await follow_growing_files(
-                    {"out": path}, lambda *_: None, _completed(0),
+                    {"out": path}, lambda *_, **kw: None, _completed(0),
                     offsets={"out": 0}, sources=opened, poll_interval=.02,
                 ) is True
 
@@ -930,24 +930,24 @@ def test_read_batch_opens_available_sources_in_declared_order(tmp_path, sources)
     err.write_bytes(b"first error")
     paths = {"out": out, "err": err}
     offsets = dict.fromkeys(paths, 0)
-    assert list(read_output_chunks(paths, offsets, sources)) == [("err", b"first error")]
+    assert list(read_output_chunks(paths, offsets, sources)) == [("err", 0, b"first error")]
     out.write_bytes(b"output")
     with err.open("ab") as stream:
         stream.write(b"more error")
     chunks = read_output_chunks(paths, offsets, sources)
-    assert next(chunks) == ("out", b"output")
+    assert next(chunks) == ("out", 0, b"output")
     assert set(sources) == {"out", "err"}
     replacement = tmp_path / "replacement"
     replacement.write_bytes(b"replacement error")
     os.replace(replacement, err)
-    assert list(chunks) == [("err", b"more error")]
+    assert list(chunks) == [("err", len(b"first error"), b"more error")]
     close_output_sources(sources)
     chunks = read_output_chunks(paths, dict.fromkeys(paths, 0), sources)
-    assert next(chunks) == ("out", b"output")
+    assert next(chunks) == ("out", 0, b"output")
     assert set(sources) == {"out", "err"}
     replacement.write_bytes(b"third error")
     os.replace(replacement, err)
-    assert list(chunks) == [("err", b"replacement error")]
+    assert list(chunks) == [("err", 0, b"replacement error")]
 
 
 @pytest.mark.parametrize("late_entry", ["file", "directory"])
@@ -964,7 +964,7 @@ def test_frozen_range_never_opens_a_later_path(tmp_path, sources, late_entry):
     else:
         err.mkdir()
     assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == [
-        ("out", b"output"),
+        ("out", 0, b"output"),
     ]
     assert set(sources) == {"out"}
     assert offsets == {"out": 6, "err": 0}
@@ -1036,7 +1036,7 @@ def test_eof_cursor_uses_frozen_range_not_later_appends(tmp_path, sources):
         stream.write(b"new")
     assert list(read_output_chunks(paths, offsets, sources, max_sizes=limits)) == []
     assert offsets == {"out": 3}
-    assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"new")]
+    assert list(read_output_chunks(paths, offsets, sources)) == [("out", 3, b"new")]
     assert offsets == {"out": 6}
 
 
@@ -1167,10 +1167,10 @@ def test_shared_reader_does_not_move_producer_cursor(tmp_path):
         writer.write(b"first")
         paths = {"out": path}
         sources = {"out": writer}
-        assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == [("out", b"fi")]
+        assert list(read_output_chunks(paths, offsets, sources, chunk_size=2)) == [("out", 0, b"fi")]
         assert writer.tell() == 5
         writer.write(b"second")
-        assert list(read_output_chunks(paths, offsets, sources)) == [("out", b"rstsecond")]
+        assert list(read_output_chunks(paths, offsets, sources)) == [("out", 2, b"rstsecond")]
         assert path.read_bytes() == b"firstsecond"
 
 
