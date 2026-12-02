@@ -90,29 +90,15 @@ async def test_growing_reader_continues_from_committed_cursor(tmp_path, sources,
         assert list(read_output_chunks(paths, offsets, sources)) == []
 
 
-@pytest.mark.parametrize("replace_path", [False, True])
-def test_growing_reader_keeps_original_inode_after_path_change(tmp_path, sources, replace_path):
+def test_borrowed_reader_does_not_change_producer_cursor(tmp_path):
+    if not hasattr(os, "pread"):
+        pytest.skip("pread is required for independent descriptor cursors")
     path = tmp_path / "out"
-    moved = tmp_path / "moved"
     path.write_bytes(b"old")
-    paths, offsets = {"out": path}, {"out": 0}
     with path.open("a+b", buffering=0) as original:
         original.seek(3)
-        if hasattr(os, "pread"):
-            # A borrowed producer's cursor is not owned by the reader.
-            assert list(read_output_chunks(paths, offsets, {"out": original}, chunk_size=2)) == [("out", 0, b"ol")]
-            assert original.tell() == 3
-            offsets["out"] = 0
-        assert list(read_output_chunks(paths, offsets, sources)) == [("out", 0, b"old")]
-        path.rename(moved)
-        if replace_path:
-            path.write_bytes(b"new content")
-        original.write(b" remainder")
-        original.flush()
-        assert list(read_output_chunks(paths, offsets, sources)) == [("out", 3, b" remainder")]
-        assert list(read_output_chunks(paths, offsets, sources)) == []
-        assert offsets == {"out": len(b"old remainder")}
-        assert output_sizes(paths, sources) == offsets
+        assert list(read_output_chunks({"out": path}, {"out": 0}, {"out": original}, chunk_size=2)) == [("out", 0, b"ol")]
+        assert original.tell() == 3
 
 
 def _completed(value):
@@ -207,7 +193,7 @@ async def test_terminal_output_drain_uses_one_frozen_range(tmp_path, monkeypatch
             await completion
 
 
-@pytest.mark.parametrize("scenario", ["append", "reuse-paused"])
+@pytest.mark.parametrize("scenario", ["append", "reuse-paused", "removed-paused"])
 @async_test
 async def test_subscription_retains_cursor_and_open_source(tmp_path, notification_mode, monkeypatch, scenario):
     """Subscription controls reading, not the identity or lifetime of its source."""
@@ -258,10 +244,13 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
         release.set()
         await asyncio.wait_for(stopped.wait(), 2)
         if reuse:
-            replacement = tmp_path / "next"
-            replacement.write_bytes(b"B" * (65536 * 4))
-            os.replace(replacement, path)
-            expected = initial
+            moved = tmp_path / "moved"
+            path.rename(moved)
+            if scenario == "reuse-paused":
+                path.write_bytes(b"B" * (65536 * 4))
+            with moved.open("ab") as stream:
+                stream.write(b"remainder")
+            expected = initial + b"remainder"
         else:
             assert sink.getvalue() == initial
             with path.open("ab") as file:
@@ -281,7 +270,10 @@ async def test_subscription_retains_cursor_and_open_source(tmp_path, notificatio
         }
         assert len(starts) == 2
         assert sink.getvalue() == expected
-        assert path.read_bytes() == (b"B" * (65536 * 4) if reuse else expected)
+        if scenario == "removed-paused":
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == (b"B" * (65536 * 4) if reuse else expected)
     finally:
         release.set()
         if not task.done():

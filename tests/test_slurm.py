@@ -332,10 +332,11 @@ def test_terminal_queue_facts_are_fallback_until_more_precise_observation(monkey
     assert calls == ["squeue", "scontrol", "sacct"]
 
 
-@pytest.mark.parametrize("scenario", ["explicit-initial", "explicit-backoff", "new-inflight", "new-backoff"])
+@pytest.mark.parametrize("scenario", ["explicit-initial", "explicit-backoff", "new-inflight", "new-backoff", "explicit-inflight"])
 def test_slurm_observation_requests_join_or_wake_shared_poll(monkeypatch, scenario):
     initial = scenario == "explicit-initial"
-    inflight = scenario == "new-inflight"
+    inflight = scenario.endswith("inflight")
+    joined = scenario == "explicit-inflight"
     explicit = scenario.startswith("explicit")
     monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0.05 if initial else 0)
     monkeypatch.setattr(waits, "_POLL_INTERVAL", 0.01 if initial else 60)
@@ -357,20 +358,40 @@ def test_slurm_observation_requests_join_or_wake_shared_poll(monkeypatch, scenar
                 entered.set()
                 if inflight:
                     await release.wait()
-                return [status_reply(RunState.UNKNOWN if initial else RunState.QUEUED) for _ in ids]
+                return [status_reply(RunState.FINISHED, 0) if joined else
+                        status_reply(RunState.UNKNOWN if initial else RunState.QUEUED) for _ in ids]
             return [status_reply(RunState.FINISHED, 0) for _ in ids]
 
         monkeypatch.setattr(LocalTarget, "call_async", call)
         monkeypatch.setattr(waits._Waiters, "_pause", pause)
         original = asyncio.create_task(waits.follow_slurm(target, first, lambda *_: None))
-        newcomer = None
+        newcomers = []
         try:
             if inflight:
                 await entered.wait()
             elif not initial:
                 await entered.wait()
                 assert await asyncio.to_thread(paused.wait, 2)
-            if explicit:
+            if joined:
+                follower = asyncio.create_task(waits.follow_slurm(target, first, lambda *_: None))
+                requests = [asyncio.create_task(waits.status_slurm(target, [first])) for _ in range(2)]
+                newcomers.extend((follower, *requests))
+                while len(waits._groups[target].pending) != 4:
+                    await asyncio.sleep(.001)
+                for invalid in (waits.status_slurm(target, ["corrupt-handle"]),
+                                waits.follow_slurm(target, "corrupt-handle", lambda *_: None)):
+                    with pytest.raises(ValueError, match="Invalid remote execution id"):
+                        await invalid
+                assert len(waits._groups[target].pending) == 4
+                for task in (requests[0], follower):
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                assert not original.done() and not requests[1].done()
+                release.set()
+                finished, _ = await original
+                assert (await requests[1])[0].state == RunState.FINISHED
+            elif explicit:
                 replies = await waits.status_slurm(target, [first, first])
                 assert replies[0] is replies[1]
                 assert replies[0].state == (RunState.UNKNOWN if initial else RunState.FINISHED)
@@ -379,6 +400,7 @@ def test_slurm_observation_requests_join_or_wake_shared_poll(monkeypatch, scenar
                     assert finished is replies[0]
             else:
                 newcomer = asyncio.create_task(waits.follow_slurm(target, second, lambda *_: None))
+                newcomers.append(newcomer)
                 await asyncio.sleep(0)
                 release.set()
                 replies = await asyncio.gather(original, newcomer)
@@ -387,66 +409,13 @@ def test_slurm_observation_requests_join_or_wake_shared_poll(monkeypatch, scenar
             assert finished.state == RunState.FINISHED
         finally:
             release.set()
-            tasks = [original] if newcomer is None else [original, newcomer]
+            tasks = [original, *newcomers]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    run_on_client_loop_sync(asyncio.wait_for, exercise(), 3)
-    assert calls == [{first}, {first} if explicit else {first, second}]
-    assert target not in waits._groups
-
-
-def test_explicit_slurm_status_joins_inflight_poll_and_cancellation_is_independent(monkeypatch):
-    monkeypatch.setattr(waits, "_INITIAL_BATCH_DELAY", 0)
-    target = LocalTarget()
-    identity = handle()
-    entered, release = threading.Event(), threading.Event()
-    calls = []
-
-    async def call(self, operation, ids):
-        calls.append(ids)
-        entered.set()
-        assert await asyncio.to_thread(release.wait, 5)
-        return [status_reply(RunState.FINISHED, 0) for _ in ids]
-
-    monkeypatch.setattr(LocalTarget, "call_async", call)
-
-    async def all_registered():
-        while len(waits._groups[target].pending) != 4:
-            await asyncio.sleep(0.001)
-
-    async def exercise():
-        waiter = asyncio.create_task(waits.follow_slurm(target, identity, lambda *_: None))
-        requests = []
-        follower = asyncio.create_task(waits.follow_slurm(target, identity, lambda *_: None))
-        try:
-            assert await asyncio.to_thread(entered.wait, 2)
-            requests = [asyncio.create_task(waits.status_slurm(target, [identity])) for _ in range(2)]
-            await all_registered()
-            with pytest.raises(ValueError, match="Invalid remote execution id"):
-                await waits.status_slurm(target, ["corrupt-handle"])
-            with pytest.raises(ValueError, match="Invalid remote execution id"):
-                await asyncio.wait_for(waits.follow_slurm(target, "corrupt-handle", lambda *_: None), 1)
-            assert len(waits._groups[target].pending) == 4
-            requests[0].cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await requests[0]
-            follower.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await follower
-            assert not waiter.done() and not requests[1].done()
-            release.set()
-            assert (await waiter)[0].state == RunState.FINISHED
-            assert (await requests[1])[0].state == RunState.FINISHED
-        finally:
-            release.set()
-            for task in [waiter, follower, *requests]:
-                task.cancel()
-            await asyncio.gather(waiter, follower, *requests, return_exceptions=True)
-
     run_on_client_loop_sync(asyncio.wait_for, exercise(), 5)
-    assert calls == [[identity]]
+    assert calls == ([{first}] if joined else [{first}, {first} if explicit else {first, second}])
     assert target not in waits._groups
 
 
@@ -507,31 +476,13 @@ def test_queued_batch_backoff_survives_completed_waiter(monkeypatch):
         assert later - earlier >= multiple * interval
 
 
-@pytest.mark.parametrize("failure", ["before_exit", "cancelled", "receiver"])
-def test_slurm_native_wait_is_independent_of_reader_failure(failure):
-    from kkrunner.backends.contracts import ObservationUnavailable
-    class Target:
-        async def call_async(self, operation, ids):
-            return [status_reply(RunState.FAILED, 7) for _ in ids]
-
-        async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
-            if failure == "cancelled":
-                await asyncio.wait((completion,))
-                raise asyncio.CancelledError()
-            loss = ObservationUnavailable("cannot observe output")
-            if failure == "receiver":
-                loss.output_error = "receiver failed"
-            raise loss
-
-    status, delivery = asyncio.run(waits.follow_slurm(Target(), handle(), lambda *_: None, stdout_path="out"))
-    assert status == ExecutionStatus(RunState.FAILED, 7)
-    assert delivery["output_error"] == {"before_exit": "cannot observe output",
-        "cancelled": "Output observation interrupted", "receiver": "receiver failed"}[failure]
-
-
-@pytest.mark.parametrize("remote, output", [(False, False), (True, True), (False, None)])
-def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote, output):
+@pytest.mark.parametrize("remote, output, failure", [
+    (False, False, None), (True, True, None), (False, None, None),
+    *((False, None, failure) for failure in ("before_exit", "cancelled", "receiver")),
+])
+def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote, output, failure):
     from kkrunner.targets import SshTarget
+    from kkrunner.backends.contracts import ObservationUnavailable
 
     path = tmp_path / "stdout"
     path.write_bytes(b"hello\n")
@@ -545,9 +496,20 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
     async def status(actual_target, operation, ids):
         assert actual_target == target
         observed.extend(ids)
-        return [status_reply(RunState.FINISHED, 0) for _ in ids]
+        return [status_reply(RunState.FAILED, 7) if failure else status_reply(RunState.FINISHED, 0) for _ in ids]
 
     monkeypatch.setattr(type(target), "call_async", status)
+    if failure:
+        async def follow(self, operation, identity, on_output, *, subscription, completion, **options):
+            if failure == "cancelled":
+                await asyncio.wait((completion,))
+                raise asyncio.CancelledError()
+            loss = ObservationUnavailable("cannot observe output")
+            if failure == "receiver":
+                loss.output_error = "receiver failed"
+            raise loss
+
+        monkeypatch.setattr(LocalTarget, "follow", follow)
     data = []
     status, delivery = run_on_client_loop_sync(asyncio.wait_for, follow_native(
         ExecutionMetadata(target, WorkingDirectory(str(tmp_path), str(tmp_path) if remote else None),
@@ -557,6 +519,12 @@ def test_slurm_follow_reads_only_subscribed_files(monkeypatch, tmp_path, remote,
         follow_options=dict(stdout_path=str(path), stderr_path=None, stdout_offset=0, stderr_offset=None),
     ), 5)
     assert observed == [handle()]
+    if failure:
+        assert status == ExecutionStatus(RunState.FAILED, 7)
+        assert delivery["output_error"] == {"before_exit": "cannot observe output",
+            "cancelled": "Output observation interrupted", "receiver": "receiver failed"}[failure]
+        assert not data
+        return
     assert status.state == RunState.FINISHED and status.return_code == 0
     assert all(kind == "out" for kind, _ in data)
     assert b"".join(chunk for _, chunk in data) == (b"hello\n" if output is not False else b"")

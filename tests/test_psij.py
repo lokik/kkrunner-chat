@@ -101,61 +101,21 @@ def handle(native_id="123", executor_name="slurm", url=None):
     })
 
 
-@pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure"])
-def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario):
-    path = tmp_path / "stdout.txt"
-    path.write_bytes(b"hello\n")
-    native = NativeJob()
-    failed = scenario == "failure"
-    native.update("COMPLETED", 7 if failed else 0, "native failure" if failed else None)
-    attachments = []
-
-    def attach(identity):
-        attachments.append(identity)
-        return native
-
-    monkeypatch.setattr(operations, "_attach_job", attach)
-    if scenario == "disabled":
-        monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files",
-                            lambda *a, **k: pytest.fail("A status-only wait must not open a file tail"))
-
-    class Sink(io.BytesIO):
-        def write(self, data):
-            if failed:
-                raise OSError("receiver unavailable")
-            return super().write(data)
-
-    out, err = Sink(), io.BytesIO()
-    identity = handle(executor_name="pbs")
-
-    async def observe():
-        return await asyncio.wait_for(capture_stream(
-            PsijBackend.follow, identity, out, err, stdout_path=str(path), stderr_path=None,
-            output=scenario != "disabled", control=asyncio.StreamReader(),
-        ), 3)
-
-    expected = status_reply(RunState.FAILED if failed else RunState.FINISHED, 7 if failed else 0,
-                            failure_phase=FailurePhase.EXECUTION if failed else None,
-                            error="native failure" if failed else None)
-    if failed:
-        expected["output_error"] = "receiver unavailable"
-    expected["output_drained"] = scenario == "enabled"
-    assert asyncio.run(observe()) == expected
-    assert out.getvalue() == (b"hello\n" if scenario == "enabled" else b"")
-    assert err.getvalue() == b"" and attachments == [identity]
-
-
+@pytest.mark.parametrize("scenario", ["disabled", "enabled", "failure", "subscribe"])
 @async_test
-async def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp_path):
+async def test_psij_follow_keeps_native_outcome_independent_of_output(monkeypatch, tmp_path, scenario):
     from kkrunner.support.growing_file_tail import follow_growing_files
 
-    native = NativeJob()
-    native.update("ACTIVE")
-    attachments, attempts = [], []
-    attached, stopped, received = (asyncio.Event() for _ in range(3))
     path = tmp_path / "stdout"
     path.write_bytes(b"first\n")
+    native = NativeJob()
+    failed, subscribe = scenario == "failure", scenario == "subscribe"
+    native.update("ACTIVE" if subscribe else "COMPLETED", None if subscribe else 7 if failed else 0,
+                  "native failure" if failed else None)
+    attachments, attempts = [], []
+    attached, stopped, received = (asyncio.Event() for _ in range(3))
     control = asyncio.StreamReader()
+    identity = handle(executor_name="pbs")
 
     def attach(identity):
         attachments.append(identity)
@@ -163,6 +123,7 @@ async def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp
         return native
 
     async def tail(*args, **kwargs):
+        assert scenario != "disabled", "Status-only wait must not open a file tail"
         attempts.append(True)
         try:
             return await follow_growing_files(*args, **kwargs)
@@ -171,32 +132,38 @@ async def test_psij_subscription_changes_keep_native_attachment(monkeypatch, tmp
 
     class Sink(io.BytesIO):
         def write(self, data):
+            if failed:
+                raise OSError("receiver unavailable")
             count = super().write(data)
             received.set()
             return count
 
     monkeypatch.setattr(operations, "_attach_job", attach)
     monkeypatch.setattr("kkrunner.support.growing_file_tail.follow_growing_files", tail)
-    out = Sink()
-    task = asyncio.create_task(capture_stream(PsijBackend.follow,
-        handle(executor_name="pbs"), out, io.BytesIO(), stdout_path=str(path),
-        output=False, control=control,
-    ))
+    out, err = Sink(), io.BytesIO()
+    task = asyncio.create_task(capture_stream(PsijBackend.follow, identity, out, err,
+        stdout_path=str(path), stderr_path=None, output=scenario in ("enabled", "failure"), control=control))
     try:
-        await asyncio.wait_for(attached.wait(), 2)
-        assert out.getvalue() == b""
-        control.feed_data(b"follow\n")
-        await asyncio.wait_for(received.wait(), 2)
-        control.feed_data(b"unfollow\n")
-        await asyncio.wait_for(stopped.wait(), 2)
-        path.write_bytes(b"first\nsecond\n")
-        native.update("COMPLETED", 0)
-        facts = await asyncio.wait_for(task, 2)
-        assert facts["state"] == "finished" and facts["return_code"] == 0
-        assert facts["output_drained"] is False
-        assert out.getvalue() == b"first\n"
-        assert len(attachments) == 1
-        assert len(attempts) == 1
+        if subscribe:
+            await asyncio.wait_for(attached.wait(), 2)
+            assert not out.getvalue()
+            control.feed_data(b"follow\n")
+            await asyncio.wait_for(received.wait(), 2)
+            control.feed_data(b"unfollow\n")
+            await asyncio.wait_for(stopped.wait(), 2)
+            path.write_bytes(b"first\nsecond\n")
+            native.update("COMPLETED", 0)
+        expected = status_reply(RunState.FAILED if failed else RunState.FINISHED, 7 if failed else 0,
+                                failure_phase=FailurePhase.EXECUTION if failed else None,
+                                error="native failure" if failed else None)
+        if failed:
+            expected["output_error"] = "receiver unavailable"
+        expected["output_drained"] = scenario == "enabled"
+        assert await asyncio.wait_for(task, 3) == expected
+        assert out.getvalue() == (b"first\n" if scenario in ("enabled", "subscribe") else b"")
+        assert not err.getvalue() and attachments == [identity]
+        if subscribe:
+            assert attempts == [True]
     finally:
         if not task.done():
             task.cancel()
