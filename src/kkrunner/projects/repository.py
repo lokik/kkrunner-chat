@@ -177,7 +177,7 @@ class ProjectRepository:
         # Create, move and delete all hold this same lock. Reading individual
         # JSON documents atomically is not enough to validate their hierarchy.
         with self._hierarchy_lock():
-            projects = self._read_projects()
+            projects = tuple(sorted(self._read_projects(), key=lambda project: project.id))
             validate_hierarchy(projects)
             return projects
 
@@ -247,10 +247,10 @@ class ProjectRepository:
                         raise ProjectRepositoryError(
                             f"Project {child.id!r} references missing parent {parent_id!r}"
                         ) from exc
-            updated = replace(project, generation=current.generation + 1)
-            if all(getattr(updated, item.name) == getattr(current, item.name)
+            if all(getattr(project, item.name) == getattr(current, item.name)
                    for item in fields(Project) if item.name != "generation"):
                 return current
+            updated = replace(project, generation=current.generation + 1)
             self._write(updated)
             return updated
 
@@ -286,9 +286,8 @@ class ProjectRepository:
                         f"Calculation {record.id!r} was moved by another application"
                     )
             return tuple(
-                run_store.reassign_project(
-                    record.id, target_id, expected_project_id=record.project_id,
-                )
+                record._update(lambda current: current if current.project_id == target_id
+                               else replace(current, project_id=target_id))
                 for record in records
             )
 
@@ -304,8 +303,7 @@ class ProjectRepository:
             )
             if current.parent_id is None:
                 raise ProjectDeleteError("Root projects cannot be deleted")
-            projects = self._read_projects()
-            if any(item.parent_id == canonical for item in projects):
+            if any(item.parent_id == canonical for item in self._read_projects(exclude=canonical)):
                 raise ProjectDeleteError("Projects with child projects cannot be deleted")
             from kkrunner.runs.records import ActiveRunDeletionError
             from kkrunner.runs.stores import file_ownership
@@ -330,12 +328,13 @@ class ProjectRepository:
                 except OSError as exc:
                     raise ProjectRepositoryError(f"Cannot delete project {canonical!r}: {exc}") from exc
 
-    def _read_projects(self) -> tuple[Project, ...]:
+    def _read_projects(self, *, exclude=None) -> Iterator[Project]:
         try:
-            paths = sorted(self.directory.glob("*.json"))
+            for path in self.directory.glob("*.json"):
+                if path.stem != exclude:
+                    yield self._read_path(path)
         except OSError as exc:
             raise ProjectRepositoryError(f"Cannot list project directory {self.directory}: {exc}") from exc
-        return tuple(self._read_path(path) for path in paths)
 
     @staticmethod
     def _check_generation(

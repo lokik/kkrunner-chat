@@ -650,32 +650,12 @@ class RunStore:
         self._ensure_layout()
         with self._locked_record(record.id) as (previous_path, latest):
             latest = resolve_reference(latest, record)
-            return self._commit_update(previous_path, latest, updater(latest))
-
-    def _commit_update(self, previous_path, current, updated):
-        """Publish a change or finish an interrupted move without rewriting."""
-        if updated is current:
-            self._move_record(previous_path, self._path(current))
-            return current
-        return self._write_unlocked(updated, data=updated.to_dict(), previous_path=previous_path)
-
-    def reassign_project(
-        self, run_id: str, project_id: str | None, *, expected_project_id: str | None,
-    ) -> RunRecord:
-        """Explicitly change a run's project without touching execution or files.
-
-        Ordinary lifecycle updates intentionally cannot modify project_id. This
-        administrative operation has its own lock and checks the previous
-        association to prevent an outdated project browser from overwriting a
-        concurrent reassignment. The owning ProjectRepository validates the
-        destination and serializes reassignment against project deletion.
-        """
-        self._ensure_layout()
-        with self._locked_record(run_id) as (previous_path, current):
-            if current.project_id != expected_project_id:
-                raise ValueError(f"Run {run_id!r} belongs to a different project now")
-            updated = current if current.project_id == project_id else replace(current, project_id=project_id)
-            return self._commit_update(previous_path, current, updated)
+            updated = updater(latest)
+            if updated is latest:
+                # Finish an interrupted move without rewriting.
+                self._move_record(previous_path, self._path(latest))
+                return latest
+            return self._write_unlocked(updated, data=updated.to_dict(), previous_path=previous_path)
 
     def forget(self, run, *, force=False):
         """Forget persisted metadata, never the running process or result files.

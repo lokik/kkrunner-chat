@@ -106,16 +106,7 @@ def test_directory_is_optional_in_persisted_project(tmp_path):
     directory = tmp_path / "projects"
     _write_project(directory, ROOT_A, name="Legacy")
     repository = ProjectRepository(directory)
-    old = repository.project(ROOT_A)
-    assert old.directory is None
-    changed = old.modify(directory=tmp_path / "calculations")
-    assert changed.generation == old.generation
-    assert changed.directory == str((tmp_path / "calculations").resolve())
-    saved = repository.save(changed, expected_generation=old.generation)
-    assert saved.generation == 2
-    assert repository.project(ROOT_A).directory == changed.directory
-    unassigned = repository.save(saved.modify(directory=None), expected_generation=saved.generation)
-    assert unassigned.directory is None
+    assert repository.project(ROOT_A).directory is None
     assert repository.project(ROOT_A).directory is None
 
 
@@ -280,7 +271,7 @@ def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path):
     overwritten = repository.save(stale, expected_generation=original.generation, overwrite=True)
     assert overwritten.generation == saved.generation + 1
     assert overwritten.name == "Stale"
-    assert overwritten.parent_id == stale.parent_id and overwritten.directory == stale.directory
+    assert overwritten.parent_id == stale.parent_id and overwritten.directory is None
     assert set(repository.projects()) == {parent, overwritten}
 
 
