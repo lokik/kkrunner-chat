@@ -550,48 +550,6 @@ def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypat
         assert run.exception is None
 
 
-def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch):
-    from kkrunner.runs import DuplicateSubmissionError
-    from kkrunner.files import FileMapping
-    from kkrunner.targets import SshTarget
-    from kkrunner.files import transport as file_transport
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    path = local / "data"
-    source = remote / "data"
-    source.write_text("historical")
-    monkeypatch.setattr(file_transport, "get_files",
-                        lambda *a, **k: pytest.fail("Conflicting or already available files must not be downloaded"))
-    client = execution_configuration(target=SshTarget("loopback"))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    entry = FileEntry(str(path), str(source))
-    manifest = FileManifest(
-        input_declarations=(entry,),
-        mapping=FileMapping(str(local), str(remote)))
-    historical = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend, files=manifest,
-    ))
-    historical = save_snapshot(
-        historical,
-        state=RunState.FAILED,
-        execution=historical.execution.submitted("historical"),
-        file_state=RunFileState.DONE,
-    )
-    active = RunRecord.new(store=manager.store, directory=local, files=FileManifest(input_declarations=(FileEntry(str(path)),)))
-    with manager.store.observation_lock(active):
-        manager.reserve(active)
-        with pytest.raises(DuplicateSubmissionError):
-            manager.retrieve_result_files(historical)
-        assert not path.exists()
-        assert not tuple(local.iterdir())
-        path.write_text("already available")
-        assert manager.retrieve_result_files(historical) == historical
-    assert path.read_text() == "already available"
-
-
 @pytest.mark.parametrize("state, tracked", [
     (RunState.NEW, False), (RunState.SUBMITTING, True), (RunState.QUEUED, True),
     (RunState.RUNNING, False), (RunState.UNKNOWN, True),

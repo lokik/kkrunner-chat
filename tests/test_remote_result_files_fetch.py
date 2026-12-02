@@ -214,9 +214,19 @@ def test_historical_transfer_does_not_hold_submission_locks(tmp_path, monkeypatc
     target = record.execution.target
     directory_reader = RunRecord.new(directory=work, files=FileManifest(
         input_declarations=(FileEntry(work, kind="directory"),)))
+    _, input_history = _history(tmp_path, FileManifest(
+        input_declarations=(FileEntry(path, source),), mapping=record.files.mapping),
+        manager=manager, state=RunState.FAILED)
     abandoned = manager.reserve(directory_reader)
-    with pytest.raises(DuplicateSubmissionError):
-        manager.retrieve_result_files(record)
+    with disk.observation_lock(abandoned):
+        for historical in (record, input_history):
+            with pytest.raises(DuplicateSubmissionError):
+                manager.retrieve_result_files(historical)
+            assert not path.exists()
+        path.write_text("already available")
+        assert manager.retrieve_result_files(input_history) == input_history
+        assert path.read_text() == "already available"
+        path.unlink()
     assert manager.refresh((abandoned,))[0].file_state == RunFileState.FAILED
     previous_history = disk.runs()
     downloading, release = Event(), Event()

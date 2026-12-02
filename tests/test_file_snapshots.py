@@ -187,33 +187,28 @@ def test_snapshot_respects_mapped_root(tmp_path, shared, explicit_remote):
         with pytest.raises(OSError, match="outside mapped root"):
             snapshot_file(run, "result.dat", destination=destination)
         assert destination.read_bytes() == b"previous"
+    else:
+        alias = tmp_path / "alias"
+        alias.symlink_to(local.parent, target_is_directory=True)
+        alias_source = alias / local.name / source.name
+        files = replace(
+            run.files, outputs=replace(run.files.outputs, declarations=(
+                replace(ordinary_outputs(run.files.outputs)[0], local_path=str(alias_source)),
+            )),
+        )
+        run = manager.store._update(run, lambda latest: replace(latest, files=files))
 
+        assert snapshot_file(run, alias_source) == b"shared result"
+        destination = tmp_path / "snapshot"
+        assert snapshot_file(run, alias_source, destination=destination) == destination
+        assert destination.read_bytes() == b"shared result"
 
-def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
-    manager, run, local, _ = running_run(tmp_path, remote=True, shared=True)
-    source = local / "result.dat"
-    source.write_bytes(b"shared result")
-    alias = tmp_path / "alias"
-    alias.symlink_to(local.parent, target_is_directory=True)
-    alias_source = alias / local.name / source.name
-    files = replace(
-        run.files, outputs=replace(run.files.outputs, declarations=(
-            replace(ordinary_outputs(run.files.outputs)[0], local_path=str(alias_source)),
-        )),
-    )
-    run = manager.store._update(run, lambda latest: replace(latest, files=files))
-
-    assert snapshot_file(run, alias_source) == b"shared result"
-    destination = tmp_path / "snapshot"
-    assert snapshot_file(run, alias_source, destination=destination) == destination
-    assert destination.read_bytes() == b"shared result"
-
-    root = local.parent
-    moved = tmp_path / "moved"
-    root.rename(moved)
-    root.symlink_to(moved, target_is_directory=True)
-    with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
-        snapshot_file(run, alias_source)
+        root = local.parent
+        moved = tmp_path / "moved"
+        root.rename(moved)
+        root.symlink_to(moved, target_is_directory=True)
+        with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
+            snapshot_file(run, alias_source)
 
 
 def test_snapshot_literal_names_patterns_and_roles(tmp_path):
