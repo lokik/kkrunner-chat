@@ -351,26 +351,26 @@ def ensure_directories(paths, *, root, create=True):
     selected = None if create is True else set() if create is False else set(create)
     root = Path(root).absolute()
     boundary = root.resolve()
-    result = {}
-    for value in dict.fromkeys(paths):
-        relative = Path(value).absolute().relative_to(root)
-        if ".." in relative.parts:
+    result = dict.fromkeys(paths, False)
+    pending = []
+    for value in result:
+        path = boundary / Path(value).absolute().relative_to(root)
+        if ".." in path.parts:
             raise ValueError(f"Directory destination is outside root: {value}")
-        path = boundary / relative
         if path.parent.resolve() != path.parent:
             raise ValueError(f"Directory destination crosses a symbolic link: {value}")
         try:
             mode = path.lstat().st_mode
         except (FileNotFoundError, NotADirectoryError):
-            result[value] = False
+            if selected is None or value in selected:
+                pending.append((value, path))
         else:
             if not stat.S_ISDIR(mode):
                 raise ValueError(f"Directory destination is not a directory: {value}")
             result[value] = True
-    for value, exists in result.items():
-        if not exists and (selected is None or value in selected):
-            (boundary / Path(value).absolute().relative_to(root)).mkdir(parents=True, exist_ok=True)
-            result[value] = True
+    for value, path in pending:
+        path.mkdir(parents=True, exist_ok=True)
+        result[value] = True
     return result
 
 

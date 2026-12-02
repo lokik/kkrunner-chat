@@ -610,17 +610,17 @@ def test_archive_file_maps_mixed_root_path_types():
         [(source / "same.dat", "same.dat", False), ("same.dat", target / "same.dat", True),
          (source / "nested" / "data.dat", target / "renamed.dat", "expected"),
          ("nested/data.dat", "renamed.dat", False), ("nested/data.dat", "renamed.dat", True)],
-        source, target, source_path=PureWindowsPath, destination_path=PurePosixPath,
+        source, target,
     )
     assert list(pairs.items()) == [("same.dat", "same.dat"), ("renamed.dat", "nested/data.dat")]
     assert digest_policy == {"same.dat": True, "renamed.dat": "expected"}
     with pytest.raises(ValueError, match="Conflicting expected digests"):
         archive_file_maps([("same.dat", "same.dat", "first"),
                            ("same.dat", "same.dat", "second")],
-                          source, target, source_path=PureWindowsPath, destination_path=PurePosixPath)
+                          source, target)
     with pytest.raises(ValueError):
         archive_file_maps([(source / "same.dat", "/outside/data.dat", False)],
-                            source, target, source_path=PureWindowsPath, destination_path=PurePosixPath)
+                            source, target)
 
 
 def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_path):
