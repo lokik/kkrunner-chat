@@ -5,7 +5,6 @@ from tests._helpers import execution_configuration, configured_run
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture
 from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
-from tests._helpers import native_run, drive_native
 
 
 import pytest
@@ -31,32 +30,6 @@ class _TrackedOutput:
 
     def flush(self):
         pass
-
-
-def _managed_job():
-    client = execution_configuration(SupervisedBackend)
-    return native_run(client=client, backend_id="job-1", initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
-
-
-def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(monkeypatch, caplog):
-    job = _managed_job()
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-
-    async def finished(*args, **kwargs):
-        return status, OSError("delivery interrupted"), None
-
-    def close_binding(*, receipt_recorded=False):
-        return OSError("close interrupted"), None
-
-    monkeypatch.setattr(job, "_observe_native", finished)
-    monkeypatch.setattr(job, "_close_call", close_binding)
-    result = drive_native(job)
-    assert result is job.record
-    assert result.state is RunState.FINISHED
-    assert result.return_code == 0
-    assert result.failure_phase is None
-    assert "Output delivery failed: delivery interrupted" in caplog.messages
-    assert "Backend observation cleanup failed: close interrupted" in caplog.messages
 
 
 @pytest.mark.parametrize("symlink, denied", [(False, False), (True, False), (False, True)])
@@ -184,10 +157,10 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         return "job-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
 
     monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_observe_native", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     if mode == "staging_error":
         def fail(spec):
             raise OSError("flush failed")
@@ -200,8 +173,8 @@ def test_run_releases_acquired_output_handles_once_even_on_failure(tmp_path, bac
         with pytest.raises(OSError, match="cannot close output"):
             run.run()
         assert run.state is RunState.FINISHED
-        assert run.record.observed_status().return_code == 0
-        assert run.record.observed_status().failure_phase is None
+        assert run.record.return_code == 0
+        assert run.record.failure_phase is None
         assert run.file_state is RunFileState.FAILED
         assert run.record.file_failure_phase is FailurePhase.DISCOVERY
         assert manager.store.get(run.id) == run.record

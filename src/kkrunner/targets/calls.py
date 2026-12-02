@@ -26,9 +26,13 @@ class Call:
         self._message_lock = asyncio.Lock()
 
         async def run():
-            await invoke(self.emit)
-            if not self._receipt.done():
-                raise ObservationUnavailable("Execution stream ended without terminal frame")
+            try:
+                await invoke(self.emit)
+                if not self._receipt.done():
+                    raise ObservationUnavailable("Execution stream ended without terminal frame")
+            except ObservationUnavailable as exc:
+                exc.output_error = self._output_error
+                raise
             if self._accepted is not None and not self._accepted.done():
                 # A nonterminal result without identity is usable only after clean transport completion.
                 self._accepted.set_result(({}, self._receipt.result()[0]))
@@ -95,15 +99,9 @@ class Call:
         """Return the chosen receipt, or None while still waiting."""
         if future.done() and (future is self._accepted or self._confirmed()):
             return future.result()
-        if not self._task.done():
-            return None
-        try:
+        if self._task.done():
             self._task.result()
-        except ObservationUnavailable as exc:
-            if self._output_error is not None:
-                raise OSError(self._output_error) from exc
-            raise
-        return future.result()
+            return future.result()
 
     async def follow(self, subscription=None, *, completion=None):
         """Own an independent observation through transport retirement."""

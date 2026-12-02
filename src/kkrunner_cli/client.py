@@ -86,6 +86,8 @@ def run(args):
         result = _persisted(args)
     if args.action != "follow":
         print(json.dumps(result), flush=True)
+    elif result.get("output_error"):
+        print(f"Output delivery failed: {result['output_error']}", file=sys.stderr, flush=True)
     return result
 
 
@@ -93,8 +95,12 @@ def main(argv=None):
     root = argparse.ArgumentParser(prog="kkrunner", description="Inspect, follow, and cancel execution runs.")
     parser(root)
     args = root.parse_args(argv)
+    from kkrunner.backends.contracts import ObservationUnavailable
     try:
         return run(args)
+    except ObservationUnavailable as exc:
+        detail = f"; output delivery failed: {exc.output_error}" if exc.output_error else ""
+        root.exit(1, f"{root.prog}: {exc}{detail}\n")
     except (ValueError, FileNotFoundError) as exc:
         root.error(str(exc))
 

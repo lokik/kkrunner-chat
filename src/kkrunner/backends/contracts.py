@@ -65,6 +65,7 @@ class ObservationUnavailable(OSError):
         super().__init__(message)
         # A submission reply may establish identity even if its status is invalid.
         self.backend_id = backend_id
+        self.output_error = None
 
 
 def _valid_delivery(facts):
