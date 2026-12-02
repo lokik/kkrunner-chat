@@ -97,16 +97,21 @@ def test_caller_interruption_preserves_actual_native_completion(monkeypatch, sta
         assert value == "confirmed" and error is None
 
 
-def test_nested_synchronous_client_loop_call_is_rejected():
-    from kkrunner.support.client_loop import run_on_client_loop_sync
+def test_nested_synchronous_client_loop_call_is_rejected(monkeypatch):
+    from tests._helpers import native_run
+
+    job = native_run(backend_id="existing", detached=True)
+    monkeypatch.setattr(job, "_cancel_native", lambda *a: pytest.fail("Cancellation cannot reach native I/O"))
 
     async def inner():
         return None
 
     async def work():
-        with pytest.raises(RuntimeError, match="Blocking KKRunner operations cannot run on the client loop"):
-            run_on_client_loop_sync(inner)
+        for call in (lambda: run_on_client_loop_sync(inner), job.cancel):
+            with pytest.raises(RuntimeError, match="Blocking KKRunner operations"):
+                call()
 
     run_on_client_loop_sync(work)
+    assert job._cancel_future is None
 
 

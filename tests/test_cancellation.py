@@ -556,18 +556,6 @@ def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only,
     assert job._native_scope is None
 
 
-def test_cancellation_rejected_on_shared_client_loop():
-    job, execution, _ = _controlled_job(already_running=True)
-
-    async def exercise():
-        with pytest.raises(RuntimeError, match="Blocking KKRunner operations"):
-            job.cancel()
-
-    run_on_client_loop_sync(exercise)
-    assert job._cancel_future is None
-    assert execution.cancel_calls == 0
-
-
 def test_stop_racing_native_observer_registration_does_not_follow(monkeypatch):
     job, execution, _ = _controlled_job(already_running=True)
     wait_for_native = run_module.wait_on_client_loop
