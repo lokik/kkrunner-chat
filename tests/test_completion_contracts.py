@@ -467,7 +467,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
     submit = Mock(side_effect=failure)
 
-    def close_binding():
+    def close_binding(*, receipt_recorded=False):
         closed.append("binding")
         return None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
 

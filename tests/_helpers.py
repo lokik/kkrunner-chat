@@ -135,8 +135,9 @@ def native_run(operations=None, files=None, *, client=None, record=None, initial
 
 def inject_native_operations(run, operations):
     """Replace only the native I/O operations provided by a test double."""
-    for name, method in (("submit", "_submit_native"),
-                         ("cancel", "_cancel_native"), ("close", "_close_call")):
+    if hasattr(operations, "close"):
+        run._close_call = lambda *, receipt_recorded=False: operations.close()
+    for name, method in (("submit", "_submit_native"), ("cancel", "_cancel_native")):
         if hasattr(operations, name):
             def invoke(*args, _name=name, **kwargs):
                 return getattr(operations, _name)(*args, **kwargs)
