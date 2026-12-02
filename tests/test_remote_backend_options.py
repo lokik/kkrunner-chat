@@ -57,8 +57,9 @@ def test_remote_request_carries_only_prepared_target_namespace(tmp_path, backend
     assert request["stdin"] == str(remote / "run.inp")
     assert request["output_file"] == str(remote / "run.out")
     assert request["output_declarations"] == [[str(remote / "plot-*.dat"), "pattern"]]
-    assert request["protected_patterns"] == []
-    assert set(request["protected_files"]) == {str(remote / name) for name in ("run.inp", "start.pot", "restart.dat")}
+    assert {tuple(item) for item in request["protected_declarations"]} == {
+        (str(remote / name), "file") for name in ("run.inp", "start.pot", "restart.dat")
+    }
     assert not {"staging", "local_root", "client_sync"} & request.keys()
     for name in ("run.inp", "start.pot", "restart.dat"):
         assert (remote / name).read_text() == name

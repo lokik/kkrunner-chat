@@ -181,30 +181,6 @@ def test_submitted_uses_execution_backend_id_validation():
             bound.submitted(replacement)
 
 
-def test_manifest_from_spec_normalizes_stream_overlaps(tmp_path):
-    from kkrunner import ExecutionSpec, FileSpec
-
-    spec = ExecutionSpec.from_declarations(
-        argv=("unused",),
-        directory=str(tmp_path),
-        input_file="input.inp",
-        input_files=("input.inp", FileSpec("other.inp", optional=True), FileSpec("other.inp", optional=True), None),
-        output_file="stdout.out",
-        error_file="stderr.err",
-        output_files=("stdout.out", "stderr.err", "result.dat", None),
-        cache_files=(FileSpec("restart.pot", optional=True), FileSpec("required-cache.pot"), None),
-    )
-    files = spec.files
-    assert tuple(entry.local_path for entry in files.inputs) == (str(tmp_path / "input.inp"), str(tmp_path / "other.inp"))
-    assert files.outputs.stdout.local_path == str(tmp_path / "stdout.out")
-    assert files.outputs.stderr.local_path == str(tmp_path / "stderr.err")
-    assert tuple(x.local_path for x in files.outputs.entries) == tuple(str(tmp_path / name) for name in ("stdout.out", "stderr.err", "result.dat"))
-    assert [entry.optional for entry in files.outputs.caches] == [True, False]
-    assert files.input.local_path == str(tmp_path / "input.inp")
-    assert [entry.optional for entry in files.inputs] == [False, True]
-    assert FileManifest.from_dict(asdict(files)) == files
-
-
 @pytest.mark.parametrize("state", ["pending", "available", "failed", "skipped"])
 def test_file_entry_round_trips_status(state):
     entry = FileEntry("/local/file", availability_state=state)
@@ -383,11 +359,13 @@ def test_literal_and_pattern_can_share_declaration_spelling(tmp_path, role, grou
 
     literal = FileSpec("result[1].dat")
     pattern = FileSpec("result[1].dat", kind="pattern", optional=True)
-    spec = ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{role: (literal, pattern)})
+    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path / "work[1]", **{role: (
+        literal, pattern, FileSpec("tree[1]", kind="directory"), "short*.dat", "plain.dat",
+    )})
     files = spec.files
     entries = {"inputs": files.inputs, "outputs": ordinary_outputs(files.outputs),
                "caches": files.outputs.caches}[group]
-    assert [entry.kind for entry in entries] == ["file", "pattern"]
+    assert [entry.kind for entry in entries] == ["file", "pattern", "tree", "pattern", "file"]
     assert entries[0].local_path == entries[1].local_path
     assert FileManifest.from_dict(asdict(files)) == files
 

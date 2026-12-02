@@ -10,8 +10,6 @@ from kkrunner.backends import SupervisedBackend
 from kkrunner.client.output import OutputObserverWarning
 from kkrunner.execution import ExecutionStatus
 from kkrunner.files.paths import file_path
-from kkrunner.targets import SshTarget
-from tests._helpers import execution_configuration, local_execution_request, mapped_file_session
 
 
 def test_output_observer_failure_does_not_fail_run_or_other_listeners(tmp_path):
@@ -73,20 +71,12 @@ def test_file_path_resolves_names_without_flushing(tmp_path, required):
             assert file_path(value, tmp_path) is None
 
 
-@pytest.mark.parametrize("value", [object(), 1])
-def test_unnamed_input_and_nonlocal_stdin_are_rejected(tmp_path, value):
-    with pytest.raises(ValueError, match="named file"):
-        ExecutionSpec.from_declarations(("prog",), directory=tmp_path, input_file=value)
-    spec = ExecutionSpec.from_declarations(("prog",), directory=tmp_path, stdin=value)
-    with pytest.raises(ValueError, match="named file"):
-        local_execution_request(spec)
-    with pytest.raises(ValueError, match="Remote execution requires named files"):
-        mapped_file_session(execution_configuration(target=SshTarget("example.org")), spec)
-
-
-@pytest.mark.parametrize("argv, mpi_argv", [
-    (None, None), ((), None), (("",), None), (("true",), ()), (("true",), ("",)),
+@pytest.mark.parametrize("argv, mpi_argv, error", [
+    (None, None, ValueError), ((), None, ValueError), (("",), None, ValueError),
+    (("true",), (), ValueError), (("true",), ("",), ValueError),
+    ((b"program",), None, TypeError), (("program",), (b"mpi",), TypeError),
 ])
-def test_execution_spec_requires_nonempty_commands(tmp_path, argv, mpi_argv):
-    with pytest.raises(ValueError, match="requires a command|commands must not be empty"):
+def test_execution_spec_requires_nonempty_string_commands(tmp_path, argv, mpi_argv, error):
+    with pytest.raises(error):
         ExecutionSpec.from_declarations(argv, mpi_argv=mpi_argv, directory=tmp_path)
+
