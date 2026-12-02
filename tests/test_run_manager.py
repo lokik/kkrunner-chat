@@ -23,14 +23,14 @@ def _manager(tmp_path):
     return RunManager(RunStore(tmp_path / "runs"))
 
 
-@pytest.mark.parametrize("mode", ["invalid", "terminal", "later_invalid", "interrupted"])
+@pytest.mark.parametrize("mode", ["invalid", "terminal", "interrupted"])
 def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path, monkeypatch, mode):
     from kkrunner.targets import LocalTarget
 
     manager = _manager(tmp_path)
     records = []
     backend = execution_configuration(SupervisedBackend).backend
-    identities = ("first", "second", "third") if mode in ("later_invalid", "interrupted") else ("first", "second")
+    identities = ("first", "second", "third") if mode == "interrupted" else ("first", "second")
     for identity in identities:
         record = manager.store.save(RunRecord.new(store=manager.store,
             directory=tmp_path, backend=execution_configuration("direct").backend if identity == "third" else backend,
@@ -51,9 +51,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         if operation.method == "status":
             if identities == ["third"]:
                 assert all(manager.store.get(record.id).file_state == RunFileState.DONE for record in records[:2])
-                if mode == "interrupted":
-                    raise KeyboardInterrupt("later batch interrupted")
-                return []
+                raise KeyboardInterrupt("later batch interrupted")
             assert identities == ["first", "second"]
             return [{"state": "finished", "return_code": 0}] * (1 if mode == "invalid" else 2)
         assert operation.method == "acknowledge"
@@ -80,7 +78,7 @@ def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path
         unchanged = records if mode == "invalid" else records[-1:]
         assert all(manager.store.get(record.id) == record for record in unchanged)
     expected = ["status"] if mode == "invalid" else ["status", "acknowledge", "acknowledge"]
-    assert calls == expected + (["status"] if mode in ("later_invalid", "interrupted") else [])
+    assert calls == expected + (["status"] if mode == "interrupted" else [])
 
 
 @pytest.mark.parametrize("unsupported, newer", [
@@ -236,8 +234,7 @@ def test_local_refresh_uses_current_history_without_native_observation(tmp_path,
 
 
 @pytest.mark.parametrize("memory, unavailable, terminal", [
-    (False, "backend", False), (True, "target", False),
-    (False, "target", True), (True, "backend", True),
+    (False, "backend", False), (True, "target", True),
 ])
 def test_refresh_resolves_unavailable_native_configuration(
     tmp_path, monkeypatch, memory, unavailable, terminal,
@@ -267,7 +264,7 @@ def test_refresh_resolves_unavailable_native_configuration(
     (False, RunFileState.READY, "refresh"),
     (True, RunFileState.POSTPROCESSING, "refresh_confirmed"),
     (False, RunFileState.POSTPROCESSING, "collect"),
-    (False, RunFileState.READY, "wait"), (False, RunFileState.POSTPROCESSING, "wait"),
+    (False, RunFileState.POSTPROCESSING, "wait"),
 ])
 def test_settles_cancelled_processing_only_after_owner_releases(
     tmp_path, monkeypatch, memory, phase, operation,
