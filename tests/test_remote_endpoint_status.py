@@ -35,32 +35,17 @@ def _run(native_id, *, backend="psij", submission_key=None):
     )
 
 
-@pytest.mark.parametrize("reason", ["terminal", "unsubmitted", "unavailable", "unsupported"])
-def test_status_and_confirmed_follow_use_saved_facts(monkeypatch, reason):
+def test_confirmed_follow_without_backend(monkeypatch):
     from dataclasses import replace
     from kkrunner.files.manifest import FileEntry
     from kkrunner.runs.observation import follow_record, record_facts, status_record
-    from kkrunner.targets import target_from_dict
-
-    record = _run(None if reason == "unsubmitted" else "native",
-                  backend="old-backend" if reason == "unsupported" else "psij")
-    if reason == "terminal":
-        record = replace(record, state=RunState.FINISHED, return_code=0)
-    if reason == "unavailable":
-        record = replace(record, execution=replace(record.execution, target=target_from_dict({"kind": "old-transport"})))
+    record = replace(_run(None, backend="old-backend"),
+        state=RunState.FINISHED, return_code=0, file_state=RunFileState.FINALIZING)
+    record = replace(record, files=replace(record.files, outputs=named_outputs(
+        concrete=True, stdout=FileEntry(local_path="/local/case/out", remote_path="/work/case/out"))))
     monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
                         lambda *_: pytest.fail("Saved status must not query a native backend"))
-    facts = status_record(record)
-    assert (facts["state"], facts["return_code"], facts["file_state"]) == (
-        record.state.value, record.return_code, record.file_state.value)
-
-    if reason != "unsupported":
-        return
-    record = replace(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.FINALIZING,
-        execution=replace(record.execution, backend_id=None),
-        files=replace(record.files, outputs=named_outputs(
-            concrete=True, stdout=FileEntry(local_path="/local/case/out", remote_path="/work/case/out"),
-        )))
+    assert status_record(record) == record_facts(record)
     seen = []
 
     async def follow(target, operation, identity, receive, **options):

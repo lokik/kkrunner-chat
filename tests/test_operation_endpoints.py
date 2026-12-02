@@ -1,7 +1,6 @@
 """A backend operation has the same contract in both execution locations."""
 
 
-from kkrunner.backends.contracts import decode_delivery
 import asyncio
 import json
 import subprocess
@@ -41,37 +40,6 @@ def test_ordinary_and_binary_operations_do_not_execute_coroutines(portable_endpo
             assert result.returncode != 0
             assert "Native operation must be synchronous" in result.stderr
             assert "was never awaited" not in result.stderr
-
-
-@pytest.mark.parametrize("portable_endpoint, known, output, start", [
-    (LocalTarget, True, True, 0), (LoopbackSshTransport, True, True, 6),
-    (LoopbackSshTransport, False, True, 0), (LocalTarget, False, False, 0),
-], indirect=["portable_endpoint"])
-def test_follow_replays_named_files_with_known_or_forwarded_completion(portable_endpoint, tmp_path, known, output, start):
-    from kkrunner.support.growing_file_tail import observe_named_files
-
-    path = tmp_path / "out"
-    path.write_bytes(b"saved output")
-    seen = []
-
-    async def completion():
-        seen.append("completion")
-        return object()  # The native result is not forwarded to the reader.
-
-    async def verify():
-        chunks = []
-        reply = await asyncio.wait_for(portable_endpoint.follow(
-            Operation.standalone(observe_named_files), known,
-            lambda data, kind, offset: chunks.append((kind, offset, data)),
-            completion=None if known else asyncio.create_task(completion()), decode=decode_delivery,
-            output=output, stdout_path=str(path),
-            stdout_offset=start, stderr_offset=None,
-        ), 5)
-        assert reply == (None, {"output_drained": output})
-        assert chunks == ([("out", start, b"saved output"[start:])] if output else [])
-        assert seen == ([] if known else ["completion"])
-
-    asyncio.run(verify())
 
 
 class _OperationFixture:

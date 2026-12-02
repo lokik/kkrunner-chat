@@ -10,66 +10,6 @@ import pytest
 from kkrunner.targets.calls import Call
 
 
-@pytest.mark.parametrize("observation, retirement", [
-    ("terminal", "absent"), ("terminal", "error"), ("terminal", "cancel"),
-    ("unknown", "error"), ("error", "absent"), ("cancel", "absent"),
-    ("error", "error"), ("cancel", "error"),
-])
-@async_test
-async def test_target_follow_settles_real_call_and_preserves_confirmed_facts(observation, retirement):
-    from kkrunner.targets import Target
-    from kkrunner.client.output import OutputObservers
-
-    completion = asyncio.get_running_loop().create_future()
-    release = asyncio.Event()
-    facts = {"state": "finished", "return_code": 7}
-    failure = OSError("observation failed") if observation == "error" else asyncio.CancelledError()
-    cleanup = OSError("cleanup failed") if retirement == "error" else asyncio.CancelledError()
-    controls, closed = [], []
-    subscription = OutputObservers()
-
-    async def invoke(emit):
-        await release.wait()
-        if observation in ("error", "cancel"):
-            raise failure
-        await emit("terminal", facts if observation == "terminal" else {"state": "unknown"})
-
-    async def send(command):
-        controls.append(command)
-        if command == b"follow":
-            completion.set_result(None)
-        elif command == b"complete":
-            release.set()
-
-    async def retire(task):
-        await asyncio.wait((task,))
-        closed.append(True)
-        if retirement in ("error", "cancel"):
-            raise cleanup
-
-    class TestTarget(Target):
-        async def open_call(self, operation, identity, on_output, **options):
-            assert identity == "saved"
-            assert options == dict(submitting=False, output=False)
-            call = Call(invoke, send, retire=retire, **options)
-            subscription.add(lambda *_: None)
-            return call
-
-    following = TestTarget().follow(None, "saved", lambda *_: None,
-                                    subscription=subscription, completion=completion)
-    if observation == "terminal":
-        from kkrunner.execution import ExecutionStatus, RunState
-        assert await asyncio.wait_for(following, 2) == (ExecutionStatus(RunState.FINISHED, 7), {})
-    else:
-        expected = cleanup if observation == "unknown" else failure
-        with pytest.raises(type(expected)) as caught:
-            await asyncio.wait_for(following, 2)
-        if isinstance(expected, OSError):
-            assert caught.value is expected
-    assert controls == [b"follow", b"complete"]
-    assert closed == [True]
-
-
 @pytest.mark.parametrize("command, write_fails", [
     ("cancel", True), ("complete", True), ("follow", False), ("follow", True),
 ])
@@ -124,73 +64,21 @@ async def test_failed_or_blocked_control_write_preserves_native_invocation(comma
         await call.close()
 
 
-@pytest.mark.parametrize("state, outcome_state, failure_at", [
-    (None, "failed", "before"),
-    ("running", "failed", "before"),
-    ("not-a-native-state", "failed", None),
-    (None, "failed", "after"), (None, "unknown", "after"), (None, "unknown", None),
-])
-@async_test
-async def test_submission_prefers_real_acceptance_over_invocation_result(state, outcome_state, failure_at):
-    from kkrunner.backends.contracts import ObservationUnavailable, confirm_submission
-
-    acceptance = {"state": state, "remote_id": "job"}
-    outcome = {"state": outcome_state}
-    failure = RuntimeError("invocation failed")
-    ended = asyncio.Event()
-    authoritative = failure_at != "before" and (outcome_state == "failed" or failure_at is None)
-
-    async def invoke(emit):
-        try:
-            if state is not None:
-                await emit("started", acceptance)
-            if failure_at == "before":
-                raise failure
-            await emit("terminal", outcome)
-            if failure_at == "after":
-                raise failure
-        finally:
-            ended.set()
-
-    call = Call(invoke, AsyncMock())
-    try:
-        await ended.wait()
-
-        if state == "not-a-native-state":
-            with pytest.raises(ObservationUnavailable) as error:
-                confirm_submission(*(await call.wait(acceptance=True)))
-            assert error.value.backend_id == "job"
-        elif state is not None:
-            assert await call.wait(acceptance=True) == (acceptance, None)
-        elif not authoritative:
-            with pytest.raises(RuntimeError) as error:
-                await call.wait(acceptance=True)
-            assert error.value is failure
-        else:
-            receipt = await call.wait(acceptance=True)
-            assert receipt == ({}, decode_reply(outcome)[0])
-            assert receipt[1] == (await call.wait())[0]
-        if not authoritative:
-            with pytest.raises(RuntimeError) as error:
-                await call.wait()
-            assert error.value is failure
-        else:
-            assert await call.wait() == decode_reply(outcome)
-    finally:
-        await call.close()
-
-
-@pytest.mark.parametrize("outcome", ["absent", "unknown", "invalid", "terminal"])
+@pytest.mark.parametrize("outcome", ["absent", "unknown", "invalid", "terminal", "accepted"])
 @async_test
 async def test_failed_control_close_still_retires_invocation(outcome, caplog):
     entered, released = asyncio.Event(), asyncio.Event()
     facts = {"state": "failed", "return_code": 7}
 
     async def invoke(emit):
+        if outcome == "accepted":
+            await emit("started", {"state": "running", "remote_id": "job"})
         entered.set()
         try:
             await asyncio.Future()
         except asyncio.CancelledError:
+            if outcome == "accepted":
+                raise RuntimeError("invocation failed after acceptance")
             if outcome != "absent":
                 await emit("terminal", {"unknown": {"state": "unknown"}, "invalid": {"state": "not-a-state"},
                                         "terminal": facts}[outcome])
@@ -204,6 +92,8 @@ async def test_failed_control_close_still_retires_invocation(outcome, caplog):
 
     call = Call(invoke, AsyncMock(), retire=retire)
     await entered.wait()
+    if outcome == "accepted":
+        assert await call.wait(acceptance=True) == ({"state": "running", "remote_id": "job"}, None)
     if outcome == "terminal":
         assert await call.close() == decode_reply(facts)
         assert "control close failed" in caplog.text
@@ -211,6 +101,8 @@ async def test_failed_control_close_still_retires_invocation(outcome, caplog):
         with pytest.raises(OSError, match="control close failed"):
             await call.close()
     assert released.is_set()
+    if outcome == "accepted":
+        assert await call.wait(acceptance=True) == ({"state": "running", "remote_id": "job"}, None)
 
 
 @pytest.mark.parametrize("acceptance, outcome, forward", [

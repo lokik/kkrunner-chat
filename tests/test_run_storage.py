@@ -249,7 +249,7 @@ def test_corrupt_history_requires_explicit_recovery(tmp_path, damage, newest, ac
     ("backend", RunState.RUNNING), ("transport", RunState.RUNNING),
     ("transport", RunState.FINISHED),
 ])
-def test_unavailable_native_configuration_preserves_history_and_reservations(tmp_path, component, state):
+def test_unavailable_native_configuration_preserves_history_and_reservations(tmp_path, monkeypatch, component, state):
     from kkrunner.files import FileEntry, OutputFiles
     from kkrunner.runs import DuplicateSubmissionError
     from tests._helpers import reserve_submitting, save_snapshot
@@ -272,6 +272,10 @@ def test_unavailable_native_configuration_preserves_history_and_reservations(tmp
     assert not loaded.execution.available
     assert manager.store.runs() == (loaded,)
     assert loaded.files == files
+    from kkrunner.runs.observation import status_record, record_facts
+    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions",
+                        lambda *_: pytest.fail("Unavailable backend must not be queried"))
+    assert status_record(loaded) == record_facts(loaded)
     if state.is_terminal:
         assert manager.retrieve_result_files(loaded) == loaded
     manager.store._update(loaded, lambda current: replace(current, message="updated"))
