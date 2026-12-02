@@ -458,15 +458,8 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
         output_listener=lambda text, kind: received.append((text, kind)))
 
     def on_submitted(current):
-        assert current is run
-        before, = staged
-        after = manager.store.get(current.id)
-        accepted.append(after)
-        assert after.file_state == kkrunner.RunFileState.WAITING
-        assert after.execution == before.execution.submitted(run.backend_id)
-        assert after.execution.submission_key and after.files == before.files
-        assert not run.state.is_terminal and not received
-        assert run.result is None
+        accepted.append((current, manager.store.get(current.id), run.backend_id,
+                         run.state, tuple(received), run.result))
         if not submit_only:
             gate.touch()
 
@@ -484,7 +477,13 @@ def test_run_and_submit_publish_prepared_manifest_and_observe_once(tmp_path, mon
             result = run.wait()
         else:
             result = run.run(**options)
-        assert len(accepted) == 1
+        before, = staged
+        (current, after, identity, state, early_output, early_result), = accepted
+        assert current is run
+        assert after.file_state == kkrunner.RunFileState.WAITING
+        assert after.execution == before.execution.submitted(identity)
+        assert after.execution.submission_key and after.files == before.files
+        assert not state.is_terminal and not early_output and early_result is None
         assert result.return_code == (None if backend is DirectBackend and submit_only else 0)
         assert (tmp_path / "out").read_text() == "42\n"
         assert "".join(text for text, kind in received if kind == "out") == "42\n"
