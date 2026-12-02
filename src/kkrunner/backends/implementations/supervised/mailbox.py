@@ -6,8 +6,6 @@ import os
 import re
 from pathlib import Path
 
-from kkrunner.backends.contracts import decode_job_status
-from kkrunner.execution import RunState
 from kkrunner.support.durability import durable_unlink, durable_write_json
 
 _RECEIPT = re.compile(r"[0-9a-f]{32}\Z")
@@ -33,24 +31,9 @@ def _path(receipt_id):
 
 def receipt_id_for_submission(key):
     """Use a stable receipt ID for a unique submission key."""
-    if not isinstance(key, str) or not key or "\x00" in key:
+    if not isinstance(key, str) or not key:
         raise ValueError("Invalid submission key")
     return hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
-
-
-def _validate_state(result):
-    required = {"state", "return_code", "failure_phase", "error"}
-    if not isinstance(result, dict) or not required <= result.keys() <= required | {"output_pending", "file_error"}:
-        raise ValueError("Invalid supervisor state fields")
-    try:
-        status = decode_job_status(result)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Invalid supervisor state") from exc
-    if status.state not in (RunState.QUEUED, RunState.RUNNING) and not status.state.is_terminal:
-        raise ValueError("Invalid supervisor state")
-    if (("output_pending" in result and not status.output_pending)
-            or ("file_error" in result and status.file_error is None)):
-        raise ValueError("Invalid supervisor state fields")
 
 
 def publish_state(receipt_id, facts, remote_id):
@@ -64,10 +47,9 @@ def read_receipt(receipt_id):
         receipt = json.loads(_path(receipt_id).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    if (not isinstance(receipt, dict) or receipt.keys() != {"remote_id", "status"}
-            or not isinstance(receipt["remote_id"], str) or not receipt["remote_id"]):
+    if (not isinstance(receipt, dict) or not isinstance(receipt.get("remote_id"), str)
+            or not receipt["remote_id"]):
         raise ValueError("Invalid supervisor state receipt")
-    _validate_state(receipt["status"])
     return receipt
 
 

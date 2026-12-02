@@ -11,10 +11,9 @@ import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
-from uuid import uuid4
 
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
-from kkrunner.backends.implementations.supervised.mailbox import publish_state, receipt_id_for_submission
+from kkrunner.backends.implementations.supervised.mailbox import publish_state
 from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
@@ -173,8 +172,6 @@ def main():
                 raise RuntimeError("Unable to verify the started remote process identity")
             socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
             spec["socket_path"] = os.path.join(socket_dir, "socket")
-            key = spec["submission_key"]
-            spec["receipt_id"] = uuid4().hex if key is None else receipt_id_for_submission(key)
             remote_id = encode_handle("kkrunner", {
                 "identity": identity.to_dict(),
                 "receipt_id": spec["receipt_id"],
