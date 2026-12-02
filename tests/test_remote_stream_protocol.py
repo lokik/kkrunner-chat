@@ -5,12 +5,13 @@ from tests._helpers import execution_configuration, configured_run, read_frames
 
 import asyncio
 import sys
+from tempfile import TemporaryFile
 
 import pytest
 
 from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import SupervisedBackend
-from kkrunner.targets import SshTarget
+from .transfer_helpers import LoopbackSshTransport
 from kkrunner.files import FileMapping
 from kkrunner.targets.implementations.ssh.follow import follow_framed_command, open_framed_call
 from kkrunner.execution import RunState
@@ -34,7 +35,8 @@ class _FinishedCommand:
     def __init__(self, stdout, stderr=b"", returncode=0):
         self.stdin = None
         self.stdout = _reader_with(stdout)
-        self.stderr = _reader_with(stderr)
+        self.diagnostics = TemporaryFile()
+        self.diagnostics.write(stderr)
         self.returncode = None
         self._returncode = returncode
         self.terminated = False
@@ -55,27 +57,37 @@ async def observe_command(process, on_output):
 
     class CommandTarget(Target):
         async def open_call(self, operation, identity, on_output, **options):
-            return open_framed_call(process, on_output, **options)
+            return open_framed_call(process, on_output, diagnostics=process.diagnostics, **options)
 
     return await CommandTarget().follow(None, None, on_output)
 
 
 def test_framed_transport_preserves_output_and_receipt_despite_helper_failure():
     async def check():
-        process = _FinishedCommand(
+        payload = (
             STREAM_MAGIC + _PROTOCOL.encode("out", b"stdout\n")
             + _PROTOCOL.encode("err", b"stderr\n")
-            + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0}),
-            b"Warning: transport diagnostic\n", returncode=2,
+            + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0})
         )
-        from types import SimpleNamespace
-        closed = []
-        process.stdin = SimpleNamespace(is_closing=lambda: bool(closed), close=lambda: closed.append(True))
+        diagnostics = TemporaryFile()
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c",
+            f"import os, sys; os.write(1, {payload!r}); os.close(1); "
+            "sys.stdin.buffer.read(); print('Warning: transport diagnostic', file=sys.stderr); sys.exit(2)",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=diagnostics,
+        )
         chunks = []
-        terminal = await observe_command(process, lambda chunk, kind, offset: chunks.append((kind, chunk)))
-        assert chunks == [("out", b"stdout\n"), ("err", b"stderr\n")]
-        assert terminal == decode_reply({"state": "finished", "return_code": 0})
-        assert closed == [True]
+        call = open_framed_call(process, lambda chunk, kind, offset: chunks.append((kind, chunk)),
+                                diagnostics=diagnostics, submitting=False)
+        try:
+            # Do not let Call.close() send EOF on behalf of the transport.
+            with pytest.raises(StreamProtocolError, match="status 2.*Warning: transport diagnostic"):
+                await asyncio.wait_for(asyncio.shield(call._task), 5)
+            assert chunks == [("out", b"stdout\n"), ("err", b"stderr\n")]
+            assert await call.wait() == decode_reply({"state": "finished", "return_code": 0})
+            assert process.stdin.is_closing() and diagnostics.closed
+        finally:
+            await call.close()
     asyncio.run(check())
 
 
@@ -132,7 +144,7 @@ def test_follow_rejects_data_after_terminal_receipt():
             STREAM_MAGIC + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0})
             + _PROTOCOL.encode("out", b"late"),
         )
-        call = open_framed_call(process, lambda *_: None, submitting=False)
+        call = open_framed_call(process, lambda *_: None, diagnostics=process.diagnostics, submitting=False)
         try:
             assert await call.wait() == decode_reply({"state": "finished", "return_code": 0})
             with pytest.raises(StreamProtocolError, match="data after terminal frame"):
@@ -140,46 +152,6 @@ def test_follow_rejects_data_after_terminal_receipt():
         finally:
             await call.close()
     asyncio.run(check())
-
-
-class _DiagnosticProcess:
-    """Subprocess with an independent synthetic SSH diagnostic channel."""
-
-    def __init__(self, process):
-        self._process = process
-        self.stdin = process.stdin
-        self.pid = process.pid
-        self.stdout = process.stdout
-        self.stderr = _reader_with(b"Warning: Permanently added test host\n")
-
-    @property
-    def returncode(self):
-        return self._process.returncode
-
-    async def wait(self):
-        return await self._process.wait()
-
-    async def communicate(self, input=None):
-        stdout, stderr = await self._process.communicate(input)
-        return stdout, stderr + await self.stderr.read()
-
-    def terminate(self):
-        self._process.terminate()
-
-    def kill(self):
-        self._process.kill()
-
-
-class _DiagnosticTransport(SshTarget):
-    def __init__(self):
-        super().__init__("loopback", python_command=(sys.executable,))
-
-    def _command(self, argv, cwd=None):
-        assert cwd is None
-        return tuple(argv)
-
-    async def _start_command(self, argv):
-        return _DiagnosticProcess(await super()._start_command(argv))
 
 
 def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_path, monkeypatch):
@@ -190,7 +162,7 @@ def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_pa
     remote_root.mkdir()
     marker = remote_root / "calculation" / "started"
 
-    class NoSecondObserver(_DiagnosticTransport):
+    class NoSecondObserver(LoopbackSshTransport):
         async def follow(self, operation, identity, on_output, **options):
             pytest.fail("New supervised submission must not open another SSH FOLLOW")
 
@@ -215,7 +187,7 @@ def test_ssh_supervised_preflight_failure_reports_no_submission(tmp_path, monkey
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
-    client = execution_configuration(SupervisedBackend, target=_DiagnosticTransport())
+    client = execution_configuration(SupervisedBackend, target=LoopbackSshTransport())
     run = configured_run(client, ExecutionSpec.from_declarations(
         [str(remote / "missing-executable")],directory=local, mapping=FileMapping(local_root=local, remote_root=remote)), tracked=False)
     with pytest.raises(SubmissionNotStarted, match="Executable not found"):
@@ -358,7 +330,7 @@ def test_framed_start_callback_is_single_use(accept_start, count):
     started = {"state": "running", "remote_id": "job"}
     async def check():
         process = _FinishedCommand(STREAM_MAGIC + _PROTOCOL.encode("started", started) * count)
-        call = open_framed_call(process, lambda *_: None, submitting=accept_start)
+        call = open_framed_call(process, lambda *_: None, diagnostics=process.diagnostics, submitting=accept_start)
         try:
             if accept_start:
                 assert await call.wait(acceptance=True) == (started, None)
@@ -383,44 +355,19 @@ def test_shared_frame_decoder_accepts_portable_encoder():
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("output_fails", [False, True])
-def test_framed_observer_preserves_reader_error_precedence(output_fails):
-    class FailedDiagnostics:
-        async def read(self, size):
-            raise OSError("diagnostic reader failed")
-
-    async def check():
-        process = _FinishedCommand(
-            STREAM_MAGIC + _PROTOCOL.encode("out", b"data")
-            + _PROTOCOL.encode("terminal", {"state": "finished", "return_code": 0}),
-        )
-        process.stderr = FailedDiagnostics()
-
-        async def output(kind, data, *, offset=None):
-            if kind == "out" and output_fails:
-                raise ValueError("output receiver failed")
-
-        error = ValueError if output_fails else OSError
-        message = "output receiver failed" if output_fails else "diagnostic reader failed"
-        with pytest.raises(error, match=message):
-            await follow_framed_command(process, output)
-        assert process.returncode == 0
-
-    asyncio.run(check())
-
-
 @pytest.mark.parametrize("already_closed", [False, True])
 def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch, already_closed):
     monkeypatch.setattr("kkrunner.targets.implementations.ssh.follow._EOF_GRACE", 0)
 
     async def check():
         frame = _PROTOCOL.encode("out", b"data")
+        diagnostics = TemporaryFile()
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-c",
             f"import sys; out=sys.stdout.buffer; out.write({STREAM_MAGIC!r}); "
             f"out.write({frame!r} * 200000); out.flush()",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, limit=1024,
+            stderr=diagnostics, limit=1024,
         )
         entered, stopping, release = (asyncio.Event() for _ in range(3))
 
@@ -438,7 +385,7 @@ def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch, a
             while not process.stdout._paused:
                 await asyncio.sleep(.01)
 
-        observer = asyncio.create_task(follow_framed_command(process, output))
+        observer = asyncio.create_task(follow_framed_command(process, output, diagnostics))
         try:
             await asyncio.wait_for(filled(), 5)
             if already_closed:
@@ -452,13 +399,14 @@ def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch, a
             with pytest.raises(asyncio.CancelledError):
                 await observer
             assert process.returncode is not None
-            assert process.stdout.at_eof() and process.stderr.at_eof()
+            assert process.stdout.at_eof()
         finally:
             if process.returncode is None:
                 process.kill()
             release.set()
             await asyncio.gather(observer, return_exceptions=True)
             await asyncio.wait_for(process.communicate(), 5)
+            diagnostics.close()
 
     asyncio.run(check())
 
@@ -471,16 +419,16 @@ def test_call_publishes_native_receipt_before_ssh_cleanup(caplog):
         terminal = {"state": "finished", "return_code": 0}
         process = _FinishedCommand(b"")
         process.stdout = asyncio.StreamReader()
-        process.stderr = asyncio.StreamReader()
-        call = open_framed_call(process, lambda *_: None, submitting=False)
+        call = open_framed_call(process, lambda *_: None, diagnostics=process.diagnostics, submitting=False)
         process.stdout.feed_data(STREAM_MAGIC + _PROTOCOL.encode("terminal", terminal))
         assert await asyncio.wait_for(call.wait(), 1) == decode_reply(terminal)
         assert not call._task.done()
-        process.stderr.set_exception(OSError("diagnostic reader failed"))
+        process.stdout.feed_data(_PROTOCOL.encode("out", b"unexpected trailing data"))
         process.stdout.feed_eof()
         await call.close()
         assert await call.wait() == decode_reply(terminal)
         assert "Transport failed after response" in caplog.text
+        assert process.diagnostics.closed
 
     asyncio.run(check())
 
@@ -516,7 +464,7 @@ def test_ssh_receiver_failure_keeps_control_and_receipt_channel_open():
             rejected.set()
             raise OSError("receiver failed")
 
-        call = open_framed_call(process, output, submitting=False)
+        call = open_framed_call(process, output, diagnostics=process.diagnostics, submitting=False)
         listener = lambda *_: None
         subscription = OutputObservers(listener)
         waiter = asyncio.create_task(call.wait(subscription))
@@ -673,7 +621,7 @@ def test_disconnected_producer_recovers_only_available_output(tmp_path, monkeypa
             "receipt_id": receipt_id, "socket_path": path,
         })
         execution = SimpleNamespace(backend=SimpleNamespace(implementation=SupervisedBackend, name="kkrunner"),
-                                    target=_DiagnosticTransport() if remote else LocalTarget(),
+                                    target=LoopbackSshTransport() if remote else LocalTarget(),
                                     backend_id=remote_id, available=True)
         chunks = {"out": [], "err": []}
 

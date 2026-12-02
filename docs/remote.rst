@@ -80,7 +80,12 @@ Portable code is immutable for the lifetime of a session: close the pool after
 reloading code. Explicitly closing the transport closes its shared pool;
 closing an individual client does not. The first RPC response confirms that
 a new interpreter is usable; there is no separate startup timeout. An explicit
-``rpc_timeout`` bounds the complete synchronous RPC wait.
+``rpc_timeout`` bounds the complete synchronous RPC wait. Transport diagnostics
+are captured in temporary files for all SSH operation transports. After each
+completed pooled RPC, a session whose diagnostics exceed 64 KiB or cannot
+be measured is closed instead of reused; the completed result is preserved. Active calls and live
+observations have no hard diagnostic file quota (verbose SSH options can
+increase disk usage). Error messages retain at most the last 64 KiB.
 
 The SSH transport selects native portable direct methods or generates an
 import-only wrapper for managed backend methods, then transfers the

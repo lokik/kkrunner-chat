@@ -68,11 +68,12 @@ def test_idle_or_closed_target_reaps_worker_and_can_reconnect(loopback, retire):
         pid = target.call(operation)
         assert asyncio.run(equivalent.call_async(operation)) == pid
         with sessions._CHANGED:
-            process = sessions._POOLS[target]._idle[0][1].process
+            session = sessions._POOLS[target]._idle[0][1]
+            process = session.process
         if retire == "close":
             equivalent.close()
         asyncio.run(_until(lambda: process.poll() is not None and all(
-            stream.closed for stream in (process.stdin, process.stdout, process.stderr))))
+            stream.closed for stream in (process.stdin, process.stdout, session.diagnostics))))
         assert target.call(operation) != pid
     finally:
         target.close()
@@ -202,6 +203,8 @@ def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
 @portable
 def _json_contract_case(case):
     print("diagnostic, not protocol output")
+    if case == "oversized":
+        print("x" * 65536)
     if case == "nonfinite":
         return float("nan")
     return {"value": (1, 2)}
@@ -281,7 +284,7 @@ def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
     try:
         session.close()
         assert session.process.poll() is not None
-        assert all(stream.closed for stream in (session.process.stdin, session.process.stdout, session.process.stderr))
+        assert session.closed and session.process.stdin.closed and session.process.stdout.closed
     finally:
         if session.process.poll() is None:
             session.process.kill()
@@ -299,7 +302,7 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
         if failure == "spawn":
             raise OSError("SSH unavailable")
         process = original_popen(*args, **kwargs)
-        processes.append(process)
+        processes.append((process, kwargs["stderr"]))
         return process
 
     operation = Operation.standalone(_remote_pid)
@@ -307,18 +310,21 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
         with monkeypatch.context() as patch:
             patch.setattr(sessions.subprocess, "Popen", start_process)
             patch.setattr(sessions, "WORKER_SOURCE",
-                          "import sys; sys.stdin.readline(); print('startup failure', file=sys.stderr)")
-            with pytest.raises(error, match=message):
+                          "import sys; sys.stdin.readline(); "
+                          "print('x'*65536 + 'startup failure', file=sys.stderr)")
+            with pytest.raises(error, match=message) as caught:
                 loopback.call(operation, rpc_timeout=5)
+            if failure == "eof":
+                assert len(str(caught.value)) < 65700
             asyncio.run(_until(lambda: _registered(loopback) is None))
             assert len(processes) == int(failure != "spawn")
-            for process in processes:
+            for process, diagnostic in processes:
                 assert process.poll() is not None
-                assert all(stream.closed for stream in (process.stdin, process.stdout, process.stderr))
+                assert all(stream.closed for stream in (process.stdin, process.stdout, diagnostic))
         assert isinstance(loopback.call(operation, rpc_timeout=5), int)
     finally:
         loopback.close()
-        for process in processes:
+        for process, _ in processes:
             if process.poll() is None:
                 process.kill()
                 process.wait()
@@ -333,7 +339,7 @@ def test_cancelled_startup_reaps_worker(loopback, monkeypatch):
 
     def start(*args, **kwargs):
         process = original_popen(*args, **kwargs)
-        processes.append(process)
+        processes.append((process, kwargs["stderr"]))
         spawned.set()
         if not release.wait(5):
             process.kill()
@@ -355,14 +361,15 @@ def test_cancelled_startup_reaps_worker(loopback, monkeypatch):
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-        await _until(lambda: processes[0].poll() is not None and all(
-            stream.closed for stream in (processes[0].stdin, processes[0].stdout, processes[0].stderr)))
+        process, diagnostic = processes[0]
+        await _until(lambda: process.poll() is not None and all(
+            stream.closed for stream in (process.stdin, process.stdout, diagnostic)))
         await _until(lambda: _registered(loopback) is None)
 
     asyncio.run(cancel())
 
 
-def test_ssh_calls_share_session_and_reply_contract(loopback):
+def test_ssh_calls_share_session_and_reply_contract(loopback, monkeypatch):
     from dataclasses import replace
 
     target = replace(loopback, python_command=(sys.executable, "-I", "-S"))
@@ -388,6 +395,18 @@ def test_ssh_calls_share_session_and_reply_contract(loopback):
         assert target.call(operation, "success") == {"value": [1, 2]}
         second = asyncio.run(asynchronous(first))
         assert first == second == target.call(pid)
+        assert target.call(operation, "oversized") == {"value": [1, 2]}
+        second = target.call(pid)
+        assert second != first
+
+        def fail_stat(_):
+            raise OSError("diagnostic size unavailable")
+
+        from types import SimpleNamespace
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions, "os", SimpleNamespace(fstat=fail_stat))
+            assert target.call(operation, "success") == {"value": [1, 2]}
+        assert target.call(pid) != second
     finally:
         target.close()
 

@@ -298,7 +298,7 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
     async def exercise():
         eof, entered, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-        async def invoke(process, emit):
+        async def invoke(process, emit, diagnostics):
             entered.set()
             try:
                 await eof.wait()
@@ -310,7 +310,8 @@ def test_ssh_close_gives_control_eof_before_retiring_task(monkeypatch, graceful)
 
         process = SimpleNamespace(stdin=SimpleNamespace(is_closing=eof.is_set, close=eof.set))
         monkeypatch.setattr(follow, "follow_framed_command", invoke)
-        call = follow.open_framed_call(process, lambda *_: None)
+        from tempfile import TemporaryFile
+        call = follow.open_framed_call(process, lambda *_: None, diagnostics=TemporaryFile())
         await entered.wait()
         if not graceful:
             original = asyncio.wait
