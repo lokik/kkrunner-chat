@@ -308,36 +308,37 @@ def test_only_attached_owner_disconnect_requests_stop(tmp_path, _socket_path, ow
         streams = _streams(tmp_path / "out" if named else None,
                            tmp_path / "err" if named else None)
         await streams.start(_socket_path())
+        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+        owner_writer = None
         try:
-            reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-            try:
-                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
-                await writer.drain()
-                assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
-                subscriber, = _registered(streams)
-                subscriber_task = streams._connections[subscriber]
-                assert not subscriber.owner
-                if owner:
-                    client, supervisor = socket.socketpair()
-                    with client, supervisor:
-                        await streams.attach_initial(supervisor, owner=True)
-                        writer.close()
-                        await writer.wait_closed()
-                        await asyncio.wait_for(subscriber_task, 2)
-                        assert subscriber not in streams._connections
-                        assert not streams.stop_requested.done()
-                        client.close()
-                        await asyncio.wait_for(asyncio.shield(streams.stop_requested), 2)
-                else:
-                    writer.close()
-                    await writer.wait_closed()
-                    await asyncio.wait_for(subscriber_task, 2)
-                    assert not streams._connections
-                    assert not streams.stop_requested.done()
-            finally:
-                writer.close()
-                await writer.wait_closed()
+            writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
+            await writer.drain()
+            assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
+            subscriber, = _registered(streams)
+            subscriber_task = streams._connections[subscriber]
+            assert not subscriber.owner
+            if owner:
+                client, supervisor = socket.socketpair()
+                await streams.attach_initial(supervisor, owner=True)
+                _, owner_writer = await asyncio.open_unix_connection(sock=client)
+            writer.close()
+            await writer.wait_closed()
+            await asyncio.wait_for(subscriber_task, 2)
+            assert subscriber not in streams._connections
+            assert not streams.stop_requested.done()
+            if owner:
+                assert len(streams._connections) == 1
+                owner_writer.close()
+                await owner_writer.wait_closed()
+                await asyncio.wait_for(asyncio.shield(streams.stop_requested), 2)
+            else:
+                assert not streams._connections
         finally:
+            writer.close()
+            if owner_writer is not None:
+                owner_writer.close()
+                await owner_writer.wait_closed()
+            await writer.wait_closed()
             await streams.finish()
 
     asyncio.run(run())

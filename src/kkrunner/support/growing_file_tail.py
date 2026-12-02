@@ -140,8 +140,7 @@ def output_sizes(paths, sources, *, required=False):
 @portable
 def output_remaining(offsets, sizes):
     """Whether any selected cursor has not reached its observed end."""
-    return any(size > 0 and (offsets[kind] is None or offsets[kind] < size)
-               for kind, size in sizes.items() if kind in offsets)
+    return any(sizes[kind] > (offset or 0) for kind, offset in offsets.items())
 
 
 @portable
@@ -151,18 +150,18 @@ def read_output_chunks(paths, offsets, sources, *, max_sizes=None, chunk_size=65
 
     A None cursor starts at EOF; numeric cursors cannot silently rewind.
     A supplied range uses pinned sources and known sizes, without restatting.
+    The cursor keys select the streams from that range.
     EOF before that range ends is a delivery failure.
     """
     import os
 
     if max_sizes is None:
         open_output_sources(paths, sources)
-    for kind in paths:
+    for kind, offset in offsets.items():
         source = sources.get(kind)
         if source is None and max_sizes is None:
             continue  # A growing file may still be created.
         size = max_sizes[kind] if max_sizes is not None else os.fstat(source.fileno()).st_size
-        offset = offsets[kind]
         if offset is None:
             offsets[kind] = size
             continue
@@ -282,6 +281,7 @@ async def controlled_named_files(completion, emit, *, stdout_path=None, stderr_p
             # finally block also retires a supplied completion coroutine on error.
             validate_offsets(paths, offsets)
             paths = select_stream_paths(paths)
+            offsets = {kind: offsets[kind] for kind in paths}
             if control is None and (not native_pending() or not output or not paths):
                 if waiting is not None:
                     facts = await waiting
