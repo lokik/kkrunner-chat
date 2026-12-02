@@ -319,7 +319,7 @@ def test_duplicate_identity_is_corrupt_and_only_explicit_tolerant_listing_skips_
 
 def test_read_of_missing_store_does_not_create_layout(tmp_path):
     store = RunStore(tmp_path / "absent")
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match="missing"):
         store.get(dated_id("missing"))
     assert not store.directory.exists()
 
