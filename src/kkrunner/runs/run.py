@@ -208,11 +208,8 @@ class Run:
                 raise
             return self._record
 
-    def _set_file_state(self, file_state=None, *, files=None, file_failure_phase=None, file_message=None):
-        return self._commit_record(
-            RunRecord.update_files, files=files, file_state=file_state,
-            file_failure_phase=file_failure_phase, file_message=file_message,
-        )
+    def _set_file_state(self, file_state=None, **fields):
+        return self._commit_record(RunRecord.update_files, file_state=file_state, **fields)
 
     def _record_native(self, status, *, before=None, backend_id=None):
         return self._commit_record(
