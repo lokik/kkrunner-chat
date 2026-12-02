@@ -125,12 +125,12 @@ def test_dead_supervisor_reports_failed_publication_without_losing_exit(tmp_path
 
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     key = "a" * 32
-    if marker:
-        backend.mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True))
     handle = encode_handle("kkrunner", {
         "receipt_id": key, "socket_path": str(tmp_path / "socket"),
         "identity": ProcessIdentity(123, 456, "epoch").to_dict(),
     })
+    if marker:
+        backend.mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True), handle)
     monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
     facts = backend.SupervisedBackend.status([handle])[0]
     assert facts["state"] == ("finished" if marker else "unknown")
@@ -403,14 +403,6 @@ def test_local_close_failure_after_acceptance_preserves_native_state(tmp_path, m
         return "accepted-job", ExecutionStatus(RunState.QUEUED), None
 
     monkeypatch.setattr(run, "_submit_native", accept)
-    if tracked:
-        def acknowledge(execution):
-            assert execution.backend_id == "accepted-job"
-            assert execution.submission_key is not None
-            return True
-
-        monkeypatch.setattr("kkrunner.client.backend_execution.acknowledge_native",
-                            lambda execution, operation: acknowledge(execution))
 
     with pytest.raises(OSError, match="local file session close failed"):
         run.submit()
