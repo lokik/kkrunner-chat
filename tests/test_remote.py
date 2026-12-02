@@ -161,7 +161,7 @@ def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, tra
     assert not transfer_log.uploads and not transfer_log.downloads
 
 
-@pytest.mark.parametrize("direction", ["input", "output"])
+@pytest.mark.parametrize("direction", [None, "input", "output"])
 def test_remote_cache_detects_mtime_and_replacement(tmp_path, transfer_log, direction):
     import os
 
@@ -258,7 +258,7 @@ def test_run_uses_resolved_mapping_through_finalization(tmp_path, monkeypatch, r
     assert len(home_queries) == int(not explicit_remote)
 
 
-@pytest.mark.parametrize("initial", [None, "original"])
+@pytest.mark.parametrize("initial", [None, "different length"])
 def test_missing_output_policy_preserves_copy_appearing_during_observation(tmp_path, initial, transfer_log):
     from kkrunner.files import FileEntry, FileManifest
 
