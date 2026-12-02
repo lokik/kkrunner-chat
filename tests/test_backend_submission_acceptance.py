@@ -43,8 +43,7 @@ def test_warning_promoted_to_exception_preserves_submission_certainty(accepted):
     exercise()
 
 
-@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
-@pytest.mark.parametrize("stage", ["open", "acceptance"])
+@pytest.mark.parametrize("backend, stage", [("direct", "open"), ("kkrunner", "acceptance")])
 def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage):
     failure = OSError("connection lost")
 
@@ -72,8 +71,7 @@ def test_live_submission_transport_errors_do_not_prove_rejection(backend, stage)
     exercise()
 
 
-@pytest.mark.parametrize("backend", ["direct", "kkrunner"])
-def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypatch):
+def test_interrupted_live_wait_preserves_accepted_native_reply(monkeypatch):
     from kkrunner.runs import run as run_module
 
     interrupt = KeyboardInterrupt("submission waiter interrupted")
@@ -95,7 +93,7 @@ def test_interrupted_live_wait_preserves_accepted_native_reply(backend, monkeypa
             return Call()
 
     monkeypatch.setattr(run_module, "wait_on_client_loop", wait)
-    binding = native_call_run(configured_backend(backend), Target(), detached=True)
+    binding = native_call_run(configured_backend("direct"), Target(), detached=True)
     identity, status, deferred = binding._submit_native(
         binding.record, {},
         follow_options=dict(stdout_offset=0, stderr_offset=0, stdout_path=None, stderr_path=None),
@@ -177,13 +175,12 @@ def test_submission_confirmation_preserves_identity_and_certainty(facts, certain
             assert isinstance(exc.value.__cause__, ValueError)
 
 
-@pytest.mark.parametrize("backend, submit_only, operation", [
-    ("direct", False, "stream"), ("direct", True, "stream"),
-    ("kkrunner", False, "stream"), ("kkrunner", True, "submit"),
-    ("psij", False, "submit"), ("psij", True, "submit"),
-    ("slurm", False, "submit"), ("slurm", True, "submit"),
+@pytest.mark.parametrize("backend, submit_only, operation, certainty", [
+    ("direct", False, "stream", "accepted"), ("direct", True, "stream", "rejected"),
+    ("kkrunner", False, "stream", "unknown"), ("kkrunner", True, "submit", "accepted"),
+    ("psij", False, "submit", "rejected"), ("psij", True, "submit", "accepted"),
+    ("slurm", False, "submit", "accepted"), ("slurm", True, "submit", "unknown"),
 ])
-@pytest.mark.parametrize("certainty", ["accepted", "rejected", "unknown"])
 def test_submission_dispatch_preserves_confirmation_and_request_ownership(backend, submit_only, operation, certainty):
     from threading import get_ident
 

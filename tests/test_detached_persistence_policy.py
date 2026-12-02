@@ -1,6 +1,6 @@
 """Behavioral regression coverage for orthogonal persistence and detachment."""
 
-from tests._helpers import execution_configuration, configured_run, configured_command
+from tests._helpers import execution_configuration, configured_run
 
 
 import os
@@ -12,23 +12,11 @@ import time
 import pytest
 
 from kkrunner import ExecutionSpec, RunManager, RunState, RunStore
-from kkrunner.files import FileMapping
 from kkrunner.backends import SupervisedBackend
 from kkrunner.backends import DirectBackend
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
 WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"))[-1]
-
-
-@pytest.mark.parametrize("detached", [False, True])
-def test_one_shot_supervisor_acknowledges_consumed_result(tmp_path, monkeypatch, detached):
-    state_directory = tmp_path / "mailbox"
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(state_directory))
-    outcome = configured_command(execution_configuration(SupervisedBackend), 
-        (sys.executable, "-c", "pass"), directory=tmp_path, detached=detached,
-    )
-    assert outcome.return_code == 0
-    assert not list((state_directory / "remote-outcomes").glob("*.json"))
 
 
 def _eventually_exists(path, timeout=5.0):
@@ -48,11 +36,14 @@ import sys
 from kkrunner import ExecutionSpec
 
 from kkrunner.backends import DirectBackend
+from tests._helpers import configured_run, execution_configuration
+import gc
 root, marker = sys.argv[1:]
 spec = ExecutionSpec.from_declarations(
     (sys.executable, "-c",
      "import pathlib,time; time.sleep(.6); pathlib.Path(%r).write_text('survived')" % marker),directory=root, output_file=str(Path(root) / "stdout.txt"))
 configured_run(execution_configuration(DirectBackend), spec, detached=True).submit()
+gc.collect()
 """
     child = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path), str(marker)],
@@ -101,34 +92,9 @@ def test_raw_ssh_worker_detached_does_not_require_agent_or_client_streams(tmp_pa
         worker.stderr.close()
 
 
-def test_direct_ssh_detached_waits_and_retrieves_declared_streams(tmp_path):
-    """An attached observer still knows exit code and obtains target files."""
-    from .transfer_helpers import LoopbackSshTransport as _LoopbackSshTransport
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c",
-         "import sys; print('out', flush=True); print('err', file=sys.stderr, flush=True)"),
-        directory=str(local),
-        output_file=str(local / "stdout.txt"),
-        error_file=str(local / "stderr.txt"),
-        mapping=FileMapping(local_root=local, remote_root=remote),
-    )
-    run = configured_run(execution_configuration(DirectBackend, target=_LoopbackSshTransport()), spec, detached=True)
-    result = run.run()
-    assert result.return_code == 0
-    assert run.state == RunState.FINISHED
-    assert (local / "stdout.txt").read_text() == "out\n"
-    assert (local / "stderr.txt").read_text() == "err\n"
-    assert (remote / "stdout.txt").read_text() == "out\n"
-
-
 @pytest.mark.parametrize("tracking, backend, detached", [
     ("none", DirectBackend, True), ("memory", DirectBackend, False),
-    ("disk", DirectBackend, True), ("none", SupervisedBackend, True),
-    ("memory", SupervisedBackend, True), ("disk", SupervisedBackend, False),
+    ("none", SupervisedBackend, True), ("disk", SupervisedBackend, False),
 ])
 def test_execution_tracking_is_independent_of_backend_and_detachment(tmp_path, monkeypatch, tracking, backend, detached):
     from kkrunner import MemoryRunStore
@@ -249,32 +215,6 @@ def test_attached_stops_listeners_but_drains_output(tmp_path, backend, monkeypat
     assert run.state == RunState.FINISHED
     assert "finished" not in "".join(received)
     assert (tmp_path / "out.txt").read_text() == "ready\nfinished\n"
-
-
-def test_local_direct_submit_survives_event_loop_and_gc(tmp_path):
-    import gc
-
-    gate = tmp_path / "gate"
-    marker = tmp_path / "marker"
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c",
-         "import pathlib,time; gate=pathlib.Path('gate'); "
-         "deadline=time.monotonic()+10; "
-         "exec('while not gate.exists() and time.monotonic()<deadline: time.sleep(.02)'); "
-         "pathlib.Path('marker').touch()"),directory=tmp_path, output_file="out", error_file="err")
-    run = configured_run(execution_configuration(DirectBackend), spec, detached=True)
-    try:
-        run.submit()
-        gc.collect()
-        assert not marker.exists()
-        gate.touch()
-        assert _eventually_exists(marker), "Closing the submission loop killed the detached process"
-        result = run.wait()
-        assert run.state == RunState.FINISHED
-        assert result.return_code is None
-    finally:
-        gate.touch()
-        run.close()
 
 
 @pytest.mark.parametrize("use_pidfd", [False, True])

@@ -70,6 +70,8 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     assert loaded.to_dict()["schema_version"] == _RUN_RECORD_SCHEMA_VERSION
     assert loaded.file_state is RunFileState.WAITING
     assert loaded.execution.backend_id == backend_id
+    assert loaded.execution.backend.implementation is backend.implementation
+    assert loaded.execution.target == target
 
 
 def test_direct_lookup_ignores_misplaced_history_but_listing_rejects_it(tmp_path):
