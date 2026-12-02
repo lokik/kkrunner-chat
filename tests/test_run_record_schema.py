@@ -15,10 +15,10 @@ from kkrunner.files.versions import FileVersion
 from kkrunner import RunFileState, RunState, RunStore
 
 
-@pytest.mark.parametrize("backend_id, backend_name", [
-    (None, "direct"), ("backend-42", "psij"), ("backend-42", "slurm"), (None, "kkrunner"),
+@pytest.mark.parametrize("backend_id, backend_name, empty", [
+    (None, "direct", False), ("backend-42", "psij", False), ("backend-42", "slurm", False), (None, "kkrunner", True),
 ])
-def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id, backend_name):
+def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backend_id, backend_name, empty):
     from kkrunner.backends.config import BackendConfig
     from kkrunner.files import FileMapping
     from kkrunner.targets import SshTarget
@@ -45,11 +45,15 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
     metadata["test"]["task"] = "changed"
     path = tmp_path / "input.dat"
     path.write_text("input")
+    stream = FileEntry(tmp_path / "combined.log", None if target.is_local else "/work/combined.log")
     cache = FileEntry(remote_path="/remote/cache")
     baselines = ((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),)
+    diagnostic = FileEntry(tmp_path / "*.out", kind="pattern", availability_state="failed", availability_message="not created")
+    outputs = OutputFiles(failed_declarations=(diagnostic,)) if empty else named_outputs(
+        (FileEntry(tmp_path / "result"),), (cache,), stdout=stream, stderr=stream, cache_baselines=baselines)
     record = replace(record, files=FileManifest(input_declarations=None, input_members=(FileEntry(path, None if target.is_local else "/work/input.dat",
                                                     version=FileVersion.capture(path)),),
-        outputs=OutputFiles(caches=(cache,), cache_baselines=baselines),
+        outputs=outputs,
         mapping=None if target.is_local else FileMapping(tmp_path, "/work")))
     saved = store.save(record)
     data = saved.to_dict()
@@ -65,7 +69,19 @@ def test_current_schema_round_trips_with_one_execution_identity(tmp_path, backen
         with pytest.raises(TypeError, match="immutable"):
             value["items"][0]["value"] = 1
     assert isinstance(loaded.files.inputs[0].version.fingerprint, FileFingerprint)
-    assert isinstance(loaded.files.outputs.cache_baselines[0][1], FileFingerprint)
+    frozen = selected_outputs(outputs)
+    for state in (outputs, frozen, frozen.publish_results(captured_at="captured")):
+        files = replace(record.files, outputs=state)
+        restored = RunRecord.from_dict(replace(record, files=files).to_dict()).files
+        assert restored == files
+        if empty:
+            assert not restored.outputs.entries and restored.outputs.first_failed_file == diagnostic
+        else:
+            assert restored.outputs.stdout is restored.outputs.stderr
+            if state.captured_at is None:
+                assert isinstance(restored.outputs.cache_baselines[0][1], FileFingerprint)
+            else:
+                assert not restored.outputs.cache_baselines
 
 
 def test_new_record_date_and_explicit_id_validation(tmp_path, monkeypatch):
@@ -129,33 +145,6 @@ def test_decoder_rejects_inconsistent_membership(tmp_path, role, error):
         data["outputs"][role] = [*data["outputs"][role], entry]
     with pytest.raises(ValueError, match=error):
         FileManifest.from_dict(data)
-
-
-@pytest.mark.parametrize("empty", [False, True])
-def test_output_and_cache_membership_round_trip_together(tmp_path, empty):
-    from dataclasses import asdict
-
-    stream = FileEntry(tmp_path / "combined.log", "/remote/combined.log")
-    cache = FileEntry(tmp_path / "cache", "/remote/cache")
-    diagnostic = FileEntry(tmp_path / "*.out", kind="pattern", availability_state="failed",
-                           availability_message="not created")
-    outputs = OutputFiles(failed_declarations=(diagnostic,)) if empty else named_outputs(
-        (FileEntry(tmp_path / "result"),), (cache,), stdout=stream, stderr=stream,
-        cache_baselines=((cache.remote_path, FileFingerprint(1, 2, 3, 4, 5, 6)),))
-    frozen = selected_outputs(outputs)
-    for state in (outputs, frozen, frozen.publish_results(captured_at="captured")):
-        files = FileManifest(outputs=state)
-        restored = FileManifest.from_dict(json.loads(json.dumps(asdict(files))))
-        assert restored == files
-        if empty:
-            assert not tuple(restored.namespace_entries())
-            assert restored.outputs.first_failed_file == diagnostic
-        else:
-            assert restored.outputs.stdout is restored.outputs.stderr
-            if state.captured_at is None:
-                assert isinstance(restored.outputs.cache_baselines[0][1], FileFingerprint)
-            else:
-                assert restored.outputs.cache_baselines == ()
 
 
 _MISSING = object()
