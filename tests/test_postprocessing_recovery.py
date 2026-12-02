@@ -269,46 +269,6 @@ def test_interrupted_claim_preserves_captured_result_on_live_run_and_retry(tmp_p
     assert result == 0 and completed.file_state == RunFileState.POSTPROCESSED
 
 
-@pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])
-def test_uncertain_retry_claim_preserves_committed_processing_state(tmp_path, monkeypatch, committed, error_type):
-    from kkrunner.runs import records
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    output = tmp_path / "out"
-    output.write_text("result")
-    files = capture_output_fixture(FileManifest.from_declarations(directory=tmp_path, output_file=output))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        processing_required=True, files=files))
-    failed = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.FAILED, file_failure_phase=FailurePhase.POSTPROCESSING, file_message="original error")
-    write = records.durable_write_json
-    failure = error_type("claim publication uncertain")
-
-    def interrupt(path, data, **kwargs):
-        assert data["file_state"] == RunFileState.POSTPROCESSING
-        if committed:
-            write(path, data, **kwargs)
-        raise failure
-
-    with monkeypatch.context() as patch:
-        patch.setattr(records, "durable_write_json", interrupt)
-        with pytest.raises(error_type) as caught:
-            manager.retry_postprocessing(failed, lambda _: pytest.fail("processor started"))
-        assert caught.value is failure
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    current = manager.store.get(failed.id)
-    assert current.files == failed.files
-    assert (current.state, current.return_code) == (RunState.FINISHED, 0)
-    if committed:
-        assert current.file_state == RunFileState.POSTPROCESSING and current.finished_at is None
-        assert current.file_failure_phase is None and current.file_message is None
-    else:
-        assert current == failed
-    completed, result = manager.retry_postprocessing(current, lambda outcome: output.read_text())
-    assert result == "result" and completed.file_state == RunFileState.POSTPROCESSED
-
-
 @pytest.mark.parametrize("change", ["none", "before", "input", "restored_input"])
 def test_inspect_captured_primary_without_publishing(tmp_path, change):
     from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_result

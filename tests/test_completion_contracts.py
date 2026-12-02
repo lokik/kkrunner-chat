@@ -598,6 +598,7 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
     ("capture", False, OSError, False),
     ("capture", False, OSError, True),
     ("claim", False, OSError, True),
+    *(("retry_claim", True, error, committed) for error in (OSError, KeyboardInterrupt) for committed in (False, True)),
     ("result", False, OSError, False),
     ("result", False, OSError, True),
     ("collect_results", True, OSError, False),
@@ -610,13 +611,15 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     output = tmp_path / "out"
-    processing = stage in ("checkpoint", "capture", "claim", "result")
+    retry = stage == "retry_claim"
+    processing = stage in ("checkpoint", "capture", "claim", "retry_claim", "result")
     phase = {
         "capture": RunFileState.READY, "claim": RunFileState.POSTPROCESSING,
+        "retry_claim": RunFileState.POSTPROCESSING,
         "result": RunFileState.POSTPROCESSED,
         "validate_collection": RunFileState.FAILED, "collect_results": RunFileState.FAILED,
     }.get(stage, RunFileState.FINALIZING)
-    previous = {"claim": RunFileState.READY, "result": RunFileState.POSTPROCESSING}.get(
+    previous = {"claim": RunFileState.READY, "retry_claim": RunFileState.FAILED, "result": RunFileState.POSTPROCESSING}.get(
         stage, RunFileState.FINALIZING)
     attempts, processed, acknowledged = [], [], []
     failure = error_type("publication uncertain")
@@ -636,7 +639,12 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     record = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0),
                                   backend_id="historical")
     run_id = record.id
-    if historical:
+    if retry:
+        record = save_snapshot(record, file_state=RunFileState.FAILED,
+            files=capture_output_fixture(record.files), file_failure_phase=FailurePhase.POSTPROCESSING,
+            file_message="original error")
+        complete = lambda: manager.retry_postprocessing(record, process)
+    elif historical:
         complete = lambda: manager.collect_files(record)
     else:
         run = manager.attach(record, process_result=process if processing else None)
@@ -704,7 +712,7 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         assert (saved.files.outputs.stdout.availability_message == "partial transfer diagnostic") is committed
     assert output.read_text() == "result\n"
     assert (saved.files.outputs.captured_at is not None) == (
-        stage in ("claim", "result") or stage == "capture" and committed
+        stage in ("claim", "retry_claim", "result") or stage == "capture" and committed
     )
     if phase == RunFileState.FAILED and committed:
         assert saved.file_failure_phase == (
@@ -718,9 +726,17 @@ def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
         else:
             assert entry.availability_state == "failed"
             assert entry.availability_message == str(collection_error)
+    elif retry and not committed:
+        assert saved == record
     else:
         assert saved.file_failure_phase is None
-    assert len(processed) == int(stage == "result")
+    if retry:
+        assert saved.files == record.files
+        if committed:
+            assert saved.finished_at is None and saved.file_message is None
+        completed, result = RunManager(RunStore(manager.store.directory)).retry_postprocessing(saved, process)
+        assert completed.file_state == RunFileState.POSTPROCESSED and result == "parsed"
+    assert len(processed) == int(stage == "result" or retry)
     assert len(acknowledged) == int(stage in ("claim", "result"))
     if acknowledged:
         assert acknowledged[0] == saved.files
