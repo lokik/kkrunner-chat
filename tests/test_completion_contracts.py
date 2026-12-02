@@ -1115,10 +1115,10 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
     run.submit()
 
     calls = []
-    original = run_observation.apply_file_observation
+    original = run_observation.finish_observed_files
     entered, release = Event(), Event()
 
-    def publish(record):
+    def publish(record, *args, **kwargs):
         assert record.state == manager.store.get(run.id).state == RunState.CANCELLED
         assert not run._cancel_future.done()
         calls.append(record.id)
@@ -1126,14 +1126,15 @@ def test_tracked_cancel_shares_result_until_file_observation_is_published(tmp_pa
         assert release.wait(5)
         if fail_publication:
             raise OSError("file publication failed")
-        return original(record)
+        assert kwargs["collect"] is False
+        return original(record, *args, **kwargs)
 
     @live_cancel
     async def cancel(record):
         assert record.execution.backend_id == "native-1"
         return ExecutionStatus(RunState.CANCELLED, return_code=-15)
 
-    monkeypatch.setattr(run_observation, "apply_file_observation", publish)
+    monkeypatch.setattr(run_observation, "finish_observed_files", publish)
     monkeypatch.setattr(run, "_cancel_native", cancel)
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(run.cancel)
