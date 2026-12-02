@@ -1,3 +1,7 @@
+from kkrunner import MemoryRunStore
+from kkrunner.files import FileEntry, FileManifest, FileVersion
+from tests._helpers import capture_output_fixture
+from kkrunner.targets import SshTarget
 from kkrunner.execution import FailurePhase
 from tests._helpers import selected_outputs
 from kkrunner.runs import observation as run_observation
@@ -28,8 +32,6 @@ def _record(manager, tmp_path):
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_stale_native_replies_preserve_latest_evidence(tmp_path, memory):
-    from kkrunner import MemoryRunStore
-
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(store=store, directory=tmp_path))
     submitting = save_snapshot(record, state=RunState.SUBMITTING)
@@ -83,8 +85,6 @@ _EXIT_CASES = [
     ("memory", *_EXIT_CASES[0]), ("disk", *_EXIT_CASES[7]),
 ])
 def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, storage, initial, observed, expected):
-    from kkrunner import MemoryRunStore
-
     record = RunRecord.new(directory=tmp_path, processing_required=True)
     store = None
     if storage != "local":
@@ -116,9 +116,6 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
 def test_owned_collection_preserves_materialized_inputs_and_native_facts(
     tmp_path, memory, processing_required, native, expected,
 ):
-    from kkrunner import MemoryRunStore
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
-    from tests._helpers import capture_output_fixture
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -151,24 +148,6 @@ def test_owned_collection_preserves_materialized_inputs_and_native_facts(
     assert store.get(record.id).files.inputs[0].version.fingerprint == baseline.fingerprint
 
 
-def test_late_completion_refines_native_outcome_without_reopening_files(tmp_path, monkeypatch):
-    import pytest
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    waiting = save_snapshot(_record(manager, tmp_path), state=RunState.RUNNING,
-                                 file_state=RunFileState.WAITING)
-    with manager.store.observation_lock(waiting):
-        released = waiting.update_files(file_state=RunFileState.FAILED,
-                                        file_message="collection failed")
-    monkeypatch.setattr(run_observation, "finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
-    ended = waiting.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert manager.refresh((ended,)) == (ended,)
-    assert ended.state == RunState.FINISHED
-    assert ended.return_code == 0
-    assert ended.file_state == released.file_state == RunFileState.FAILED
-    assert ended.file_message == released.file_message
-    assert ended.finished_at == released.finished_at
-
-
 @pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.DISCOVERING),
                                                 (RunState.RUNNING, RunFileState.FAILED)])
 def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp_path, state, file_state):
@@ -182,9 +161,9 @@ def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp
     assert manager.store.get(record.id) == record
 
 
-@pytest.mark.parametrize("file_only_change", [False, True])
+@pytest.mark.parametrize("file_only_change, finished", [(False, False), (True, False), (True, True)])
 def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_native_replies(
-    tmp_path, file_only_change,
+    tmp_path, monkeypatch, file_only_change, finished,
 ):
     manager = RunManager(RunStore(tmp_path / "runs"))
     peer = RunManager(RunStore(manager.store.directory))
@@ -197,6 +176,14 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
                                             file_message="file lifecycle failed")
     else:
         released = running
+    if finished:
+        monkeypatch.setattr(run_observation, "finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
+        ended = peer_running.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
+        assert manager.refresh((ended,)) == (ended,)
+        assert (ended.state, ended.return_code) == (RunState.FINISHED, 0)
+        assert ended.file_state == released.file_state == RunFileState.FAILED
+        assert ended.file_message == released.file_message and ended.finished_at == released.finished_at
+        return
     queued = peer_running.update_native(ExecutionStatus(RunState.QUEUED))
     assert queued.state == RunState.QUEUED
     assert queued.file_state == released.file_state
@@ -210,7 +197,6 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory):
-    from kkrunner import MemoryRunStore
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
     record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
@@ -240,10 +226,6 @@ def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, 
 
 
 def test_file_progress_reactivation_clears_completion_without_changing_native_outcome(tmp_path):
-    from kkrunner.runs.records import RunRecord
-    from kkrunner.execution import FailurePhase
-    from tests._helpers import capture_output_fixture
-
     record = RunRecord.new(directory=tmp_path, processing_required=True)
     ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     ready = ended.update_files(files=capture_output_fixture(ended.files), file_state=RunFileState.READY)
@@ -276,8 +258,6 @@ def test_file_progress_reactivation_clears_completion_without_changing_native_ou
 ])
 def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery(tmp_path, storage, error, monkeypatch):
     from contextlib import nullcontext
-    from kkrunner import MemoryRunStore
-    from kkrunner.execution import FailurePhase
     from kkrunner.runs.processing import finish_files
 
     store = None if storage == "local" else MemoryRunStore() if storage == "memory" else RunStore(tmp_path / "runs")
@@ -320,9 +300,7 @@ def test_producer_decision_survives_owner_exit_and_stale_replies_without_requery
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypatch, memory):
-    from kkrunner import MemoryRunStore
     from kkrunner.files import FileEntry, FileManifest
-    from tests._helpers import capture_output_fixture
     from kkrunner.runs import records
     from kkrunner.runs.files import _update_file_availabilities
 
@@ -369,9 +347,6 @@ def test_restored_availability_timestamps_only_actual_changes(tmp_path, monkeypa
 
 @pytest.mark.parametrize("storage", ["memory", "disk"])
 def test_store_preserves_refreshed_file_fingerprint(tmp_path, storage):
-    from kkrunner import MemoryRunStore
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
-
     path = tmp_path / "out"
     path.write_text("unchanged")
     version = FileVersion.capture(path)
@@ -395,9 +370,7 @@ def test_store_preserves_refreshed_file_fingerprint(tmp_path, storage):
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_path, memory):
-    from kkrunner import MemoryRunStore
     from kkrunner.runs import WorkingDirectory
-    from kkrunner.targets import SshTarget
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(store=store, directory=tmp_path,
@@ -426,9 +399,7 @@ def test_native_acceptance_binds_identity_on_authoritative_configuration(tmp_pat
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_record_transactions_keep_the_callers_target(tmp_path, memory):
-    from kkrunner import MemoryRunStore
     from kkrunner.runs.stores import resolve_record
-    from kkrunner.targets import SshTarget
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     target = SshTarget("cluster")
@@ -467,9 +438,7 @@ def test_record_transactions_keep_the_callers_target(tmp_path, memory):
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_reserved_namespace_cannot_be_changed_by_file_update(tmp_path, memory):
-    from kkrunner import MemoryRunStore
     from kkrunner.files import FileMapping, FileManifest
-    from kkrunner.targets import SshTarget
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)

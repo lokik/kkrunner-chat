@@ -186,33 +186,10 @@ def test_run_is_durable_in_project_namespace_before_backend_submit(tmp_path, mon
     assert (tmp_path / "project.out").read_text() == "42\n"
 
 
-def test_deleted_project_cannot_reserve_a_new_run(tmp_path, monkeypatch):
-    projects = ProjectRepository(tmp_path / "projects")
-    root = projects.create("Root")
-    project = projects.create("Child", parent_id=root.id)
-    manager = RunManager(project_repository=projects)
-
-    def create_run():
-        return Run.create(
-            ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
-            backend=SupervisedBackend, tracked=manager, project_id=project.id,
-        )
-
-    run = create_run()
-    ProjectRepository(projects.directory).delete(
-        project.id, expected_generation=project.generation,
-    )
-    monkeypatch.setattr(run, "_submit_native", lambda *args, **kwargs: pytest.fail("Deleted project reached native submission"))
-    with pytest.raises(KeyError):
-        run.submit()
-    assert manager.store.runs() == ()
-
-
-def test_project_is_required_only_for_new_tracked_reservation(tmp_path):
+def test_project_is_required_only_for_new_tracked_reservation(tmp_path, monkeypatch):
     from uuid import UUID
     from kkrunner import RunStore
     from kkrunner.runs import RunRecord
-    from tests._helpers import reserve_submitting
 
     projects = ProjectRepository(tmp_path / "projects", run_store=RunStore(tmp_path / "runs"))
     with pytest.raises(ValueError, match="same run store"):
@@ -224,6 +201,14 @@ def test_project_is_required_only_for_new_tracked_reservation(tmp_path):
         reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, project_id="0" * 32))
     assert not manager.store.runs()
     first = projects.create("First")
+    deleted = projects.create("Deleted", parent_id=first.id)
+    run = Run.create(ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path),
+        backend=SupervisedBackend, tracked=manager, project_id=deleted.id)
+    ProjectRepository(projects.directory).delete(deleted.id, expected_generation=deleted.generation)
+    monkeypatch.setattr(run, "_submit_native", lambda *a, **k: pytest.fail("Deleted project reached native submission"))
+    with pytest.raises(KeyError):
+        run.submit()
+    assert not manager.store.runs()
     second = projects.create("Second")
     for project in (first, second):
         record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, project_id=str(UUID(project.id))))

@@ -359,15 +359,11 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     source = remote / path.name
     if remote_content != "missing":
         source.write_text(remote_content)
-    second = actual / "second.dat"
-    second.write_text("second result")
-    second_version = FileVersion.capture(second, strict=True)
-    second.unlink()
-    (remote / second.name).write_text("second result")
+    second = _recorded(actual, remote, "second.dat")
     files = FileManifest(outputs=OutputFiles(declarations=None, members=(
         FileEntry(path, source, version=version, availability_state="available"),
         FileEntry(alias, source, version=version, availability_state="available"),
-        FileEntry(second, remote / second.name, version=second_version, availability_state="available")),
+        replace(second, availability_state="available")),
         captured_at="2026-12-01T00:00:00+00:00",
     ), mapping=FileMapping(local, remote))
     manager, record = _history(tmp_path, files, state=RunState.FAILED)
@@ -381,7 +377,7 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     monkeypatch.setattr(SshTarget, "call_stream", download)
     restored = manager.retrieve_result_files(record)
     assert len(attempts) == 1 and len(attempts[0]) == 2
-    assert (actual / "second.dat").read_text() == "second result"
+    assert (actual / "second.dat").read_text() == "second.dat"
     first, second, unrelated = ordinary_outputs(restored.files.outputs)
     assert unrelated.availability_state == "available"
     valid = remote_content == "original"
@@ -406,7 +402,7 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     assert len(attempts) == (2 if external_change else 1)
     if external_change:
         assert attempts[-1] == ("actual/second.dat",)
-        assert (actual / "second.dat").read_text() == "second result"
+        assert (actual / "second.dat").read_text() == "second.dat"
     assert path.stat().st_ino == before.st_ino
     assert path.read_text() == ("different" if external_change else "original")
     assert retried.files.outputs.versions_by_path() == captured.files.outputs.versions_by_path()
@@ -809,15 +805,10 @@ def test_historical_retrieval_uses_final_canonical_version(tmp_path):
             final_source.write_text("original")
         outputs.append(final)
 
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(input_declarations=tuple(inputs),
-            outputs=OutputFiles(declarations=None, members=tuple(outputs), captured_at="2026-10-13T08:00:00+00:00"),
-            mapping=FileMapping(local, remote)),
-    ))
-    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                           execution=record.execution.submitted("historical"))
+    files = FileManifest(input_declarations=tuple(inputs),
+        outputs=OutputFiles(declarations=None, members=tuple(outputs), captured_at="2026-10-13T08:00:00+00:00"),
+        mapping=FileMapping(local, remote))
+    manager, record = _history(tmp_path, files)
     restored = manager.retrieve_result_files(record)
     assert (local / "in-place").read_text() == "changed"
     assert not (local / "repeated-output").exists()
@@ -1032,27 +1023,10 @@ def test_collection_preserves_previous_identity(tmp_path, case):
 
 def test_interrupted_history_publication_commits_completed_members(tmp_path, monkeypatch):
     local, remote = paired_directories(tmp_path)
-    entries = []
-    for name in ("result[1].dat", "result[2].dat"):
-        path, source = local / name, remote / name
-        path.write_text(name)
-        source.write_text(name)
-        version = FileVersion.capture(path, strict=True)
-        path.unlink()
-        entries.append(FileEntry(str(path), str(source), version=version))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    client = execution_configuration(target=SshTarget("loopback"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend,
-        files=FileManifest(
-            mapping=FileMapping(str(local), str(remote)),
-            outputs=OutputFiles(declarations=None,members=tuple(entries), captured_at="2026-10-13T08:00:00+00:00")),
-    ))
-    record = save_snapshot(
-        record, state=RunState.FINISHED, return_code=0,
-        execution=record.execution.submitted("historical"), file_state=RunFileState.DONE,
-    )
+    entries = tuple(_recorded(local, remote, name) for name in ("result[1].dat", "result[2].dat"))
+    files = FileManifest(mapping=FileMapping(local, remote),
+        outputs=OutputFiles(declarations=None, members=entries, captured_at="2026-10-13T08:00:00+00:00"))
+    manager, record = _history(tmp_path, files, return_code=0)
     publish = transfer._publish_staged_file
     published = []
 

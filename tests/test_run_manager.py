@@ -1,3 +1,5 @@
+from threading import get_ident
+from kkrunner import MemoryRunStore
 from kkrunner.files import FileManifest
 from kkrunner.files import FileMapping
 from kkrunner.runs.records import RunRecord
@@ -24,7 +26,6 @@ def _manager(tmp_path):
 @pytest.mark.parametrize("mode", ["invalid", "terminal", "later_invalid", "interrupted"])
 def test_refresh_batches_status_and_acknowledges_only_committed_results(tmp_path, monkeypatch, mode):
     from kkrunner.targets import LocalTarget
-    from threading import get_ident
 
     manager = _manager(tmp_path)
     records = []
@@ -186,8 +187,6 @@ def test_refresh_uses_backend_identity_assigned_after_snapshot(tmp_path, monkeyp
 ])
 def test_local_refresh_resolves_history_once_on_caller_thread(tmp_path, monkeypatch, memory, source):
     from dataclasses import replace
-    from threading import get_ident
-    from kkrunner import MemoryRunStore
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -261,7 +260,6 @@ def test_local_refresh_resolves_history_once_on_caller_thread(tmp_path, monkeypa
 def test_refresh_resolves_unavailable_native_configuration(
     tmp_path, monkeypatch, memory, unavailable, terminal,
 ):
-    from kkrunner import MemoryRunStore
     from kkrunner.backends import BackendConfig
     from kkrunner.targets import LocalTarget, target_from_dict
 
@@ -301,7 +299,6 @@ def test_refresh_resolves_unavailable_native_configuration(
 def test_settles_cancelled_processing_only_after_owner_releases(
     tmp_path, monkeypatch, memory, phase, operation,
 ):
-    from kkrunner import MemoryRunStore
 
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     manager = RunManager(store)
@@ -413,7 +410,6 @@ def test_refresh_settles_cancellation_observed_after_concurrent_capture(tmp_path
     (True, "kkrunner", RunFileState.DONE),
 ])
 def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch, tracked, phase, backend):
-    from kkrunner.runs.records import RunRecord
     from kkrunner.runs.run import Run
 
     client = execution_configuration(backend)
