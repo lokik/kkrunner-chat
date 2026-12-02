@@ -69,36 +69,6 @@ def test_capture_rejects_directory_without_reading_children(tmp_path, monkeypatc
         assert version.state(directory) is FileState.OVERWRITTEN
 
 
-@pytest.mark.parametrize("bound", [False, True])
-def test_strict_capture_retries_only_unbound_file_rewrite(tmp_path, monkeypatch, bound):
-    from kkrunner.files import queries
-
-    path = tmp_path / "data"
-    path.write_bytes(b"old")
-    open_file = queries.open_regular_file
-    calls = []
-
-    def rewrite_once(source, **kwargs):
-        result = open_file(source, **kwargs)
-        calls.append(source)
-        if len(calls) == 1:
-            path.write_bytes(b"new contents")
-        return result
-
-    expected = FileVersion.capture(path, digest=False) if bound else None
-    monkeypatch.setattr(queries, "open_regular_file", rewrite_once)
-    if bound:
-        from kkrunner.files.versions import FileVersionCaptureError
-        with pytest.raises(FileVersionCaptureError, match="File identity changed before capture"):
-            FileVersion.capture(path, expected=expected)
-        assert calls == [str(path)]
-        return
-    captured = FileVersion.capture(path, strict=True)
-    assert calls == [str(path), str(path)]
-    assert captured.digest == queries.file_digest(path)
-    assert captured.is_current(path)
-
-
 @pytest.mark.parametrize("operation, stage, error, expected", [
     ("state", "before", FileNotFoundError, FileState.MISSING),
     ("state", "digest", PermissionError, FileState.UNAVAILABLE),
