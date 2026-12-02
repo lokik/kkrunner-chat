@@ -279,9 +279,7 @@ def validate_collection(target, files):
 def _collect_result_group(target, mapping, directories, transfers, *, policy, output,
                           mark, baselines, digest_regular_files):
     """Apply one role's policy to its prepared destinations."""
-    directories = {entry.local_path: entry for entry in directories
-                   if entry.availability_state != "available" or not os.path.isdir(entry.local_path)}
-    mark(directories.values(), "pending")
+    directories = {entry.local_path: entry for entry in directories}
     compare = output or policy == FileSyncPolicy.NEVER
     compare_local = compare and policy != FileSyncPolicy.ALWAYS
     cache_missing = not output and policy == FileSyncPolicy.MISSING
@@ -352,6 +350,8 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
             create = [path for path, entry in directories.items()
                       if entry.remote_path not in baselines or not stat.S_ISDIR(baselines[entry.remote_path].mode)]
         existing = ensure_directories(directories, root=root, create=create)
+        for path, present in existing.items():
+            mark((directories[path],), "available" if present else "pending" if synchronize else "skipped")
 
     download_result_files(
         target, transfers, source_directory=mapping.remote_root,
@@ -362,9 +362,8 @@ def _collect_result_group(target, mapping, directories, transfers, *, policy, ou
     # A selected child can create a previously absent directory implicitly.
     missing = [path for path, present in existing.items() if not present]
     if synchronize and missing:
-        existing.update(ensure_directories(missing, root=root, create=False))
-    for path, present in existing.items():
-        mark((directories[path],), "available" if present else "skipped")
+        for path, present in ensure_directories(missing, root=root, create=False).items():
+            mark((directories[path],), "available" if present else "skipped")
 
 
 def _collect_remote_results(target, manifest, *, policy, digest_regular_files=True):

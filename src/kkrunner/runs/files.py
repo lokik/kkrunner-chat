@@ -57,7 +57,7 @@ def _historical_files(files, *, include_outputs=True):
         path = entry.local_path
         unconfirmed = entry.availability_state in ("pending", "failed")
         if entry.kind == "file":
-            result_paths[path] = result_paths.get(path, False) or (restore_captured and unconfirmed)
+            result_paths[path] = restore_captured and unconfirmed
             if entry.version is not None:
                 versions[path] = entry.version
             if include_outputs and (not captured or entry.version is not None):

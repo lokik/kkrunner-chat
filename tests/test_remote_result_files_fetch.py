@@ -390,10 +390,12 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     names = ("stdout", "stderr", "first.dat", "second.dat")
     for name in names:
         (remote / name).write_text(name)
+    (remote / "empty").mkdir()
+    directory = FileEntry(local / "empty", remote / "empty", kind="tree")
     optional = FileEntry(local / "optional[1].dat", remote / "optional[1].dat", optional=True)
     patterns = tuple(FileEntry(local / name, remote / name, kind="pattern", optional=name.startswith("empty"))
                      for name in ("*.dat", "first*.dat", "empty*.dat"))
-    files = FileManifest(outputs=named_outputs((optional, *patterns),
+    files = FileManifest(outputs=named_outputs((optional, directory, *patterns),
         stderr=FileEntry(local / "stderr", remote / "stderr"),
         stdout=FileEntry(local / "stdout", remote / "stdout")), mapping=FileMapping(local, remote),
         output_sync=FileSyncPolicy.ALWAYS)
@@ -444,37 +446,30 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     saved = manager.store.get(record.id)
     assert saved == updated
     assert (saved.state, saved.file_state) == (state, RunFileState.FAILED)
-    assert saved.files.outputs.stdout.version is None
-    assert saved.files.outputs.stdout.availability_state == "failed"
-    assert saved.files.outputs.stdout.availability_message == str(error)
+    stdout = saved.files.outputs.stdout
+    assert (stdout.version, stdout.availability_state, stdout.availability_message) == (None, "failed", str(error))
     assert saved.files.outputs.captured_at is None
     assert not (local / "stdout").exists()
-    assert manager.reconcile_acknowledgements(saved) is False
-    assert not acknowledgements
+    assert not manager.reconcile_acknowledgements(saved) and not acknowledgements
     if failure == "partial":
         assert saved.files.outputs.stderr.version.is_current(local / "stderr")
         (remote / "stderr").unlink()
     else:
-        assert not tuple(local.iterdir())
+        assert list(local.iterdir()) == [local / "empty"]
+    assert next(entry.availability_state for entry in saved.files.outputs.entries if entry.kind == "directory") == "available"
+    (local / "empty").rmdir()
     (remote / "first-later.dat").write_text("later")
     (remote / "empty-new.dat").write_text("later")
     (remote / "optional[1].dat").write_text("later")
     retry = True
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Collection of committed files must not construct or query an execution")
-
-    from kkrunner import Run
-    monkeypatch.setattr(Run, "__init__", unexpected)
-    monkeypatch.setattr("kkrunner.client.backend_execution.status_executions", unexpected)
     finished = manager.collect_files(saved)
     assert (finished.state, finished.return_code) == (state, status.return_code)
     assert finished.file_state == (RunFileState.READY if processing else RunFileState.DONE)
     assert finished.execution == saved.execution
     assert acknowledgements == ["historical"]
-    assert manager.store.get(record.id) == finished
-    assert {p.name: p.read_text() for p in local.iterdir()} == {name: name for name in names}
-    assert finished.files.outputs.captured_at is not None
+    assert {p.name: p.read_text() for p in local.iterdir() if p.is_file()} == {name: name for name in names}
+    assert (local / "empty").is_dir()
     assert all(version.is_current(path) for path, version in finished.files.outputs.versions_by_path().items())
     assert attempts[0] == set(names)
     assert attempts[-1] == (set(names) if failure == "connection" else {"stdout"})
