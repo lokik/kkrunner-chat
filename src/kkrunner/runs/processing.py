@@ -116,7 +116,6 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
     Return (confirmed record, error). Interrupted or unconfirmed writes raise,
     retaining their recoverable checkpoint.
     """
-    from subprocess import SubprocessError
     from kkrunner.client.file_session import validate_collection, discover_results, collect_results
 
     if not record.state.is_terminal:
@@ -136,27 +135,24 @@ def finish_files(record, *, publish=None, close_error=None, collect=True, retrie
             not retrieve_ended and requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
         ):
             return record, None
+        discovering = record.file_state == RunFileState.DISCOVERING
         try:
             validate_collection(target, files)
-        except (OSError, SubprocessError, RuntimeError, ValueError) as exc:
-            files, error = None, exc
-
-        if error is None and record.file_state == RunFileState.DISCOVERING:
-            stream_decision = None
-            if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
-                stream_decision = "failed", record.message or "Output publication failed"
-            elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
-                stream_decision = "skipped", None
-            try:
+            if discovering:
+                stream_decision = None
+                if record.failure_phase in (FailurePhase.FILES, FailurePhase.OUTPUT):
+                    stream_decision = "failed", record.message or "Output publication failed"
+                elif record.state == RunState.FAILED and record.failure_phase != FailurePhase.EXECUTION:
+                    stream_decision = "skipped", None
                 files, error = discover_results(
                     target, files, require_outputs=record.state == RunState.FINISHED and record.return_code == 0,
                     local_stream_decision=stream_decision,
                 )
-            except Exception as exc:
-                files, error = None, exc
-            if error is None:
-                record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
-                files = record.files
+        except Exception as exc:
+            files, error = None, exc
+        if discovering and error is None:
+            record = (publish or record.update_files)(files=files, file_state=RunFileState.COLLECTING)
+            files = record.files
 
         # A newly confirmed no-producer outcome must not start transfer.
         if error is None and record.failure_phase not in NO_EXECUTION_FAILURES:

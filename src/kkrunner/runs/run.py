@@ -248,8 +248,6 @@ class Run:
                 )
                 # Only a successfully published collection permits receipt cleanup.
                 acknowledge = collecting
-                if collecting and file_error is not None:
-                    error = file_error
             if file_error is None and record.file_state == RunFileState.READY and self._process_result is not None:
                 record, result = complete_processing(
                     self._set_file_state(RunFileState.POSTPROCESSING),
@@ -270,11 +268,11 @@ class Run:
                     RunFileState.POSTPROCESSING: "Interrupted processing requires explicit retry",
                     RunFileState.READY: "Postprocessing requires a client callback",
                 }.get(record.file_state)
-            # A stream-close error alone must not replace an observation error.
-            if error is None:
+            # Collection failure supersedes observation failure; stream closure alone does not.
+            if file_error is not None and (acknowledge or error is None):
                 error = file_error
-                if error is None and record.file_state == RunFileState.FAILED:
-                    error = RuntimeError(record.file_message or "Run file processing failed")
+            if error is None and record.file_state == RunFileState.FAILED:
+                error = RuntimeError(record.file_message or "Run file processing failed")
         except BaseException as exc:
             error = exc
         finally:

@@ -406,11 +406,10 @@ def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeyp
             assert (tmp_path / "out").read_text() == "stale output"
 
 
-@pytest.mark.parametrize("producer_error, cleanup_fails, collect", [
-    ("publisher lost", True, False), ("", True, True), (None, True, True),
+@pytest.mark.parametrize("producer_error, collect", [
+    ("publisher lost", False), ("", True), (None, True),
 ])
-def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, producer_error, cleanup_fails, collect):
-    from kkrunner.files import FileEntry, FileManifest
+def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, producer_error, collect):
     from kkrunner.runs.processing import finish_files
 
     record = RunRecord.new(
@@ -424,7 +423,7 @@ def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, 
         pytest.fail("A known publication or cleanup failure must not start filesystem collection")
 
     monkeypatch.setattr(file_session_module, "validate_collection", unexpected)
-    close_error = OSError("close failed") if cleanup_fails else None
+    close_error = OSError("close failed")
     confirmed, error = finish_files(record, close_error=close_error, collect=collect)
     assert str(error) == confirmed.file_message == ("close failed" if producer_error is None else producer_error)
     if producer_error is None:
