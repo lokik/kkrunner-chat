@@ -9,7 +9,9 @@ import kkrunner.client.file_session as file_session_module
 from ._helpers import attached_file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
-import asyncio
+from pathlib import Path
+
+import pytest
 from ._helpers import save_snapshot
 
 from kkrunner import RunFileState
@@ -47,29 +49,20 @@ def test_capture_excludes_skipped_local_copies_and_unmatched_glob_files(tmp_path
     current = tmp_path / "artifact-new.dat"
     wildcard = tmp_path / "artifact-*.dat"
     current.write_text("new run")
-    manifest = discover_result_files(FileManifest(outputs=OutputFiles(declarations=(
+    declarations = FileManifest(outputs=OutputFiles(declarations=(
         FileEntry(local_path=str(wildcard), kind="pattern", availability_state="pending"),
         FileEntry(local_path=str(stale), availability_state="skipped"),
-    ))))
+    )))
+    initial = capture_output_fixture(declarations)
+    assert tuple(initial.outputs.versions_by_path()) == (str(current),)
+    assert ordinary_outputs(initial.outputs)[1].availability_state == "available"
+    manifest = discover_result_files(declarations)
     # A new match after discovery must not enter the frozen result set.
     stale.write_text("older run")
     captured = capture_output_fixture(manifest)
     assert tuple(_path for _path, version in captured.outputs.versions_by_path().items()) == (str(current),)
     assert ordinary_outputs(captured.outputs)[0].availability_state == "skipped"
     assert ordinary_outputs(captured.outputs)[1].availability_state == "available"
-
-
-def test_capture_still_discovers_pending_local_outputs(tmp_path):
-    from kkrunner.files import FileEntry
-    from tests._helpers import capture_output_fixture
-
-    output = tmp_path / "locally-generated.out"
-    output.write_text("current")
-    captured = capture_output_fixture(FileManifest(outputs=OutputFiles(declarations=(
-        FileEntry(local_path=str(output), availability_state="pending"),
-    ))))
-    assert tuple(_path for _path, version in captured.outputs.versions_by_path().items()) == (str(output),)
-    assert ordinary_outputs(captured.outputs)[0].availability_state == "available"
 
 
 def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_path):
@@ -120,60 +113,39 @@ def test_local_staging_versions_inputs_before_launch_and_caches_afterwards(tmp_p
     assert cache.read_text() == "new cache"
 
 
-def test_local_history_retrieval_does_not_change_missing_artifact_metadata(tmp_path):
+@pytest.mark.parametrize("shared", [False, True])
+def test_local_history_retrieval_preserves_missing_identity_without_transfer(tmp_path, monkeypatch, shared):
     from kkrunner import RunManager, RunState, RunStore
-    from kkrunner.files import FileEntry
+    from kkrunner.files import FileEntry, FileMapping, transport as file_transport
     from tests._helpers import capture_output_fixture
 
     output = tmp_path / "output"
     output.write_text("result")
-    files = capture_output_fixture(FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(output)),), stdout_index=0)))
+    target = SshTarget("cluster") if shared else LocalTarget()
+    mapping = FileMapping(tmp_path, "/work", shared_filesystem=True) if shared else None
+    files = capture_output_fixture(FileManifest(
+        mapping=mapping,
+        outputs=OutputFiles(declarations=(FileEntry(output, "/work/output" if shared else None),), stdout_index=0),
+    ))
     store = RunStore(tmp_path / "runs")
     manager = RunManager(store)
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, target=LocalTarget(), files=files))
+    record = store.save(RunRecord.new(directory=tmp_path, target=target, files=files,
+                       remote_directory="/work" if shared else None))
     record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE, return_code=0,
-                                execution=record.execution.submitted("historical"))
+                           execution=record.execution.submitted("historical"))
     output.unlink()
 
-    assert manager.retrieve_result_files(record) == record
-    assert store.get(record.id) == record
-    _path, _version = next(iter(record.files.outputs.versions_by_path().items()))
-    assert _version.state(_path) is FileState.MISSING
-
-
-def test_local_and_shared_result_fetch_do_not_copy(tmp_path, monkeypatch):
-    from dataclasses import replace
-    from kkrunner import RunManager, RunStore, RunState
-    from kkrunner.files import FileEntry
-    from kkrunner.files.manifest import FileMapping
-    from kkrunner.runs.files import retrieve_result_files
-
-    source = tmp_path / "source"
-    source.write_text("result")
-    destination = tmp_path / "copy"
-    manager = RunManager(RunStore(tmp_path / "history"))
-
     def unexpected(*args, **kwargs):
-        raise AssertionError("No transfer or remote discovery expected")
+        pytest.fail("Local/shared history must not contact the target or copy files")
 
-    from kkrunner.files import transport as file_transport
-    monkeypatch.setattr(SshTarget, "call_async", unexpected)
+    monkeypatch.setattr(SshTarget, "call", unexpected)
     monkeypatch.setattr(SshTarget, "call_stream", unexpected)
     monkeypatch.setattr(file_transport, "get_files", unexpected)
-    for target, mapping in (
-        (LocalTarget(), None),
-        (SshTarget("cluster"), FileMapping(str(tmp_path), "/work", shared_filesystem=True)),
-    ):
-        record = RunRecord.new(store=manager.store,
-            directory=tmp_path, remote_directory=None if mapping is None else "/work",
-            target=target,
-            files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(str(destination)),), stdout_index=0), mapping=mapping),
-        )
-        record = replace(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                         execution=record.execution.submitted("native"))
-        assert retrieve_result_files(record, reserve=unexpected) is record
-    assert not destination.exists()
-    assert source.read_text() == "result"
+    assert manager.retrieve_result_files(record) == record
+    assert store.get(record.id) == record
+    assert not output.exists()
+    path, version = next(iter(record.files.outputs.versions_by_path().items()))
+    assert version.state(path) is FileState.MISSING
 
 
 def test_manifest_state_needs_no_more_file_reads_after_overwrite(tmp_path, monkeypatch):

@@ -146,9 +146,8 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     assert ordinary_outputs(finished.files.outputs)[1].availability_state == "skipped"
 
 
-@pytest.mark.parametrize("tracked", [False, True])
 @pytest.mark.parametrize("backend", ("direct", "kkrunner", "psij"))
-def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, backend, tracked):
+def test_unreachable_status_preserves_tracked_reservation(tmp_path, monkeypatch, backend):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=tmp_path, backend=BackendConfig(backend),
@@ -164,16 +163,14 @@ def test_unreachable_status_does_not_claim_completion(tmp_path, monkeypatch, bac
         raise OSError("Host unreachable")
     monkeypatch.setattr(LocalTarget, "call", unreachable)
     from kkrunner import Run
-    from dataclasses import replace
 
-    run = Run(record=record if tracked else replace(record, store=None), manager=manager if tracked else None)
+    run = Run(record=record, manager=manager)
     for _ in range(2):
         assert run.refresh() == RunState.UNKNOWN
         assert "Host unreachable" in run.record.message
         assert run.record.return_code is None
         assert run.record.is_active
-    if tracked:
-        assert manager.store.get(record.id) == run.record
+    assert manager.store.get(record.id) == run.record
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")

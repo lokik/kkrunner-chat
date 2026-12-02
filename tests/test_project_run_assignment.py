@@ -70,3 +70,24 @@ def test_deleted_project_cannot_reserve_a_new_run(tmp_path, create_before_delete
     with pytest.raises(KeyError):
         run.submit()
     assert manager.store.runs() == ()
+
+
+def test_project_is_required_only_for_new_tracked_reservation(tmp_path):
+    from uuid import UUID
+    from kkrunner import RunStore
+    from kkrunner.runs import RunRecord
+    from tests._helpers import reserve_submitting
+
+    projects = ProjectRepository(tmp_path / "projects", run_store=RunStore(tmp_path / "runs"))
+    manager = RunManager(project_repository=projects)
+    with pytest.raises(ValueError, match="existing project"):
+        reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
+    with pytest.raises(KeyError):
+        reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, project_id="0" * 32))
+    assert not manager.store.runs()
+    first = projects.create("First")
+    second = projects.create("Second")
+    for project in (first, second):
+        record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path, project_id=str(UUID(project.id))))
+        assert record.project_id == project.id
+    assert {record.project_id for record in manager.store.runs()} == {first.id, second.id}

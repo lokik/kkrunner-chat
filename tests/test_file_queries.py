@@ -814,32 +814,6 @@ def test_query_hashes_only_matching_sizes_and_unconditional_paths(tmp_path, fact
 
 
 
-@pytest.mark.parametrize("factory", [LocalTarget, _LoopbackSshTransport])
-def test_discovery_evidence_uses_same_membership_for_tree_pattern_and_literal(tmp_path, factory):
-    from kkrunner.targets.contracts import Operation
-
-    root = tmp_path / "work[1]"
-    tree = root / "cache"
-    (tree / "empty").mkdir(parents=True)
-    file = tree / "literal[1].dat"
-    file.write_text("data")
-    (tree / ".hidden").touch()
-    requests = [("cache", "tree"), ("cache/*.dat", "pattern"),
-                ("cache/literal[1].dat", "file"), ("missing", "file")]
-    groups, evidence = factory().call(Operation.standalone(queries.discover_members),
-                                      requests, root=str(root), digest={str(file): None})
-    assert [list(map(tuple, group)) for group in groups] == [
-        [(str(tree), "directory"), (str(tree / ".hidden"), "file"),
-         (str(tree / "empty"), "directory"), (str(file), "file")],
-        [(str(file), "file")], [(str(file), "file")], [],
-    ]
-    assert set(evidence) == {str(tree), str(tree / ".hidden"), str(tree / "empty"), str(file)}
-    assert evidence == factory().call(Operation.standalone(queries.query_files),
-                                     list(evidence), digest={str(file): None})
-    assert evidence[str(file)]["digest"] == hashlib.sha256(b"data").hexdigest()
-    assert all("digest" not in item for path, item in evidence.items() if path != str(file))
-
-
 def test_discovery_evidence_does_not_repeat_tree_member_observations(tmp_path, monkeypatch):
     (tmp_path / "a.dat").touch()
     (tmp_path / "b.dat").touch()
@@ -898,8 +872,10 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         ("TAU[1]/empty", "tree"), ("absent", "tree"),
         ("TAU[1]", "tree"),
     ]
-    reply = asyncio.run(factory().call_async(Operation.standalone(queries.discover_members),
-                                       requests, root=str(root)))
+    target = factory()
+    operation = Operation.standalone(queries.discover_members)
+    reply, evidence = target.call(operation, requests, root=str(root), digest={str(tree / "a.dat"): None})
+    assert asyncio.run(target.call_async(operation, requests, root=str(root))) == reply
     groups = [list(map(tuple, members)) for members in reply]
     assert groups == [
         [(str(root / "literal[1].dat"), "file")],
@@ -912,6 +888,12 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         [(str(tree), "directory"), (str(tree / ".hidden.dat"), "file"),
          (str(tree / "a.dat"), "file"), (str(tree / "empty"), "directory")],
     ]
+    assert set(evidence) == {path for group in groups for path, _ in group}
+    assert evidence == target.call(Operation.standalone(queries.query_files), list(evidence),
+                                   digest={str(tree / "a.dat"): None})
+    assert tuple(evidence[str(tree / "a.dat")]["fingerprint"]) == queries.stat_identity((tree / "a.dat").stat())
+    assert evidence[str(tree / "a.dat")]["digest"] == hashlib.sha256(b"data").hexdigest()
+    assert all("digest" not in item for path, item in evidence.items() if path != str(tree / "a.dat"))
 
 
 def test_mixed_discovery_reuses_tree_member_observations(tmp_path, monkeypatch):
@@ -999,8 +981,8 @@ def test_discovery_evidence_uses_followed_file_identity(tmp_path, directory_firs
     )
     assert groups[kinds.index("file")] == [(str(alias), "file")]
     assert not groups[kinds.index("directory")]
-    assert tuple(evidence[str(alias)][0]) == queries.stat_identity(source.stat())
-    assert evidence[str(alias)][1] == hashlib.sha256(b"data").hexdigest()
+    assert tuple(evidence[str(alias)]["fingerprint"]) == queries.stat_identity(source.stat())
+    assert evidence[str(alias)]["digest"] == hashlib.sha256(b"data").hexdigest()
 
 
 def test_ensure_directories_validates_all_paths_before_selective_creation(tmp_path):

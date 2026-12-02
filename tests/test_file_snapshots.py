@@ -243,16 +243,12 @@ def test_shared_snapshot_accepts_local_alias_into_recorded_root(tmp_path):
     assert snapshot_file(run, alias_source, destination=destination) == destination
     assert destination.read_bytes() == b"shared result"
 
-
-def test_shared_snapshot_rejects_retargeted_recorded_root(tmp_path):
-    manager, run, local, _ = running_run(tmp_path, remote=True, shared=True)
     root = local.parent
     moved = tmp_path / "moved"
     root.rename(moved)
     root.symlink_to(moved, target_is_directory=True)
-    (local / "result.dat").write_bytes(b"new root")
     with pytest.raises(ValueError, match="Recorded local root is no longer canonical"):
-        snapshot_file(run, "result.dat")
+        snapshot_file(run, alias_source)
 
 
 @pytest.mark.parametrize("captured", [False, True])

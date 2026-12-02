@@ -105,64 +105,6 @@ def _freeze_historical_outputs(record):
     return discover_fixture(session, ExecutionStatus(RunState.CANCELLED))
 
 
-def test_history_restores_only_requested_literal_files_and_aliases(tmp_path, monkeypatch):
-    from kkrunner import RunStore
-    from kkrunner.runs import RunManager
-
-    local_root, remote_root = tmp_path / "local", tmp_path / "remote[1]"
-    local, remote = local_root / "calculation", remote_root / "calculation"
-    local.mkdir(parents=True)
-    remote.mkdir(parents=True)
-    for name in ("run.inp", "start.pot", "run.out", "part-*.dat",
-                 "part-a.dat", "part-b.dat", ".hidden.dat"):
-        (remote / name).write_text(name)
-    (local / "part-a.dat").write_text("keep local")
-
-    def entry(name, source=None):
-        return FileEntry(local / name, remote / (source or name))
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=SshTarget("loopback"),
-        files=FileManifest(
-            input_declarations=(entry("run.inp"), entry("start.pot")),
-            outputs=named_outputs((entry("part-a.dat"), entry("part-*.dat"),
-                                 entry("alias.dat", "part-*.dat"), entry("missing.dat")),
-                                stdout=entry("run.out")),
-            mapping=FileMapping(local_root, remote_root)),
-    ))
-    record = save_snapshot(record, state=RunState.FINISHED, file_state=RunFileState.DONE,
-                           execution=record.execution.submitted("historical"))
-
-    def unexpected_query(*args, **kwargs):
-        pytest.fail("Historical restoration must not query or discover remote files first")
-
-    from kkrunner.files.queries import discover_members
-    original_call = SshTarget.call
-
-    def call(target, operation, *args, **kwargs):
-        if operation.resolve() is discover_members:
-            unexpected_query()
-        return original_call(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(SshTarget, "call", call)
-    monkeypatch.setattr(file_transport, "query_target_files", unexpected_query)
-    restored = manager.retrieve_result_files(record)
-    for name in ("run.inp", "start.pot", "run.out", "part-*.dat"):
-        assert (local / name).read_text() == name
-        assert (local / name).stat().st_mtime_ns == (remote / name).stat().st_mtime_ns
-    assert (local / "alias.dat").read_text() == "part-*.dat"
-    assert (local / "part-a.dat").read_text() == "keep local"
-    for name in ("part-b.dat", ".hidden.dat", "missing.dat"):
-        assert not (local / name).exists()
-    outputs = {entry.local_path: entry for entry in restored.files.outputs.entries}
-    for name in ("run.out", "part-*.dat", "alias.dat"):
-        assert outputs[str(local / name)].availability_state == "available"
-    assert outputs[str(local / "missing.dat")].availability_state == "failed"
-    assert restored.files.inputs == record.files.inputs
-    assert manager.store.get(record.id) == restored
-
-
 @pytest.mark.parametrize("wildcard", [False, True])
 @pytest.mark.parametrize("explicit_remote", [False, True])
 def test_fetch_rejects_local_symlink_escape(tmp_path, wildcard, explicit_remote):
@@ -425,8 +367,11 @@ def test_historical_wildcard_restores_frozen_members_in_canonical_namespace(tmp_
     if alias:
         (local / "changed").mkdir()
         (local / "alias").symlink_to(local / "changed", target_is_directory=True)
-    for name in ("part-a.dat", "part-b.dat"):
+    for name in ("part-a.dat", "part-b.dat", "part-scratch.dat"):
         (remote / "actual" / name).write_text(name)
+    scratch = actual / "part-scratch.dat"
+    if project_scoped:
+        scratch.write_text("local scratch")
     pattern = (local / "alias" if alias else actual) / "part-*.dat"
     remote_pattern = remote / "actual" / pattern.name
     client = execution_configuration(target=SshTarget("loopback"))
@@ -441,7 +386,8 @@ def test_historical_wildcard_restores_frozen_members_in_canonical_namespace(tmp_
         directory=local, project_id=project_id, target=client.target, backend=client.backend,
         remote_directory=remote,
         files=FileManifest(
-            outputs=OutputFiles(declarations=(FileEntry(pattern, remote_pattern, kind="pattern"),)),
+            outputs=OutputFiles(declarations=(FileEntry(pattern, remote_pattern, kind="pattern"),),
+                                uncollected=(FileEntry(scratch, remote / "actual" / scratch.name),)),
             mapping=FileMapping(local, remote),
         ),
     ))
@@ -454,53 +400,16 @@ def test_historical_wildcard_restores_frozen_members_in_canonical_namespace(tmp_
         active = manager.reserve(proposed)
         with pytest.raises(DuplicateSubmissionError):
             manager.retrieve_result_files(record)
-        assert not tuple(actual.iterdir())
+        assert set(actual.iterdir()) == ({scratch} if project_scoped else set())
     save_snapshot(active, state=RunState.FAILED, file_state=RunFileState.DONE)
     restored = manager.retrieve_result_files(record)
     assert restored.state == RunState.FAILED
-    assert {p.name: p.read_text() for p in actual.iterdir()} == {
-        "part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat"}
+    expected = {"part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat"}
+    if project_scoped:
+        expected[scratch.name] = "local scratch"
+    assert {p.name: p.read_text() for p in actual.iterdir()} == expected
     if alias:
         assert not tuple((local / "changed").iterdir())
-
-
-@pytest.mark.parametrize("existing", (False, True))
-def test_declared_historical_output_glob_excludes_uncollected_files(tmp_path, existing, monkeypatch):
-    local = tmp_path / "local"
-    remote = tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    for name in ("scratch.dat", "result.dat"):
-        (remote / name).write_text(name)
-    from kkrunner import RunStore
-    from kkrunner.runs import RunManager
-
-    if existing:
-        (local / "scratch.dat").write_text("local scratch")
-    client = execution_configuration(target=SshTarget("loopback"))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    pattern = str(local / "*.dat")
-    run = manager.store.save(RunRecord.new(store=manager.store,
-        directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend,
-        files=FileManifest(
-            mapping=FileMapping(str(local), str(remote)),
-            outputs=OutputFiles(declarations=(FileEntry(pattern, str(remote / "*.dat"), kind="pattern"),),
-                uncollected=(FileEntry(str(local / "scratch.dat"), str(remote / "scratch.dat")),))),
-    ))
-    run = save_snapshot(
-        run,
-        state=RunState.FAILED,
-        execution=run.execution.submitted("historical"),
-        file_state=RunFileState.DONE,
-        files=_freeze_historical_outputs(run),
-    )
-    manager.retrieve_result_files(run)
-    assert (local / "result.dat").read_text() == "result.dat"
-    if existing:
-        assert (local / "scratch.dat").read_text() == "local scratch"
-    else:
-        assert not (local / "scratch.dat").exists()
 
 
 @pytest.mark.parametrize("captured", [False, True])
@@ -1467,7 +1376,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     from kkrunner.files.queries import discover_members
     from kkrunner.support import durability
 
-    local, remote = tmp_path / "local", tmp_path / "remote"
+    local, remote = tmp_path / "local", tmp_path / "remote[1]"
     local.mkdir()
     remote.mkdir()
     captured = history == "captured"
@@ -1483,6 +1392,14 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
 
     source = recorded("file[1].dat", "renamed.dat")
     cache, ignored, result = (recorded(name) for name in ("cache", "ignored", "result"))
+    literal = recorded("part-*.dat")
+    alias = recorded("alias.dat", "part-*.dat")
+    # The alias carries the identity of the source, not a second file content.
+    from dataclasses import replace
+    alias = replace(alias, version=literal.version)
+    (remote / "part-*.dat").write_text("part-*.dat")
+    for name in ("part-a.dat", "part-b.dat", ".hidden.dat"):
+        (remote / name).write_text(name)
     if changed_input:
         (remote / "renamed.dat").write_text("changed")
     unused, pending, present = (FileEntry(local / name, remote / name) for name in ("unused", "pending", "present"))
@@ -1495,7 +1412,8 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     directories = tuple(FileEntry(path, remote / path.relative_to(local), kind="directory", availability_state=state)
                         for path, state in ((tree, "available"), (empty, "available"),
                                             (skipped, "skipped"), (occupied, "available")))
-    entries = (result, pending, present, *directories)
+    missing = FileEntry(local / "missing.dat", remote / "missing.dat")
+    entries = (result, literal, alias, missing, pending, present, *directories)
     scratch = FileEntry(ignored.local_path, ignored.remote_path)
     if not captured:
         entries += (FileEntry(source.local_path, remote / "*.dat", kind="pattern"),)
@@ -1531,12 +1449,16 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     if not changed_input:
         expected.add("file[1].dat")
     if include_outputs:
-        expected.add("result")
+        expected.update(("result", "part-*.dat", "alias.dat"))
         if not captured:
             expected.add("pending")
     assert {path.name for path in local.iterdir() if path.is_file()} == expected
     for name in expected:
-        assert (local / name).read_text() == {"present": "keep local", "occupied": "external"}.get(name, name)
+        assert (local / name).read_text() == {"present": "keep local", "occupied": "external", "alias.dat": "part-*.dat"}.get(name, name)
+    if include_outputs:
+        for name in ("result", "part-*.dat", "alias.dat"):
+            remote_name = "part-*.dat" if name == "alias.dat" else name
+            assert (local / name).stat().st_mtime_ns == (remote / remote_name).stat().st_mtime_ns
     assert tree.is_dir() == empty.is_dir() == captured
     assert not skipped.exists()
     assert restored.files.inputs == files.inputs
@@ -1545,6 +1467,7 @@ def test_history_restores_only_recorded_members_without_discovery(tmp_path, monk
     assert outputs[present.local_path] == present
     assert outputs[result.local_path].availability_state == ("available" if include_outputs else "pending")
     assert outputs[pending.local_path].availability_state == ("available" if include_outputs and not captured else "pending")
+    assert outputs[missing.local_path].availability_state == ("failed" if include_outputs and not captured else "pending")
     assert restored.files.outputs.caches[0].availability_state == "available"
     assert manager.store.get(record.id) == restored
 
@@ -1964,25 +1887,6 @@ def test_historical_restore_validates_all_mappings_before_transfer(tmp_path, mon
     assert not first.exists() and not second.exists()
 
 
-def test_excluded_output_evidence_still_protects_historical_input(tmp_path):
-    from kkrunner.runs.files import _historical_files
-
-    path = tmp_path / "in-place"
-    path.write_text("before")
-    before = FileVersion.capture(path)
-    path.write_text("final")
-    final = FileVersion.capture(path)
-    path.unlink()
-    files = FileManifest(input_declarations=None, input_members=(FileEntry(path, "/remote/input", version=before),),
-        outputs=OutputFiles(declarations=None,members=(FileEntry(path, "/remote/output", version=final),),
-                            captured_at="2026-11-30T12:00:00+00:00"))
-    missing, versions, result_paths, existing, directories = _historical_files(files, include_outputs=False)
-    assert not existing and not directories
-    assert missing == {str(path): "/remote/input"}
-    assert versions == {str(path): final}
-    assert result_paths == {str(path)}
-
-
 def test_captured_history_selects_final_source_without_reordering_inputs(tmp_path):
     from kkrunner.runs.files import _historical_files
 
@@ -2011,6 +1915,13 @@ def test_captured_history_selects_final_source_without_reordering_inputs(tmp_pat
     ]
     assert versions[str(shared)] == final
     assert result_paths == {str(shared), str(last)}
+    missing, versions, result_paths, existing, directories = _historical_files(files, include_outputs=False)
+    assert not existing and not directories
+    assert list(missing.items()) == [
+        (str(first), "/remote/input"), (str(shared), "/remote/original"),
+    ]
+    assert versions[str(shared)] == final
+    assert str(shared) in result_paths
 
 
 def test_historical_copy_does_not_require_result_durability(tmp_path, monkeypatch):
