@@ -125,8 +125,9 @@ def test_execution_stages_declared_inputs_streams_and_collects(tmp_path, transfe
         input_files=(potential, input_file),
         output_files=(FileSpec(result_path, optional=failure == "cancel"),) if direct else ("result-*.dat",),
         cache_files=() if direct else ("cache-*.dat",),
-        mapping=FileMapping(local, target_dir) if direct and separate else
-                FileMapping(local if root_mode == "both" else None, remote if root_mode != "default" else None) if separate else None,
+        mapping=(FileMapping(tmp_path, remote) if direct and separate else FileMapping()
+                 if not separate else FileMapping(local if root_mode == "both" else None,
+                                                  remote if root_mode != "default" else None)),
         output_sync="changed" if direct else "always",
     )
     seen, submitted, processed = [], [], []

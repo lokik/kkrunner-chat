@@ -99,6 +99,7 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     if during_digest:
         assert reads == list(sources)
         path, = entries
+        assert entries[path] == FileEntry(next(iter(sources)), path)
         assert Path(path).read_text() == ("same" if disappear else "different")
     else:
         assert uploads == [(entry.local_path, path, request_digests) for path, entry in entries.items()]

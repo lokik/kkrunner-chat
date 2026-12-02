@@ -4,17 +4,14 @@ from tests._helpers import capture_stream
 
 from tests._helpers import execution_configuration, configured_run
 
-import kkrunner.client.file_session as file_session_module
-
 import asyncio
 import sys
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunState
-from kkrunner.targets import LocalTarget, SshTarget
+from kkrunner import ExecutionSpec
 from .transfer_helpers import LoopbackSshTransport
-from kkrunner.files import FileMapping, FileSpec
+from kkrunner.files import FileMapping
 from kkrunner.backends import DirectBackend
 
 

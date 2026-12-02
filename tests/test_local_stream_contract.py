@@ -3,9 +3,6 @@
 from tests._helpers import async_test
 from tests._helpers import capture_stream
 
-from tests._helpers import execution_configuration, configured_run
-
-
 import asyncio
 import os
 import signal
@@ -13,10 +10,7 @@ import sys
 
 import pytest
 
-from kkrunner import ExecutionSpec, RunState
 from kkrunner.backends import DirectBackend
-
-import kkrunner.runs.run as run_module
 
 
 @async_test
