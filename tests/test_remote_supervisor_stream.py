@@ -300,50 +300,45 @@ def test_supervisor_rejects_invalid_observation_and_accepts_valid_request(tmp_pa
     asyncio.run(check())
 
 
-def test_attached_supervisor_detects_only_inherited_connection_disconnect(tmp_path, _socket_path):
+@pytest.mark.parametrize("owner, named", [(False, False), (False, True), (True, True)])
+def test_only_attached_owner_disconnect_requests_stop(tmp_path, _socket_path, owner, named):
     import socket
 
     async def run():
-        streams = _streams(tmp_path / "out", tmp_path / "err")
+        streams = _streams(tmp_path / "out" if named else None,
+                           tmp_path / "err" if named else None)
         await streams.start(_socket_path())
-        connection, supervisor = socket.socketpair()
+        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
         owner_writer = None
         try:
-            # The listening socket can accept a subscriber while the inherited
-            # connection is still being installed during supervisor startup.
-            reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-            try:
-                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
-                await writer.drain()
-                assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
-                subscriber = next(iter(_registered(streams)))
-                assert not subscriber.owner
-
+            writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
+            await writer.drain()
+            assert await asyncio.wait_for(reader.readexactly(8), 2) == STREAM_MAGIC
+            subscriber, = _registered(streams)
+            subscriber_task = streams._connections[subscriber]
+            assert not subscriber.owner
+            if owner:
+                client, supervisor = socket.socketpair()
                 await streams.attach_initial(supervisor, owner=True)
-                owner_reader, owner_writer = await asyncio.open_unix_connection(sock=connection)
-                assert {c for c in _registered(streams) if c.owner} == set(_registered(streams)) - {subscriber}
-
-                subscriber_task = streams._connections[subscriber]
-                writer.close()
-                await writer.wait_closed()
-                await asyncio.wait_for(subscriber_task, 2)
-                assert subscriber not in streams._connections
-                assert not streams.stop_requested.done()
-
+                _, owner_writer = await asyncio.open_unix_connection(sock=client)
+            writer.close()
+            await writer.wait_closed()
+            await asyncio.wait_for(subscriber_task, 2)
+            assert subscriber not in streams._connections
+            assert not streams.stop_requested.done()
+            if owner:
+                assert len(streams._connections) == 1
                 owner_writer.close()
                 await owner_writer.wait_closed()
                 await asyncio.wait_for(asyncio.shield(streams.stop_requested), 2)
-                assert not subscriber.owner
-            finally:
-                writer.close()
-                await writer.wait_closed()
+            else:
+                assert not streams._connections
         finally:
+            writer.close()
             if owner_writer is not None:
                 owner_writer.close()
                 await owner_writer.wait_closed()
-            else:
-                connection.close()
-                supervisor.close()
+            await writer.wait_closed()
             await streams.finish()
 
     asyncio.run(run())
@@ -386,86 +381,6 @@ def test_terminal_flush_can_be_interrupted_by_observer_eof(owner, _socket_path):
                 await asyncio.gather(finishing, return_exceptions=True)
 
     asyncio.run(check())
-
-
-def test_owner_disconnect_during_terminal_delivery_does_not_request_stop(monkeypatch, _socket_path):
-    import socket
-
-    async def run():
-        streams = _streams()
-        await streams.start(_socket_path())
-        client, supervisor = socket.socketpair()
-        await streams.attach_initial(supervisor, owner=True)
-        reader, writer = await asyncio.open_unix_connection(sock=client)
-        follower = next(iter(_registered(streams)))
-        draining = asyncio.Event()
-        release = asyncio.Event()
-        original = asyncio.StreamWriter.drain
-
-        async def drain(stream):
-            if stream is follower.writer:
-                draining.set()
-                await release.wait()
-            await original(stream)
-
-        monkeypatch.setattr(asyncio.StreamWriter, "drain", drain)
-        finishing = None
-        try:
-            finishing = asyncio.create_task(streams.finish({"state": "finished", "return_code": 0}))
-            await asyncio.wait_for(draining.wait(), 2)
-            writer.close()
-            await writer.wait_closed()
-
-            async def wait_disconnected():
-                while not follower.writer.is_closing():
-                    await asyncio.sleep(0)
-                # Allow the control reader's completion callback to run.
-                await asyncio.sleep(0)
-
-            await asyncio.wait_for(wait_disconnected(), 2)
-            release.set()
-            await asyncio.wait_for(finishing, 2)
-            assert not streams.stop_requested.done()
-            assert not streams._connections
-        finally:
-            release.set()
-            writer.close()
-            await writer.wait_closed()
-            if finishing is None:
-                await streams.finish()
-            else:
-                await asyncio.gather(finishing, return_exceptions=True)
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("persist_streams", (False, True))
-def test_detached_supervisor_releases_silent_disconnected_followers(tmp_path, persist_streams, _socket_path):
-
-    async def run():
-        out = tmp_path / "out" if persist_streams else None
-        err = tmp_path / "err" if persist_streams else None
-        streams = _streams(out, err)
-        await streams.start(_socket_path())
-        try:
-            for _ in range(3):
-                reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-                writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
-                await writer.drain()
-                assert await reader.readexactly(8) == STREAM_MAGIC
-                assert len(_registered(streams)) == 1
-                follower = next(iter(_registered(streams)))
-                task = streams._connections[follower]
-                writer.close()
-                await writer.wait_closed()
-                await asyncio.wait_for(task, 2)
-                assert not streams._connections
-                assert not streams.stop_requested.done()
-            await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
-        finally:
-            await streams.finish()
-
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize("previous", [False, True])

@@ -66,11 +66,7 @@ class SupervisorStreams:
         os.chmod(self.socket_path, 0o600)
 
     async def publish(self, kind, data):
-        if self._terminal is not None:
-            raise RuntimeError("Output published after termination")
-        if not data:
-            return
-        data = bytes(data)
+        """Publish a nonempty pipe chunk before the worker retires the producer."""
         offset = self._sizes[kind]
         spool = self._spools.get(kind)
         if spool is not None:
@@ -184,8 +180,6 @@ class SupervisorStreams:
         disconnect_watch = None
         try:
             if follower.offsets is None:
-                if not self._server.is_serving():
-                    return
                 raw = await reader.readline()
                 if not self._server.is_serving():
                     return
@@ -215,8 +209,6 @@ class SupervisorStreams:
                         raise ValueError("Unknown supervisor control command")
                     follower.wake.set()
 
-            # Only named streams have file cursors.
-            paths = {kind: self.channels[kind] for kind in follower.offsets}
             disconnect_watch = asyncio.create_task(read_control())
 
             def on_disconnect(task):
@@ -238,7 +230,7 @@ class SupervisorStreams:
                     # No await during iteration: published sizes and open
                     # sources are stable until this batch is sent.
                     for kind, offset, data in read_output_chunks(
-                        paths, follower.offsets, self._spools, max_sizes=self._sizes, chunk_size=_CHUNK,
+                        self.channels, follower.offsets, self._spools, max_sizes=self._sizes, chunk_size=_CHUNK,
                     ):
                         writer.write(encode_frame(kind, data, offset=offset))
                     continue
