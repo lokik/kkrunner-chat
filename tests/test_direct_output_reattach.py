@@ -103,7 +103,8 @@ def test_unverifiable_direct_identity_ends_observation(tmp_path, remote):
     status, = transport.call(
         Operation.for_backend(DirectBackend, "status"), ["legacy-opaque-id"],
     )
-    assert result == dict(status, output_drained=True)
-    assert result["state"] == "unknown"
-    assert result["return_code"] is None
-    assert "identity" in result["error"]
+    from kkrunner.backends.contracts import decode_reply
+    assert result == decode_reply(dict(status, output_drained=True))
+    observed, _ = result
+    assert observed.state is RunState.UNKNOWN and observed.return_code is None
+    assert "identity" in observed.message

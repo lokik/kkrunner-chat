@@ -721,7 +721,7 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
         return original(path, **kwargs)
 
     monkeypatch.setattr(queries, "file_digest", observe)
-    run = _executor().create_run(ExecutionSpec.from_declarations(
+    run = configured_run(_executor(), ExecutionSpec.from_declarations(
         (sys.executable, "-c", "from pathlib import Path; "
          "assert Path('remote-only.dat').read_text() == 'existing'"),
         directory=local,

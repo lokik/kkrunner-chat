@@ -160,18 +160,19 @@ jobs:
           subprocess.run([sys.executable, str(root / 'tests/smoke_distribution.py')],
                          cwd=directory, check=True)
           tests = [
-              'tests/test_package_structure.py',
+              'tests/test_backend_architecture.py',
+              'tests/test_source_dependencies.py',
               'tests/test_cli.py',
               'tests/test_run_model.py',
               'tests/test_run_record_schema.py',
-              'tests/test_file_fingerprints.py',
-              'tests/test_file_versions.py',
               'tests/test_file_operations.py',
+              'tests/test_file_versions.py',
               'tests/test_transport.py',
               'tests/test_file_queries.py',
               'tests/test_process_identity.py',
               'tests/test_local_managed.py',
-              'tests/test_local_status.py',
+              'tests/test_direct_ended_status.py',
+              'tests/test_backend_contracts.py',
               'tests/test_remote_service.py',
               'tests/test_path_streams.py',
           ]
