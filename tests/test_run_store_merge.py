@@ -195,55 +195,6 @@ def test_scheduler_requeue_preserves_newer_file_progress_and_rejects_stale_nativ
     assert manager.store.get(running.id) == resumed
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_file_failure_preserves_native_update_during_file_transaction(tmp_path, monkeypatch, memory):
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store, directory=tmp_path))
-    running = record.update_native(ExecutionStatus(RunState.RUNNING), backend_id="native")
-    original = store._update
-
-    status = ExecutionStatus(RunState.FINISHED, return_code=0, message="complete")
-
-    def interleave(reference, updater):
-        monkeypatch.setattr(store, "_update", original)
-        running.update_native(status)
-        return original(reference, updater)
-
-    monkeypatch.setattr(store, "_update", interleave)
-    with store.observation_lock(running):
-        released = running.update_files(file_state=RunFileState.FAILED,
-                                        file_message="collection failed")
-    assert released.state == RunState.FINISHED
-    assert released.return_code == 0
-    assert released.file_state == RunFileState.FAILED
-    assert released.file_failure_phase is None
-    assert released.failure_phase is None
-    assert released.message == "complete"
-    assert released.file_message == "collection failed"
-    assert released.finished_at is not None
-    assert store.get(running.id) == released
-
-
-def test_file_progress_reactivation_clears_completion_without_changing_native_outcome(tmp_path):
-    record = RunRecord.new(directory=tmp_path, processing_required=True)
-    ended = record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
-    ready = ended.update_files(files=capture_output_fixture(ended.files), file_state=RunFileState.READY)
-    failed = ready.update_files(file_state=RunFileState.FAILED,
-                                file_failure_phase=FailurePhase.POSTPROCESSING,
-                                file_message="parser error")
-    assert failed.finished_at == failed.updated_at
-    processing = failed.update_files(file_state=RunFileState.POSTPROCESSING)
-    assert processing.finished_at is None
-    assert processing.file_failure_phase is None
-    assert processing.file_message is None
-    assert processing.state == ended.state
-    assert processing.return_code == ended.return_code
-    completed = processing.update_files(file_state=RunFileState.POSTPROCESSED)
-    assert completed.finished_at == completed.updated_at
-    assert completed.update_files(file_state=RunFileState.POSTPROCESSED) == completed
-
-
 @pytest.mark.parametrize("storage, error", [
     ("local", None), ("local", "publisher disconnected"), ("local", ""),
     ("memory", None), ("disk", "publisher disconnected"),

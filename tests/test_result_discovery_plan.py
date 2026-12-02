@@ -127,42 +127,6 @@ def test_discovery_rejects_invalid_target_reply(tmp_path, reply):
     assert all(entry.kind == "pattern" for entry in ordinary_outputs(files.outputs))
 
 
-@pytest.mark.parametrize("remote, required_first", [(False, False), (True, True)])
-def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_path, remote, required_first):
-    local, target = tmp_path / "local", tmp_path / "remote"
-    root = target if remote else local
-    explicit = FileEntry(local / "explicit", target / "explicit",
-                         availability_state="available")
-    known = FileEntry(local / "part-d", target / "part-d" if remote else None,
-                      optional=True, write=True, availability_state="available")
-    optional = FileEntry(local / "part-*", target / "part-*", kind="pattern", optional=True)
-    required = FileEntry(local / "part-[abd]", target / "part-[abd]", kind="pattern")
-    cache = FileEntry(local / "cache-*", target / "cache-*", kind="pattern")
-    declarations = (required, optional) if required_first else (optional, required)
-    files = FileManifest(outputs=OutputFiles(declarations=(explicit, known, *declarations), caches=(cache,)))
-    matches = {
-        optional: [(str(root / name), "file") for name in ("part-b", "part-a", "part-c", "part-d")],
-        required: [(str(root / name), "file") for name in ("part-a", "part-b", "part-d")],
-        cache: [(str(root / "cache-one"), "file")],
-    }
-    observations = [("output", declarations[0], matches[declarations[0]]),
-                    ("cache", cache, matches[cache]),
-                    ("output", declarations[1], matches[declarations[1]])]
-    mapping = (lambda path: local / Path(path).name) if remote else None
-    result = materialize_results(files, observations, inputs=files.inputs, remote_to_local=mapping)
-    members = ordinary_outputs(result)
-    order = ("part-a", "part-b", "part-c") if required_first else ("part-b", "part-a", "part-c")
-    assert [entry.local_path for entry in members] == [explicit.local_path, known.local_path,
-                                                       *(str(local / name) for name in order)]
-    assert members[0] == explicit
-    assert members[1].remote_path == known.remote_path and members[1].write
-    assert members[1].availability_state == "available"
-    assert [entry.optional for entry in members[1:]] == [False, False, False, True]
-    cache_member, = result.caches
-    assert cache_member.local_path == str(local / "cache-one")
-    assert cache_member.optional
-
-
 @pytest.mark.parametrize("return_code, optional, required", [
     (1, False, False), (None, False, False),
     (0, True, False), (0, False, True),

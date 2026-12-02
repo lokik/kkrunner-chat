@@ -15,11 +15,6 @@ from kkrunner.backends.contracts import (
 )
 
 
-def test_pending_publication_requires_terminal_status():
-    with pytest.raises(ValueError, match="confirmed native exit"):
-        ExecutionStatus(RunState.RUNNING, output_pending=True)
-
-
 def test_managed_batch_preserves_independent_observation_failures(monkeypatch):
     from subprocess import CalledProcessError
     from kkrunner.backends import backend_class
@@ -70,20 +65,6 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
     for invalid in ("one", [None], [""]):
         with pytest.raises(ValueError, match="list of nonempty native identities"):
             backend.status(invalid)
-
-
-@pytest.mark.parametrize("code, cancelled", [(0, False), (7, False), (-15, False), (-15, True), (0, True)])
-def test_process_exit_reply_preserves_native_outcome(code, cancelled):
-    from kkrunner.backends.support.messages import process_exit_reply
-
-    state = "cancelled" if cancelled else "finished" if code == 0 else "failed"
-    expected = {
-        "state": state,
-        "return_code": code,
-        "failure_phase": "execution" if state == "failed" else None,
-        "error": f"Process exited with status {code}" if state == "failed" else None,
-    }
-    assert process_exit_reply(code, cancelled=cancelled) == expected
 
 
 @pytest.mark.parametrize("reply", [

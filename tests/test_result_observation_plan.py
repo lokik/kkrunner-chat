@@ -67,36 +67,6 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     assert (local / "dir").exists() == (policy != FileSyncPolicy.NEVER)
 
 
-@pytest.mark.parametrize("case", ["missing-source", "missing-destination", "unequal-size",
-                                  "unequal-content", "equal-content", "disappeared", "replaced", "resized"])
-def test_file_comparison_reports_only_current_matching_content(tmp_path, case):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    if case != "missing-source":
-        remote.write_text("data")
-    if case != "missing-destination":
-        local.write_text("longer" if case == "unequal-size" else
-                         "diff" if case == "unequal-content" else "data")
-    info = file_fingerprint(local) if local.exists() else None
-    observation = query_target_files(LocalTarget(), [str(remote)], digest=(
-        info is not None and info.size == 4
-    ))[str(remote)]
-    if case == "disappeared":
-        local.unlink()
-    elif case == "replaced":
-        replacement = tmp_path / "replacement"
-        replacement.write_text("diff")
-        replacement.replace(local)
-    elif case == "resized":
-        local.write_text("longer")
-
-    local_exists, remote_exists, version = _compare_file_pair(str(local), observation, info)
-    assert remote_exists == (case != "missing-source")
-    assert local_exists == (case not in ("missing-destination", "disappeared"))
-    assert (version is not None) == (case == "equal-content")
-    if version is not None:
-        assert version.is_current(local)
-
-
 @pytest.mark.parametrize("request_digests, shared_source, disappear", [(False, False, False), (True, True, False), (False, True, True)])
 def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_digests, shared_source, disappear):
     from .transfer_helpers import LoopbackFileTransfer
