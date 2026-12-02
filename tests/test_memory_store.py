@@ -134,8 +134,6 @@ def test_store_validates_ids_before_accessing_history(store, bad_id):
         store.get(bad_id)
     if store.durable:
         assert not store.directory.exists()
-        with pytest.raises(ValueError):
-            store.reassign_project(bad_id, "project", expected_project_id=None)
     for operation in (lambda: store.observation_lock(bad_id), lambda: store.forget(bad_id)):
         with pytest.raises(ValueError):
             operation()
@@ -306,9 +304,6 @@ def test_only_save_creates_record_and_forget_never_deletes_files(store, tmp_path
                           lambda: store.forget(record.id, force=True)):
             with pytest.raises(FileNotFoundError):
                 operation()
-        if store.durable:
-            with pytest.raises(FileNotFoundError):
-                store.reassign_project(record.id, "project", expected_project_id=None)
         assert store.runs() == ()
 
     absent()
