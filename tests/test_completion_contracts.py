@@ -211,60 +211,29 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     return run, manager
 
 
-def test_native_acceptance_is_durable_before_interrupted_observation(tmp_path, monkeypatch):
-    import asyncio
-
-    processed, notified, observed = [], [], []
-    def process(outcome):
-        processed.append(outcome)
-        return outcome
-    run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=process)
-    run.callback = lambda _, result: notified.append(result)
-    status = ExecutionStatus(RunState.RUNNING)
-
-    def submit(*args, **kwargs):
-        return "native-1", status, None
-
-    async def observe(*args, **kwargs):
-        saved = manager.store.get(run.id)
-        assert saved.execution.backend_id == "native-1"
-        assert saved.state == run.state == status.state
-        assert saved.file_state == RunFileState.WAITING
-        observed.append(saved)
-        raise asyncio.CancelledError("observation interrupted")
-
-    monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
-    with pytest.raises(asyncio.CancelledError):
-        run.run()
-    assert notified == [None] and processed == []
-    assert len(observed) == 1
-    saved = manager.store.get(run.id)
-    assert saved.execution.backend_id == "native-1"
-    assert saved.state == RunState.UNKNOWN
-    assert saved.failure_phase is None
-    owner = manager.store.observation_lock(saved)
-    assert owner.acquire(blocking=False)
-    owner.release()
-
-
 @pytest.mark.parametrize("reply, identity, terminal", [
     ({"state": "running"}, None, False),
     ({"state": "invalid", "remote_id": "native-1"}, "native-1", False),
     (None, "native-1", True),
+    ("observe", "native-1", False),
 ])
 def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tmp_path, monkeypatch, reply, identity, terminal):
     from kkrunner.backends.contracts import ObservationUnavailable, SubmissionNotStarted
     from kkrunner import Run, ExecutionSpec
     from kkrunner.files import FileSpec
 
+    import asyncio
+    observing = reply == "observe"
+    processed, notified = [], []
     manager = RunManager(RunStore(tmp_path / "runs"))
     path = tmp_path / "application-input"
     path.write_text("input")
     run = Run.create(ExecutionSpec.from_declarations(("unused",),
         directory=tmp_path, input_files=(FileSpec(path.name),),
     ), tracked=manager, backend=SupervisedBackend, detached=True,
-        metadata={"test": {"task": "DOS", "dataset": "case"}})
+        metadata={"test": {"task": "DOS", "dataset": "case"}},
+        process_result=processed.append if observing else None,
+        callback=(lambda _, result: notified.append(result)) if observing else None)
     reserved = []
 
     def call(target, operation, request):
@@ -279,11 +248,33 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
         if terminal:
             run._record_native(ExecutionStatus(RunState.FINISHED, return_code=0), backend_id=identity)
             raise ConnectionError("reply lost after confirmed exit")
-        return reply
+        return {"state": "running", "remote_id": identity} if observing else reply
 
-    monkeypatch.setattr(LocalTarget, "call", call)
-    with pytest.raises(ConnectionError if terminal else ObservationUnavailable):
-        run.submit()
+    if observing:
+        from kkrunner.backends.contracts import confirm_submission
+        from types import SimpleNamespace
+        def submit(record, request, **kwargs):
+            native_id, status = confirm_submission(call(record.execution.target, SimpleNamespace(method="submit"), request))
+            return native_id, status, None
+
+        async def observe(*args, **kwargs):
+            saved = manager.store.get(run.id)
+            assert saved.execution.backend_id == identity and saved.state == run.state == RunState.RUNNING
+            assert saved.file_state == RunFileState.WAITING
+            raise asyncio.CancelledError("observation interrupted")
+
+        monkeypatch.setattr(run, "_submit_native", submit)
+        monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
+        with pytest.raises(asyncio.CancelledError):
+            run.run()
+        assert notified == [None] and not processed
+        assert run.record.failure_phase is None
+        with manager.store.observation_lock(run.record):
+            pass
+    else:
+        monkeypatch.setattr(LocalTarget, "call", call)
+        with pytest.raises(ConnectionError if terminal else ObservationUnavailable):
+            run.submit()
     saved = manager.store.get(run.id)
     assert saved == run.record
     assert saved.execution == (reserved[0].execution.submitted(identity) if identity else reserved[0].execution)

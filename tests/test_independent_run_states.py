@@ -250,14 +250,16 @@ def test_publication_error_precedes_stream_cleanup_error(tmp_path, monkeypatch, 
     assert confirmed.files.outputs.stdout.availability_state == "failed"
 
 
-@pytest.mark.parametrize("mode", ["raw", "tracked", "durable", "processor", "validator"])
+@pytest.mark.parametrize("mode", ["raw", "tracked", "durable", "processor", "validator", "mutated"])
 def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer(tmp_path, monkeypatch, mode):
     from pathlib import Path
     from kkrunner.files import versions
     from kkrunner import FileSpec
 
+    mutated = mode == "mutated"
     source, output = tmp_path / "input.dat", tmp_path / "out"
-    source.write_text("input")
+    if not mutated:
+        source.write_text("input")
     tree = tmp_path / "tree"
     tree.mkdir()
     member = tree / "data"
@@ -265,7 +267,7 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
     if mode == "durable" and os.name != "posix":
         pytest.skip("Durable directory synchronization requires POSIX")
     manager = (RunManager(RunStore(tmp_path / "runs")) if mode == "durable" else
-               RunManager(MemoryRunStore()) if mode == "tracked" else False)
+               RunManager(MemoryRunStore()) if mode in ("tracked", "mutated") else False)
     hashed, events = [], []
     original = versions.observe_file_contents
 
@@ -293,10 +295,19 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
 
     def preprocess():
         assert not events, "Reservation must not synchronize file contents"
-    run = configured_run(execution_configuration(DirectBackend), 
+    command = "from pathlib import Path; assert Path('tree/data').is_file(); print('output')"
+    if mutated:
+        command += "; assert Path('input.dat').read_text() == 'input'; Path('input.dat').write_text('changed'); Path('tree/data').write_text('changed'); Path('cache').write_text('new cache')"
+        (tmp_path / "cache").write_text("old cache")
+        stream = source.open("w+")
+        stream.write("input")
+    else:
+        stream = None
+    run = configured_run(execution_configuration(DirectBackend),
         ExecutionSpec.from_declarations(
-            (sys.executable, "-c", "from pathlib import Path; assert Path('tree/data').is_file(); print('output')"),
-            directory=tmp_path, input_file=source, input_files=(FileSpec(tree, kind="directory"),), output_file=output),
+            (sys.executable, "-c", command),
+            directory=tmp_path, input_file=source, stdin=stream, input_files=(FileSpec(tree, kind="directory"),),
+            output_file=output, cache_files=("cache",) if mutated else ()),
         tracked=manager, preprocess=preprocess, process_result=(lambda outcome: outcome) if mode == "processor" else None,
     )
 
@@ -304,23 +315,39 @@ def test_local_content_identity_for_regular_and_tree_members_depends_on_consumer
         assert input_version(files, source).digest is not None
         assert input_version(files, member).digest == versions.file_digest(member)
 
-    result = run.run(validate_inputs=validate if mode == "validator" else None)
+    try:
+        result = run.run(validate_inputs=validate if mode == "validator" else None)
+    finally:
+        if stream is not None:
+            stream.close()
     assert result.return_code == 0
-    assert result.input_file == str(source)
+    assert result.input_file == (None if mutated else str(source))
     assert result.output_file == str(output)
     assert run.record.files.outputs.captured_at is not None
-    assert input_version(run.record.files, source).is_current(source)
+    assert input_version(run.record.files, source).is_current(source) is not mutated
     _path, _version = next(iter(run.record.files.outputs.versions_by_path().items()))
     assert _version.is_current(_path)
     expected = {"raw": [], "tracked": ["data", "input.dat", "out"],
-                "durable": ["data", "input.dat", "out"], "processor": [], "validator": ["data", "input.dat"]}[mode]
-    assert sorted(hashed) == expected
+                "durable": ["data", "input.dat", "out"], "mutated": ["data", "input.dat", "out"],
+                "processor": [], "validator": ["data", "input.dat"]}[mode]
+    if not mutated:
+        assert sorted(hashed) == expected
     assert input_version(run.record.files, tree) is None
     version = input_version(run.record.files, member)
-    assert version.is_current(member)
-    assert version.digest == (versions.file_digest(member) if mode in ("tracked", "durable", "validator") else None)
-    assert (input_version(run.record.files, source).digest is not None) == (mode in ("tracked", "durable", "validator"))
-    assert (_version.digest is not None) == (mode in ("tracked", "durable"))
+    from hashlib import sha256
+    assert version.is_current(member) is not mutated
+    digest_inputs = mode in ("tracked", "durable", "validator", "mutated")
+    assert version.digest == (sha256(b"payload").hexdigest() if digest_inputs else None)
+    assert input_version(run.record.files, source).digest == (sha256(b"input").hexdigest() if digest_inputs else None)
+    assert (_version.digest is not None) == (mode in ("tracked", "durable", "mutated"))
+    if mutated:
+        from kkrunner.files.versions import FileState
+        files = run.record.files
+        assert all(entry.version.state(entry.local_path) is FileState.OVERWRITTEN
+                   for entry in files.versioned_entries(original_input=True))
+        assert {entry.version for entry in files.versioned_entries(original_input=True)} == {
+            entry.version for entry in files.inputs if entry.version is not None}
+        assert (tmp_path / "cache").read_text() == "new cache"
     expected_sync = [("sync", path) for path in (source, member, output)] if mode == "durable" else []
     assert events == expected_sync + ([("capture", output)] if manager else [])
     assert run.record.durable is (mode == "durable")

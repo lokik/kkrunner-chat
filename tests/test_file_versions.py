@@ -277,38 +277,3 @@ def test_final_capture_synchronizes_materialized_directory_members(tmp_path, mon
         member.unlink()
         with pytest.raises(OSError):
             snapshot_result_files(files, sync=False)
-
-
-def test_staging_keeps_original_input_versions_after_collection(tmp_path):
-    from kkrunner import ExecutionSpec, FileSpec, RunState
-    from kkrunner.execution import ExecutionStatus
-    from kkrunner.client.file_session import prepare_submission
-    from ._helpers import execution_configuration, mapped_file_session, attached_file_fixture, discover_and_collect, input_versions, input_version
-    import sys
-
-    source, tree, cache, out = (tmp_path / name for name in ("input", "tree", "cache", "out"))
-    tree.mkdir()
-    member = tree / "member"
-    member.write_text("initial member")
-    cache.write_text("old cache")
-    with source.open("w+") as stream:
-        stream.write("launch input")
-        spec = ExecutionSpec.from_declarations((sys.executable,), directory=tmp_path,
-            stdin=stream, input_files=(FileSpec(tree, kind="directory"),), output_file=out, cache_files=(cache,))
-        _, staging = mapped_file_session(execution_configuration(), spec)
-        _, before = prepare_submission(staging.record, spec=spec)
-        assert source.read_text() == "launch input"
-        assert input_version(before, source).is_current(source)
-    assert input_version(before, member).is_current(member)
-    source.write_text("different input")
-    member.write_text("different member")
-    cache.write_text("new cache")
-    out.write_text("result")
-    result = discover_and_collect(attached_file_fixture(staging.target, before),
-        ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert input_versions(result) == input_versions(before)
-    assert {entry.version for entry in result.versioned_entries(original_input=True)} == {
-        entry.version for entry in result.inputs if entry.version is not None}
-    assert result.outputs.stdout.version.is_current(out)
-    assert all(entry.version.state(entry.local_path) is FileState.OVERWRITTEN
-               for entry in result.inputs if entry.version is not None)
