@@ -1,4 +1,3 @@
-from tests._helpers import selected_outputs
 """Contracts shared by local project and PSI/J artifact discovery."""
 
 from tests._helpers import named_outputs, ordinary_outputs

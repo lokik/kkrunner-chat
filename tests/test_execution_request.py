@@ -2,7 +2,7 @@ from tests._helpers import project_request
 from kkrunner.files.availability import materialize_inputs
 """A target request is complete, serializable and never mutates ExecutionSpec."""
 
-from tests._helpers import named_outputs, ordinary_outputs
+from tests._helpers import ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
 
 from ._helpers import mapped_file_session
