@@ -98,11 +98,19 @@ def map_submission(target, files, directory, mapping, local_root):
     return replace(directory, remote=mapped_path(directory.local)), files
 
 
-def _stage_regular_inputs(endpoint, manifest, plan, digests):
+def _stage_regular_inputs(endpoint, manifest, plan, digests, *, local_evidence=None):
     """Stage resolved regular files and remove absent optional members from the plan."""
     policy = manifest.input_sync
     uploads, candidates = [], []
-    observe_local = cache(partial(_local_stat, regular_only=True))
+    stat_local = cache(partial(_local_stat, regular_only=True))
+    local_evidence = local_evidence or {}
+
+    def observe_local(path):
+        if (item := local_evidence.get(path)) is None:
+            return stat_local(path)
+        info = item["fingerprint"]
+        return info if stat.S_ISREG(info.mode) else None
+
     for target, entry in plan.items():
         if entry.kind != "file":
             continue
@@ -176,7 +184,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
             directories = [target for target, entry in plan.items() if entry.kind == "directory"]
             if directories:
                 endpoint.call(Operation.standalone(ensure_directories), directories, root=remote_root)
-            _stage_regular_inputs(endpoint, manifest, plan, digests)
+            _stage_regular_inputs(endpoint, manifest, plan, digests, local_evidence=observed)
 
         # Only NEVER leaves input identities to be observed after staging.
         # Other policies already obtained every requested digest.

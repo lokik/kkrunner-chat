@@ -145,13 +145,8 @@ def test_remote_input_tree_policies(tmp_path, policy, transfer_log, monkeypatch)
     (local / "literal").write_text("new")
     (remote / "literal").write_text("old")
     (local / "new-literal").write_text("new")
-    observations = []
-    original = file_session_module._local_stat
-
-    def observe(path, **kwargs):
-        observations.append(Path(path))
-        return original(path, **kwargs)
-
+    from unittest.mock import Mock
+    observe = Mock(wraps=file_session_module._local_stat)
     monkeypatch.setattr(file_session_module, "_local_stat", observe)
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
         input_files=(FileSpec("tree", kind="directory"), "tree/data", "literal",
@@ -167,12 +162,14 @@ def test_remote_input_tree_policies(tmp_path, policy, transfer_log, monkeypatch)
     assert (remote / "tree/new").exists() == (policy != FileSyncPolicy.NEVER)
     assert (remote / "literal").read_text() == ("new" if uploaded else "old")
     assert (remote / "new-literal").exists() == (policy != FileSyncPolicy.NEVER)
-    for name in ("tree/data", "tree/obsolete", "tree/common", "literal"):
+    names = ("tree/data", "tree/obsolete", "tree/common", "literal")
+    if policy != FileSyncPolicy.NEVER:
+        names += ("tree/new", "new-literal")
+    for name in names:
         assert input_version(files, local / name).digest == file_digest(remote / name)
-    if policy == FileSyncPolicy.MISSING:
-        assert sorted(observations) == sorted((local / "tree/new", local / "new-literal"))
-        for name in ("tree/new", "new-literal"):
-            assert input_version(files, local / name).digest == file_digest(remote / name)
+    expected = ("tree/obsolete", "literal", "new-literal") if uploaded else (
+        ("tree/new", "new-literal") if policy == FileSyncPolicy.MISSING else ())
+    assert sorted(call.args[0] for call in observe.call_args_list) == sorted(str(local / name) for name in expected)
 
 
 def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, transfer_log):

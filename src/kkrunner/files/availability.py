@@ -337,7 +337,7 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
                              if not separate or entry.kind == "pattern" or (
                                  entry.kind == "tree" and policy != FileSyncPolicy.NEVER))
         evidence = observe_members(local, root=local_root, reject_file_aliases=not is_local,
-                                   digest=None if separate else False)
+                                   digest=None if separate and policy in (FileSyncPolicy.MISSING, FileSyncPolicy.NEVER) else False)
     # With no input transfer, cache-only trees can be selected at baseline capture.
     remote = dict.fromkeys((entry.remote_path, entry.kind) for role, entries in declarations.items() for entry in entries
                            if separate and entry.kind == "tree" and (
