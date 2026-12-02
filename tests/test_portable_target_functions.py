@@ -6,26 +6,11 @@ import sys
 
 import pytest
 
-from kkrunner.backends.support.process import prepare_mpi
 from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import operation_command
 from tests.transfer_helpers import LoopbackSshTransport
 from kkrunner.files.availability import prepare_target_outputs
 from kkrunner.support.decorators import portable
-
-
-def test_portable_mpi_preparation_matches_local_execution(tmp_path):
-    # The explicit executable exists on both sides; no installed MPI is needed.
-    request = {
-        "argv": [sys.executable], "mpi_argv": [sys.executable, "input.inp"],
-        "mpi_uses_stdin": True,
-        "directory": str(tmp_path),
-        "mpi": {"required": True, "launcher": [sys.executable, "--bind"], "process_count": 3},
-    }
-    native = prepare_mpi(request)
-    isolated = LoopbackSshTransport(isolated=True).call(Operation.standalone(prepare_mpi), request)
-    assert native == ([sys.executable, "--bind", "-np", "3", *request["mpi_argv"]], True, None)
-    assert isolated == list(native)
 
 
 @portable

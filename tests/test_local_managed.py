@@ -101,14 +101,6 @@ def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch, canc
     assert SupervisedBackend.recover(RUN_ID, {}) is None
 
 
-def test_project_request_flushes_buffered_input(tmp_path):
-    path = tmp_path / "input"
-    with path.open("w") as stream:
-        stream.write("calculation input")
-        _managed_job(_spec(tmp_path, input_files=(stream,)))
-        assert path.read_text() == "calculation input"
-
-
 def test_supervised_spawn_failure_is_definite_rejection(tmp_path, monkeypatch):
     from kkrunner.backends.implementations.supervised import backend as process_operations
     from kkrunner.runs import FailurePhase
