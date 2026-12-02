@@ -284,6 +284,23 @@ def test_scoped_preprocessing_is_temporary_conflict_checked_and_never_observable
         assert not other.conflicts(reader)
     assert (tmp_path / "input[1]").read_text() == "input[1]"
     assert disk.runs() == (settled,) and not memory.runs()
+    if mode in ("disk", "memory"):
+        from contextlib import contextmanager
+        original = save.store.submission_lock
+
+        @contextmanager
+        def interrupted():
+            with original():
+                yield
+            raise KeyboardInterrupt("activation interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(save.store, "submission_lock", interrupted)
+            with pytest.raises(KeyboardInterrupt, match="activation interrupted"):
+                with save.preprocessing_reservation(plan):
+                    pytest.fail("Activation did not complete")
+        assert not other.conflicts(reader)
+        assert disk.runs() == (settled,) and not memory.runs()
     reserve_submitting(other, reader)
 
 
@@ -306,31 +323,3 @@ def test_rejected_run_does_not_flush_or_close_borrowed_file(tmp_path, role):
             assert not stream.closed
             assert path.read_text() == "original"
         save_snapshot(reserved, state=RunState.FAILED, file_state=RunFileState.DONE)
-
-
-@pytest.mark.parametrize("memory", [False, True])
-def test_scoped_reservation_released_on_activation_lock_exit_failure(tmp_path, monkeypatch, memory):
-    from contextlib import contextmanager
-    from kkrunner import MemoryRunStore
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    plan = FileManifest.from_declarations(directory=tmp_path, input_files=(FileSpec("input", write=True),))
-    candidate = RunRecord.new(store=manager.store, directory=tmp_path, files=plan)
-    original = store.submission_lock
-
-    @contextmanager
-    def interrupted():
-        with original():
-            yield
-        raise KeyboardInterrupt("activation interrupted")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(store, "submission_lock", interrupted)
-        with pytest.raises(KeyboardInterrupt, match="activation interrupted"):
-            with manager.preprocessing_reservation(plan):
-                pytest.fail("Activation did not complete")
-
-    assert not manager.conflicts(candidate)
-    assert not store.runs()
-    assert reserve_submitting(manager, candidate).store is store

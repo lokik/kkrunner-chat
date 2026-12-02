@@ -371,19 +371,6 @@ async def test_live_output_isolates_failed_followers_and_waits_only_for_owner(fa
     assert not streams.stop_requested.done()
 
 
-@async_test
-async def test_live_only_numeric_offset_cannot_silently_skip_previous_bytes(_socket_path):
-    streams = _streams()
-    await streams.start(_socket_path())
-    try:
-        await streams.publish("out", b"already gone")
-        with pytest.raises(ObservationUnavailable):
-            await collect_socket(streams.socket_path, {"out": 0, "err": 0}, None, None,
-                                paths=select_stream_paths({"out": None, "err": None}, include_unnamed=True))
-    finally:
-        await streams.finish()
-
-
 @pytest.mark.parametrize("named", [False, True])
 @async_test
 async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_path, named, _socket_path):

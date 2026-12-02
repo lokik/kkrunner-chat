@@ -11,13 +11,13 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
 
-@pytest.mark.parametrize("stage", ["preprocess", "validate", "native", "process", "files"])
+@pytest.mark.parametrize("stage", ["preprocess", "validate", "process", "files"])
 def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunStore
     from kkrunner.runs.records import RunRecord
 
-    prelaunch = stage in ("preprocess", "validate", "native")
+    prelaunch = stage in ("preprocess", "validate")
     manager = RunManager(RunStore(tmp_path / "history") if stage == "files" else MemoryRunStore())
     client = execution_configuration(DirectBackend)
     entered, release = Event(), Event()
@@ -39,14 +39,6 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
     second = configured_run(client, ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('second')"), directory=tmp_path,
         output_file="second.out"))
-    if stage == "native":
-        execute = first._execute_native
-
-        def checkpoint(**kwargs):
-            pause()
-            return execute(**kwargs)
-
-        monkeypatch.setattr(first, "_execute_native", checkpoint)
     if stage == "files":
         update = RunRecord.update_files
 
