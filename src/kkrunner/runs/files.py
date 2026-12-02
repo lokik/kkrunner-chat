@@ -39,13 +39,12 @@ def acknowledge_receipt(record):
 def _historical_files(files, *, include_outputs=True):
     """Select literal restoration requests and their recorded content evidence."""
     captured = files.outputs.captured_at is not None
-    paths, versions = {}, {}
-    for entry in files.versioned_entries():
-        versions.setdefault(entry.local_path, entry.version)
+    paths, versions = {}, files.outputs.versions_by_path()
     result_paths, existing, directories = set(), set(), {}
 
     for entry in files.input_members:
-        if (version := entry.version) is not None:
+        if entry.version is not None:
+            versions.setdefault(entry.local_path, entry.version)
             paths.setdefault(entry.local_path, (entry.remote_path, False))
     if not captured and not paths:
         paths.update((entry.local_path, (entry.remote_path, True))
@@ -76,10 +75,8 @@ def _historical_files(files, *, include_outputs=True):
     for path, (remote, declared) in paths.items():
         try:
             info = os.stat(path)
-        except FileNotFoundError:
-            missing[path] = remote
-        except OSError:
-            if declared:
+        except OSError as exc:
+            if declared or isinstance(exc, FileNotFoundError):
                 missing[path] = remote
         else:
             if declared and not stat.S_ISREG(info.st_mode):
