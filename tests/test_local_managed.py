@@ -132,8 +132,9 @@ def test_monitor_preserves_protocol_diagnostic_when_status_fails(monkeypatch):
     assert calls == ["opaque-target-id"]
 
 
-@pytest.mark.parametrize("exit_mode", ["normal", "abrupt", "observer_crash"])
+@pytest.mark.parametrize("exit_mode", ["normal", "abrupt", "observer_crash", "kill_detached", "kill_attached"])
 def test_new_client_process_reopens_store_and_reconnects_to_running_calculation(tmp_path, exit_mode):
+    import signal
     import subprocess
 
     submit = """
@@ -158,14 +159,16 @@ run = Run.create(
     ExecutionSpec.from_declarations([sys.executable, '-u', '-c', command],
                                     directory=root, output_file='run.out',
                                     output_files=(root / 'answer.txt',)),
-    backend='kkrunner', tracked=manager, detached=True,
+    backend='kkrunner', tracked=manager, detached=mode != "kill_attached",
 )
 (root / 'run-id').write_text(run.id)
-if mode == 'observer_crash':
-    def crash(text, kind):
+if mode in ('observer_crash', 'kill_detached', 'kill_attached'):
+    def ready(text, kind):
         if 'started' in text:
-            os._exit(17)
-    run.add_output_listener(crash)
+            (root / 'observing').touch()
+            if mode == 'observer_crash':
+                os._exit(17)
+    run.add_output_listener(ready)
     run.run()
 else:
     run.submit()
@@ -173,13 +176,27 @@ else:
         os._exit(0)
 """
     reconnect = """
-import sys
+import sys, time
 from pathlib import Path
 from kkrunner import RunManager, RunState, RunStore
-root = Path(sys.argv[1])
+from kkrunner.backends import SupervisedBackend
+root, mode = Path(sys.argv[1]), sys.argv[2]
 manager = RunManager(RunStore(root / 'runs'))
 record = manager.store.get((root / 'run-id').read_text())
 assert record.execution.backend_id is not None
+if mode == 'kill_attached':
+    deadline = time.monotonic() + 10
+    while True:
+        facts, = SupervisedBackend.status([record.execution.backend_id])
+        if facts['state'] in ('finished', 'cancelled', 'failed') and not facts.get('output_pending'):
+            break
+        assert time.monotonic() < deadline, facts
+        time.sleep(.02)
+    assert facts['state'] == 'cancelled' and facts['return_code'] != 0
+    assert facts['error'] is None
+    assert not (root / 'answer.txt').exists()
+    assert manager.refresh([record])[0].state == RunState.CANCELLED
+    sys.exit(0)
 assert manager.refresh([record])[0].state == RunState.RUNNING
 run = manager.attach(record.id)
 (root / 'resume').touch()
@@ -192,13 +209,24 @@ assert (root / 'run.out').read_text().splitlines() == ['started', 'finished']
 assert (root / 'answer.txt').read_text() == '42'
 """
     try:
-        submitted = subprocess.run(
-            [sys.executable, "-c", submit, str(tmp_path), exit_mode],
-            capture_output=True, text=True, timeout=20,
-        )
-        assert submitted.returncode == (17 if exit_mode == "observer_crash" else 0), submitted.stderr
+        with subprocess.Popen([sys.executable, "-c", submit, str(tmp_path), exit_mode],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as submitted:
+            try:
+                if exit_mode.startswith("kill_"):
+                    deadline = time.monotonic() + 10
+                    while not (tmp_path / "observing").exists():
+                        assert submitted.poll() is None and time.monotonic() < deadline
+                        time.sleep(.02)
+                    submitted.kill()
+                _, error = submitted.communicate(timeout=20)
+                expected = -signal.SIGKILL if exit_mode.startswith("kill_") else 17 if exit_mode == "observer_crash" else 0
+                assert submitted.returncode == expected, error
+            finally:
+                if submitted.poll() is None:
+                    submitted.kill()
+                    submitted.wait(timeout=5)
         from kkrunner.runs.records import validate_run_id
         validate_run_id((tmp_path / "run-id").read_text())
-        subprocess.run([sys.executable, "-c", reconnect, str(tmp_path)], check=True, timeout=25)
+        subprocess.run([sys.executable, "-c", reconnect, str(tmp_path), exit_mode], check=True, timeout=25)
     finally:
         (tmp_path / "resume").touch()
