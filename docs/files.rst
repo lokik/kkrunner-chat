@@ -144,8 +144,8 @@ target filesystem needs staging and retrieval. The target's
 mapping determines whether that capability is used.
 
 Set ``FileMapping(shared_filesystem=True, local_root=..., remote_root=...)``
-when both roots refer to the same mounted files. Both transfer policies are
-forced to ``never``; input and result versions are captured locally, without
+when both roots refer to the same mounted files. Transfer policies are retained
+but do not apply; input and result versions are captured locally, without
 remote digest comparisons. Reservations include producer reads and writes in
 the mapped local namespace, including uncollected outputs. The backend still
 runs on the remote host. There is no separate copy for historical retrieval

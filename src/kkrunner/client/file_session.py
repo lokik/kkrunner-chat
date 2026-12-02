@@ -102,14 +102,11 @@ def map_submission(target, files, directory, mapping, local_root):
         path = mapped_path(entry.local_path)
         return entry if path == entry.remote_path else replace(entry, remote_path=path)
 
-    policy = ({} if file_transport.requires_file_transfer(target, shared_filesystem=mapping.shared_filesystem)
-              else dict(input_sync=FileSyncPolicy.NEVER, output_sync=FileSyncPolicy.NEVER))
     outputs = files.outputs
     files = replace(files, mapping=mapping, input_declarations=tuple(map(mapped, files.input_declarations)),
                     outputs=replace(outputs, declarations=tuple(map(mapped, outputs.declarations)),
                                     caches=tuple(map(mapped, outputs.caches)),
-                                    uncollected=tuple(map(mapped, outputs.uncollected))),
-                    **policy)
+                                    uncollected=tuple(map(mapped, outputs.uncollected))))
     return replace(directory, remote=mapped_path(directory.local)), files
 
 

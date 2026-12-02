@@ -59,8 +59,8 @@ mapping belongs to each run's ``ExecutionSpec.mapping``. The target directory an
 file footprint are resolved before reservation; uploads, output opening and
 submission start after reservation. Declare every read, write and cache;
 undeclared executable side effects cannot be protected by file reservations.
-For a workspace shared with the client (e.g. NFS), select ``input_sync="never"``
-and ``output_sync="never"``. Live FOLLOW is observation only. The backend
+For a workspace shared with the client (e.g. NFS), set
+``FileMapping(shared_filesystem=True, ...)``. Live FOLLOW is observation only. The backend
 writes stdout/stderr, and all output files are synchronized together at
 completion, never from streamed chunks.
 

@@ -80,7 +80,7 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     assert spec.files.input_sync is spec.files.output_sync is FileSyncPolicy.ALWAYS
     staging_directory, session = mapped_file_session(execution_configuration(target=SharedMount()), spec)
     declared_files = session.files
-    assert declared_files.input_sync is declared_files.output_sync is FileSyncPolicy.NEVER
+    assert declared_files.input_sync is declared_files.output_sync is FileSyncPolicy.ALWAYS
     request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
     session = attached_file_fixture(session.target, staged_files)
     assert request["directory"] == str(remote)
