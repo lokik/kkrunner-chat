@@ -9,9 +9,9 @@ from threading import Event
 import pytest
 
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
-from kkrunner.backends import DirectBackend
+from kkrunner.backends import DirectBackend, SupervisedBackend
 
-@pytest.mark.parametrize("stage", ["reservation", "preprocess", "validate", "process", "files"])
+@pytest.mark.parametrize("stage", ["reservation", "preprocess", "validate", "process", "files", "acknowledgement"])
 def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunStore
@@ -19,8 +19,11 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
 
     reserving = stage == "reservation"
     prelaunch = stage in ("reservation", "preprocess", "validate")
-    manager = RunManager(RunStore(tmp_path / "history") if stage == "files" else MemoryRunStore())
-    client = execution_configuration(DirectBackend)
+    acknowledging = stage == "acknowledgement"
+    manager = RunManager(RunStore(tmp_path / "history") if stage in ("files", "acknowledgement") else MemoryRunStore())
+    client = execution_configuration(SupervisedBackend if acknowledging else DirectBackend)
+    if acknowledging:
+        monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "state"))
     entered, release = Event(), Event()
 
     def pause(*args):
@@ -40,7 +43,22 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
         input_file=source, output_file="first.out"), tracked=manager, **options)
     second = configured_run(client, ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('second')"), directory=tmp_path,
-        output_file="second.out"))
+        output_file="second.out"), tracked=manager if acknowledging else False)
+    if acknowledging:
+        from kkrunner.targets import LocalTarget
+        original_call = LocalTarget.call
+        def acknowledge(target, operation, *args, **kwargs):
+            if operation.method == "acknowledge":
+                run = first if args[0] == first.backend_id else second
+                saved = manager.store.get(run.id)
+                assert saved.file_state == RunFileState.DONE and saved.execution.backend_id == args[0]
+                owner = manager.store.observation_lock(saved)
+                assert owner.acquire(blocking=False)
+                owner.release()
+                if run is first:
+                    pause()
+            return original_call(target, operation, *args, **kwargs)
+        monkeypatch.setattr(LocalTarget, "call", acknowledge)
     if stage == "files":
         update = RunRecord.update_files
 
@@ -75,10 +93,13 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
                 assert entered.wait(5)
             task = pool.submit(first.run, validate_inputs=pause if stage == "validate" else None)
             assert (attempting if reserving else entered).wait(5)
-            if not reserving:
+            if not reserving and not acknowledging:
                 owner = manager.store.observation_lock(first.record)
                 assert not owner.acquire(blocking=False)
             assert pool.submit(second.run).result(timeout=5).return_code == 0
+            if acknowledging:
+                assert manager.store.get(second.id).file_state == RunFileState.DONE
+                assert not task.done()
             if prelaunch and not reserving:
                 assert first.state is RunState.NEW
             if not reserving and (prelaunch or stage == "process"):

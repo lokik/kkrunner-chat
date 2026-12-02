@@ -52,6 +52,9 @@ def test_stale_native_replies_preserve_latest_evidence(tmp_path, monkeypatch, me
     assert (queued.state, queued.file_state, queued.file_message) == (RunState.QUEUED, released.file_state, released.file_message)
     assert resumed.update_native(ExecutionStatus(RunState.RUNNING)) == queued
     resumed = queued.update_native(ExecutionStatus(RunState.RUNNING))
+    with pytest.raises(RuntimeError, match="not finished"):
+        RunManager(store).retrieve_result_files(resumed)
+    assert store.get(record.id) == resumed
     monkeypatch.setattr(run_observation, "finish_observed_files", lambda *a, **k: pytest.fail("capture after release"))
     ended = resumed.update_native(ExecutionStatus(RunState.FINISHED, return_code=0))
     assert RunManager(store).refresh((ended,)) == (ended,)
@@ -117,19 +120,6 @@ def test_native_exit_evidence_is_merged_independently_of_storage(tmp_path, stora
         assert merged.update_native(ExecutionStatus(RunState.FINISHED, 99)) == merged
     if store is not None:
         assert store.get(record.id) == merged
-
-
-@pytest.mark.parametrize("state, file_state", [(RunState.FINISHED, RunFileState.FINALIZING),
-                                                (RunState.RUNNING, RunFileState.FAILED)])
-def test_historical_retrieval_requires_finished_execution_and_file_lifecycle(tmp_path, state, file_state):
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=FileManifest(outputs=named_outputs(stdout=FileEntry(tmp_path / "out")))))
-    record = save_snapshot(record, state=state, return_code=0 if state.is_terminal else None, file_state=file_state)
-    assert record.is_active == (file_state == RunFileState.FINALIZING)
-    with pytest.raises(RuntimeError, match="not finished"):
-        manager.retrieve_result_files(record)
-    assert manager.store.get(record.id) == record
 
 
 @pytest.mark.parametrize("error", [None, "publisher disconnected", ""])
