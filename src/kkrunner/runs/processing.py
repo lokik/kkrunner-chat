@@ -150,7 +150,7 @@ def complete_processing(record, process_result, *, publish=None):
     """Publish a completed attempt; interruption retains its processing claim."""
     if record.file_state == RunFileState.DONE:
         # The claim settled a cancelled calculation without starting processing.
-        return record, None, None
+        return record, captured_outcome(record), None
     result = error = None
     try:
         result = read_captured_result(record, process_result)

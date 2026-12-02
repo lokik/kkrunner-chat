@@ -257,9 +257,10 @@ class Run:
                 confirmed, result, file_error = complete_processing(
                     claimed, self._process_result, publish=self._set_file_state,
                 )
-
-            if record.is_active and not record.state.is_terminal and error is None:
-                result = captured_outcome(record)
+            elif confirmed.file_state == RunFileState.DONE or (
+                confirmed.is_active and not confirmed.state.is_terminal and error is None
+            ):
+                result = captured_outcome(confirmed)
             # Collection/processing errors take precedence over observation
             # errors, but stream closure alone must not hide an existing error.
             if file_error is not None and (
@@ -267,11 +268,9 @@ class Run:
                     or receipt is not None):
                 error = file_error
 
-            if confirmed.file_state == RunFileState.DONE:
-                result = captured_outcome(confirmed)
-            elif error is None:
-                if record.file_state == RunFileState.FAILED:
-                    error = RuntimeError(record.file_message or "Run file processing failed")
+            if error is None:
+                if confirmed.file_state == RunFileState.FAILED:
+                    error = RuntimeError(confirmed.file_message or "Run file processing failed")
                 elif record.file_state == RunFileState.POSTPROCESSED:
                     pending = ProcessingPending("Another observer processed this Run")
                 elif confirmed.state.is_terminal:

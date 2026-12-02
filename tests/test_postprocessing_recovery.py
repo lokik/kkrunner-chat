@@ -358,6 +358,9 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
             assert saved.file_message is None
             assert saved.finished_at is None
         assert saved.is_active == (not isinstance(error, Exception))
+        if manager:
+            # Collection is already complete regardless of the processor's outcome.
+            assert manager.collect_files(saved) == saved
     if manager:
         assert len(attempts) == 2 and attempts[0] == attempts[1]
         assert manager.retry_postprocessing(saved, lambda outcome: outcome.return_code) == 0
