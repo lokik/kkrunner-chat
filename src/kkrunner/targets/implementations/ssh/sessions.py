@@ -158,19 +158,16 @@ class SshSessionPool:
         # Application errors do not poison a healthy interpreter.
         return operation_reply_value(reply)
 
-    def _cancel(self, token):
+    def _cancel(self, *tokens):
         with _CHANGED:
-            if token not in self._pending:
-                return
-            session = self._pending.pop(token)
-            if session is not None:
-                session.abort()
+            for token in tokens:
+                if session := self._pending.pop(token, None):
+                    session.abort()
             _CHANGED.notify_all()
 
     def _detach(self):
         """Remove idle workers and signal outstanding requests under the lock."""
-        for token in tuple(self._pending):
-            self._cancel(token)
+        self._cancel(*self._pending)
         idle = [session for _, session in self._idle]
         self._idle.clear()
         return idle
@@ -210,10 +207,12 @@ def call_pooled(transport, operation, *args, rpc_timeout=None, **kwargs):
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kkrunner-ssh-timeout")
         future = executor.submit(pool._invoke, operation, args, kwargs, token)
         return future.result(timeout=rpc_timeout)
-    except FutureTimeoutError as exc:
-        raise TimeoutError(str(exc) or "SSH operation timed out") from exc
-    finally:
+    except BaseException as exc:
         pool._cancel(token)
+        if isinstance(exc, FutureTimeoutError):
+            raise TimeoutError(str(exc) or "SSH operation timed out") from exc
+        raise
+    finally:
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
 
@@ -222,9 +221,10 @@ async def call_pooled_async(transport, operation, *args, **kwargs):
     pool, token = _register_pooled(transport)
     try:
         return await asyncio.to_thread(pool._invoke, operation, args, kwargs, token)
-    finally:
+    except BaseException:
         # Also handles cancellation before the executor starts the request.
         pool._cancel(token)
+        raise
 
 
 def _expire_idle():
@@ -266,7 +266,6 @@ def close_pool(transport):
         if pool is None:
             return
         idle = pool._detach()
-        _CHANGED.notify_all()
     _dispose(idle)
 
 
@@ -275,7 +274,6 @@ def _close_all():
         pools = tuple(_POOLS.values())
         _POOLS.clear()
         idle = [session for pool in pools for session in pool._detach()]
-        _CHANGED.notify_all()
     _dispose(idle)
 
 
