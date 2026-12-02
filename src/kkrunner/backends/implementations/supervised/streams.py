@@ -237,14 +237,10 @@ class SupervisorStreams:
                         continue
                     # No await during iteration: published sizes and open
                     # sources are stable until this batch is sent.
-                    copied = False
                     for kind, offset, data in read_output_chunks(
                         paths, follower.offsets, self._spools, max_sizes=self._sizes, chunk_size=_CHUNK,
                     ):
                         writer.write(encode_frame(kind, data, offset=offset))
-                        copied = True
-                    if not copied:
-                        raise RuntimeError("Supervisor spool truncated")
                     continue
                 if self._terminal is not None:
                     # Observation facts belong to this connection, not the
