@@ -454,18 +454,14 @@ def collect_results(target, files, *, sync=True, digest_regular_files=True):
         raise RuntimeError("File finalization requires uncaptured output")
     if files.outputs.declarations is not None:
         raise ValueError("File collection requires materialized output membership")
-    local = not file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem)
     try:
-        if not local:
+        if file_transport.requires_file_transfer(target, shared_filesystem=files.shared_filesystem):
             files, error = _collect_remote_results(
                 target, files, policy=files.output_sync,
                 digest_regular_files=digest_regular_files,
             )
             if error is not None:
                 return files, error
-        if failure := files.outputs.first_failed_file:
-            error = FileNotFoundError if local else OSError
-            raise error(failure.availability_message or "File collection failed")
         from kkrunner.files.availability import snapshot_result_files
 
         files = snapshot_result_files(
