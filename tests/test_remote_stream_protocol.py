@@ -448,6 +448,8 @@ def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
 
         def kill():
             signals.append("kill")
+            process.stdout.feed_eof()
+            process.stderr.feed_eof()
             stopped.set()
 
         process = SimpleNamespace(
@@ -480,6 +482,50 @@ def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
             + ["kill", "reaped"]
         )
         assert len(timeouts) == (0 if already_closed else 1)
+
+    asyncio.run(check())
+
+
+def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch):
+    monkeypatch.setattr("kkrunner.targets.implementations.ssh.follow._EOF_GRACE", 0)
+
+    async def check():
+        frame = _PROTOCOL.encode("out", b"data")
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-c",
+            f"import sys; out=sys.stdout.buffer; out.write({STREAM_MAGIC!r}); "
+            f"out.write({frame!r} * 200000); out.flush()",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE, limit=1024,
+        )
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def output(*args, **kwargs):
+            entered.set()
+            await release.wait()
+
+        async def filled():
+            # Establish the regression condition: asyncio has paused the pipe.
+            await entered.wait()
+            while not process.stdout._paused:
+                await asyncio.sleep(.01)
+
+        observer = asyncio.create_task(follow_framed_command(process, output))
+        try:
+            await asyncio.wait_for(filled(), 5)
+            observer.cancel()
+            done, _ = await asyncio.wait((observer,), timeout=5)
+            assert observer in done, "SSH retirement blocked on stdout"
+            with pytest.raises(asyncio.CancelledError):
+                await observer
+            assert process.returncode is not None
+            assert process.stdout.at_eof() and process.stderr.at_eof()
+        finally:
+            if process.returncode is None:
+                process.kill()
+            release.set()
+            await asyncio.gather(observer, return_exceptions=True)
+            await asyncio.wait_for(process.communicate(), 5)
 
     asyncio.run(check())
 

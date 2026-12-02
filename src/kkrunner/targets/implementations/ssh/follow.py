@@ -5,6 +5,7 @@ from contextlib import suppress
 
 from kkrunner.remote.stream import StreamProtocolError, receive_frames
 from kkrunner.backends.contracts import ObservationUnavailable
+from kkrunner.backends.support.process import finish_owned_task
 
 
 _EOF_GRACE = 3
@@ -73,31 +74,28 @@ async def follow_framed_command(process, emit):
     except (StreamProtocolError, ObservationUnavailable) as exc:
         protocol_error = exc
     finally:
-        # Close the observer before cancelling readers so a full pipe cannot
-        # hold it alive. Reap even after malformed output or a writer error.
+        if not receiver.done() or receiver.cancelled() or receiver.exception() is not None:
+            async def discard():
+                # Stop callbacks before reading the rest of the same pipe.
+                receiver.cancel()
+                await asyncio.gather(receiver, return_exceptions=True)
+                while await process.stdout.read(65536):
+                    pass
+            readers[0] = asyncio.create_task(discard())
         try:
-            if (not waiting.done() and receiver.done()
-                    and (receiver.cancelled() or receiver.exception() is not None)):
-                # A failed receiver may have left stdout unread.
-                async def discard():
-                    while await process.stdout.read(65536):
-                        pass
-                readers.append(asyncio.create_task(discard()))
             if _close_control(process) and not waiting.done():
                 await asyncio.wait((waiting,), timeout=_EOF_GRACE)
         finally:
-            # Once EOF has had its chance, kill and reap the SSH observer.
-            # Do not add a second signal-and-wait policy.
+            if not waiting.done():
+                with suppress(ProcessLookupError):
+                    process.kill()
+            # Drain the pipes while reaping; wait() itself can depend on EOF.
+            cleanup = asyncio.gather(*readers, waiting, return_exceptions=True)
             try:
-                if not waiting.done():
-                    with suppress(ProcessLookupError):
-                        process.kill()
-                    await waiting
-            finally:
-                for task in readers:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*readers, waiting, return_exceptions=True)
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await finish_owned_task(cleanup)
+                raise
     if protocol_error is not None:
         diagnostic = diagnostics.decode("utf8", errors="replace").strip()
         detail = f"; remote transport diagnostic: {diagnostic}" if diagnostic else ""
