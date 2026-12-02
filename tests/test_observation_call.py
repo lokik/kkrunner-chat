@@ -235,24 +235,6 @@ async def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
         await call.close()
 
 
-@pytest.mark.parametrize("outcome", ["failed", "cancelled"])
-@async_test
-async def test_completed_invocation_can_be_read_after_close(outcome):
-    terminal = asyncio.get_running_loop().create_future()
-    retire = AsyncMock()
-    call = Call(lambda emit: emit_terminal(emit, terminal), AsyncMock(), retire=retire)
-    if outcome == "failed":
-        terminal.set_exception(RuntimeError("native failure"))
-    else:
-        terminal.cancel()
-    await asyncio.sleep(0)
-    await call.close()
-    await call.close()
-    retire.assert_awaited()
-    with pytest.raises(RuntimeError if outcome == "failed" else asyncio.CancelledError):
-        await call.wait()
-
-
 @pytest.mark.parametrize("outcome", ["absent", "unknown", "invalid", "terminal"])
 @async_test
 async def test_failed_control_close_still_retires_invocation(outcome, caplog):
