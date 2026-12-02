@@ -159,17 +159,21 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
             path.unlink()
         if name != "missing.dat":
             (remote / name).write_text("changed" if name == "verified.dat" else "original")
-        entries[name] = FileEntry(path, remote / name, optional=name in ("missing.dat", "denied.dos"), version=version)
+        entries[name] = FileEntry(path, remote / name, optional=name in ("missing.dat", "denied.dos"),
+            availability_state="available" if name == "existing.dat" else "pending", version=version)
+    (local / "alias").symlink_to(local, target_is_directory=True)
+    alias = replace(entries["verified.dat"], local_path=str(local / "alias/verified.dat"))
     files = FileManifest(input_declarations=None, input_members=(initial,),
-        outputs=named_outputs(tuple(entries[name] for name in names[1:]),
+        outputs=named_outputs((*[entries[name] for name in names[1:]], alias),
         stdout=entries["run.out"], captured_at="2026-10-13T08:00:00+00:00", concrete=True),
         mapping=FileMapping(local, remote))
     manager, record = _history(tmp_path, files)
     original_open, original_read, original_stream = os.open, queries.open_regular_file, SshTarget.call_stream
     batches = []
+    denied = True
 
     def open_source(path, *args, **kwargs):
-        if os.fsdecode(path) == str(remote / "denied.dos"):
+        if denied and os.fsdecode(path) == str(remote / "denied.dos"):
             raise PermissionError("cannot retrieve auxiliary")
         return original_open(path, *args, **kwargs)
 
@@ -190,7 +194,7 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
     assert batches == [(5, get_ident())]
     assert restored.files.input_members == (initial,)
     assert restored.files.outputs.versions_by_path() == record.files.outputs.versions_by_path()
-    outputs = {Path(entry.local_path).name: entry for entry in restored.files.outputs.entries}
+    outputs = {str(Path(entry.local_path).relative_to(local)): entry for entry in restored.files.outputs.entries}
     assert outputs["existing.dat"] == entries["existing.dat"]
     assert (local / "existing.dat").read_text() == "original"
     for name in ("run.out", "metadata-only"):
@@ -201,7 +205,29 @@ def test_historical_batch_preserves_confirmed_versions_and_independent_member_fa
         assert outputs[name].availability_state == "failed"
         assert message in outputs[name].availability_message
         assert not (local / name).exists()
+    aliased = outputs["alias/verified.dat"]
+    assert aliased.availability_state == "failed"
+    assert aliased.availability_message == outputs["verified.dat"].availability_message
     assert manager.store.get(record.id) == restored
+
+    existing = local / "verified.dat"
+    existing.write_text("external")
+    before = existing.stat()
+    (local / "run.out").unlink()
+    denied = False
+    (remote / "missing.dat").write_text("original")
+    retried = manager.retrieve_result_files(restored)
+    assert batches == [(5, get_ident()), (3, get_ident())]
+    assert existing.stat().st_ino == before.st_ino and existing.read_text() == "external"
+    assert (local / "run.out").read_text() == "original"
+    assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
+    assert {entry.local_path for entry in retried.files.outputs.entries if entry.availability_state == "failed"} == {
+        str(existing), alias.local_path}
+    existing.write_text("original")
+    retried = manager.retrieve_result_files(retried)
+    assert len(batches) == 2
+    assert all(entry.availability_state == "available" for entry in retried.files.outputs.entries)
+    assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
 
 
 @pytest.mark.parametrize("collision", [False, True])
@@ -334,52 +360,6 @@ def test_historical_wildcard_restores_frozen_canonical_members(tmp_path):
     assert {p.name: p.read_text() for p in (local / "actual").iterdir()} == {
         "part-a.dat": "part-a.dat", "part-b.dat": "part-b.dat", scratch.name: "local scratch"}
     assert not tuple((local / "changed").iterdir())
-
-
-def test_historical_alias_retry_preserves_existing_file(tmp_path, monkeypatch):
-    from kkrunner.files.transfer import send_archive
-
-    local, remote = paired_directories(tmp_path)
-    actual = local / "actual"
-    actual.mkdir()
-    (local / "alias").symlink_to(actual, target_is_directory=True)
-    path, alias = actual / "result[1].dat", local / "alias" / "result[1].dat"
-    entry = replace(_recorded(actual, remote, path.name), availability_state="available")
-    source = remote / path.name
-    source.write_text("changed")
-    second = replace(_recorded(actual, remote, "second.dat"), availability_state="available")
-    files = FileManifest(outputs=OutputFiles(declarations=None, members=(
-        entry, replace(entry, local_path=str(alias)), second),
-        captured_at="2026-12-01T00:00:00+00:00"), mapping=FileMapping(local, remote))
-    manager, record = _history(tmp_path, files, state=RunState.FAILED)
-    original_stream, attempts = SshTarget.call_stream, []
-
-    def download(target, operation, *args, **kwargs):
-        if operation.function is send_archive:
-            attempts.append(tuple(kwargs["files"]))
-        return original_stream(target, operation, *args, **kwargs)
-
-    monkeypatch.setattr(SshTarget, "call_stream", download)
-    restored = manager.retrieve_result_files(record)
-    assert len(attempts) == 1 and len(attempts[0]) == 2
-    first, alias_entry, independent = ordinary_outputs(restored.files.outputs)
-    assert first.availability_state == alias_entry.availability_state == "failed"
-    assert first.availability_message == alias_entry.availability_message
-    assert "expected digest" in first.availability_message
-    assert independent.availability_state == "available" and not path.exists()
-    path.write_text("external")
-    before = path.stat()
-    (actual / "second.dat").unlink()
-    retried = manager.retrieve_result_files(restored)
-    assert attempts[-1] == ("actual/second.dat",) and len(attempts) == 2
-    assert (actual / "second.dat").read_text() == "second.dat"
-    assert path.stat().st_ino == before.st_ino and path.read_text() == "external"
-    assert retried.files.outputs.versions_by_path() == restored.files.outputs.versions_by_path()
-    assert all(entry.availability_state == "failed" for entry in ordinary_outputs(retried.files.outputs)[:2])
-    path.write_text(path.name)
-    retried = manager.retrieve_result_files(retried)
-    assert len(attempts) == 2
-    assert all(entry.availability_state == "available" for entry in ordinary_outputs(retried.files.outputs))
 
 
 @pytest.mark.parametrize("state, route, failure", [

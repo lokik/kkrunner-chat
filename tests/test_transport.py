@@ -199,7 +199,13 @@ def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path
     assert not list(remote.rglob(".*.tmp"))
     if compression is None:
         assert query_target_files(target, [remote / "literal[1].dat"], digest=True)[str(remote / "literal[1].dat")]["digest"] == sent[str(remote / "literal[1].dat")]
-    versions = file_transport.get_files(target, download, remote, returned)
+    if compression is None:
+        from kkrunner.files.queries import discover_members
+        alias = tmp_path / "remote alias"
+        alias.symlink_to(remote, target_is_directory=True)
+        groups = target.call(Operation.standalone(discover_members), [("*.dat", "pattern")], root=str(alias))
+        assert str(alias / "literal[1].dat") in {path for group in groups for path, _ in group}
+    versions = file_transport.get_files(target, download, alias if compression is None else remote, returned)
     expected = {"first": b"content", "nested/back.dat": b"content", "copy": b"content",
                 second: b"other content"}
     assert set(versions) == {str(returned / name) for name in expected}

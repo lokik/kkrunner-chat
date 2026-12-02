@@ -84,49 +84,92 @@ def test_retry_preserves_processing_owner_and_native_outcome(tmp_path, monkeypat
     assert completed.file_failure_phase is None and completed.file_message is None
 
 
-@pytest.mark.parametrize("when, route", [("before", "retry"), ("during", "live"), ("during", "retry")])
-def test_processing_preserves_the_original_input_snapshot(tmp_path, when, route):
+@pytest.mark.parametrize("role, route, when", [
+    ("input", "retry", "before"), ("input", "attached", "during"), ("input", "retry", "during"),
+    ("file", "live", "during"), ("file", "retry", "before"),
+    ("directory", "retry", "before"), ("directory", "retry", "during"),
+])
+def test_processing_respects_captured_input_and_output_identity(tmp_path, role, route, when):
+    from kkrunner.files import FileState
     from kkrunner.runs.run import Run
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     source, output = tmp_path / "original.inp", tmp_path / "result.out"
-    source.write_bytes(b"original input")
-    output.write_bytes(b"captured result")
-    files = capture_output_fixture(FileManifest(input_declarations=None,
-        input_path=str(source), input_members=(FileEntry(source, version=FileVersion.capture(source)),),
-        outputs=named_outputs(stdout=FileEntry(output))))
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path,
-        files=files, processing_required=True))
-    record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-        file_state=RunFileState.READY, execution=record.execution.submitted("existing-backend"))
+    input_change = role == "input"
+    path = source if input_change else output
     seen = []
+
+    def change():
+        if role == "directory":
+            path.rmdir()
+            if when == "during":
+                path.write_text("not a directory")
+        elif when == "before":
+            path.unlink()
+        else:
+            path.write_text("changed by processor")
 
     def parse(outcome):
         seen.append(outcome)
-        assert outcome.input_file == (str(source) if when == "during" else None)
-        assert outcome.output_file == str(output)
+        if input_change:
+            assert outcome.input_file == (str(source) if when == "during" else None)
+            assert outcome.output_file == str(output)
+        else:
+            assert when == "during", "Changed capture reached processor"
         if when == "during":
-            source.write_bytes(b"replacement input")
-        return output.read_bytes()
+            change()
+        return output.read_bytes() if input_change else outcome
 
-    if route == "retry":
-        record = record.update_files(file_state=RunFileState.FAILED,
-            file_failure_phase=FailurePhase.POSTPROCESSING, file_message="earlier failure")
-        attempt = lambda: manager.retry_postprocessing(record.id, parse)[1]
+    if route == "live":
+        spec = ExecutionSpec.from_declarations(("sh", "-c", "echo original"), directory=tmp_path, output_file=output)
+        run = configured_run(execution_configuration(), spec, tracked=manager, process_result=parse)
+        attempt, run_id = run.run, run.id
     else:
-        attempt = Run(manager=manager, record=record, process_result=parse).wait
+        if role == "directory":
+            output.mkdir()
+            outputs = OutputFiles(declarations=(FileEntry(output, kind="tree"),))
+        else:
+            output.write_bytes(b"captured result")
+            outputs = named_outputs(stdout=FileEntry(output))
+        if input_change:
+            source.write_bytes(b"original input")
+        files = capture_output_fixture(FileManifest(outputs=outputs, **(
+            dict(input_declarations=None, input_path=str(source),
+                 input_members=(FileEntry(source, version=FileVersion.capture(source)),)) if input_change else {})))
+        assert files.outputs.state is FileState.CURRENT
+        record = manager.store.save(RunRecord.new(directory=tmp_path, files=files, processing_required=True))
+        record = save_snapshot(record, state=RunState.FINISHED, return_code=0, file_state=RunFileState.READY,
+                               **(dict(execution=record.execution.submitted("existing-backend")) if input_change else {}))
+        run_id = record.id
+        if route == "retry":
+            if input_change:
+                record = record.update_files(file_state=RunFileState.FAILED,
+                    file_failure_phase=FailurePhase.POSTPROCESSING, file_message="earlier failure")
+            attempt = lambda: manager.retry_postprocessing(record.id, parse)[1]
+        else:
+            attempt = Run(manager=manager, record=record, process_result=parse).wait
+
     if when == "before":
-        source.unlink()
+        change()
+    successful = input_change and when == "before"
+    if successful:
         assert attempt() == b"captured result"
     else:
-        with pytest.raises(RuntimeError, match="Original input changed during postprocessing"):
+        with pytest.raises(RuntimeError if when == "during" else ValueError,
+            match=("Original input changed during postprocessing" if input_change else
+                   "changed during postprocessing" if when == "during" else "unchanged captured files")):
             attempt()
-    assert len(seen) == 1
-    current = manager.store.get(record.id)
-    assert current.state == RunState.FINISHED and current.files == record.files
-    assert current.file_state == (RunFileState.POSTPROCESSED if when == "before" else RunFileState.FAILED)
-    if when == "during":
-        assert current.file_failure_phase == FailurePhase.POSTPROCESSING
+    assert len(seen) == int(input_change or when == "during")
+    saved = manager.store.get(run_id)
+    assert saved.state == RunState.FINISHED and saved.return_code == 0
+    assert saved.file_state == (RunFileState.POSTPROCESSED if successful else RunFileState.FAILED)
+    assert saved.files.outputs.captured_at is not None
+    if not successful:
+        assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
+    if route == "live":
+        assert run.record == saved
+    else:
+        assert saved.files == files
 
 
 def test_historical_retry_releases_global_locks_before_file_validation(tmp_path, monkeypatch):
@@ -328,69 +371,5 @@ def test_captured_file_read_does_not_require_a_run_record(tmp_path):
 
     with pytest.raises(CapturedResultUnavailable, match="changed during parsing"):
         read_captured_files(files, read, primary_only=True)
-
-
-@pytest.mark.parametrize("route, when, kind", [
-    ("live", "during", "file"), ("retry", "before", "file"),
-    ("retry", "before", "directory"), ("retry", "during", "directory"),
-])
-def test_processing_rejects_changed_captured_output(tmp_path, route, when, kind):
-    from kkrunner.files import FileEntry, FileManifest, FileState
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    path = tmp_path / "out"
-    seen = []
-
-    def change():
-        if kind == "directory":
-            path.rmdir()
-            if when == "during":
-                path.write_text("not a directory")
-        elif when == "before":
-            path.unlink()
-        else:
-            path.write_text("changed by processor")
-
-    def process(outcome):
-        seen.append(outcome)
-        assert when == "during", "Changed capture reached processor"
-        change()
-        return outcome
-
-    if route == "live":
-        spec = ExecutionSpec.from_declarations(
-            ("sh", "-c", "echo original"), directory=tmp_path, output_file=path)
-        run = configured_run(execution_configuration(), spec, tracked=manager, process_result=process)
-        attempt, run_id = run.run, run.id
-    else:
-        if kind == "directory":
-            path.mkdir()
-            files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(path, kind="tree"),)))
-        else:
-            path.write_text("original")
-            files = FileManifest(outputs=named_outputs(stdout=FileEntry(path)))
-        files = capture_output_fixture(files)
-        assert files.outputs.state is FileState.CURRENT
-        record = manager.store.save(RunRecord.new(directory=tmp_path, files=files, processing_required=True))
-        record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
-                               file_state=RunFileState.READY)
-        run_id = record.id
-        attempt = lambda: manager.retry_postprocessing(record.id, process)
-
-    if when == "before":
-        change()
-    with pytest.raises(RuntimeError if when == "during" else ValueError,
-                       match="changed during postprocessing" if when == "during" else "unchanged captured files"):
-        attempt()
-    assert len(seen) == int(when == "during")
-    saved = manager.store.get(run_id)
-    assert saved.state == RunState.FINISHED and saved.return_code == 0
-    assert saved.file_state == RunFileState.FAILED
-    assert saved.file_failure_phase == FailurePhase.POSTPROCESSING
-    assert saved.files.outputs.captured_at is not None
-    if route == "retry":
-        assert saved.files == files
-    else:
-        assert run.record == saved
 
 

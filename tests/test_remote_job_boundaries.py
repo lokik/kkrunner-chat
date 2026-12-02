@@ -40,12 +40,6 @@ def _fake_run(monkeypatch, execution, *args, **kwargs):
     return job
 
 
-def _refresh(job):
-    """Refresh through the owning Run and inspect committed native facts."""
-    job.refresh()
-    return job.record
-
-
 class _BackendExecution:
     """One controllable backend binding; the Run owns its lifecycle."""
 
@@ -78,10 +72,6 @@ class _BackendExecution:
 
     def close(self):
         return None, None, None
-
-
-def _configure(job, tmp_path):
-    return prepare_native_submission(job, {"directory": str(tmp_path)})
 
 
 @pytest.mark.parametrize("remote, code, download_fails", [
