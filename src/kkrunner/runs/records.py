@@ -287,8 +287,8 @@ class RunRecord:
         updates availability separately under its own ownership.
         """
         return self._update(lambda latest: latest._with_files(
-            files=files, file_state=file_state, file_failure_phase=file_failure_phase,
-            file_message=file_message,
+            files=None if files is self.files else files, file_state=file_state,
+            file_failure_phase=file_failure_phase, file_message=file_message,
         ))
 
     def _with_files(self, *, files=None, file_state=None, file_failure_phase=None,

@@ -297,27 +297,41 @@ def test_live_collection_reports_file_result_independently_of_exit(tmp_path, mis
     assert saved.file_failure_phase == (FailurePhase.DISCOVERY if missing else None)
 
 
-@pytest.mark.parametrize("state,pending,error,observed", [
+@pytest.mark.parametrize("state,pending,error,claim", [
     (RunState.RUNNING, False, None, False),
-    (RunState.UNKNOWN, False, "lost publisher", True),
+    (RunState.UNKNOWN, False, "lost publisher", False),
     (RunState.FINISHED, False, None, True),
+    (RunState.FINISHED, False, None, "failure"),
     (RunState.FINISHED, True, None, False),
 ])
-def test_file_publication_decision_controls_ownership(tmp_path, monkeypatch, state, pending, error, observed):
-    manager = RunManager(MemoryRunStore())
-    record = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path))
+def test_file_publication_decision_controls_ownership(tmp_path, monkeypatch, state, pending, error, claim):
+    store = RunStore(tmp_path / "runs")
+    record = store.save(RunRecord.new(directory=tmp_path))
     status = ExecutionStatus(state, output_pending=pending, file_error=error)
-    record = record.update_native(status)
-    acquire = manager.store.observation_lock
+    acquire = store.observation_lock
     calls = []
 
     def observation_lock(run):
         calls.append(run.id)
+        if claim == "failure":
+            raise OSError("file ownership unavailable")
         return acquire(run)
 
-    monkeypatch.setattr(manager.store, "observation_lock", observation_lock)
-    run_observation.apply_file_observation(record)
-    assert calls == ([record.id] if observed and state.is_terminal else [])
+    monkeypatch.setattr(store, "observation_lock", observation_lock)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "get", lambda *_: pytest.fail("Native merge already reads the owned record"))
+        if claim == "failure":
+            with pytest.raises(OSError, match="file ownership unavailable"):
+                run_observation.apply_file_observation(record, status=status)
+        else:
+            run_observation.apply_file_observation(record, status=status)
+    assert calls == ([record.id] if claim else [])
+    confirmed = store.get(record.id)
+    assert confirmed.state == state
+    if claim is True:
+        monkeypatch.setattr("kkrunner.runs.records.durable_write_json",
+                            lambda *_a, **_kw: pytest.fail("Unchanged manifest must not rewrite history"))
+        assert confirmed.update_files(files=confirmed.files).updated_at == confirmed.updated_at
     lock = acquire(record)
     assert lock.acquire(blocking=False)
     lock.release()
