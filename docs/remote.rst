@@ -78,7 +78,9 @@ do not consume RPC worker capacity. Configure the positive concurrency limit
 ``pool_size`` and ``pool_idle_seconds`` on ``SshTarget``.
 Portable code is immutable for the lifetime of a session: close the pool after
 reloading code. Explicitly closing the transport closes its shared pool;
-closing an individual client does not.
+closing an individual client does not. The first RPC response confirms that
+a new interpreter is usable; there is no separate startup timeout. An explicit
+``rpc_timeout`` bounds the complete synchronous RPC wait.
 
 The SSH transport selects native portable direct methods or generates an
 import-only wrapper for managed backend methods, then transfers the

@@ -267,7 +267,7 @@ def test_worker_retires_failed_installation_before_invocation(name, source, erro
         input=json.dumps(request) + "\n", text=True, capture_output=True,
     )
     assert completed.returncode != 0
-    assert completed.stdout.splitlines() == ["KKRUNNER_SESSION_1"]
+    assert not completed.stdout
     assert error in completed.stderr
 
 
@@ -313,14 +313,13 @@ def test_lost_or_invalid_rpc_reply_retires_worker_without_retry(loopback, monkey
 import json
 import os
 import sys
-print("KKRUNNER_SESSION_1", flush=True)
 for index, line in enumerate(sys.stdin):
     print({invalid!r} if index == 1 else json.dumps(
         {{"version": 1, "result": os.getpid()}}
     ), flush=True)
 """)
     first = loopback.call(operation, rpc_timeout=5)
-    with pytest.raises(ConnectionError, match="Invalid remote Python session response"):
+    with pytest.raises(ConnectionError, match="SSH RPC failed"):
         loopback.call(operation, rpc_timeout=5)
     assert loopback.call(operation, rpc_timeout=5) != first
 
@@ -340,8 +339,8 @@ def test_session_close_reaps_worker_that_does_not_exit_on_eof(monkeypatch):
 
 @pytest.mark.parametrize("failure, error, message", [
     ("spawn", OSError, "SSH unavailable"),
-    ("eof", ConnectionError, "Remote Python session did not start"),
-    ("greeting", ConnectionError, "Remote Python session did not start"),
+    ("eof", ConnectionError, "startup failure"),
+    ("invalid_reply", ConnectionError, "Invalid backend operation reply"),
 ])
 def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatch, failure, error, message):
     processes = []
@@ -358,7 +357,8 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
         with monkeypatch.context() as patch:
             patch.setattr(sessions.subprocess, "Popen", start_process)
             patch.setattr(sessions, "WORKER_SOURCE", {
-                "eof": "pass", "greeting": "print('wrong greeting', flush=True)",
+                "eof": "import sys; sys.stdin.readline(); print('startup failure', file=sys.stderr)",
+                "invalid_reply": "import sys; sys.stdin.readline(); print('not a reply', flush=True)",
             }.get(failure, "import time; time.sleep(30)"))
             with pytest.raises(error, match=message):
                 loopback.call(operation, rpc_timeout=5)
@@ -376,7 +376,7 @@ def test_failed_session_start_reaps_worker_and_allows_retry(loopback, monkeypatc
                 process.wait()
 
 
-@pytest.mark.parametrize("stage", ["spawn", "handshake"])
+@pytest.mark.parametrize("stage", ["spawn", "first_reply"])
 def test_cancelled_startup_reaps_worker(loopback, monkeypatch, tmp_path, stage):
     from threading import Event
 
@@ -395,7 +395,7 @@ def test_cancelled_startup_reaps_worker(loopback, monkeypatch, tmp_path, stage):
             raise AssertionError("Test did not release process startup")
         return process
 
-    if stage == "handshake":
+    if stage == "first_reply":
         monkeypatch.setattr(sessions, "WORKER_SOURCE",
                             f"from pathlib import Path; import time; Path({str(marker)!r}).touch(); time.sleep(30)")
     monkeypatch.setattr(sessions.subprocess, "Popen", start)

@@ -29,31 +29,14 @@ class _Session:
         self.process = subprocess.Popen(
             transport._command((*transport.python_command, "-u", "-c", WORKER_SOURCE)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            bufsize=-1,
         )
-
-    def handshake(self):
-        """Read the greeting after the process has become a cancellable lease."""
-        expired = threading.Event()
-
-        def expire():
-            expired.set()
-            self.abort()
-
-        threading.Thread(target=self._drain_stderr, daemon=True).start()
-        timer = threading.Timer(60, expire)
-        timer.daemon = True
-        timer.start()
+        self._stderr_reader = threading.Thread(target=self._drain_stderr, daemon=True)
         try:
-            greeting = self.process.stdout.readline()
-        finally:
-            # The watchdog must not survive the handshake and kill a reused lease.
-            timer.cancel()
-            timer.join()
-        if expired.is_set():
-            raise TimeoutError("Timed out starting remote Python session")
-        if greeting != b"KKRUNNER_SESSION_1\n":
-            raise ConnectionError("Remote Python session did not start: " + self.error_text())
+            self._stderr_reader.start()
+        except BaseException:
+            self.abort()
+            self.close()
+            raise
 
     def _drain_stderr(self):
         try:
@@ -64,24 +47,33 @@ class _Session:
         except (OSError, ValueError):
             pass
 
-    def error_text(self):
-        return self.diagnostics.decode("utf8", errors="replace").strip()
+    @property
+    def closed(self):
+        return self.process.stderr.closed
 
-    def invoke(self, message, missing):
+    def invoke(self, bundle, args, kwargs):
+        """Encode and exchange one request; retire an interrupted or failed exchange."""
+        (symbol,), definitions = bundle
+        missing = {name: source for name, source in definitions if name not in self.loaded}
+        message = operation_payload(
+            args, kwargs, definitions=list(missing.values()), function=symbol,
+        ) + b"\n"
         try:
             self.process.stdin.write(message)
             self.process.stdin.flush()
             line = self.process.stdout.readline()
-        except OSError as exc:
-            raise ConnectionError("Remote Python session lost: " + self.error_text()) from exc
-        if not line:
-            raise ConnectionError("Remote Python session closed: " + self.error_text())
-        try:
+            if not line:
+                raise EOFError("Remote Python session closed")
             reply = decode_operation_reply(line)
-        except RemoteOperationError as exc:
-            raise ConnectionError("Invalid remote Python session response") from exc
-        self.loaded.update(missing)
-        return reply
+            self.loaded.update(missing)
+            return reply
+        except BaseException as exc:
+            self.abort()
+            self.close()
+            if not isinstance(exc, (OSError, EOFError, RemoteOperationError)):
+                raise
+            detail = self.diagnostics.decode("utf8", errors="replace").strip()
+            raise ConnectionError(f"SSH RPC failed: {exc}" + (f": {detail}" if detail else "")) from exc
 
     def abort(self):
         """Interrupt a blocked request; never reuse this interpreter."""
@@ -98,6 +90,9 @@ class _Session:
             self.abort()
             process.wait()
         finally:
+            # Wait for the sole reader after the SSH process has exited.
+            if self._stderr_reader.ident is not None:
+                self._stderr_reader.join()
             for stream in (process.stdout, process.stderr):
                 with suppress(OSError, ValueError):
                     stream.close()
@@ -122,9 +117,8 @@ class SshSessionPool:
 
     def _invoke(self, operation, args, kwargs, token):
         session = None
-        reusable = False
         try:
-            (symbol,), definitions = operation_bundle(operation)
+            bundle = operation_bundle(operation)
             with _CHANGED:
                 _CHANGED.wait_for(lambda: token not in self._pending
                                   or len(self._active) < self.target.pool_size)
@@ -142,40 +136,17 @@ class SshSessionPool:
                         session.abort()
                         raise CancelledError()
                     self._pending[token] = session
-                try:
-                    session.handshake()
-                except Exception as exc:
-                    with _CHANGED:
-                        if token not in self._pending:
-                            raise CancelledError() from exc
-                    raise
-
-            with _CHANGED:
-                if token not in self._pending:
-                    raise CancelledError()
-            # Local encoding failure leaves the interpreter usable.
-            reusable = True
-            missing = {name: source for name, source in definitions if name not in session.loaded}
-            message = operation_payload(
-                args, kwargs, definitions=list(missing.values()), function=symbol,
-            ) + b"\n"
-            reusable = False
-            reply = session.invoke(message, missing)
-            reusable = True
-        except KeyboardInterrupt:
-            # A caller-thread interrupt can leave buffered pipe I/O unfinished.
-            reusable = False
-            if session is not None:
-                session.abort()
-            raise
+            reply = session.invoke(bundle, args, kwargs)
         finally:
             try:
+                if session is not None and session.closed:
+                    session = None
                 with _CHANGED:
                     # Removing cancellation ownership and returning the lease
                     # must be atomic, before it can be used by another request.
                     if token in self._pending:
                         del self._pending[token]
-                        if reusable:
+                        if session is not None:
                             self._idle.append((time.monotonic() + self.target.pool_idle_seconds, session))
                             session = None
                 if session is not None:
