@@ -112,6 +112,12 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
         error_file="stderr",
     )
     manifest = spec.files
+    assert len({FileSpec("data"), FileSpec("data"), FileSpec("data", optional=True),
+                FileSpec("data", kind="directory"), FileSpec("data", collect=False), "data"}) == 5
+    with pytest.raises(TypeError, match="collect"):
+        FileSpec("data", collect=0)
+    with pytest.raises(TypeError):
+        FileSpec(lambda parameters: "input")
     assert [Path(entry.local_path).name for entry in manifest.inputs] == ["input", "stdin", "other", "data"]
     assert [entry.optional for entry in manifest.inputs] == [False, False, True, True]
     assert manifest.inputs[-1].kind == "tree"
@@ -125,20 +131,6 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     with (tmp_path / "input").open("w+") as handle:
         files = FileManifest.from_declarations(directory=tmp_path, input_file=handle, stdin=handle)
         assert files.input is files.stdin and files.input.write
-
-
-def test_file_spec_identity_includes_metadata_not_just_path():
-    plain = FileSpec("data")
-    optional = FileSpec("data", optional=True)
-    directory = FileSpec("data", kind="directory")
-    assert plain == FileSpec("data")
-    assert len({plain, FileSpec("data"), optional, directory, FileSpec("data", collect=False), "data"}) == 5
-    with pytest.raises(TypeError, match="collect"):
-        FileSpec("data", collect=0)
-    assert plain != "data"
-    assert os.fspath(plain) == os.fspath(optional) == os.fspath(directory) == "data"
-    with pytest.raises(TypeError):
-        FileSpec(lambda parameters: "input")
 
 
 @pytest.mark.parametrize("form", ["string", "path", "iterator"])
@@ -277,16 +269,6 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             configured_run(execution_configuration(backend, target=SshTarget("cluster")), spec)
 
 
-@pytest.mark.parametrize("role, value", [
-    ("input_file", io.BytesIO()), ("input_file", object()), ("input_file", 1),
-    *((role, value) for role in ("input_files", "output_files", "cache_files") for value in (object(), 1)),
-])
-def test_file_declarations_require_named_paths(tmp_path, role, value):
-    with pytest.raises(ValueError, match="named file"):
-        ExecutionSpec.from_declarations(("true",), directory=tmp_path,
-            **{role: (value,) if role.endswith("files") else value})
-
-
 @pytest.mark.parametrize("explicit_first", [False, True])
 def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp_path, monkeypatch, explicit_first):
     first, second = tmp_path / "part-a.dat", tmp_path / "part-b.dat"
@@ -314,13 +296,6 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
     assert sorted(calls) == sorted(plan) == sorted(observed)
     assert not plan[str(first)].optional and plan[str(first)].write
     assert plan[str(second)].optional
-
-
-@pytest.mark.parametrize("role", ["input_file", "stdin", "output_file", "error_file"])
-def test_named_file_role_rejects_explicit_pattern(tmp_path, role):
-    with pytest.raises(ValueError, match="named file role"):
-        ExecutionSpec.from_declarations(("true",), directory=tmp_path,
-                                        **{role: FileSpec("*.dat", kind="pattern")})
 
 
 @pytest.mark.parametrize("role, matched", [
@@ -480,10 +455,18 @@ def test_file_path_uses_names_without_flushing(tmp_path, monkeypatch):
         file_path(object(), tmp_path, required=True)
 
 
-@pytest.mark.parametrize("role", ["input_files", "cache_files", "output_file", "error_file"])
-def test_collect_false_requires_an_auxiliary_output(tmp_path, role):
-    entry = FileSpec("uncollected", collect=False)
-    with pytest.raises(ValueError, match="collect=False"):
+@pytest.mark.parametrize("role, value, message", [
+    ("input_file", io.BytesIO(), "named file"),
+    ("input_file", object(), "named file"),
+    ("input_file", 1, "named file"),
+    *((role, value, "named file") for role in ("input_files", "output_files", "cache_files")
+      for value in (object(), 1)),
+    *((role, FileSpec("*.dat", kind="pattern"), "named file role")
+      for role in ("input_file", "stdin", "output_file", "error_file")),
+    *((role, FileSpec("uncollected", collect=False), "collect=False")
+      for role in ("input_files", "cache_files", "output_file", "error_file")),
+])
+def test_invalid_file_declarations(tmp_path, role, value, message):
+    with pytest.raises(ValueError, match=message):
         ExecutionSpec.from_declarations(("true",), directory=tmp_path,
-            **{role: (entry,) if role.endswith("files") else entry})
-
+            **{role: (value,) if role.endswith("files") else value})

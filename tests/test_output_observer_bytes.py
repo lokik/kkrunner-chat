@@ -12,7 +12,7 @@ from kkrunner.client.output import OutputObservers
 
 
 @pytest.mark.parametrize("warning_as_error", [False, True])
-def test_observer_failure_does_not_prevent_other_byte_listeners(warning_as_error, caplog):
+def test_observer_failure_and_listener_changes_do_not_interrupt_delivery(warning_as_error, caplog):
     import warnings
 
     received = []
@@ -20,26 +20,6 @@ def test_observer_failure_does_not_prevent_other_byte_listeners(warning_as_error
 
     def broken(text, kind):
         raise RuntimeError("listener failed")
-
-    observers.add(broken)
-    observers.add(lambda text, kind: received.append((text, kind)))
-    if warning_as_error:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", OutputObserverWarning)
-            observers.emit_bytes(b"first", "out")
-            observers.emit_bytes(b"second", "out")
-        assert "listener failed" in caplog.text
-    else:
-        with pytest.warns(OutputObserverWarning, match="listener failed") as caught:
-            observers.emit_bytes(b"first", "out")
-            observers.emit_bytes(b"second", "out")
-        assert len(caught) == 1
-    assert received == [("first", "out"), ("second", "out")]
-
-
-def test_listener_changes_apply_to_next_delivery():
-    received = []
-    observers = OutputObservers()
 
     def first(text, kind):
         received.append(("first", text))
@@ -53,13 +33,25 @@ def test_listener_changes_apply_to_next_delivery():
     def third(text, kind):
         received.append(("third", text))
 
+    observers.add(broken)
     observers.add(first)
     observers.add(second)
     observers.add(second)
     observers.remove(second)
-    observers.emit_bytes(b"one", "out")
-    observers.emit_bytes(b"two", "out")
-    observers.emit_bytes(b"three", "out")
+
+    def deliver():
+        for data in (b"one", b"two", b"three"):
+            observers.emit_bytes(data, "out")
+
+    if warning_as_error:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", OutputObserverWarning)
+            deliver()
+        assert "listener failed" in caplog.text
+    else:
+        with pytest.warns(OutputObserverWarning, match="listener failed") as caught:
+            deliver()
+        assert len(caught) == 1
     assert received == [
         ("first", "one"), ("second", "one"),
         ("second", "two"), ("third", "two"),

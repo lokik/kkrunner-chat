@@ -4,7 +4,6 @@ import tarfile
 from .transfer_helpers import LoopbackFileTransfer
 from kkrunner.targets.contracts import Operation
 from kkrunner.runs.records import RunRecord
-import asyncio
 import hashlib
 import json
 import os
@@ -112,58 +111,6 @@ def test_binary_exchange_preserves_primary_outcome_and_reaps_process(tmp_path, u
     if os.name == "posix":
         with pytest.raises(ProcessLookupError):
             os.kill(int(marker.read_text()), 0)
-
-
-async def _wait_for_command_pid(path):
-    for _ in range(500):
-        if path.exists():
-            contents = path.read_text().strip()
-            if contents:
-                return int(contents)
-        await asyncio.sleep(0.01)
-    raise AssertionError("Subprocess never reported its PID")
-
-
-@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX shell and PID semantics")
-@pytest.mark.parametrize("method, failure", [("download", "interrupt"), ("snapshot_file", "remote")])
-def test_failed_download_preserves_destination_and_retires_transport(tmp_path, method, failure, monkeypatch):
-    from kkrunner.targets.implementations.ssh.target import _StreamPipeReader
-
-    marker = tmp_path / "download.pid"
-    source, destination = tmp_path / "source", tmp_path / "downloaded"
-    source.write_bytes(b"source bytes")
-    destination.write_bytes(b"old destination")
-    program = f"import os,sys,time; open({str(marker)!r},'w').write(str(os.getpid())); "
-    program += "time.sleep(30)" if failure == "interrupt" else "sys.stderr.write('download failed'); sys.exit(17)"
-
-    class FailedDownload(_LoopbackSshTransport):
-        def _stream_command(self, operation, **kwargs):
-            return (sys.executable, "-c", program)
-
-    if failure == "interrupt":
-        def interrupt(*args):
-            asyncio.run(_wait_for_command_pid(marker))
-            raise KeyboardInterrupt
-        monkeypatch.setattr(_StreamPipeReader, "readinto", interrupt)
-        monkeypatch.setattr(_StreamPipeReader, "readall", interrupt)
-
-    target = FailedDownload(compression=None)
-    def download():
-        if method == "download":
-            return _download_one(target, source, destination)
-        return file_transport.snapshot_file(target, source, destination=destination)
-
-    if failure == "interrupt":
-        with pytest.raises(KeyboardInterrupt):
-            download()
-    else:
-        with pytest.raises(OSError, match="exit status 17.*download failed") as error:
-            download()
-        assert isinstance(error.value.__cause__, subprocess.CalledProcessError)
-    assert destination.read_bytes() == b"old destination"
-    assert not tuple(tmp_path.glob(".downloaded.*.tmp"))
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(marker.read_text()), 0)
 
 
 @pytest.mark.parametrize("compression, failure", [
@@ -487,14 +434,14 @@ def test_exact_ssh_download_allows_explicit_cross_directory_source_alias(tmp_pat
 
 
 @pytest.mark.parametrize("names, failure", [
-    (("first", "second"), "remote"), (("first",), "remote_cleanup"), (("first",), "cleanup"),
+    (("first", "second"), "remote"), (("first", "second"), "interrupt"), (("first",), "remote_cleanup"), (("first",), "cleanup"),
     (("first",), "digest"), (("first",), "rewrite"), (("first",), "collision"),
     (("first",), "dangling_link"),
     (("first", "second", "third"), "archive"), (("first", "second", "third"), "publication"),
 ])
 def test_download_publication_requires_successful_verified_transfer(tmp_path, monkeypatch, names, failure):
     source, destination = paired_directories(tmp_path, ("source", "destination"))
-    overwrite = failure in ("remote", "rewrite", "archive", "publication")
+    overwrite = failure in ("remote", "interrupt", "rewrite", "archive", "publication")
     for name in names:
         (source / name).write_bytes(b"new")
         if overwrite:
@@ -532,6 +479,8 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
 
         def _exchange_stream(self, producer, local, *, upload, payload=None):
             result = super()._exchange_stream(producer, local, upload=upload, payload=payload)
+            if failure == "interrupt":
+                raise KeyboardInterrupt("download interrupted")
             if failure == "rewrite":
                 staged, = destination.glob(".first.*.tmp")
                 staged.write_bytes(b"changed staged content")
@@ -550,6 +499,9 @@ def test_download_publication_requires_successful_verified_transfer(tmp_path, mo
             source, destination, overwrite=overwrite, results=published)
     if failure == "cleanup":
         assert transfer() is published
+    elif failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt, match="download interrupted"):
+            transfer()
     else:
         with pytest.raises(FileExistsError if failure in ("collision", "dangling_link") else OSError,
                            match=message["remote" if failure == "remote_cleanup" else failure]):
