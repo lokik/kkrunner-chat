@@ -6,7 +6,6 @@ import pytest
 
 from kkrunner import ExecutionSpec, RunManager, RunStore
 from kkrunner.files import FileEntry, FileManifest, OutputFiles
-from kkrunner.files.manifest import FileSyncPolicy
 from kkrunner.runs.conflicts import FileReference, conflicting_files, file_reference_overlaps, submission_conflicts
 
 
@@ -175,38 +174,6 @@ def test_conflict_scan_matches_target_filesystem_identity(tmp_path, filesystem):
     assert [other for other, _ in conflicting_runs(candidate, (first, second, third))] == expected
 
 
-def test_captured_file_references_preserve_literal_aliases_and_directory_members(tmp_path):
-    from dataclasses import replace
-
-    from kkrunner import RunFileState, RunState
-    from kkrunner.files.versions import FileVersion
-
-    actual = tmp_path / "actual"
-    actual.mkdir()
-    alias = tmp_path / "tree[1]"
-    alias.symlink_to(actual, target_is_directory=True)
-    input_tree = tmp_path / "input-tree"
-    input_tree.mkdir()
-    input_alias = tmp_path / "input-alias"
-    input_alias.symlink_to(input_tree, target_is_directory=True)
-    literal = input_alias / "data[1]"
-    actual_file = tmp_path / "actual-file"
-    literal.symlink_to(actual_file)
-    record = replace(
-        RunRecord.new(directory=tmp_path / "other", processing_required=True, files=FileManifest(input_declarations=None, input_members=(FileEntry(literal, version=FileVersion(None)),),
-            outputs=OutputFiles(declarations=None,members=(FileEntry(alias, kind="directory", availability_state="available"),),
-                                captured_at="2026-11-29T12:00:00+00:00"))),
-        state=RunState.FINISHED, file_state=RunFileState.READY,
-    )
-    for path, expected in ((alias / "child", True), (actual / "child", True),
-                           (literal, True), (input_tree, True), (input_tree / literal.name, True), (actual_file, True),
-                           (input_tree / "data1", False), (tmp_path / "other/data[1]", False)):
-        writer = RunRecord.new(directory=tmp_path, files=FileManifest(
-            outputs=OutputFiles(declarations=(FileEntry(path, kind="directory" if path == input_tree else "file"),))))
-        assert submission_conflicts(record, writer) == expected
-        assert submission_conflicts(writer, record) == expected
-
-
 @pytest.mark.parametrize("path, pattern, hidden, prefix, expected", [
     ("tree/a.dat", "tree/*.dat", False, False, True),
     ("tree/nested/a.dat", "tree/*.dat", False, False, False),
@@ -317,11 +284,21 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
     def versioned(name, **kwargs):
         return entry(name, version=FileVersion(None), **kwargs)
 
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    (tmp_path / "tree[1]").symlink_to(actual, target_is_directory=True)
+    (tmp_path / "input-dir").mkdir()
+    (tmp_path / "literal-dir").mkdir()
+    (tmp_path / "input-alias").symlink_to(tmp_path / "literal-dir", target_is_directory=True)
+    (tmp_path / "input-alias/data[1]").symlink_to(tmp_path / "actual-file")
     inputs = (versioned("input"), entry("input-dir", kind="directory", availability_state="available"),
-              entry("unused"))
-    files = FileManifest( input_declarations=inputs,
+              versioned("input-alias/data[1]"), entry("unused"))
+    # Before materialization, even a version on a declaration is not captured input evidence.
+    files = FileManifest(input_declarations=None if materialized else inputs,
+        input_members=inputs if materialized else (),
         outputs=named_outputs(
-            (versioned("output"), entry("missing-dir", kind="directory", availability_state="skipped")),
+            (versioned("output"), entry("tree[1]", kind="directory", availability_state="available"),
+             entry("missing-dir", kind="directory", availability_state="skipped")),
             uncollected=(versioned("scratch"),),
             caches=(entry("cache-dir", kind="directory"), entry("cache[1].dat", availability_state="available"),
                     FileEntry(remote_path="/remote/only")),
@@ -334,12 +311,16 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
                                                    shared_filesystem=filesystem == "shared"))
     record = replace(RunRecord.new(store=manager.store, directory=tmp_path, files=files, processing_required=True, **execution),
                      state=RunState.FINISHED, file_state=RunFileState.READY)
-    for name, expected in (("input", materialized), ("input-dir/child", True), ("unused", False),
+    for name, expected in (("input", materialized), ("input-dir/child", materialized), ("unused", False),
+                           ("input-alias/data[1]", materialized), ("literal-dir/data[1]", materialized),
+                           ("actual-file", materialized), ("literal-dir/data1", False),
                            ("output", True), ("stdout", True), ("scratch", False),
+                           ("tree[1]/child", True), ("actual/child", True), ("tree1/child", False),
                            ("missing-dir/child", False), ("cache-dir/child", True), ("cache[1].dat", True)):
         writer = RunRecord.new(store=manager.store, directory=tmp_path,
                                     files=FileManifest(outputs=OutputFiles(declarations=(FileEntry(tmp_path / name),), stdout_index=0)))
         assert submission_conflicts(record, writer) is expected
+        assert submission_conflicts(writer, record) is expected
         if filesystem != "local":
             remote_writer = RunRecord.new(store=manager.store,
                 directory=tmp_path / "other", target=SshTarget("peer"), remote_directory="/work",
@@ -347,7 +328,8 @@ def test_processing_reserves_only_selected_content_and_directory_members(tmp_pat
                     outputs=OutputFiles(declarations=(FileEntry(remote_path="/work/" + name),)),
                     mapping=FileMapping(tmp_path / "other", "/work", filesystem_id="fs")),
             )
-            remote_expected = expected and filesystem == "shared"
+            # Target namespace is lexical; aliases are resolved only for local paths.
+            remote_expected = expected and filesystem == "shared" and name not in ("actual-file", "actual/child", "literal-dir/data[1]")
             assert submission_conflicts(record, remote_writer) is remote_expected
 
 
