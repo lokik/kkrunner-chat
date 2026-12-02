@@ -56,6 +56,7 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path):
     from uuid import UUID
 
     repository = ProjectRepository(tmp_path / "projects")
+    assert repository.projects() == () and not repository.directory.exists()
     parent = repository.create("Parent", directory=tmp_path / "parent")
     (tmp_path / "child").symlink_to(tmp_path / "physical", target_is_directory=True)
     child = repository.create("Child", parent_id=str(UUID(parent.id)).upper(), directory=tmp_path / "child")
@@ -103,13 +104,6 @@ def test_repository_lock_serializes_generation_check_and_write(tmp_path):
     assert process.exitcode == 0
     assert finished.is_set()
     assert repository.project(project.id).name == "Worker"
-
-
-def test_empty_repository_listing_does_not_create_directory(tmp_path):
-    directory = tmp_path / "projects"
-    repository = ProjectRepository(directory)
-    assert repository.projects() == ()
-    assert not directory.exists()
 
 
 def test_forest_listing_serializes_with_hierarchy_changes(tmp_path):

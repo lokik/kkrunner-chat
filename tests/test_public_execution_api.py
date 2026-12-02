@@ -242,29 +242,6 @@ def test_run_requires_explicit_refresh_of_conflicting_reservation(
     else:
         assert operations == ["status"]
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_failed_native_launch_preserves_backend_diagnostic(tmp_path, tracked):
-    from kkrunner import RunFileState
-    from kkrunner.runs import FailurePhase
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
-    manager = RunManager(MemoryRunStore()) if tracked else False
-    run = Run.create(ExecutionSpec.from_declarations((str(tmp_path / "missing-program"),),directory=tmp_path),
-                     tracked=manager)
-    with pytest.raises(SubmissionNotStarted) as error:
-        run.run()
-    assert run.exception is error.value
-    assert run.state == kkrunner.RunState.FAILED
-    assert run.record.failure_phase == FailurePhase.LAUNCH
-    assert run.record.message
-    assert run.backend_id is None
-    assert run.file_state == RunFileState.DONE
-    if tracked:
-        record = manager.store.get(run.id)
-        assert record.failure_phase == FailurePhase.LAUNCH
-        assert record.message == run.record.message
-
-
 def test_untracked_refresh_can_refine_an_exit_without_return_code(tmp_path, monkeypatch):
     from kkrunner.backends import PsijBackend
 

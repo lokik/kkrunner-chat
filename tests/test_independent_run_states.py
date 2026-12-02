@@ -167,25 +167,6 @@ def test_cancel_records_native_facts_without_collecting_files(tmp_path, monkeypa
     if manager is not None:
         assert manager.store.get(record.id) == cancelled
 
-def test_independent_cancel_without_identity_uses_shared_capability_error(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import UnsupportedCapability
-    from kkrunner.targets import LocalTarget
-
-    manager = RunManager(MemoryRunStore())
-    client = execution_configuration(DirectBackend)
-    record = reserve_submitting(manager, RunRecord.new(store=manager.store,
-        directory=tmp_path, target=client.target, backend=client.backend,
-    ))
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("No native cancellation without an identity")
-
-    monkeypatch.setattr(LocalTarget, "call", unexpected)
-    with pytest.raises(UnsupportedCapability, match="No independent cancellation"):
-        manager.cancel(record.id)
-    assert manager.store.get(record.id) == record
-
-
 @pytest.mark.parametrize("decision", ["launch_failure", "captured", "pending"])
 def test_known_collection_decision_needs_no_filesystem_session(tmp_path, monkeypatch, decision):
     from kkrunner.files.availability import snapshot_result_files

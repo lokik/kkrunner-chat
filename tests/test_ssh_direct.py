@@ -165,7 +165,8 @@ def test_direct_ssh_rejects_merged_streams_before_staging(tmp_path):
 @pytest.mark.parametrize("valid, parallel", [
     (False, False), (True, True), (False, True),
 ])
-def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid, parallel):
+@pytest.mark.parametrize("local_execution", [False, True])
+def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid, parallel, local_execution):
     from kkrunner.backends.contracts import SubmissionNotStarted
     from kkrunner.backends.support.process import prepare_mpi
     from kkrunner.execution import FailurePhase
@@ -196,14 +197,24 @@ def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid
         mapping=FileMapping(local_root=local, remote_root=remote),
         **({"output_file": "out", "mpi_argv": mpi_argv, "mpi": launcher}
            if parallel else {"output_files": ("result.dat",)}))
-    run = configured_run(execution_configuration(DirectBackend, target=Target(isolated=True)), spec)
+    if local_execution:
+        from kkrunner import RunManager, MemoryRunStore
+        spec = ExecutionSpec.from_declarations(argv, directory=remote,
+            **({"output_file": "out", "mpi_argv": mpi_argv, "mpi": launcher}
+               if parallel else {"output_files": ("result.dat",)}))
+        manager = RunManager(MemoryRunStore())
+        run = configured_run(execution_configuration(DirectBackend), spec, tracked=manager)
+    else:
+        run = configured_run(execution_configuration(DirectBackend, target=Target(isolated=True)), spec)
     if valid:
         assert run.run().return_code == 0
-        assert (local / "out").read_text() == "parallel\n"
+        assert ((remote if local_execution else local) / "out").read_text() == "parallel\n"
     else:
-        with pytest.raises(SubmissionNotStarted, match=missing):
+        with pytest.raises(SubmissionNotStarted, match=missing) as error:
             run.run()
-        assert run.backend_id is None
+        assert run.exception is error.value and run.backend_id is None
+        if local_execution:
+            assert manager.store.get(run.id) == run.record
         if not parallel:
             assert run.record.failure_phase == FailurePhase.LAUNCH
             assert missing in run.record.message

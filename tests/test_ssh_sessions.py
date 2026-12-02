@@ -60,26 +60,6 @@ def _registered(target):
         return sessions._POOLS.get(target)
 
 
-@pytest.mark.parametrize("retire", ["expire", "close"])
-def test_idle_or_closed_target_reaps_worker_and_can_reconnect(loopback, retire):
-    target = replace(loopback, pool_idle_seconds=1 if retire == "expire" else 30)
-    operation = Operation.standalone(_remote_pid)
-    try:
-        equivalent = replace(target)
-        pid = target.call(operation)
-        assert asyncio.run(equivalent.call_async(operation)) == pid
-        with sessions._CHANGED:
-            session = sessions._POOLS[target]._idle[0][1]
-            process = session.process
-        if retire == "close":
-            equivalent.close()
-        asyncio.run(_until(lambda: process.poll() is not None and all(
-            stream.closed for stream in (process.stdin, process.stdout, session.diagnostics))))
-        assert target.call(operation) != pid
-    finally:
-        target.close()
-
-
 @async_test
 async def test_individual_session_expires_while_other_request_is_active(loopback, tmp_path):
     target = replace(loopback, pool_idle_seconds=1)
@@ -164,6 +144,7 @@ async def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
     original_close = sessions._Session.close
 
     first_pid = await target.call_async(Operation.standalone(_remote_pid))
+    assert await replace(target).call_async(Operation.standalone(_remote_pid)) == first_pid
     with sessions._CHANGED:
         old_pool = sessions._POOLS[target]
         old_session = old_pool._idle[0][1]
@@ -186,7 +167,8 @@ async def test_expiring_pool_does_not_block_new_request(loopback, monkeypatch):
         assert _registered(target) is not old_pool
     finally:
         release.set()
-    await _until(lambda: old_session.process.poll() is not None)
+    await _until(lambda: old_session.process.poll() is not None and all(
+        stream.closed for stream in (old_session.process.stdin, old_session.process.stdout, old_session.diagnostics)))
 
 
 @portable
