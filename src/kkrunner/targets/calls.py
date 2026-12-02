@@ -15,14 +15,15 @@ def validate_message(kind, data):
     if kind in ("started", "terminal"):
         if not isinstance(data, dict):
             raise StreamProtocolError("Invalid terminal frame outcome")
-        if kind == "terminal" and "state" not in data:
-            if not confirmed_response(data):
-                raise StreamProtocolError("Invalid terminal frame outcome")
-        else:
-            try:
-                RunState(data.get("state"))
-            except (TypeError, ValueError) as exc:
-                raise StreamProtocolError("Invalid terminal frame outcome") from exc
+        if kind == "terminal":
+            if "state" not in data:
+                if not confirmed_response(data):
+                    raise StreamProtocolError("Invalid terminal frame outcome")
+            else:
+                try:
+                    RunState(data.get("state"))
+                except (TypeError, ValueError) as exc:
+                    raise StreamProtocolError("Invalid terminal frame outcome") from exc
     elif kind not in ("out", "err") or not isinstance(data, bytes):
         raise StreamProtocolError("Invalid output message")
 

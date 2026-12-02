@@ -191,18 +191,20 @@ def test_terminal_reply_retires_pending_completion_and_subscription():
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("accepted", [False, True])
-@pytest.mark.parametrize("fails", [False, True])
-def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fails, monkeypatch):
+@pytest.mark.parametrize("state, fails", [
+    (None, False), (None, True), ("running", False), ("running", True),
+    ("not-a-native-state", True),
+])
+def test_submission_prefers_real_acceptance_over_invocation_result(state, fails, monkeypatch):
     async def exercise():
-        acceptance = {"state": "running", "remote_id": "job"}
+        acceptance = {"state": state, "remote_id": "job"}
         outcome = {"state": "failed"}
         failure = RuntimeError("invocation failed")
         ended = asyncio.Event()
 
         async def invoke(emit):
             try:
-                if accepted:
+                if state is not None:
                     await emit("started", acceptance)
                 if fails:
                     raise failure
@@ -219,7 +221,7 @@ def test_submission_prefers_real_acceptance_over_invocation_result(accepted, fai
 
             with monkeypatch.context() as patch:
                 patch.setattr(asyncio, "wait", unexpected)
-                if accepted:
+                if state is not None:
                     assert await call.wait(acceptance=True) == acceptance
                 elif fails:
                     with pytest.raises(RuntimeError) as error:
