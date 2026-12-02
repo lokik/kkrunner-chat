@@ -96,17 +96,18 @@ def _check_remote_request(tmp_path, selection, stream):
 
 
 def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
-    from kkrunner.files import FileSpec
+    from kkrunner.files import FileManifest, FileSpec
 
     spec = ExecutionSpec.from_declarations(
         ("true",),
         directory=tmp_path,
         input_files=("input", FileSpec("other", optional=True), FileSpec("other", optional=True),
+                     FileSpec("stdin", optional=True, write=True),
                      FileSpec("data", kind="directory", optional=True), None),
         output_files=("stdout", "stderr", "log", FileSpec("tree", kind="directory", collect=False), None),
         cache_files=(FileSpec("cache", optional=True), "required-cache", None),
         input_file="input",
-        stdin="stdin",
+        stdin=FileSpec("stdin", optional=True),
         output_file="stdout",
         error_file="stderr",
     )
@@ -115,10 +116,15 @@ def test_file_declaration_metadata_agrees_with_manifest(tmp_path):
     assert [entry.optional for entry in manifest.inputs] == [False, False, True, True]
     assert manifest.inputs[-1].kind == "tree"
     assert manifest.input is manifest.inputs[0] and manifest.stdin is manifest.inputs[1]
+    assert manifest.stdin.write
     assert [Path(entry.local_path).name for entry in manifest.outputs.entries] == ["stdout", "stderr", "log"]
-    assert ordinary_outputs(manifest.outputs)[0].kind == "file"
+    result, = ordinary_outputs(manifest.outputs)
+    assert result.kind == "file" and result.local_path == str(tmp_path / "log")
     assert manifest.outputs.uncollected[0].kind == "tree"
     assert [entry.optional for entry in manifest.outputs.caches] == [True, False]
+    with (tmp_path / "input").open("w+") as handle:
+        files = FileManifest.from_declarations(directory=tmp_path, input_file=handle, stdin=handle)
+        assert files.input is files.stdin and files.input.write
 
 
 def test_file_spec_identity_includes_metadata_not_just_path():

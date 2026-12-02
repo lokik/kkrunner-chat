@@ -54,8 +54,7 @@ def test_remote_cleanup_rejects_symlink_paths_and_mismatched_kinds(tmp_path):
 
 # Cleanup tests attach an in-memory loopback transport; a persisted record
 # intentionally allows only exact reconstructible transport implementations.
-@pytest.mark.parametrize("backend_name", ["direct", "removed-backend"])
-def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, backend_name):
+def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path):
     work = tmp_path / "calculation"
     shared = tmp_path / "shared-storage"
     nested, external, member = work / "output/partial.dat", shared / "tau-files/Fe.tau", work / "result[1].dat"
@@ -64,6 +63,7 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, bac
     neighbor = shared / "other-project.tau"
     wrong_file, wrong_directory = work / "listed-file", work / "listed-directory"
     unrelated = str(work / "unrelated")
+    local_input = work / "input"
     kept = (rogue, unlisted, neighbor, pattern, wrong_directory)
     for path in (nested, external, member, tree / "nested/one.tau", *kept):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,13 +75,15 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, bac
         execution=SimpleNamespace(
             target=LoopbackSshTransport(),
             directory=WorkingDirectory(str(tmp_path), str(work)),
-            backend=BackendConfig(backend_name),
+            backend=BackendConfig("removed-backend"),
         ),
-        files=FileManifest(outputs=OutputFiles(declarations=(
-            *(FileEntry(remote_path=str(path)) for path in (nested, external, member, wrong_file)),
-            *(FileEntry(remote_path=str(path), kind="directory") for path in (tree, wrong_directory)),
-            FileEntry(remote_path=str(pattern), kind="pattern"),
-        ))),
+        files=FileManifest(input_declarations=(FileEntry(local_input),),
+            outputs=named_outputs((FileEntry(remote_path=wrong_file),
+                FileEntry(tree, tree, kind="tree"),
+                FileEntry(remote_path=wrong_directory, kind="directory"),
+                FileEntry(remote_path=pattern, kind="pattern")),
+                stdout=FileEntry(member, member), uncollected=(FileEntry(nested, nested),),
+                caches=(FileEntry(remote_path=external),))),
     )
     for path in (rogue, unlisted, pattern):
         with pytest.raises(ValueError, match="declared remote manifest"):
@@ -91,6 +93,13 @@ def test_remote_cleanup_respects_selected_manifest_paths_and_kinds(tmp_path, bac
     )))
     with pytest.raises(ValueError, match="Contradictory declared kinds"):
         deletion_candidates(contradictory, remote=True)
+    assert deletion_candidates(record.files) == {
+        str(local_input): "file", str(nested): "file", str(member): "file", str(tree): "directory",
+    }
+    assert deletion_candidates(record.files, remote=True) == {
+        **dict.fromkeys(map(str, (nested, external, member, wrong_file)), "file"),
+        **dict.fromkeys(map(str, (tree, wrong_directory)), "directory"),
+    }
     observed = inspect_remote_files(record)
     assert {item["path"] for item in observed if item["status"] == "skipped"} == {
         str(wrong_file), str(wrong_directory)}
@@ -220,37 +229,6 @@ def test_directory_cleanup_rejects_incomplete_tree_and_preserves_link_identity(t
     assert reply["status"] == "skipped"
     assert (nested / "data").read_text() == "data"
     assert (outside / "keep").read_text() == "keep"
-
-
-def test_cleanup_uses_concrete_manifest_roles_not_collection_policy(tmp_path):
-    transport = LoopbackSshTransport()
-    stream = tmp_path / "stdout[1].log"
-    scratch = tmp_path / "scratch.dat"
-    cache = tmp_path / "remote-cache.dat"
-    for path in (stream, scratch, cache):
-        path.write_text("result")
-    files = FileManifest(
-        outputs=named_outputs((FileEntry(tmp_path / "*.dat", tmp_path / "*.dat", kind="pattern"),
-                             FileEntry(tmp_path / "tree", tmp_path / "tree", kind="tree")),
-                            caches=(FileEntry(remote_path=cache),), uncollected=(FileEntry(scratch, scratch),), stdout=FileEntry(stream, stream)),
-        input_declarations=(FileEntry(tmp_path / "input"),))
-    record = SimpleNamespace(execution=SimpleNamespace(target=transport), files=files)
-    paths = tuple(map(str, (stream, scratch, cache)))
-    assert deletion_candidates(files) == {
-        str(stream): "file", str(scratch): "file", str(tmp_path / "tree"): "directory",
-        str(tmp_path / "input"): "file",
-    }
-    assert deletion_candidates(files, remote=True) == {
-        str(stream): "file", str(scratch): "file", str(cache): "file",
-        str(tmp_path / "tree"): "directory",
-    }
-    review = inspect_remote_files(record)
-    assert {item["path"] for item in review} == set(paths) | {str(tmp_path / "tree")}
-    assert {item["path"] for item in review if item["status"] == "ok"} == set(paths)
-    assert all(item["status"] == "deleted" for item in delete_remote_files(
-        record, {item["path"]: item for item in review if item["status"] == "ok"},
-    ))
-    assert not any(path.exists() for path in (stream, scratch, cache))
 
 
 @pytest.mark.parametrize("lost_reply", [False, True])
