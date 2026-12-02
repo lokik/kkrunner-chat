@@ -154,19 +154,18 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
         from kkrunner.files.availability import capture_members
 
         versions = capture_members(
-            (entry for target, entry in plan.items() if target in input_targets),
+            (plan[target] for target in input_targets),
             sync=sync, digest_regular_files=digest_inputs, observed=observed,
             root=manifest.mapping.local_root if manifest.mapping is not None else None,
         )
         selected = ((entry, versions.get(entry.local_path))
-                    for target, entry in plan.items() if target in input_targets)
+                    for entry in map(plan.__getitem__, input_targets))
     else:
         # The named main input is also part of the immediate ExecutionOutcome.
         # None marks a requested digest until staging or observation supplies it.
         primary = None if digest_inputs else manifest.input
         digests = dict.fromkeys(
-            target for target, entry in plan.items() if target in input_targets
-            and entry.kind == "file" and (digest_inputs or (
+            target for target in input_targets if (entry := plan[target]).kind == "file" and (digest_inputs or (
                 primary is not None and (primary.local_path == entry.local_path or
                     primary.kind in ("tree", "directory")
                     and Path(entry.local_path).is_relative_to(primary.local_path))
@@ -183,8 +182,7 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
         # Only NEVER leaves input identities to be observed after staging.
         # Other policies already obtained every requested digest.
         observation_paths = [
-            target for target, entry in plan.items()
-            if target in input_targets and entry.kind == "file"
+            target for target in input_targets if plan[target].kind == "file"
         ] if verify else ()
         digest = digests if verify else {}
         if outputs.caches and manifest.output_sync != FileSyncPolicy.NEVER:
@@ -214,9 +212,9 @@ def _stage_inputs(endpoint, manifest, plan, input_targets, *, sync, digest_input
             else:
                 del plan[path]
         selected = (
-            (entry, FileVersion(fingerprint=None, digest=digests[target])
-             if entry.kind == "file" and digests.get(target) is not None else None)
-            for target, entry in plan.items() if target in input_targets
+            (plan[target], FileVersion(fingerprint=None, digest=digests[target])
+             if digests.get(target) is not None else None)
+            for target in input_targets if target in plan
         )
 
     # Every member is literal, including names with glob metacharacters

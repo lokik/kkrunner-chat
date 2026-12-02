@@ -342,7 +342,7 @@ def test_overlapping_input_declarations_materialize_and_observe_members_once(tmp
     with monkeypatch.context() as patch:
         patch.setattr(os, "lstat", observe)
         plan, input_targets, observed = materialize_inputs(session.files)
-    assert set(plan) == input_targets == {str(first), str(second)}
+    assert tuple(plan) == input_targets and set(plan) == {str(first), str(second)}
     assert sorted(calls) == sorted(plan) == sorted(observed)
     assert not plan[str(first)].optional and plan[str(first)].write
     assert plan[str(second)].optional

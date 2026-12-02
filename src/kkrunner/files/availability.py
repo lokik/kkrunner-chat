@@ -323,14 +323,11 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
     policy = manifest.input_sync if separate else FileSyncPolicy.NEVER
     local_root = None if is_local else Path(manifest.mapping.local_root)
 
-    declarations = [
-        (role, entry)
-        for role, entries in (
-            ("input", manifest.inputs),
-            ("cache", () if is_local else manifest.outputs.caches),
-        )
-        for entry in entries if entry is not None
-    ]
+    declarations = {
+        role: tuple(entry for entry in entries if entry is not None)
+        for role, entries in (("input", manifest.inputs),
+                              ("cache", () if is_local else manifest.outputs.caches))
+    }
     remote_root = None if is_local else manifest.mapping.remote_root
     map_source = None if is_local else cache(manifest.mapping.map_remote)
 
@@ -341,13 +338,13 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
 
     local, evidence = observations, None
     if local is None:
-        local = dict.fromkeys(local_request(entry) for _, entry in declarations
+        local = dict.fromkeys(local_request(entry) for entries in declarations.values() for entry in entries
                              if not separate or entry.kind == "pattern" or (
                                  entry.kind == "tree" and policy != FileSyncPolicy.NEVER))
         evidence = observe_members(local, root=local_root, reject_file_aliases=not is_local,
                                    digest=None if separate else False)
     # With no input transfer, cache-only trees can be selected at baseline capture.
-    remote = dict.fromkeys((entry.remote_path, entry.kind) for role, entry in declarations
+    remote = dict.fromkeys((entry.remote_path, entry.kind) for role, entries in declarations.items() for entry in entries
                            if separate and entry.kind == "tree" and (
                                role == "input" or policy != FileSyncPolicy.NEVER
                                or manifest.output_sync == FileSyncPolicy.NEVER))
@@ -355,38 +352,38 @@ def materialize_inputs(manifest, *, remote_target=None, separate=False, observat
 
     map_other = None if is_local else cache(partial(manifest.mapping.map_local, resolve=False))
 
-    plan = {}
-    input_targets = set()
+    plan, input_targets = {}, ()
+    for role, entries in declarations.items():
+        for entry in entries:
+            syntax = entry.kind
+            required = role == "input" and not entry.optional
+            local_members = local.get(local_request(entry), ())
+            remote_members = remote.get((entry.remote_path, syntax), ())
+            if syntax in ("file", "directory"):
+                if separate:
+                    local_members = ((entry.local_path, syntax),)
+                elif not local_members and required and not is_local:
+                    raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
+            elif required and not is_local and (not separate or policy != FileSyncPolicy.NEVER):
+                if syntax == "tree" and (
+                        not (local_members or remote_members)
+                        or policy == FileSyncPolicy.ALWAYS and not local_members):
+                    raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
+                if syntax == "pattern" and not local_members:
+                    raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
 
-    for role, entry in declarations:
-        syntax = entry.kind
-        required = role == "input" and not entry.optional
-        local_members = local.get(local_request(entry), ())
-        remote_members = remote.get((entry.remote_path, syntax), ())
-        if syntax in ("file", "directory"):
-            if separate:
-                local_members = ((entry.local_path, syntax),)
-            elif not local_members and required and not is_local:
-                raise FileNotFoundError(f"Shared input {entry.kind} does not exist: {entry.local_path}")
-        elif required and not is_local and (not separate or policy != FileSyncPolicy.NEVER):
-            if syntax == "tree" and (
-                    not (local_members or remote_members)
-                    or policy == FileSyncPolicy.ALWAYS and not local_members):
-                raise FileNotFoundError(f"Required input directory does not exist: {entry.local_path}")
-            if syntax == "pattern" and not local_members:
-                raise FileNotFoundError(f"Local input pattern did not match any files: {entry.local_path}")
-
-        # Destination-only directory members survive ALWAYS as optional
-        # inputs. Local and overlapping required declarations promote them
-        # through the same selection rule.
-        for observed, on_target in ((local_members, False), (remote_members, True)):
-            member_required = required and not (on_target and separate and policy == FileSyncPolicy.ALWAYS)
-            for path in select_members(
-                    plan, entry, observed, required=member_required, remote=on_target,
-                    by_target=not is_local, map_other=map_source if on_target else map_other,
-                    availability="pending" if separate else "available"):
-                if role == "input":
-                    input_targets.add(path)
+            # Destination-only directory members survive ALWAYS as optional
+            # inputs. Local and overlapping required declarations promote them
+            # through the same selection rule.
+            for observed, on_target in ((local_members, False), (remote_members, True)):
+                member_required = required and not (on_target and separate and policy == FileSyncPolicy.ALWAYS)
+                for _ in select_members(
+                        plan, entry, observed, required=member_required, remote=on_target,
+                        by_target=not is_local, map_other=map_source if on_target else map_other,
+                        availability="pending" if separate else "available"):
+                    pass
+        if role == "input":
+            input_targets = tuple(plan)
     return plan, input_targets, evidence
 
 
