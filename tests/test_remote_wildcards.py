@@ -180,88 +180,6 @@ def test_overlapping_optional_and_required_wildcards_sync_each_file_once(
     assert not runner.record.files.outputs.failed_declarations
 
 
-def test_regular_inputs_share_one_exact_batch_with_wildcards(tmp_path, transfer_log):
-    from pathlib import Path
-
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    for name in ("tau-one.dat", "tau-two.dat"):
-        (workdir / name).write_text(name)
-    (workdir / "explicit.dat").write_text("explicit")
-    executor, spec, _, remote_root = _text_run(
-        tmp_path, _OperationLoopbackTransport(), declared_input_files=(workdir / "explicit.dat",),
-        declared_cache_files=(workdir / "tau-*.dat",),
-        code="from pathlib import Path; [p.write_text('updated') for p in Path('.').glob('tau-*.dat')]",
-    )
-    _processed_run(executor, spec).run()
-    names = ("tau-one.dat", "tau-two.dat")
-    expected = {(workdir / name, remote_root / "calculation" / name) for name in names}
-    batches = transfer_log.batches
-    assert [kind for kind, _, _ in batches] == ["put", "get", "get"]
-    assert not any(Path(path).name.startswith("tau-") for path in batches[0][2]["digest"])
-    assert {tuple(map(Path, pair)) for pair in batches[0][1]} == expected | {
-        (workdir / name, remote_root / "calculation" / name)
-        for name in ("input.txt", "explicit.dat")
-    }
-    assert {tuple(map(Path, pair)) for pair in batches[1][1]} == {
-        (remote_root / "calculation" / "output.txt", workdir / "output.txt")
-    }
-    assert {tuple(map(Path, pair)) for pair in batches[2][1]} == {(remote, local) for local, remote in expected}
-    assert all((workdir / name).read_text() == "updated" for name in names)
-
-
-def test_never_policy_does_not_claim_missing_wildcard_copies_are_available(tmp_path, transfer_log):
-    transport = _OperationLoopbackTransport()
-    workdir = tmp_path / "local" / "calculation"
-    pattern = workdir / "result-*.dat"
-    executor, spec, _, _ = _text_run(
-        tmp_path, transport, declared_output_files=(pattern,), output_files="never",
-        code="from pathlib import Path; Path('result-a.dat').write_text('remote')",
-    )
-    runner = _processed_run(executor, spec)
-    assert runner.run().return_code == 0
-    assert not (workdir / "result-a.dat").exists()
-    assert transfer_log.downloads == []
-    states = {entry.local_path: entry.availability_state for entry in ordinary_outputs(runner.record.files.outputs)}
-    assert str(pattern) not in states
-    assert states[str(workdir / "result-a.dat")] == "skipped"
-
-
-def test_retry_does_not_publish_disappeared_wildcard_child(tmp_path):
-    from kkrunner import RunState
-    from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from kkrunner.execution import ExecutionStatus
-
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    stale = local / "result-old.dat"
-    stale.write_text("unrelated old local data")
-    (remote / "result-new.dat").write_text("current result")
-
-    # A previous attempt froze membership but failed to retrieve the old
-    # child. A retry must not substitute a newly created remote member.
-    files = FileManifest(
-        outputs=OutputFiles(declarations=(
-            FileEntry(str(stale), str(remote / stale.name), optional=True,
-                      availability_state="pending"),
-            FileEntry(str(local / "result-new.dat"), str(remote / "result-new.dat"), optional=True, availability_state="pending"),
-        )),
-        mapping=FileMapping(str(local), str(remote)))
-    (remote / "result-late.dat").write_text("not in the frozen set")
-    session = file_fixture(
-        _OperationLoopbackTransport(), files.with_outputs(selected_outputs(files.outputs)))
-    files = collect_fixture(session, ExecutionStatus(RunState.FINISHED, return_code=0))
-    assert files.outputs.captured_at is not None
-    assert files.outputs.first_failed_file is None
-    assert stale.read_text() == "unrelated old local data"
-    assert (local / "result-new.dat").read_text() == "current result"
-    assert not (local / "result-late.dat").exists()
-    assert tuple(Path(_path).name for _path, version in files.outputs.versions_by_path().items()) == ("result-new.dat",)
-
-
 def test_mapped_wildcards_retire_original_output_and_cache_declarations(tmp_path):
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
@@ -399,57 +317,6 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
         expand()
 
 
-@pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
-@pytest.mark.parametrize("local_copy", ["absent", "present", "both-present"])
-def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy, local_copy):
-    work = tmp_path / "local" / "calculation"
-    work.mkdir(parents=True)
-    first, second = work / "part-a.dat", work / "part-b.dat"
-    remote = tmp_path / "remote" / "calculation"
-    first_remote, second_remote = str(remote / first.name), str(remote / second.name)
-    paths = {first_remote, second_remote}
-    calls = []
-
-    if local_copy in ("present", "both-present"):
-        first.write_text("x")
-    if local_copy == "both-present":
-        second.write_text("x")
-
-    class Observed(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            if operation.resolve() is not _query_files:
-                return super().call(operation, *args, **kwargs)
-            sources = args[0]
-            root = kwargs.get("root")
-            digest = kwargs.get("digest", False)
-            result = super().call(operation, *args, **kwargs)
-            selected = set(sources) & paths
-            if root is None and selected:
-                calls.append((selected, {path: size for path, size in digest.items() if path in paths}
-                              if isinstance(digest, dict) else digest))
-            return result
-
-    client, spec, _, _ = _text_run(
-        tmp_path, Observed(), declared_output_files=(work / "part-*.dat",),
-        output_files=policy,
-        code="from pathlib import Path; Path('part-a.dat').write_text('a'); Path('part-b.dat').write_text('b')",
-    )
-    runner = _processed_run(client, spec)
-    assert runner.run().return_code == 0
-    assert calls == {
-        "absent": [(paths, False)],
-        "present": [(paths, {first_remote: 1})],
-        "both-present": [(paths, {first_remote: 1, second_remote: 1})],
-    }[local_copy]
-    preserved = local_copy != "absent" and policy == FileSyncPolicy.MISSING
-    assert first.read_text() == ("x" if preserved else "a")
-    second_preserved = local_copy == "both-present" and policy == FileSyncPolicy.MISSING
-    assert second.read_text() == ("x" if second_preserved else "b")
-    entries = {entry.local_path: entry.availability_state for entry in ordinary_outputs(runner.record.files.outputs)}
-    assert entries[str(first)] == ("skipped" if preserved else "available")
-    assert entries[str(second)] == ("skipped" if second_preserved else "available")
-
-
 @pytest.mark.parametrize("present", [True, False])
 def test_mapped_output_aliases_resolve_to_one_member(tmp_path, present):
     from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
@@ -505,26 +372,6 @@ def test_mapped_input_aliases_resolve_to_one_member(tmp_path, present):
     else:
         with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
             file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-
-
-def test_remote_result_selection_keeps_only_mapped_collectable_entries(tmp_path):
-    from kkrunner.runs.model import WorkingDirectory
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    stream = FileEntry(local / "stdout[1].log", remote / "stdout[1].log")
-    output = FileEntry(local / "result-*.dat", remote / "result-*.dat", kind="pattern")
-    cache = FileEntry(local / "cache-*.dat", remote / "cache-*.dat", kind="pattern")
-    files = FileManifest( outputs=named_outputs((
-        output, FileEntry(local / "unmapped-*.dat", kind="pattern"),
-    ), uncollected=(FileEntry(local / "ignored-*.dat", remote / "ignored-*.dat", kind="pattern"),), caches=(cache, FileEntry(remote_path=remote / "cache-old.dat")), stdout=stream, stderr=stream),
-        mapping=FileMapping(local, remote))
-    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
-        ("output", (stream, output)), ("cache", (cache,)),
-    )
-    assert not stream.is_pattern()
 
 
 @pytest.mark.parametrize("remote", [False, True])

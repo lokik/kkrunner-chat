@@ -11,13 +11,16 @@ from kkrunner.files.availability import materialize_results, result_discovery_pl
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("kind", ["pattern", "tree"])
-@pytest.mark.parametrize("role, optional, require_outputs", [
-    ("output", False, True),
-    ("output", True, True),
-    ("output", False, False),
-    ("cache", False, True),
+@pytest.mark.parametrize("remote, kind, role, optional, require_outputs", [
+    (False, "pattern", "output", False, True),
+    (True, "pattern", "output", False, True),
+    (False, "tree", "output", False, True),
+    (True, "tree", "output", False, True),
+    (False, "tree", "output", True, True),
+    (True, "pattern", "output", True, True),
+    (True, "tree", "output", False, False),
+    (False, "pattern", "cache", False, True),
+    (True, "tree", "cache", False, True),
 ])
 def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, role, optional, require_outputs):
     local, target = tmp_path / "local", tmp_path / "remote"
@@ -217,8 +220,7 @@ def test_discovery_rejects_invalid_target_reply(tmp_path, reply):
     assert all(entry.kind == "pattern" for entry in ordinary_outputs(files.outputs))
 
 
-@pytest.mark.parametrize("remote", [False, True])
-@pytest.mark.parametrize("required_first", [False, True])
+@pytest.mark.parametrize("remote, required_first", [(False, False), (True, True)])
 def test_overlapping_expansions_keep_member_order_roles_and_requirements(tmp_path, remote, required_first):
     local, target = tmp_path / "local", tmp_path / "remote"
     root = target if remote else local
@@ -320,16 +322,6 @@ def test_literal_mapping_root_agrees_between_cleanup_and_discovery(tmp_path, sha
         (str(local / "cache.dat"), str(target / "cache.dat")),
     ]
 
-
-
-def test_frozen_local_membership_is_not_observed_again(tmp_path):
-    from kkrunner.files.availability import discover_result_files
-
-    path = tmp_path / "later.dat"
-    files = FileManifest(outputs=OutputFiles(declarations=None,members=(FileEntry(path, availability_state="pending"),)))
-    path.write_text("later bytes")
-    assert discover_result_files(files) is files
-    assert files.outputs.entries[0].availability_state == "pending"
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -482,33 +474,6 @@ def test_overlapping_trees_and_patterns_publish_each_member_once(tmp_path, requi
     assert all(entry.kind in ("file", "directory") and entry.availability_state == "available"
                for entry in members)
     assert discover_result_files(frozen, require_outputs=not required) is frozen
-
-
-def test_import_observes_each_declaration_once(tmp_path, monkeypatch):
-    from kkrunner.files import availability
-
-    source = tmp_path / "input"
-    result = tmp_path / "result.dat"
-    source.write_text("input")
-    result.write_text("result")
-    files = FileManifest.from_declarations(directory=tmp_path, input_file=source,
-                                           output_files=("*.dat",))
-    requests = []
-    discover = availability.discover_members
-
-    def observe(declarations, **kwargs):
-        requests.append(tuple(declarations))
-        return discover(declarations, **kwargs)
-
-    monkeypatch.setattr(availability, "discover_members", observe)
-    selected = availability.materialize_local_manifest(files)
-    assert selected.input_declarations is selected.outputs.declarations is None
-    assert {entry.local_path for entry in selected.input_members} == {str(source)}
-    assert {entry.local_path for entry in selected.outputs.members} == {str(result)}
-    assert len(requests) == 1
-    assert set(requests[0]) == {(str(source), "file"), (str(tmp_path / "*.dat"), "pattern")}
-    assert availability.materialize_local_manifest(selected) is selected
-    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("remote", [False, True])

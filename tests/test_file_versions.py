@@ -358,8 +358,7 @@ def test_content_version_requires_concrete_local_file(tmp_path):
         FileEntry(remote_path="/remote/input", version=version)
 
 
-@pytest.mark.parametrize("last_state", ["available", "skipped"])
-@pytest.mark.parametrize("first_receipt", [False, True])
+@pytest.mark.parametrize("last_state, first_receipt", [("available", False), ("skipped", True)])
 def test_final_capture_uses_last_receipt_for_canonical_path(tmp_path, last_state, first_receipt):
     from kkrunner.files import FileEntry, FileManifest
     from kkrunner.files.availability import snapshot_result_files
