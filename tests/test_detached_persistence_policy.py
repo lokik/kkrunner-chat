@@ -1,3 +1,4 @@
+from tests._helpers import wait_until
 """Behavioral regression coverage for orthogonal persistence and detachment."""
 
 from kkrunner import MemoryRunStore
@@ -21,14 +22,6 @@ from kkrunner.targets.contracts import Operation
 from kkrunner.targets.implementations.ssh.rpc import live_payload, operation_command
 WORKER_SOURCE = operation_command(Operation.for_backend(DirectBackend, "stream"))[-1]
 
-
-def _eventually_exists(path, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if path.exists():
-            return True
-        time.sleep(0.05)
-    return path.exists()
 
 
 @pytest.mark.parametrize("raw_worker", [False, True])
@@ -58,12 +51,12 @@ gc.collect()
             if raw_worker:
                 client.stdin.write(live_payload((request,), {}))
                 client.stdin.flush()
-                assert _eventually_exists(started), "target child was not launched"
+                wait_until(started.exists, interval=.05, message="target child was not launched")
                 client.kill()
             assert client.wait(timeout=10) == (-9 if raw_worker else 0)
             assert not marker.exists()
             (tmp_path / "release").touch()
-            assert _eventually_exists(marker)
+            wait_until(marker.exists, interval=.05)
             assert marker.read_text() == "survived"
         finally:
             (tmp_path / "release").touch()
@@ -118,7 +111,7 @@ def test_stop_observation_respects_detachment(tmp_path, monkeypatch, backend, de
             assert run.state == RunState.FINISHED
             assert "finished" not in "".join(received)
             assert (tmp_path / "out.txt").read_text() == "ready\nfinished\n"
-    assert _eventually_exists(marker)
+    wait_until(marker.exists, interval=.05)
 
 
 @pytest.mark.parametrize("use_pidfd, cancel", [(False, False), (True, False), (False, True), (True, True)])

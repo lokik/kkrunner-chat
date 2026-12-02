@@ -1,3 +1,4 @@
+from tests._helpers import async_wait_until
 """End-to-end supervisor lifecycle tests, independent of the SSH transport."""
 
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams
@@ -365,13 +366,9 @@ async def test_preconnected_supervisor_respects_initial_subscription(tmp_path, m
     task = asyncio.create_task(remote_process_worker._run(spec))
     try:
 
-        async def launched():
-            while not marker.exists():
-                await asyncio.sleep(.01)
-
         # No FOLLOW request, no reading from the socket, and no deadline
         # in the production launch path. The program can already execute.
-        await asyncio.wait_for(launched(), 5)
+        await async_wait_until(marker.exists)
         reader, writer = await asyncio.open_unix_connection(sock=connection)
         try:
             received = {"out": bytearray(), "err": bytearray()}
@@ -428,10 +425,7 @@ async def test_supervisor_resumes_named_cursors_but_not_unrecorded_bytes(tmp_pat
             async def subscription(enabled):
                 writer.write(b"follow\n" if enabled else b"unfollow\n")
                 await writer.drain()
-                async def changed():
-                    while follower.enabled != enabled:
-                        await asyncio.sleep(.01)
-                await asyncio.wait_for(changed(), 5)
+                await async_wait_until(lambda: follower.enabled == enabled)
 
             frames = receive(reader)
             try:
@@ -521,20 +515,14 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
     def receipt():
         return mailbox.read_receipt(spec["receipt_id"])["status"]
 
-    async def completed():
-        while True:
-            facts = mailbox.read_receipt(spec["receipt_id"])
-            if facts and facts["status"]["state"] == "finished" and not facts["status"].get("output_pending"):
-                return facts["status"]
-            await asyncio.sleep(.01)
+    def completed():
+        facts = mailbox.read_receipt(spec["receipt_id"])
+        if facts and facts["status"]["state"] == "finished" and not facts["status"].get("output_pending"):
+            return facts["status"]
 
     try:
         if cancelled:
-            async def started():
-                while not (tmp_path / "started").exists():
-                    await asyncio.sleep(.01)
-
-            await asyncio.wait_for(started(), 5)
+            await async_wait_until((tmp_path / "started").exists)
             await asyncio.sleep(.1)
             reader, writer = await asyncio.open_unix_connection(_socket_path(spec))
             try:
@@ -554,7 +542,7 @@ async def test_supervisor_completion_with_backpressured_observer(tmp_path, monke
                 await asyncio.wait_for(task, 5)
             assert not reported and not Path(_socket_path(spec)).exists()
             return
-        native = (await asyncio.wait_for(completed(), 5) if detached
+        native = (await async_wait_until(completed) if detached
                   else await _wait_for_pending_exit(spec["receipt_id"]))
         remote_id = _remote_id(spec)
         assert native["state"] == expected
@@ -655,14 +643,10 @@ async def test_exited_process_with_open_output_pipe_reports_native_exit_and_pend
         expected_state = "finished" if exit_code == 0 else "failed"
         expected_phase = None if exit_code == 0 else "execution"
 
-        async def finishing():
-            while True:
-                facts = SupervisedBackend.status([remote_id])[0]
-                if facts["state"] == expected_state:
-                    return facts
-                await asyncio.sleep(.01)
-
-        facts = await asyncio.wait_for(finishing(), 5)
+        def finishing():
+            facts = SupervisedBackend.status([remote_id])[0]
+            return facts if facts["state"] == expected_state else None
+        facts = await async_wait_until(finishing)
         assert facts["return_code"] == exit_code
         assert facts["failure_phase"] == expected_phase
         assert facts["output_pending"] is True

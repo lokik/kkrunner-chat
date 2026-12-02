@@ -369,3 +369,20 @@ def paired_directories(tmp_path, names=("local", "remote")):
     first.mkdir()
     second.mkdir()
     return first, second
+
+
+def wait_until(predicate, *, timeout=5, interval=.01, message="Condition not reached"):
+    import time
+    deadline = time.monotonic() + timeout
+    while not (result := predicate()):
+        assert time.monotonic() < deadline, message
+        time.sleep(interval)
+    return result
+
+
+async def async_wait_until(predicate, timeout=5, *, interval=.01):
+    async def poll():
+        while not (result := predicate()):
+            await asyncio.sleep(interval)
+        return result
+    return await asyncio.wait_for(poll(), timeout)

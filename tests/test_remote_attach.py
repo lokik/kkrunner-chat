@@ -1,3 +1,4 @@
+from tests._helpers import wait_until
 from tests._helpers import named_outputs
 from tests._helpers import execution_configuration, configured_run
 from kkrunner.client.backend_execution import status_executions
@@ -31,14 +32,6 @@ def loopback_ssh(monkeypatch):
 def _executor(*, backend=SupervisedBackend):
     return execution_configuration(backend, target=SshTarget("loopback", python_command=(sys.executable,)))
 
-
-def _wait_for_state(runner, expected, timeout=5):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if runner.state == expected:
-            return
-        time.sleep(0.01)
-    pytest.fail(f"remote run did not reach {expected.value}; current state={runner.state.value}")
 
 
 @pytest.mark.parametrize("attach_after_exit", [False, True])
@@ -80,19 +73,15 @@ def test_remote_attach_replays_output_and_restores_stage_out(tmp_path, monkeypat
                 original.submit()
                 run = original.record
                 release.touch()
-                deadline = time.monotonic() + 10
-                while True:
+                def confirmed():
                     (_, status), = status_executions(run.execution)
-                    if status.state.is_terminal and not status.output_pending:
-                        break
-                    if time.monotonic() >= deadline:
-                        pytest.fail(f"Remote execution did not publish completion: {status}")
-                    time.sleep(.01)
+                    return status if status.state.is_terminal and not status.output_pending else None
+                status = wait_until(confirmed, timeout=10, message="Remote execution did not publish completion")
                 assert status.state == RunState.FINISHED and status.return_code == 0
             else:
                 original_result = pool.submit(original.run)
                 assert original_ready.wait(5)
-                _wait_for_state(original, RunState.RUNNING)
+                wait_until(lambda: original.state == RunState.RUNNING, message="Remote run did not reach running")
                 run = original.record
                 (_, status), = status_executions(run.execution)
 

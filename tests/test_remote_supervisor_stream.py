@@ -1,3 +1,4 @@
+from tests._helpers import async_wait_until
 """Regression tests for the transient supervisor FOLLOW service."""
 
 from kkrunner.targets import LocalTarget
@@ -81,10 +82,6 @@ def _registered(streams):
             if connection.offsets is not None]
 
 
-async def _wait_registered(streams):
-    while not _registered(streams):
-        await asyncio.sleep(0)
-
 
 @pytest.mark.parametrize("resume, merged, separate_directory, terminal", [
     (True, False, False, {"state": "failed", "return_code": 7}),
@@ -154,7 +151,7 @@ async def test_supervisor_replays_and_delivers_live_output(
             streams.socket_path, offsets, out, None if merged else err,
             paths=select_stream_paths({"out": output, "err": error}, include_unnamed=True),
         ))
-        await asyncio.wait_for(_wait_registered(streams), 2)
+        await async_wait_until(lambda: _registered(streams), timeout=2, interval=0)
         await streams.publish("out", b"after")
         expected = saved + b"after"
         assert output.read_bytes() == expected
@@ -195,11 +192,7 @@ async def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch, _
         writer.write(b"unfollow\n")
         await writer.drain()
 
-        async def wait_disabled():
-            while follower.enabled:
-                await asyncio.sleep(0)
-
-        await asyncio.wait_for(wait_disabled(), 2)
+        await async_wait_until(lambda: not follower.enabled, timeout=2, interval=0)
         release.set()
         await asyncio.wait_for(streams.finish({"state": "finished", "return_code": 0}), 2)
         assert [item async for item in receive(reader)] == [
@@ -220,7 +213,7 @@ async def test_terminal_drains_slow_client_and_closes_connection(tmp_path, monke
     reader, writer = await asyncio.open_unix_connection(streams.socket_path)
     writer.write(b'{"command":"observe","output":true,"offsets":{"out":0,"err":0}}\n')
     await writer.drain()
-    await asyncio.wait_for(_wait_registered(streams), 2)
+    await async_wait_until(lambda: _registered(streams), timeout=2, interval=0)
     reading, release = asyncio.Event(), asyncio.Event()
     original = streams._connect
 
@@ -361,11 +354,7 @@ async def test_supervisor_receiver_failure_does_not_close_owner_connection(tmp_p
         await streams.publish("out", b"before")
         await asyncio.wait_for(received.wait(), 2)
 
-        async def unsubscribed():
-            while follower.enabled:
-                await asyncio.sleep(0)
-
-        await asyncio.wait_for(unsubscribed(), 2)
+        await async_wait_until(lambda: not follower.enabled, timeout=2, interval=0)
         subscription.remove(listener)
         subscription.add(listener)
         await asyncio.sleep(0)

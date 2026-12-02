@@ -1,3 +1,4 @@
+from tests._helpers import wait_until
 """Cancellation of direct jobs using identity persisted across client restarts."""
 from kkrunner.runs.records import RunRecord
 import os
@@ -61,9 +62,7 @@ def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, lead
         else:
             outcome = DirectBackend.cancel(identity, timeout=0.05)
         assert outcome["state"] in ("cancelled", "running")
-        deadline = time.monotonic() + 5
-        while DirectBackend.status([identity])[0]["state"] == "running" and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_until(lambda: DirectBackend.status([identity])[0]["state"] != "running")
         assert DirectBackend.status([identity])[0]["state"] == "finished"
         assert DirectBackend.cancel(identity)["state"] == "finished"
         if persisted:

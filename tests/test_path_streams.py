@@ -1,3 +1,4 @@
+from tests._helpers import wait_until
 """Path-valued specs work without application-owned pre-opened handles."""
 
 from tests._helpers import capture_stream
@@ -136,10 +137,7 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
         run.submit()
         assert not observed
         if replay:
-            deadline = time.monotonic() + 5
-            while not (target_root / "started").exists():
-                assert time.monotonic() < deadline
-                time.sleep(.01)
+            wait_until((target_root / "started").exists)
         drive = run.wait
     elif subscription == "accepted":
         def drive():
@@ -150,12 +148,9 @@ def test_client_requests_named_output_only_for_a_listener(tmp_path, monkeypatch,
     with ThreadPoolExecutor(max_workers=1) as pool:
         observation = pool.submit(drive)
         try:
-            deadline = time.monotonic() + 5
-            while (not (target_root / "started").exists() if live else
-                   not (target_root / "stdout.txt").exists() or
-                   (target_root / "stdout.txt").read_bytes() != b"ready\n"):
-                assert time.monotonic() < deadline
-                time.sleep(.01)
+            wait_until(lambda: (target_root / "started").exists() if live else
+                       (target_root / "stdout.txt").exists() and
+                       (target_root / "stdout.txt").read_bytes() == b"ready\n")
             if subscription not in ("before", "accepted", "replay", "live"):
                 assert observed == []
             if subscription == "during":
