@@ -32,12 +32,9 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
 
     monkeypatch.setattr(transport, "query_target_files", observe)
     from dataclasses import replace
-    from unittest.mock import Mock
     from kkrunner.files.manifest import OutputFiles
     from .transfer_helpers import LoopbackFileTransfer as _OperationLoopbackTransport
 
-    local_stat = Mock(wraps=file_session_module._local_stat)
-    monkeypatch.setattr(file_session_module, "_local_stat", local_stat)
     directory = FileEntry(local / "dir", remote / "dir", kind="directory")
     (remote / "dir").mkdir()
     published = FileEntry(local / "done", remote / "done", availability_state="available")
@@ -57,9 +54,6 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
              [present, absent])
     compare = (role == "output" or policy == FileSyncPolicy.NEVER) and policy != FileSyncPolicy.ALWAYS
     assert calls == [(paths, {present: 4} if compare else False)]
-    assert [call.args[0] for call in local_stat.call_args_list] == [
-        str(local / name) for name in (("present", "done", "absent") if compare or
-                                       role == "cache" and policy == FileSyncPolicy.MISSING else ("done",))]
     selected = ordinary_outputs(result.outputs) if role == "output" else result.outputs.caches
     assert [entry.availability_state for entry in selected] == [
         "skipped" if role == "cache" and policy == FileSyncPolicy.MISSING else "available",

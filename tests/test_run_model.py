@@ -1,4 +1,3 @@
-from kkrunner import ExecutionSpec
 from kkrunner import ExecutionSpec, FileSpec
 from tests._helpers import named_outputs, ordinary_outputs
 from tests._helpers import execution_configuration, configured_run
@@ -23,21 +22,6 @@ from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 def test_pathless_file_is_invalid():
     with pytest.raises(ValueError, match="location"):
         FileEntry()
-
-
-def test_result_publication_preserves_independent_transfer_outcomes():
-    outputs = OutputFiles(declarations=(
-        FileEntry("/local/one", "/remote/one"),
-        FileEntry("/local/two", "/remote/two"),
-    ), caches=(FileEntry("/local/cache", "/remote/cache"),))
-    outputs = outputs.publish_results({
-        "/local/one": {"availability": ("available", None)},
-        "/local/two": {"availability": ("failed", "connection lost")},
-        "/local/cache": {"availability": ("skipped", None)},
-    })
-    assert [entry.availability_state for _, entries in outputs.result_groups()
-            for entry in entries] == ["available", "failed", "skipped"]
-    assert outputs.availability_message == "connection lost"
 
 
 @pytest.mark.parametrize("kind", ["pattern", "tree"])

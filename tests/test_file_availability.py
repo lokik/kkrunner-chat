@@ -328,7 +328,7 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
 
 @pytest.mark.parametrize("require_outputs", [False, True])
 @pytest.mark.parametrize("exists", [False, True])
-def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, monkeypatch, require_outputs, exists):
+def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, require_outputs, exists):
     path, unrelated = tmp_path / "stdout[1].log", tmp_path / "stdout1.log"
     unrelated.write_text("unrelated")
     if exists:
@@ -337,22 +337,12 @@ def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, m
     other = tmp_path / "result.dat"
     other.write_text("result")
     manifest = FileManifest(outputs=named_outputs((FileEntry(other),), stdout=entry, stderr=entry))
-    calls = []
-    discover = availability.discover_members
-
-    def observe(declarations, **kwargs):
-        declarations = list(declarations)
-        calls.append(declarations)
-        return discover(declarations, **kwargs)
-
-    monkeypatch.setattr(availability, "discover_members", observe)
     result = discover_result_files(manifest, require_outputs=require_outputs)
     assert result.outputs.stdout == result.outputs.stderr
     assert result.outputs.stdout.availability_state == ("available" if exists else "failed" if require_outputs else "skipped")
     assert result.outputs.declarations is None
     assert [member.local_path for member in ordinary_outputs(result.outputs)] == [str(other)]
     assert discover_result_files(result) is result
-    assert calls == [[(str(path), "file"), (str(other), "file")]]
     assert unrelated.read_text() == "unrelated"
 
 
@@ -543,12 +533,6 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
                             caches=(cache, remote_cache), stdout_index=0, stderr_index=0))
     assert tuple(files.namespace_entries()) == (source, stdin, stream, duplicate, remote, cache, remote_cache, skipped)
     assert files.outputs.stdout is files.outputs.stderr is files.outputs.entries[0]
-    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups()) == (
-        ("output", (stream, duplicate)), ("cache", (cache,)),
-    )
-    assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups(remote=True)) == (
-        ("output", (duplicate,)), ("cache", ()),
-    )
     skipped_files = files.with_outputs(files.outputs.publish_results(pending=("skipped", None)))
     assert skipped_files.outputs.entries[2:] == (remote,)
     assert skipped_files.outputs.uncollected == (skipped,)

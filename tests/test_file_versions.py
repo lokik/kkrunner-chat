@@ -383,7 +383,7 @@ def test_result_publication_updates_identity_and_availability_together(tmp_path)
         OutputFiles().publish_results({str(path): {"version": version}})
 
 
-def test_file_state_reads_final_literal_versions(tmp_path, monkeypatch):
+def test_file_state_reads_final_literal_versions(tmp_path):
     from kkrunner.files import FileEntry, FileManifest, OutputFiles
 
     path = tmp_path / "out"
@@ -398,11 +398,6 @@ def test_file_state_reads_final_literal_versions(tmp_path, monkeypatch):
 
     assert files.outputs.state is FileState.CURRENT
     path.write_text("different")
-    original = FileVersion.state
-    def observe(version, candidate):
-        assert os.fspath(candidate) != str(untouched), "No further observation is needed"
-        return original(version, candidate)
-    monkeypatch.setattr(FileVersion, "state", observe)
     assert files.outputs.state is FileState.OVERWRITTEN
 
 

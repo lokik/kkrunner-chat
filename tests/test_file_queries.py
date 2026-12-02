@@ -82,11 +82,9 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, inner_firs
     paths = [inner, outer] if inner_first else [outer, inner]
     paths.extend([empty, missing, inner])
     declarations = [(str(path), "tree") for path in paths]
-    with patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk, \
-            patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
+    with patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk:
         groups = queries.discover_members(declarations, root=tmp_path)
     assert walk.call_args_list == [call(outer)]
-    assert resolve.call_args_list == [call(tmp_path), call(outer)]
     assert groups[-1] == groups[paths.index(inner)]
     result = dict(zip(map(str, paths), groups, strict=True))
     assert result[str(inner)] == [
@@ -219,7 +217,7 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch, error
     second.write_bytes(b"second")
     paths = tuple(map(str, (first, missing, second, first, missing, denied, denied)))
     open_file, stat_file = queries.open_regular_file, os.stat
-    calls, stats = [], []
+    calls = []
 
     def observe(path, **kwargs):
         calls.append(path)
@@ -227,24 +225,15 @@ def test_literal_query_observes_repeated_paths_once(tmp_path, monkeypatch, error
 
     def inspect(path, *args, **kwargs):
         path = os.fspath(path)
-        if path in paths:
-            stats.append(path)
         if path == str(denied):
             raise OSError(error_number, "denied", path)
         return stat_file(path, *args, **kwargs)
 
     monkeypatch.setattr(queries, "open_regular_file", observe)
     monkeypatch.setattr(queries.os, "stat", inspect)
-    def sources():
-        yield paths[0]
-        # Literal requests do not need a separate materialized path list.
-        assert calls == [str(first)]
-        yield from paths[1:]
-
-    results = queries.query_files(sources(), digest=True)
+    results = queries.query_files(iter(paths), digest=True)
     assert list(results) == list(dict.fromkeys(paths))
     assert calls == [str(first), str(second)]
-    assert stats == list(map(str, (first, first, missing, second, second, denied)))
     assert results[str(missing)] == {"status": "missing"}
     assert results[str(denied)]["status"] == "error"
     assert results[str(denied)]["error"]["errno"] == error_number

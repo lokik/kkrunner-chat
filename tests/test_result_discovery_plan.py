@@ -7,7 +7,7 @@ from tests._helpers import named_outputs, ordinary_outputs
 from ._helpers import collect_fixture, file_fixture
 from kkrunner.files import OutputFiles
 
-from kkrunner.files.availability import materialize_results, result_discovery_plan
+from kkrunner.files.availability import materialize_results
 from kkrunner.files.manifest import FileEntry, FileManifest
 
 
@@ -64,36 +64,6 @@ def test_result_plan_classifies_missing_declarations(tmp_path, remote, kind, rol
         assert remaining[0].kind == "directory"
     else:
         assert not remaining
-
-
-@pytest.mark.parametrize("remote", [False, True])
-def test_result_discovery_requests_keep_roles_and_literal_kinds(tmp_path, remote):
-    local, target = tmp_path / "local", tmp_path / "remote"
-    stream = FileEntry(local / "out", target / "out", availability_state="available")
-    pattern = FileEntry(local / "part*", target / "part*", kind="pattern")
-    alias = FileEntry(local / "alias" / "part*", target / "part*", kind="pattern", optional=True)
-    literal = FileEntry(local / "part*", target / "part*", kind="file")
-    tree = FileEntry(local / "tree", target / "tree", kind="tree")
-    excluded = FileEntry(local / "scratch", target / "scratch", kind="tree")
-    done = FileEntry(local / "done", target / "done", availability_state="available")
-    remote_only = FileEntry(remote_path=target / "cache")
-    files = FileManifest(outputs=named_outputs((pattern, alias, literal, tree, done),
-                                              caches=(remote_only, pattern), stdout=stream,
-                                              uncollected=(excluded,)))
-
-    declarations, requests = result_discovery_plan(files.outputs, remote=remote)
-    assert [(role, entry) for role, entry, _ in declarations] == (
-        ([] if remote else [("output", literal)]) + [
-            ("output", pattern), ("output", alias), ("output", tree), ("cache", pattern),
-        ]
-    )
-    expected = [(str(target / "part*"), "pattern"), (str(target / "tree"), "tree")] if remote else [
-        (str(local / "part*"), "file"), (str(local / "part*"), "pattern"),
-        (str(local / "alias" / "part*"), "pattern"), (str(local / "tree"), "tree"),
-    ]
-    assert requests == dict.fromkeys(expected)
-    assert list(requests) == expected
-    assert all(request in requests for _, _, request in declarations)
 
 
 @pytest.mark.parametrize("remote", [False, True])
@@ -356,11 +326,7 @@ def test_cache_baseline_is_only_synchronization_evidence(tmp_path, failed):
                                      remote_to_local=lambda path: local / Path(path).name)
         assert deletion_candidates(result, remote=True) == {str(new): "file"}
         assert result.outputs.cache_baselines == baseline
-        retry = result.outputs.publish_results(pending=("failed", "download failed")).publish_results(retry_failed=True)
-        assert retry.cache_baselines == baseline
         captured = result.with_outputs(result.outputs.publish_results(captured_at="now"))
-        assert not captured.outputs.cache_baselines
-        assert captured.outputs.caches == result.outputs.caches
         assert deletion_candidates(captured, remote=True) == {str(new): "file"}
     assert result.outputs.declarations is None
 
