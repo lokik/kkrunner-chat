@@ -114,40 +114,49 @@ def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, overrid
     assert SupervisedBackend.recover(key, {}) is None
 
 
-def test_status_preserves_publication_during_liveness_probe(tmp_path, monkeypatch):
+@pytest.mark.parametrize("running", [None, False, True, "published"])
+def test_liveness_and_acknowledgement_preserve_confirmed_exit(tmp_path, monkeypatch, running):
     key = uuid4().hex
     handle = _handle(tmp_path, key)
+    active = status_reply(RunState.RUNNING)
     pending = status_reply(RunState.FINISHED, 0, output_pending=True)
     final = status_reply(RunState.FINISHED, 0)
-    remote_mailbox.publish_state(key, pending, handle)
-    def exited(self):
-        # Publication may complete during the identity probe.
-        remote_mailbox.publish_state(key, final, handle)
-        return False
-
-    monkeypatch.setattr(ProcessIdentity, "is_running", exited)
-    assert SupervisedBackend.status([handle]) == [final]
-
-
-def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_path, monkeypatch):
-    key = uuid4().hex
-    handle = _handle(tmp_path, key)
-    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
-    remote_mailbox.publish_state(key, status_reply(RunState.RUNNING), handle)
-    assert not SupervisedBackend.acknowledge(handle)
-    assert remote_mailbox.read_receipt(key)["status"]["state"] == "running"
-
-    pending = status_reply(RunState.FINISHED, 0, output_pending=True)
-    remote_mailbox.publish_state(key, pending, handle)
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False if running == "published" else running)
+    remote_mailbox.publish_state(key, active, handle)
     facts, = SupervisedBackend.status([handle])
-    assert facts["state"] == "finished"
-    assert facts["return_code"] == 0
-    assert facts["output_pending"] is False
-    assert facts["file_error"]
-    assert remote_mailbox.read_receipt(key)["status"] == pending
-    assert SupervisedBackend.acknowledge(handle)
-    assert remote_mailbox.read_receipt(key) is None
+    if running is False or running == "published":
+        assert facts["state"] == "unknown" and facts["return_code"] is None and facts["file_error"]
+    elif running is None:
+        assert facts == status_reply(RunState.UNKNOWN)
+    else:
+        assert facts == active
     assert not SupervisedBackend.acknowledge(handle)
+    assert remote_mailbox.read_receipt(key)["status"] == active
+
+    remote_mailbox.publish_state(key, pending, handle)
+    if running == "published":
+        def exited(self):
+            remote_mailbox.publish_state(key, final, handle)
+            return False
+        monkeypatch.setattr(ProcessIdentity, "is_running", exited)
+    facts, = SupervisedBackend.status([handle])
+    if running is False:
+        assert (facts["state"], facts["return_code"], facts["output_pending"]) == ("finished", 0, False)
+        assert facts["file_error"]
+        assert remote_mailbox.read_receipt(key)["status"] == pending
+        assert SupervisedBackend.acknowledge(handle)
+        assert remote_mailbox.read_receipt(key) is None
+    elif running == "published":
+        assert facts == final
+        monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: False)
+    else:
+        assert facts == pending
+        assert not SupervisedBackend.acknowledge(handle)
+    remote_mailbox.publish_state(key, final, handle)
+    assert SupervisedBackend.status([handle]) == [final]
+    assert SupervisedBackend.acknowledge(handle)
+    assert not SupervisedBackend.acknowledge(handle)
+    assert remote_mailbox.read_receipt(key) is None
 
 
 @pytest.mark.skipif(__import__("os").name != "posix", reason="POSIX supervisor")
