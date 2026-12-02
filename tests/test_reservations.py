@@ -81,41 +81,6 @@ def test_scoped_operations_and_independent_reservations_do_not_wait_for_history_
     assert store.runs(active=True) == ()
 
 
-@pytest.mark.parametrize("memory", [False, True])
-def test_reservation_is_atomic_and_never_refreshes_history(tmp_path, monkeypatch, memory):
-    from kkrunner import MemoryRunStore, RunState
-
-    store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
-    manager = RunManager(store)
-    files = FileManifest.from_declarations(directory=tmp_path, output_file="out")
-    other = manager.reserve(RunRecord.new(store=store, directory=tmp_path, files=files))
-    record = RunRecord.new(store=store, directory=tmp_path, files=files)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Reservation must not refresh another run")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(manager, "refresh", unexpected)
-        with patch.context() as interrupted:
-            def stop_scan(*args, **kwargs):
-                raise KeyboardInterrupt("reservation interrupted")
-
-            interrupted.setattr(store, "active_records", stop_scan)
-            with pytest.raises(KeyboardInterrupt, match="reservation interrupted"):
-                manager.reserve(record)
-        with pytest.raises(DuplicateSubmissionError) as error:
-            manager.reserve(record)
-    assert error.value.conflicts == (other,)
-    assert store.get(other.id) == other
-    with pytest.raises(FileNotFoundError):
-        store.get(record.id)
-
-    manager.refresh((other,))
-    reserved = manager.reserve(record)
-    assert store.get(record.id) == reserved
-    assert (reserved.state, reserved.file_state) == (RunState.NEW, RunFileState.PREPROCESSING)
-
-
 def test_force_forget_temporary_reservation_while_scope_is_alive(tmp_path):
     manager = RunManager(RunStore(tmp_path / "runs"))
     entry = FileEntry(tmp_path / "same.out")

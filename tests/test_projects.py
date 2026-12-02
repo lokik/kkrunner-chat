@@ -75,6 +75,23 @@ def test_repository_validates_parent_and_persists_declared_schema(tmp_path, monk
         child.id: {"schema_version": 2, "id": child.id, "generation": 1,
                    "name": "Child", "parent_id": parent.id, "directory": str(tmp_path / "child")},
     }
+    path = repository._json_path(child.id)
+    previous = path.stat()
+    assert repository.save(child) == child
+    assert (path.stat().st_ino, path.stat().st_mtime_ns) == (previous.st_ino, previous.st_mtime_ns)
+    edited = child.modify(name="Edited", parent_id=None, directory=tmp_path / "work")
+    newer = ProjectRepository(repository.directory).save(edited)
+    assert newer.generation == child.generation + 1
+    assert (newer.name, newer.parent_id, newer.directory) == (edited.name, edited.parent_id, edited.directory)
+    stale = child.modify(name="Stale")
+    with pytest.raises(ProjectConflictError) as error:
+        repository.save(stale)
+    assert error.value.current == newer
+    assert repository.save(edited, overwrite=True) == newer
+    overwritten = repository.save(stale, overwrite=True)
+    assert overwritten.generation == newer.generation + 1
+    assert (overwritten.name, overwritten.parent_id, overwritten.directory) == (stale.name, stale.parent_id, stale.directory)
+    assert set(repository.projects()) == {saved, overwritten}
 
 
 def test_repository_lock_serializes_generation_check_and_write(tmp_path):
@@ -142,6 +159,18 @@ def test_move_validates_parent_chain_and_rejects_cycles(tmp_path):
     # Detaching a child does not require checking any other project.
     detached = repository.save(moved.modify(parent_id=None))
     assert detached.parent_id is None
+    with pytest.raises(ProjectDeleteError, match="Root"):
+        repository.delete(root.id, expected_generation=root.generation)
+    _write_project(repository.directory, ROOT_A, parent_id=ROOT_B)
+    with pytest.raises(ProjectRepositoryError, match="missing parent"):
+        repository.projects()
+    with pytest.raises(ProjectDeleteError, match="child"):
+        repository.delete(detached.id, expected_generation=detached.generation)
+    repository.delete(grandchild.id, expected_generation=grandchild.generation)
+    with pytest.raises(KeyError):
+        repository.project(grandchild.id)
+    assert repository.project(detached.id) == detached
+    assert repository.project(ROOT_A).parent_id == ROOT_B
 
 
 def test_project_mutation_reports_hierarchy_lock_failure_without_writing(tmp_path, monkeypatch):
@@ -158,26 +187,6 @@ def test_project_mutation_reports_hierarchy_lock_failure_without_writing(tmp_pat
         repository.save(project.modify(name="Changed"))
     assert isinstance(exc.value.__cause__, PermissionError)
     assert repository.project(project.id) == project
-
-
-def test_delete_leaf_does_not_depend_on_unrelated_hierarchy_validity(tmp_path):
-    repository = ProjectRepository(tmp_path / "projects")
-    root = repository.create("Root")
-    parent = repository.create("Parent", parent_id=root.id)
-    leaf = repository.create("Leaf", parent_id=parent.id)
-    with pytest.raises(ProjectDeleteError, match="Root"):
-        repository.delete(root.id, expected_generation=root.generation)
-    # A broken, unrelated parent link must not prevent a safe leaf deletion.
-    _write_project(repository.directory, ROOT_A, parent_id=ROOT_B)
-    with pytest.raises(ProjectRepositoryError, match="missing parent"):
-        repository.projects()
-    with pytest.raises(ProjectDeleteError, match="child"):
-        repository.delete(parent.id, expected_generation=parent.generation)
-    repository.delete(leaf.id, expected_generation=leaf.generation)
-    with pytest.raises(KeyError):
-        repository.project(leaf.id)
-    assert repository.project(parent.id) == parent
-    assert repository.project(ROOT_A).parent_id == ROOT_B
 
 
 def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
@@ -198,32 +207,6 @@ def test_hierarchy_validation_is_not_limited_by_python_recursion_depth():
         validate_hierarchy(projects[:-1])
     with pytest.raises(ProjectRepositoryError, match="Duplicate project id"):
         validate_hierarchy((*projects, projects[0]))
-
-
-def test_project_generation_cas_noop_and_explicit_overwrite(tmp_path):
-    directory = tmp_path / "projects"
-    repository = ProjectRepository(directory)
-    parent = repository.create("Parent")
-    original = repository.create("Original")
-    path = repository._json_path(original.id)
-    previous = path.stat()
-    assert repository.save(original) == original
-    assert (path.stat().st_ino, path.stat().st_mtime_ns) == (previous.st_ino, previous.st_mtime_ns)
-    edited = original.modify(name="Renamed", parent_id=parent.id, directory=tmp_path / "work")
-    writer = ProjectRepository(directory)
-    saved = writer.save(edited)
-    assert saved.generation == original.generation + 1
-    assert (saved.name, saved.parent_id, saved.directory) == (edited.name, edited.parent_id, edited.directory)
-    stale = original.modify(name="Stale")
-    with pytest.raises(ProjectConflictError) as error:
-        repository.save(stale)
-    assert error.value.current == saved
-    assert repository.save(edited, overwrite=True) == saved
-    overwritten = repository.save(stale, overwrite=True)
-    assert overwritten.generation == saved.generation + 1
-    assert overwritten.name == "Stale"
-    assert overwritten.parent_id == stale.parent_id and overwritten.directory is None
-    assert set(repository.projects()) == {parent, overwritten}
 
 
 @pytest.mark.parametrize("fields", [
