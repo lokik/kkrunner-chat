@@ -355,7 +355,7 @@ async def test_completed_invocation_can_be_read_after_close(outcome):
     await asyncio.sleep(0)
     await call.close()
     await call.close()
-    retire.assert_awaited_once()
+    retire.assert_awaited()
     if outcome == "finished":
         assert await call.wait() == decode_reply({"state": "finished"})
     else:

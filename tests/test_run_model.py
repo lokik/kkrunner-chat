@@ -131,7 +131,7 @@ def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(
     spec = ExecutionSpec.from_declarations(
         ("unused",),
         directory=tmp_path,
-        input_file="input.dat", stdin=FileSpec("input.dat", optional=True),
+        stdin=FileSpec("input.dat", optional=True),
         input_files=(FileSpec("aux.dat", optional=True), FileSpec("input.dat", optional=True, write=True)),
         output_file="out",
         error_file="err",
@@ -139,7 +139,6 @@ def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(
     )
     manifest = spec.files
     assert manifest.stdin.local_path == str(tmp_path / "input.dat")
-    assert manifest.input is manifest.stdin
     assert manifest.stdin.write
     assert not manifest.stdin.optional
     assert tuple(entry.local_path for entry in manifest.inputs) == (
