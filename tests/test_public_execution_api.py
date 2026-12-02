@@ -682,3 +682,39 @@ def test_direct_run_does_not_touch_files_before_execution(tmp_path, operation):
         assert path.read_text() == "previous output"
 
 
+def test_fast_execution_does_not_postprocess_until_explicit_wait(tmp_path):
+    import sys
+
+    manager = RunManager(RunStore(tmp_path / "runs"))
+    processed = []
+    run = configured_run(execution_configuration(SupervisedBackend), 
+        ExecutionSpec.from_declarations([sys.executable, "-c", "pass"],directory=tmp_path),
+        tracked=manager, process_result=lambda outcome: processed.append(outcome) or 42,
+    )
+    run.submit()
+    assert run.backend_id is not None
+    assert processed == []
+    from kkrunner import RunFileState
+    assert manager.store.get(run.id).file_state not in (RunFileState.POSTPROCESSING, RunFileState.POSTPROCESSED)
+    assert run.wait() == 42
+    assert run.result == 42
+    assert len(processed) == 1
+    completed = manager.store.get(run.id)
+    assert completed.state == RunState.FINISHED
+    assert completed.file_state is RunFileState.POSTPROCESSED
+
+
+def test_listener_failure_does_not_change_successful_run(tmp_path):
+    from kkrunner.client.output import OutputObserverWarning
+
+    received = []
+    def broken(*args):
+        raise ValueError("observer failed")
+
+    run = Run.create(ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('ok')"), directory=tmp_path, output_file="out"))
+    run.add_output_listener(broken)
+    run.add_output_listener(lambda text, kind: received.append(text))
+    with pytest.warns(OutputObserverWarning, match="observer failed"):
+        assert run.run().return_code == 0
+    assert "".join(received) == (tmp_path / "out").read_text() == "ok\n"

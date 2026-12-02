@@ -736,3 +736,41 @@ def test_cleanup_freezes_inputs_but_protects_current_cache(tmp_path):
     assert excluded(str(late_cache))
     assert not excluded(str(late_input))
 
+
+@pytest.mark.parametrize("argv, mpi_argv, error", [
+    (None, None, ValueError), ((), None, ValueError), (("",), None, ValueError),
+    (("true",), (), ValueError), (("true",), ("",), ValueError),
+    ((b"program",), None, TypeError), (("program",), (b"mpi",), TypeError),
+])
+def test_execution_spec_requires_nonempty_string_commands(tmp_path, argv, mpi_argv, error):
+    with pytest.raises(error):
+        ExecutionSpec.from_declarations(argv, mpi_argv=mpi_argv, directory=tmp_path)
+
+
+def test_execution_specs_can_share_a_file_plan():
+    from kkrunner import ExecutionSpec, FileMapping, FileManifest
+
+    plan = FileManifest.from_declarations(input_files="input.dat")
+    first = ExecutionSpec(("serial",), files=plan)
+    second = ExecutionSpec(("parallel",), files=plan, mpi=4)
+    assert first.files is second.files is plan
+    with pytest.raises(TypeError, match="files"):
+        ExecutionSpec(("program",), files={})
+    with pytest.raises(TypeError, match="mapping"):
+        ExecutionSpec.from_declarations(("true",),mapping={"local_root": "/local"})
+
+
+def test_file_path_uses_names_without_flushing(tmp_path):
+    from kkrunner.files.paths import file_path
+
+    class Named:
+        name = "output.dat"
+        def flush(self):
+            pytest.fail("Resolving a name must not flush a borrowed file")
+
+    assert file_path(Named(), tmp_path, required=True) == str(tmp_path / "output.dat")
+    assert file_path(Path("subdir/result.dat"), tmp_path) == str(tmp_path / "subdir/result.dat")
+    assert file_path(None, tmp_path, required=True) is None
+    assert file_path(object(), tmp_path) is None
+    with pytest.raises(ValueError, match="named file"):
+        file_path(object(), tmp_path, required=True)

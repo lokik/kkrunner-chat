@@ -221,3 +221,12 @@ def test_kernel_identity_agrees_with_direct_start_ticks():
     assert identity.start_time == int(fields[19])
 
 
+@pytest.mark.parametrize("name", [b"normal", b"a name with spaces", b"name) with (parentheses)",
+                                  "výpočet".encode("utf-8"), b"invalid\xff) name"])
+def test_proc_stat_parser_preserves_field_positions(tmp_path, name):
+    path = tmp_path / "stat"
+    fields = ["S", "1", "42", "42"] + ["0"] * 15 + ["12345"]
+    path.write_bytes(b"42 (" + name + b") " + (" ".join(fields) + "\n").encode("ascii"))
+    assert read_proc_stat(path) == fields
+    with pytest.raises(FileNotFoundError):
+        read_proc_stat(tmp_path / "missing")
