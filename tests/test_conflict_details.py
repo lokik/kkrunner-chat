@@ -144,8 +144,6 @@ def test_reservations_preserve_literal_and_expanded_path_semantics(
     tmp_path, left_kind, left, right_kind, right, expected,
 ):
     from kkrunner import MemoryRunStore
-    from kkrunner.runs import DuplicateSubmissionError
-
     manager = RunManager(MemoryRunStore())
 
     def record(kind, name):

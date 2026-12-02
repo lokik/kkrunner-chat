@@ -7,8 +7,6 @@ from dataclasses import replace
 
 import pytest
 
-from ._helpers import save_snapshot
-
 from kkrunner.runs import CorruptRunRecord, ExecutionMetadata, RunRecord, WorkingDirectory
 from kkrunner.runs.records import _RUN_RECORD_SCHEMA_VERSION
 from kkrunner.targets import LocalTarget

@@ -1,5 +1,4 @@
 """Memory and disk stores share identity rules, not persistence."""
-from kkrunner.runs import observation as run_observation
 from tests._helpers import reserve_submitting
 from ._helpers import input_version
 from tests._helpers import execution_configuration, configured_run
@@ -21,11 +20,13 @@ from kkrunner.runs import DuplicateSubmissionError, RunRecord
 
 @pytest.mark.parametrize("memory", [False, True])
 def test_record_owner_is_not_serialized(tmp_path, memory):
+    import json
+
     store = MemoryRunStore() if memory else RunStore(tmp_path / "runs")
     record = store.save(RunRecord.new(store=store, directory=tmp_path))
     assert store.get(record.id).store is store
     assert store.runs()[0].store is store
-    restored = RunRecord.from_dict(record.to_dict())
+    restored = RunRecord.from_dict(json.loads(json.dumps(record.to_dict())))
     assert restored == record and restored.store is None
     other = MemoryRunStore()
     assert other.save(restored).store is other
