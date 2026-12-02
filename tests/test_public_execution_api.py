@@ -71,7 +71,6 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
 
     caller, threads, seen, accepted = get_ident(), {}, [], []
     delivered = []
-    notified_records = []
     captured = []
     manager = RunManager(RunStore(tmp_path / "runs")) if tracked else None
     output = tmp_path / "out"
@@ -90,11 +89,10 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
             raise error
         return "parsed" if kind == "parsed" else None
 
-    def completed(result):
+    def completed(record, result):
         threads['complete'] = get_ident()
-        delivered.append(result)
+        delivered.append((record, result))
         if manager is not None:
-            notified_records.append(manager.store.get(run.id))
             assert not manager.conflicts(candidate)
         # A completion callback cannot accidentally enter observation again.
         with pytest.raises(RuntimeError, match="observation already completed"):
@@ -138,7 +136,7 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
     assert run.result is result
     assert run.exception is exception
     assert run.record is record
-    assert delivered == [result]
+    assert delivered == [(record, result)]
     assert exception is (error if kind == "error" else None)
     if callback_fails:
         assert "Completion observer failed" in caplog.text
@@ -155,7 +153,6 @@ def test_observation_result_and_callback_belong_to_one_attempt(tmp_path, tracked
         assert record.file_state == (kkrunner.RunFileState.DONE if kind == "raw" else kkrunner.RunFileState.POSTPROCESSED)
     if tracked:
         assert record.finished_at is not None
-        assert notified_records == [record]
         assert manager.store.get(run.id) == record
 
 

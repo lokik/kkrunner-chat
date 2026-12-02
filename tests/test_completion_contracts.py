@@ -106,14 +106,17 @@ def test_claimed_processing_retains_its_snapshot_when_native_facts_refine(tmp_pa
         return outcome
 
     if retry:
-        result = manager.retry_postprocessing(ready, process)
+        completed, result = manager.retry_postprocessing(ready, process)
     else:
-        run = Run(manager=manager, record=ready, process_result=process)
+        delivered = Mock()
+        run = Run(manager=manager, record=ready, process_result=process, callback=delivered)
         result = run.wait()
-        assert run.exception is None
+        completed, delivered_result = delivered.call_args.args
+        assert delivered_result is result and delivered.call_count == 1 and run.exception is None
     assert attempts == [result]
     assert result.state == RunState.FINISHED and result.return_code is None
     saved = manager.store.get(record.id)
+    assert completed == saved
     assert (saved.state, saved.return_code) == (late_state, 7)
     assert saved.message == "late native diagnostic"
     assert saved.file_state == RunFileState.POSTPROCESSED
@@ -161,7 +164,7 @@ def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, stag
         assert path.read_text() == "confirmed result"
         return "parsed"
 
-    run = manager.attach(stale, process_result=process if processing else None, callback=notified.append,
+    run = manager.attach(stale, process_result=process if processing else None, callback=lambda _, result: notified.append(result),
         output_listener=(lambda text, kind: seen.append((text, kind))) if stage == "discovering" else None)
     if stage in ("download_failed", "abandoned"):
         with pytest.raises(RuntimeError, match="test transfer failure"):
@@ -209,7 +212,7 @@ def test_native_acceptance_is_durable_before_interrupted_observation(tmp_path, m
         processed.append(outcome)
         return outcome
     run, manager = _tracked_test_run(tmp_path, monkeypatch, process_result=process)
-    run.callback = notified.append
+    run.callback = lambda _, result: notified.append(result)
     status = ExecutionStatus(RunState.RUNNING)
 
     def submit(*args, **kwargs):
@@ -630,9 +633,8 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(manager.store, "_update", publish)
     if retry:
-        outcome = manager.retry_postprocessing(record, lambda _: pytest.fail("Confirmed cancellation forbids processing"))
+        completed, outcome = manager.retry_postprocessing(record, lambda _: pytest.fail("Confirmed cancellation forbids processing"))
         assert outcome.state == RunState.CANCELLED
-        completed = manager.store.get(record.id)
     elif historical:
         completed = manager.collect_files(record)
     else:

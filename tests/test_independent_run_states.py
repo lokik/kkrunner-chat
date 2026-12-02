@@ -280,7 +280,7 @@ def test_live_collection_reports_independent_file_result(tmp_path, monkeypatch, 
         backend=DirectBackend, tracked=manager, processing_required=mode == "ready")
     failure = OSError("raw transfer exception")
     notified = []
-    run.callback = notified.append
+    run.callback = lambda _, result: notified.append(result)
     if mode == "transfer":
         monkeypatch.setattr(file_session_module, "collect_results",
                             lambda *args, **kwargs: (args[1], failure))

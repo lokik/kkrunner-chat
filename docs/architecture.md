@@ -158,7 +158,7 @@ an execution fact and is not changed to conceal a file/processing failure.
 
 ## Completion callbacks and platform support
 
-A completion callback receives the result of the observation. When a Run
+A completion callback receives the committed record and result of the observation. When a Run
 finishes normally, its required processing has already completed. The caller
 runs the callback before returning from `run()` or `wait()`.
 

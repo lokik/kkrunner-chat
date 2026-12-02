@@ -267,6 +267,7 @@ class Run:
             if error is None and record.file_state == RunFileState.FAILED:
                 error = RuntimeError(record.file_message or "Run file processing failed")
         except BaseException as exc:
+            record = self._record
             error = exc
         finally:
             try:
@@ -282,7 +283,7 @@ class Run:
             self._settled = True
             try:
                 if self.callback is not None:
-                    self.callback(result)
+                    self.callback(record, result)
             except Exception:
                 _logger.exception("Completion observer failed")
 

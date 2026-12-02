@@ -131,9 +131,10 @@ def test_retry_preserves_project_move_and_processing_outcome(tmp_path, monkeypat
     if fails:
         with pytest.raises(ValueError, match="parser error"):
             manager.retry_postprocessing(pending, process)
+        current = manager.store.get(pending.id)
     else:
-        assert manager.retry_postprocessing(pending, process) == "parsed"
-    current = manager.store.get(pending.id)
+        current, result = manager.retry_postprocessing(pending, process)
+        assert result == "parsed"
     assert current.project_id == second.id
     assert current.state == RunState.FINISHED
     assert current.file_state == (RunFileState.FAILED if fails else RunFileState.POSTPROCESSED)
