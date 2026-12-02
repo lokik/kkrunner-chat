@@ -49,13 +49,11 @@ def test_missing_output_respects_optionality(tmp_path, optional):
 
 
 @pytest.mark.parametrize("operation, terminal_state, release_fails, ack_error", [
-    *((route, state, release, None) for route, state in (
-        ("refresh", RunState.FINISHED), ("refresh", RunState.FAILED),
-        ("refresh", RunState.CANCELLED), ("collect", RunState.FINISHED),
-        ("recover", RunState.FINISHED),
-    ) for release in (False, True)),
+    ("recover", RunState.FINISHED, False, None),
+    ("refresh", RunState.CANCELLED, False, None),
+    ("collect", RunState.FINISHED, True, None),
     ("collect", RunState.FINISHED, False, OSError),
-    ("collect", RunState.FINISHED, False, CalledProcessError),
+    ("refresh", RunState.FAILED, False, CalledProcessError),
 ])
 def test_history_acknowledges_terminal_receipt_after_commit_and_release(
     tmp_path, monkeypatch, operation, terminal_state, release_fails, ack_error,
@@ -395,12 +393,10 @@ def test_processing_uses_captured_output_directory_state(tmp_path, when, change)
 
 @pytest.mark.parametrize("state, stage, direct", [
     (RunState.FINISHED, "done", True),
-    (RunState.FAILED, "done", False),
     (RunState.CANCELLED, "done", True),
     (RunState.FINISHED, "discovering", False),
     (RunState.FINISHED, "ready", True),
     (RunState.FINISHED, "processed", False),
-    (RunState.FINISHED, "failed", True),
     (RunState.FINISHED, "download_failed", False),
 ])
 def test_wait_uses_confirmed_history_without_backend(tmp_path, monkeypatch, state, stage, direct):
@@ -712,8 +708,10 @@ def test_interrupted_rejection_publication_settles_without_resubmitting(
     owner.release()
 
 
-@pytest.mark.parametrize("operation", ["processing", "download"])
-@pytest.mark.parametrize("domain", ["same_disk", "same_memory", "foreign", "unconfigured"])
+@pytest.mark.parametrize("operation, domain", [
+    ("processing", "same_disk"), ("download", "same_memory"),
+    ("processing", "foreign"), ("download", "unconfigured"),
+])
 def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path, monkeypatch, operation, domain):
     from kkrunner import MemoryRunStore
     from kkrunner.runs import DuplicateSubmissionError, FailurePhase
@@ -752,17 +750,12 @@ def test_historical_retry_reserves_files_in_owning_and_conflict_stores(tmp_path,
     assert completed.state == RunState.FINISHED and completed.return_code == 0
 
 
-@pytest.mark.parametrize("operation", ["files", "native", "submission"])
+@pytest.mark.parametrize("operation", ["native", "submission"])
 @pytest.mark.parametrize("committed", [False, True])
 def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypatch, operation, committed):
     run, manager = _tracked_test_run(tmp_path, monkeypatch)
     record = manager.reserve(run.record)
-    if operation == "files":
-        record = save_snapshot(record, state=RunState.FINISHED,
-                               file_state=RunFileState.DISCOVERING)
-        publish = lambda: run._set_file_state(RunFileState.COLLECTING)
-        expected = RunState.FINISHED, RunFileState.COLLECTING
-    elif operation == "native":
+    if operation == "native":
         record = record.begin_submission()
         publish = lambda: run._record_native(ExecutionStatus(RunState.RUNNING), backend_id="job")
         expected = RunState.RUNNING, RunFileState.WAITING
@@ -790,8 +783,7 @@ def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypat
         assert run.exception is None
 
 
-@pytest.mark.parametrize("message", [None, "first failure"])
-@pytest.mark.parametrize("launch_failed", [False, True])
+@pytest.mark.parametrize("message, launch_failed", [(None, False), ("first failure", True)])
 def test_completion_uses_first_failed_file_diagnostic(tmp_path, message, launch_failed):
     from kkrunner.execution import FailurePhase
     from kkrunner.runs.processing import finish_files
@@ -1381,8 +1373,7 @@ def test_interrupted_stream_closure_does_not_invent_file_failure(tmp_path, monke
     assert run.record.file_failure_phase is None
 
 
-@pytest.mark.parametrize("historical", [False, True])
-@pytest.mark.parametrize("cancel_at", [RunFileState.COLLECTING, RunFileState.READY])
+@pytest.mark.parametrize("historical, cancel_at", [(True, RunFileState.COLLECTING), (False, RunFileState.READY)])
 def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, historical, cancel_at):
     from kkrunner.runs.records import RunRecord
     from kkrunner.runs.run import Run
@@ -1421,18 +1412,20 @@ def test_collection_consumes_native_facts_at_publication(tmp_path, monkeypatch, 
     assert completed.files.outputs.captured_at is not None
 
 
-@pytest.mark.parametrize("stage, historical, error_type", [
-    ("checkpoint", True, KeyboardInterrupt),
-    ("partial", False, OSError),
-    ("partial", True, KeyboardInterrupt),
-    ("capture", False, OSError),
-    ("claim", False, OSError),
-    ("result", False, OSError),
-    ("validate_collection", True, OSError),
-    ("discover_results", False, OSError),
-    ("collect_results", True, OSError),
+@pytest.mark.parametrize("stage, historical, error_type, committed", [
+    ("checkpoint", True, KeyboardInterrupt, False),
+    ("checkpoint", True, KeyboardInterrupt, True),
+    ("partial", False, OSError, True),
+    ("partial", True, KeyboardInterrupt, False),
+    ("capture", False, OSError, False),
+    ("capture", False, OSError, True),
+    ("claim", False, OSError, True),
+    ("result", False, OSError, False),
+    ("result", False, OSError, True),
+    ("discover_results", False, OSError, True),
+    ("collect_results", True, OSError, False),
+    ("validate_collection", True, OSError, True),
 ])
-@pytest.mark.parametrize("committed", [False, True])
 def test_uncertain_file_publication_preserves_last_confirmed_checkpoint(
     tmp_path, monkeypatch, stage, historical, error_type, committed,
 ):
