@@ -10,7 +10,7 @@ from kkrunner.files.availability import output_exclusion
 from kkrunner.files.manifest import FileEntry
 from kkrunner.files.paths import (
     FileReference, file_path, has_file_magic, local_path_identities,
-    local_references, open_regular_file, path_matches, quote_pattern_root, reference_projector,
+    local_references, open_regular_file, reference_projector,
 )
 
 
@@ -21,12 +21,13 @@ def matching_file(manifest, path):
     # A name containing glob syntax outside the literal root requires an exact member.
     literal_only = has_file_magic(path, literal_root=root)
     patterns = {}
+    project = reference_projector(manifest, remote=False)
     for kind, entries in manifest.outputs.result_groups():
         for entry in entries:
             if not entry.is_pattern():
                 if entry.local_path == path:
                     return entry
-            elif not literal_only and kind not in patterns and path_matches(path, quote_pattern_root(entry.local_path, root)):
+            elif not literal_only and kind not in patterns and project(entry).matches(path):
                 patterns[kind] = entry
 
     # Exact entries in either role win. Only then consult the protected

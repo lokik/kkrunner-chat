@@ -88,11 +88,6 @@ def relative_local_path(path, resolved_root):
         ) from exc
 
 
-def mapped_member_path(path, local_root, remote_root):
-    """Project a selected local member name without following symbolic links."""
-    return str(PurePosixPath(remote_root).joinpath(*Path(path).relative_to(local_root).parts))
-
-
 def discovered_paths(declaration, path, *, remote=False, map_other=None):
     """Project a canonical observed name via its tree roots or workspace mapping."""
     path = os.fspath(path)
@@ -175,10 +170,9 @@ def path_matches(path, pattern, *, include_hidden=False, prefix=False):
 
 @portable
 def directory_entry_path(path):
-    """Resolve parent aliases without following the final directory entry."""
+    """Resolve parent aliases of a prepared absolute name, not its final entry."""
     import os
 
-    path = os.path.abspath(path)
     return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 
 

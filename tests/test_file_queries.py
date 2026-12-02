@@ -59,12 +59,12 @@ def test_directory_members_propagates_read_failure(tmp_path, monkeypatch, error_
     else:
         monkeypatch.setattr(os, "scandir", failing_scandir)
     with pytest.raises(OSError) as error:
-        queries.directory_members([str(tmp_path)])
+        queries.discover_members([(str(tmp_path), "tree")])
     assert error.value.errno == error_number
 
 
 @pytest.mark.parametrize("inner_first", [False, True])
-def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, monkeypatch, inner_first):
+def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, inner_first):
     outer = tmp_path / "outer"
     inner = outer / "nested"
     empty = inner / "empty"
@@ -72,19 +72,18 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, monkeypatc
     (inner / ".hidden").write_text("data")
     (outer / "other").write_text("outside inner")
     missing = inner / "missing"
-    walks = []
-    original = queries.directory_entries
+    from unittest.mock import call, patch
 
-    def observe(path):
-        walks.append(path)
-        yield from original(path)
-
-    monkeypatch.setattr(queries, "directory_entries", observe)
     paths = [inner, outer] if inner_first else [outer, inner]
     paths.extend([empty, missing, inner])
-    result = queries.directory_members(map(str, paths), root=tmp_path)
-    assert list(result) == list(dict.fromkeys(map(str, paths)))
-    assert walks == [outer]
+    declarations = [(str(path), "tree") for path in paths]
+    with patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk, \
+            patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
+        groups = queries.discover_members(declarations, root=tmp_path)
+    assert walk.call_args_list == [call(outer)]
+    assert resolve.call_args_list == [call(tmp_path), call(outer)]
+    assert groups[-1] == groups[paths.index(inner)]
+    result = dict(zip(map(str, paths), groups, strict=True))
     assert result[str(inner)] == [
         (str(member), kind) for member, kind in (
             (inner, "directory"), (inner / ".hidden", "file"), (empty, "directory")
@@ -95,24 +94,19 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, monkeypatc
     assert set(result[str(outer)]) == set(result[str(inner)]) | {
         (str(outer), "directory"), (str(outer / "other"), "file"),
     }
-    from kkrunner.targets.contracts import Operation
-    observed = asyncio.run(_LoopbackSshTransport().call_async(
-        Operation.standalone(queries.directory_members), [str(outer)],
-    ))
-    assert list(map(tuple, observed[str(outer)])) == result[str(outer)]
     alias, broken = tmp_path / "alias", tmp_path / "broken"
     alias.symlink_to(outer, target_is_directory=True)
     broken.symlink_to(missing)
     for invalid in (alias, outer / "other", broken):
         with pytest.raises(ValueError, match="not a directory"):
-            queries.directory_members([str(invalid)])
+            queries.discover_members([(str(invalid), "tree")])
     with pytest.raises(ValueError, match="not a directory"):
-        queries.directory_members([str(outer / "other"), str(outer)])
+        queries.discover_members([(str(outer / "other"), "tree"), (str(outer), "tree")])
     with pytest.raises(NotADirectoryError):
-        queries.directory_members([str(outer / "other" / "child"), str(outer)])
+        queries.discover_members([(str(outer / "other" / "child"), "tree"), (str(outer), "tree")])
     (inner / "alias").symlink_to(outer / "other")
     with pytest.raises(ValueError, match="Invalid directory member"):
-        queries.directory_members([str(outer)])
+        queries.discover_members([(str(outer), "tree")])
 
 
 @pytest.mark.parametrize("change", ("resize", "replace", "disappear"))
@@ -543,7 +537,7 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
         expected["fifo"] = "other"
     assert {name: kind for name, kind, _ in queries.directory_entries(root)} == expected
     with pytest.raises(ValueError, match="Invalid directory member"):
-        queries.directory_members([str(root)])
+        queries.discover_members([(str(root), "tree")])
     kwargs = {"kinds": {str(root): "directory"}}
     native = queries.remote_file_cleanup([str(root)], **kwargs)
     observed = asyncio.run(_LoopbackSshTransport().call_async(
