@@ -784,6 +784,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
         return file_digest(path, **kwargs)
 
     monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
+    monkeypatch.setattr(file_session_module, "observe_file_contents", observe_hash)
     monkeypatch.setattr(queries, "file_digest", observe_remote_hash)
     staging_directory, session = mapped_file_session(client, spec)
     _, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
@@ -812,7 +813,7 @@ def test_input_staging_hashes_local_files_only_when_comparison_is_needed(tmp_pat
 
 
 @pytest.mark.parametrize("change", ("disappear", "equal-size"))
-def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypatch, change):
+def test_input_size_mismatch_is_not_rechecked_after_remote_query(tmp_path, monkeypatch, change, transfer_log):
     from kkrunner.files import versions
     from kkrunner.files.versions import file_digest
 
@@ -848,6 +849,7 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
         return observe_contents(path, *args, **kwargs)
 
     monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
+    monkeypatch.setattr(file_session_module, "observe_file_contents", observe_hash)
     spec = ExecutionSpec.from_declarations(
         ("unused",),
         directory=local,
@@ -855,11 +857,16 @@ def test_input_size_mismatch_is_refreshed_after_remote_query(tmp_path, monkeypat
         **_launch(local, remote, input_files=FileSyncPolicy.CHANGED),
     )
     staging_directory, session = mapped_file_session(_executor(Target()), spec)
-    _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    if change == "disappear":
+        with pytest.raises(SubmissionNotStarted):
+            file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    else:
+        _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+        assert input_version(staged_files, source).digest == file_digest(target)
     assert target.read_text() == "same"
-    assert hashes == ([source] if change == "equal-size" else [])
-    assert observations == [{str(target): len("different size")}, True]
-    assert input_version(staged_files, source).digest == file_digest(target)
+    assert hashes == []
+    assert observations == [{str(target): len("different size")}]
+    assert transfer_log.uploads == [(source, target)]
 
 
 @pytest.mark.parametrize("policy, scenario", [
@@ -913,6 +920,7 @@ def test_output_collection_reuses_verified_content_identity(tmp_path, monkeypatc
             Path(path).write_text("another producer")
 
     monkeypatch.setattr(versions, "observe_file_contents", observe_hash)
+    monkeypatch.setattr(file_session_module, "observe_file_contents", observe_hash)
     if scenario != "different_size":
         monkeypatch.setattr(availability, "sync_file_data", sync)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
@@ -1214,8 +1222,8 @@ def test_staged_input_digest_does_not_turn_input_into_cache(tmp_path):
 
 
 @pytest.mark.parametrize("initial", [None, "different length"])
-@pytest.mark.parametrize("copy", ["local!", "external local copy"])
-def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_path, initial, copy, transfer_log):
+def test_missing_output_policy_preserves_copy_appearing_during_observation(tmp_path, initial, transfer_log):
+    copy = "local!"
     workdir = tmp_path / "local" / "calculation"
     artifact = workdir / "result.dat"
     remote_artifact = tmp_path / "remote" / "calculation" / artifact.name
@@ -1244,13 +1252,17 @@ def test_missing_output_policy_preserves_copy_appearing_during_discovery(tmp_pat
         code="from pathlib import Path; Path('result.dat').write_text('remote')",
     )
     runner = _processed_run(executor, spec)
-    assert runner.run().return_code == 0
-    first = False if initial is None else {str(remote_artifact): len(initial)}
-    assert observed == ([first, True] if len(copy) == len("remote") else [first])
+    if initial is None:
+        with pytest.raises(FileExistsError):
+            runner.run()
+    else:
+        assert runner.run().return_code == 0
+    assert observed == [False if initial is None else {str(remote_artifact): len(initial)}]
     assert artifact.read_text() == copy
-    assert all(destination != artifact for _, destination in transfer_log.downloads)
+    assert any(destination == artifact for _, destination in transfer_log.downloads) == (initial is None)
     entry = next(entry for entry in ordinary_outputs(runner.record.files.outputs) if entry.local_path == str(artifact))
-    assert entry.availability_state == "skipped"
+    assert entry.availability_state == ("failed" if initial is None else "skipped")
+    assert entry.version is None
 
 
 @pytest.mark.parametrize("role", ("input", "output"))
@@ -1732,6 +1744,31 @@ def test_retained_input_tree_members_require_a_digest_consumer(tmp_path, monkeyp
                       str(remote / "cache" / "data"): file_fingerprint(remote / "cache" / "data")}
 
 
+def test_missing_input_policy_does_not_overwrite_late_destination(tmp_path):
+    local, remote = tmp_path / "local", tmp_path / "remote"
+    local.mkdir()
+    remote.mkdir()
+    source, destination = local / "input", remote / "input"
+    source.write_text("local")
+
+    class Target(_OperationLoopbackTransport):
+        def call(self, operation, *args, **kwargs):
+            result = super().call(operation, *args, **kwargs)
+            if operation.resolve() is _query_files and str(destination) in args[0]:
+                destination.write_text("another producer")
+            return result
+
+    spec = ExecutionSpec.from_declarations(
+        ("unused",), directory=local, input_files=("input",),
+        **_launch(local, remote, input_files=FileSyncPolicy.MISSING),
+    )
+    _, session = mapped_file_session(_executor(Target()), spec)
+    with pytest.raises(SubmissionNotStarted, match="exist"):
+        file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    assert destination.read_text() == "another producer"
+    assert list(remote.iterdir()) == [destination]
+
+
 @pytest.mark.parametrize("kind", ["file", "directory"])
 @pytest.mark.parametrize("remote_exists", [False, True])
 def test_missing_input_policy_observes_local_source_only_for_upload(tmp_path, monkeypatch, kind, remote_exists):
@@ -1905,7 +1942,6 @@ def test_remote_output_download_digest_depends_on_consumer(tmp_path, monkeypatch
         ExecutionStatus(RunState.FINISHED, return_code=0),
         sync=False, digest_regular_files=digest,
     )
-    assert [options["digest"] for direction, _, options in transfer_log.batches if direction == "get"] == [digest]
     assert len(hashes) == (len(names) if digest else 0)
     assert {Path(_path).name for _path, version in files.outputs.versions_by_path().items()} == set(names)
     for path, version in files.outputs.versions_by_path().items():

@@ -311,7 +311,7 @@ def publish_archive(receipts, *, overwrite=True, expected_digests=None, best_eff
 
 @portable
 @depends_on(receive_archive, publish_archive)
-def receive_and_publish_archive(directory, compression="", *, stream, names, digest=True):
+def receive_and_publish_archive(directory, compression="", *, stream, names, digest=True, overwrite=True):
     """Remote upload orchestration: receive and publish within one RPC."""
     receipts = receive_archive(directory, compression, stream=stream, names=names, digest=digest)
-    return {name: digest for name, (_, _, _, digest) in publish_archive(receipts).items()}
+    return {name: digest for name, (_, _, _, digest) in publish_archive(receipts, overwrite=overwrite).items()}

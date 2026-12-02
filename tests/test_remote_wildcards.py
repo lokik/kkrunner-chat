@@ -400,7 +400,7 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
 
 
 @pytest.mark.parametrize("policy", [FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
-@pytest.mark.parametrize("local_copy", ["absent", "present", "both-present", "during-query", "during-recheck"])
+@pytest.mark.parametrize("local_copy", ["absent", "present", "both-present"])
 def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy, local_copy):
     work = tmp_path / "local" / "calculation"
     work.mkdir(parents=True)
@@ -427,10 +427,6 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
             if root is None and selected:
                 calls.append((selected, {path: size for path, size in digest.items() if path in paths}
                               if isinstance(digest, dict) else digest))
-                if local_copy in ("during-query", "during-recheck") and not digest and first_remote in sources:
-                    first.write_text("x")
-                if local_copy == "during-recheck" and digest and first_remote in sources:
-                    second.write_text("x")
             return result
 
     client, spec, _, _ = _text_run(
@@ -444,12 +440,10 @@ def test_wildcard_output_hashes_only_members_needing_comparison(tmp_path, policy
         "absent": [(paths, False)],
         "present": [(paths, {first_remote: 1})],
         "both-present": [(paths, {first_remote: 1, second_remote: 1})],
-        "during-query": [(paths, False), ({first_remote}, True)],
-        "during-recheck": [(paths, False), ({first_remote}, True), ({second_remote}, True)],
     }[local_copy]
     preserved = local_copy != "absent" and policy == FileSyncPolicy.MISSING
     assert first.read_text() == ("x" if preserved else "a")
-    second_preserved = local_copy in ("both-present", "during-recheck") and policy == FileSyncPolicy.MISSING
+    second_preserved = local_copy == "both-present" and policy == FileSyncPolicy.MISSING
     assert second.read_text() == ("x" if second_preserved else "b")
     entries = {entry.local_path: entry.availability_state for entry in ordinary_outputs(runner.record.files.outputs)}
     assert entries[str(first)] == ("skipped" if preserved else "available")
