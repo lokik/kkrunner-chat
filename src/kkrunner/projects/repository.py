@@ -126,28 +126,36 @@ def _project_directory(value: str | Path | None) -> str | None:
     return str(Path(value).expanduser().resolve()) if value else None
 
 
+def _validate_parent_chain(project_id, parent_id, parent_of):
+    seen = {project_id}
+    while parent_id is not None:
+        if parent_id in seen:
+            raise ProjectRepositoryError("Project hierarchy contains a cycle")
+        seen.add(parent_id)
+        try:
+            project_id, parent_id = parent_id, parent_of(parent_id)
+        except KeyError as exc:
+            raise ProjectRepositoryError(
+                f"Project {project_id!r} references missing parent {parent_id!r}"
+            ) from exc
+
+
 def validate_hierarchy(projects: tuple[Project, ...]) -> None:
-    """Validate parent references and reject hierarchy cycles."""
+    """Validate parent references and reject hierarchy cycles in linear time."""
     parents: dict[str, str | None] = {}
     for project in projects:
         if project.id in parents:
             raise ProjectRepositoryError(f"Duplicate project id {project.id!r}")
         parents[project.id] = project.parent_id
 
-    for project_id, parent_id in parents.items():
-        if parent_id is not None and parent_id not in parents:
-            raise ProjectRepositoryError(f"Project {project_id!r} references missing parent {parent_id!r}")
+    def take_parent(project_id):
+        parent_id = parents[project_id]
+        parents[project_id] = None  # Completed chains need not be walked again.
+        return parent_id
 
-    # Each project has at most one parent. Remove links as they are visited;
-    # reaching a removed link is safe unless it belongs to this same chain.
-    for project in projects:
-        current = project.id
-        chain = set()
-        while current in parents:
-            chain.add(current)
-            current = parents.pop(current)
-        if current in chain:
-            raise ProjectRepositoryError("Project hierarchy contains a cycle")
+    for project_id, parent_id in parents.items():
+        if parent_id is not None:
+            _validate_parent_chain(project_id, take_parent(project_id), take_parent)
 
 
 class ProjectRepository:
@@ -233,20 +241,10 @@ class ProjectRepository:
                 overwrite=overwrite,
             )
             if project.parent_id != current.parent_id:
-                # A move can only introduce a cycle through the new parent chain.
-                seen = {project.id}
-                child = project
-                while child.parent_id is not None:
-                    parent_id = child.parent_id
-                    if parent_id in seen:
-                        raise ProjectRepositoryError("Project hierarchy contains a cycle")
-                    seen.add(parent_id)
-                    try:
-                        child = self._read_path(self._json_path(parent_id))
-                    except KeyError as exc:
-                        raise ProjectRepositoryError(
-                            f"Project {child.id!r} references missing parent {parent_id!r}"
-                        ) from exc
+                _validate_parent_chain(
+                    project.id, project.parent_id,
+                    lambda parent_id: self._read_path(self._json_path(parent_id)).parent_id,
+                )
             if all(getattr(project, item.name) == getattr(current, item.name)
                    for item in fields(Project) if item.name != "generation"):
                 return current
