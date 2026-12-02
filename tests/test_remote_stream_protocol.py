@@ -10,10 +10,8 @@ from tempfile import TemporaryFile
 
 import pytest
 
-from kkrunner import ExecutionSpec, Run
 from kkrunner.backends import SupervisedBackend
 from .transfer_helpers import LoopbackSshTransport
-from kkrunner.files import FileMapping
 from kkrunner.targets.implementations.ssh.follow import follow_framed_command, open_framed_call
 from kkrunner.execution import RunState
 from kkrunner.backends.contracts import ObservationUnavailable

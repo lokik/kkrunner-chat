@@ -11,14 +11,12 @@ from tests._helpers import submission_pair
 import pytest
 
 from tests._helpers import follow_backend
-from kkrunner import RunState
 from kkrunner.remote.handles import encode_handle
 from kkrunner.backends.implementations.supervised import mailbox as remote_mailbox
 from kkrunner.backends.implementations.supervised import backend as process_operations
 from kkrunner.backends.implementations.supervised import streams as supervisor
 from kkrunner.backends.implementations.supervised import worker as remote_process_worker
 from kkrunner.backends.implementations.psij import backend as scheduler_operations
-from kkrunner.backends.support import messages
 from kkrunner.backends.contracts import SubmissionNotStarted
 import asyncio
 

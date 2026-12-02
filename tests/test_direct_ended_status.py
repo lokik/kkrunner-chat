@@ -3,7 +3,6 @@
 from kkrunner.runs.records import RunRecord
 from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs, ordinary_outputs
-from tests._helpers import execution_configuration
 from kkrunner.client.backend_execution import status_executions
 
 import subprocess

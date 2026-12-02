@@ -2,10 +2,8 @@
 
 from tests._helpers import capture_stream
 
-from ._helpers import input_versions
 from tests._helpers import execution_configuration, configured_run
 
-from ._helpers import mapped_file_session
 import kkrunner.client.file_session as file_session_module
 
 import asyncio
@@ -19,7 +17,6 @@ from kkrunner.targets import LocalTarget, SshTarget
 from .transfer_helpers import LoopbackSshTransport
 from kkrunner.files import FileMapping, FileSpec
 from kkrunner.backends import DirectBackend
-from kkrunner.targets.contracts import Operation
 
 
 @pytest.mark.parametrize("remote_execution, detached, cancel, download_fails", [
