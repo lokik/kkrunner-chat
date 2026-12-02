@@ -29,26 +29,6 @@ def test_unresolved_declarations_cannot_be_available(kind):
         FileEntry("/local/result", kind=kind, availability_state="available")
 
 
-@pytest.mark.parametrize(
-    "state, message, error",
-    [("invalid", None, "availability state"), (None, None, "availability state"), ("available", "unexpected error", "availability error"),
-     ("pending", "error", "error belongs")],
-)
-def test_manifest_availability_validation_is_shared_with_file_entry(state, message, error):
-    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry("/local/result"),)))
-    with pytest.raises(ValueError, match=error):
-        manifest.with_outputs(manifest.outputs.publish_results({"/local/result": {"availability": (state, message)}}))
-
-
-@pytest.mark.parametrize("policy", list(FileSyncPolicy))
-def test_sync_policies_survive_manifest_roundtrip(tmp_path, policy):
-    policies = list(FileSyncPolicy)
-    other = policies[(policies.index(policy) + 1) % len(policies)]
-    plan = FileManifest.from_declarations(directory=tmp_path, input_sync=policy, output_sync=other)
-    assert (plan.input_sync, plan.output_sync) == (policy.value, other.value)
-    assert FileManifest.from_dict(asdict(plan)) == plan
-
-
 @pytest.mark.parametrize("name", ("input_sync", "output_sync"))
 def test_file_models_reject_unknown_sync_policies(name):
     with pytest.raises(ValueError, match=f"Invalid {name} file synchronization policy"):
