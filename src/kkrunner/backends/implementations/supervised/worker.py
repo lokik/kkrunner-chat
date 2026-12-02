@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from uuid import uuid4
 
 from kkrunner.backends.implementations.supervised.streams import SupervisorStreams, _CHUNK
-from kkrunner.backends.implementations.supervised.mailbox import publish_state, publish_submission
+from kkrunner.backends.implementations.supervised.mailbox import publish_state, receipt_id_for_submission
 from kkrunner.remote.handles import encode_handle
 from kkrunner.support.process_identity import ProcessIdentity
 from kkrunner.execution import FailurePhase, RunState
@@ -54,9 +54,6 @@ async def _run(spec, remote_id):
         elif not detached:
             raise ValueError("Attached supervisor requires an initial observer")
         await streams.start(spec["socket_path"])
-        # Prove that the receipt can be written before allowing the producer
-        # to start. An accepted supervisor is not yet a running calculation.
-        publish_state(receipt_id, status_reply(RunState.QUEUED))
         if initial_socket is not None:
             await streams.attach_initial(
                 initial_socket, owner=not detached, output=spec.get("initial_output", True),
@@ -69,7 +66,7 @@ async def _run(spec, remote_id):
             nonlocal outcome
             outcome = facts
             try:
-                publish_state(receipt_id, dict(facts, output_pending=True))
+                publish_state(receipt_id, dict(facts, output_pending=True), remote_id)
             except OSError:
                 # The final receipt can still confirm this exit. A failed
                 # intermediate publication must not interrupt pipe drainage.
@@ -93,7 +90,7 @@ async def _run(spec, remote_id):
                 launch_resources.close()
                 running = status_reply(RunState.RUNNING)
                 try:
-                    publish_state(receipt_id, running)
+                    publish_state(receipt_id, running, remote_id)
                 except OSError:
                     # The prelaunch receipt still identifies the accepted job.
                     # A temporary publication failure is not a producer failure.
@@ -141,7 +138,7 @@ async def _run(spec, remote_id):
             if outcome is not None:
                 if file_error is not None:
                     outcome["file_error"] = file_error
-                publish_state(receipt_id, outcome)
+                publish_state(receipt_id, outcome, remote_id)
         except OSError as exc:
             # No durable terminal receipt exists. The client must preserve its
             # active run and retry recovery, never commit FINISHED from a socket.
@@ -176,14 +173,15 @@ def main():
                 raise RuntimeError("Unable to verify the started remote process identity")
             socket_dir = tempfile.mkdtemp(prefix="kkrunner-follow-")
             spec["socket_path"] = os.path.join(socket_dir, "socket")
-            spec["receipt_id"] = uuid4().hex
+            key = spec["submission_key"]
+            spec["receipt_id"] = uuid4().hex if key is None else receipt_id_for_submission(key)
             remote_id = encode_handle("kkrunner", {
                 "identity": identity.to_dict(),
                 "receipt_id": spec["receipt_id"],
                 "socket_path": spec["socket_path"],
             })
-            if spec["submission_key"] is not None:
-                publish_submission(spec["submission_key"], remote_id)
+            # Identity and initial state are committed before any producer starts.
+            publish_state(spec["receipt_id"], status_reply(RunState.QUEUED), remote_id)
         except BaseException as exc:
             # No producer could have started.
             if isinstance(exc, Exception):
