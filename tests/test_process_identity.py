@@ -38,15 +38,20 @@ def fake_process(monkeypatch, *, created=1_700_001_234.56, status=psutil.STATUS_
 
 def test_epoch_recycled_pid_is_rejected(monkeypatch):
     created = SimpleNamespace(value=1_700_001_234.56)
+    monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Only Linux uses boot time"))
     fake_process(monkeypatch, created=lambda: created.value)
     identity = ProcessIdentity.read(42)
-    assert identity.time_basis == "epoch"
+    assert identity == ProcessIdentity(42, created.value, "epoch")
+    assert ProcessIdentity(42, created.value + .0000005, "epoch").is_running()
+    assert ProcessIdentity(42, created.value + .00001, "epoch").is_running() is False
+    assert ProcessIdentity(42, 123456, "linux-ticks", "12345678-1234-4234-8234-123456789abc").is_running() is None
     created.value += 0.001
     assert identity.is_running() is False
 
 
-def test_pid_reuse_during_read_is_rejected(monkeypatch):
-    fake_process(monkeypatch, running=False)
+@pytest.mark.parametrize("status,running", [(psutil.STATUS_RUNNING, False), (psutil.STATUS_ZOMBIE, True), (psutil.STATUS_DEAD, True)])
+def test_epoch_read_never_identifies_dead_or_recycled_process(monkeypatch, status, running):
+    fake_process(monkeypatch, status=status, running=running)
     assert ProcessIdentity.read(42) is None
 
 
@@ -67,26 +72,6 @@ def test_failed_read_never_confirms_identity(monkeypatch, error, operation):
         assert identity.is_running() is False
     else:
         assert identity.is_running() is None
-
-
-@pytest.mark.parametrize("status", [psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD])
-def test_dead_process_is_not_running(monkeypatch, status):
-    fake_process(monkeypatch, status=status)
-    assert ProcessIdentity.read(42) is None
-
-
-def test_other_platforms_use_epoch_and_never_read_boot_time(monkeypatch):
-    monkeypatch.setattr(psutil, "boot_time", lambda: pytest.fail("Only Linux normalizes against boot time"))
-    fake_process(monkeypatch, created=1_700_000_123.456)
-    assert ProcessIdentity.read(42) == ProcessIdentity(42, 1_700_000_123.456, "epoch")
-
-
-def test_tolerance_only_covers_float_roundoff(monkeypatch):
-    created = 1_700_000_123.456
-    fake_process(monkeypatch, created=created)
-    assert ProcessIdentity(42, created + 0.0000005, "epoch").is_running()
-    assert ProcessIdentity(42, created + 0.00001, "epoch").is_running() is False
-    assert ProcessIdentity(42, 123456, "linux-ticks", "12345678-1234-4234-8234-123456789abc").is_running() is None
 
 
 @pytest.mark.parametrize("pid", [True, 0, -1, "42", None])
@@ -158,21 +143,15 @@ def synthetic_linux_proc(tmp_path, monkeypatch):
     return write, boot_id
 
 
-def test_linux_identity_uses_exact_kernel_ticks(synthetic_linux_proc):
+@pytest.mark.parametrize("ticks", [123456, 2**53])
+def test_linux_identity_preserves_exact_kernel_ticks_and_rejects_reuse(synthetic_linux_proc, ticks):
     write, boot_id = synthetic_linux_proc
+    write(ticks=ticks)
     original = ProcessIdentity.read(42)
-    assert original == ProcessIdentity(42, 123456, "linux-ticks", boot_id)
+    assert original == ProcessIdentity(42, ticks, "linux-ticks", boot_id)
     assert original.is_running()
-    write(ticks=123457)
-    assert original.is_running() is False
-
-
-def test_linux_ticks_do_not_lose_integer_precision(synthetic_linux_proc):
-    write, _ = synthetic_linux_proc
-    write(ticks=2**53)
-    original = ProcessIdentity.read(42)
     assert ProcessIdentity.from_dict(json.loads(json.dumps(original.to_dict()))) == original
-    write(ticks=2**53 + 1)
+    write(ticks=ticks + 1)
     assert original.is_running() is False
 
 

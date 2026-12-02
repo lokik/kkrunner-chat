@@ -93,42 +93,36 @@ def _run(tmp_path, state=RunState.FINISHED):
 
 
 @pytest.mark.parametrize(
-    "state, expected_phase",
+    "state, expected_phase, missing",
     [
-        (RunState.FINISHED, None),
-        (RunState.FAILED, FailurePhase.EXECUTION),
-        (RunState.CANCELLED, None),
+        (RunState.FINISHED, None, False),
+        (RunState.FAILED, FailurePhase.EXECUTION, False),
+        (RunState.CANCELLED, None, False),
+        (RunState.FINISHED, None, True),
     ],
 )
-def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, expected_phase, monkeypatch):
-    run, _, _ = _run(tmp_path, state)
+def test_diagnostic_transfer_error_preserves_backend_outcome(tmp_path, state, expected_phase, missing, monkeypatch):
+    run, _, destination = _run(tmp_path, state)
 
     def unavailable(*args, **kwargs):
         raise OSError("download unavailable")
 
     monkeypatch.setattr(file_transport, "get_files", unavailable)
     from kkrunner import RunFileState
-    with pytest.raises(OSError, match="download unavailable"):
-        run.wait()
+    if missing:
+        (tmp_path / "authoritative.out").unlink()
+        with pytest.raises(FileNotFoundError, match="was not created"):
+            run.wait()
+    else:
+        with pytest.raises(OSError, match="download unavailable"):
+            run.wait()
     assert run.state == state
     assert run.file_state == RunFileState.FAILED
     assert run.record.file_failure_phase == FailurePhase.DOWNLOAD
     assert run.record.failure_phase == expected_phase
     assert run.record.files.outputs.stdout.availability_state == "failed"
-    assert run.record.files.outputs.stdout.availability_message == "download unavailable"
-
-
-def test_file_finalization_owns_pending_file_failures(tmp_path):
-    from kkrunner.execution import ExecutionStatus
-
-    run, _, destination = _run(tmp_path)
-    session = attached_file_fixture(run.record.execution.target, run.record.files)
-    (tmp_path / "authoritative.out").unlink()
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    with pytest.raises(FileNotFoundError, match="was not created"):
-        discover_fixture(session, status)
-        collect_fixture(session)
-    assert session.files.outputs.stdout.availability_state == "failed"
+    if not missing:
+        assert run.record.files.outputs.stdout.availability_message == "download unavailable"
     assert destination.read_bytes() == b"old local output"
 
 
@@ -175,7 +169,6 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     directory = WorkingDirectory(spec.directory)
     files = spec.files
     directory, files = map_submission(client.target, files, directory, mapping)
-    session = file_fixture(client.target, files)
 
     def unexpected_transfer(*args, **kwargs):
         pytest.fail("A failed launch must not synchronize result files")
@@ -186,7 +179,7 @@ def test_no_execution_does_not_finalize_stale_outputs(tmp_path, storage, phase, 
     from kkrunner.runs.processing import finish_files
 
     record = replace(RunRecord.new(directory=directory, target=client.target,
-                                   files=session.files),
+                                   files=files),
                      state=RunState.FAILED, return_code=127, failure_phase=phase,
                      file_state=RunFileState.COLLECTING)
     monkeypatch.setattr(file_session, "validate_collection", unexpected_transfer)

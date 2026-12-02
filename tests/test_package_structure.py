@@ -53,6 +53,12 @@ def test_root_exports_common_execution_entry_points():
 def test_contract_import_does_not_load_backend_implementations():
     code = """
 import sys
+from kkrunner.targets import Target
+from kkrunner.targets.contracts import Operation
+assert 'kkrunner.backends.implementations.direct' not in sys.modules
+assert 'kkrunner.backends.implementations.psij' not in sys.modules
+assert 'kkrunner.targets.implementations.ssh.target' not in sys.modules
+assert Target is not None and Operation is not None
 from kkrunner.files import FileSpec
 from kkrunner import ExecutionSpec, RunStore, backends
 assert 'DirectBackend' in dir(backends)
@@ -65,15 +71,6 @@ assert 'kkrunner.backends.implementations.psij' not in sys.modules
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
 
-
-
-def test_direct_process_import_does_not_load_supervisor():
-    code = """
-import sys
-from kkrunner.runs.run import Run
-assert 'kkrunner.backends.implementations.supervised' not in sys.modules
-"""
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
 
 
 def test_slurm_native_module_does_not_load_psij_executor():
@@ -129,23 +126,12 @@ assert 'ExecutionSpec' in dir(kkrunner)
     subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
 
 
-def test_transport_contracts_are_lazy_without_concrete_backends():
-    script = """
-import sys
-from kkrunner.targets import Target
-from kkrunner.targets.contracts import Operation
-assert 'kkrunner.backends.implementations.direct' not in sys.modules
-assert 'kkrunner.backends.implementations.psij' not in sys.modules
-assert 'kkrunner.targets.implementations.ssh.target' not in sys.modules
-assert Target is not None and Operation is not None
-"""
-    subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
-
-
 def test_local_run_construction_does_not_load_ssh():
     script = """
 import sys
-from kkrunner import LocalTarget, Run
+from kkrunner.runs.run import Run
+assert 'kkrunner.backends.implementations.supervised' not in sys.modules
+from kkrunner import LocalTarget
 module = 'kkrunner.targets.implementations.ssh.target'
 local = Run.create("program")
 assert type(local.record.execution.target) is LocalTarget

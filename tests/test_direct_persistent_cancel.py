@@ -41,21 +41,6 @@ def _identity(pid):
     return f"direct:linux:{pid}:{int(fields[19])}:{boot}"
 
 
-def test_direct_backend_cancels_verified_process_group():
-    child = _start_child()
-    try:
-        identity = _identity(child.pid)
-        result = DirectBackend.cancel(identity, timeout=2)
-        assert result["state"] in ("cancelled", "running")
-        child.wait(timeout=4)
-        assert child.returncode in (-signal.SIGTERM, -signal.SIGKILL)
-        assert DirectBackend.cancel(identity)["state"] == "finished"
-    finally:
-        if child.poll() is None:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-
-
 @pytest.mark.parametrize("remote", (False, True), ids=("local", "source-delivered"))
 @pytest.mark.parametrize("leader_already_exited", (False, True))
 def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, leader_already_exited):
@@ -107,23 +92,20 @@ def test_cancellation_terminates_descendant_ignoring_term(tmp_path, remote, lead
         leader.stdout.close()
 
 
-@pytest.mark.parametrize("mismatch", ("start_time", "boot_id"))
-def test_direct_cancel_does_not_signal_reused_pid(tmp_path, monkeypatch, mismatch):
+def test_direct_cancel_does_not_signal_reused_pid(monkeypatch):
     child = _start_child()
     try:
         identity = _identity(child.pid)
-        components = identity.split(":")
-        if mismatch == "start_time":
-            components[3] = str(int(components[3]) + 1)
-        else:
-            from uuid import uuid4
-            components[4] = str(uuid4())
-        wrong_identity = ":".join(components)
-        assert DirectBackend.status([wrong_identity])[0]["state"] == "finished"
+        from uuid import uuid4
+
         seen = []
         monkeypatch.setattr(os, "killpg", lambda pid, signum: seen.append((pid, signum)))
-        result = DirectBackend.cancel(wrong_identity)
-        assert result["state"] == "finished"
+        for index, replacement in ((3, str(int(identity.split(":")[3]) + 1)), (4, str(uuid4()))):
+            components = identity.split(":")
+            components[index] = replacement
+            wrong_identity = ":".join(components)
+            assert DirectBackend.status([wrong_identity])[0]["state"] == "finished"
+            assert DirectBackend.cancel(wrong_identity)["state"] == "finished"
         assert not seen
         assert child.poll() is None
     finally:
@@ -146,11 +128,16 @@ def test_restart_manager_cancels_saved_direct_job(tmp_path):
             execution=record.execution.submitted(_identity(child.pid)),
         )
         restarted = RunManager(RunStore(tmp_path / "runs"))
+        identity = record.execution.backend_id
+        assert DirectBackend.status([identity])[0]["state"] == "running"
         outcome = restarted.cancel(record.id)
         assert outcome.state in (RunState.RUNNING, RunState.CANCELLED)
         child.wait(timeout=4)
-        assert restarted.store.get(record.id).execution.backend_id == record.execution.backend_id
+        assert child.returncode in (-signal.SIGTERM, -signal.SIGKILL)
+        assert DirectBackend.cancel(identity)["state"] == "finished"
+        assert restarted.store.get(record.id).execution.backend_id == identity
     finally:
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+

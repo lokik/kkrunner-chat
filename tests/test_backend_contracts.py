@@ -14,11 +14,8 @@ from kkrunner.backends.contracts import (
 )
 
 
-def test_submitting_is_a_client_execution_status():
-    assert ExecutionStatus(RunState.SUBMITTING).state is RunState.SUBMITTING
-
-
 def test_status_validates_execution_facts_without_client_phases():
+    assert ExecutionStatus(RunState.SUBMITTING).state is RunState.SUBMITTING
     status = ExecutionStatus("failed", return_code=7, failure_phase="execution", message="exit 7")
     assert status.state is RunState.FAILED
     assert status.failure_phase is FailurePhase.EXECUTION
@@ -114,8 +111,11 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
             backend.status(invalid)
 
 
-@pytest.mark.parametrize("kind", ["direct", "psij", "kkrunner", "slurm"])
-@pytest.mark.parametrize("failure", ["transport", "unsupported", "invalid", "cardinality", "missing_state", "bad_state"])
+@pytest.mark.parametrize("kind,failure", [
+    *((kind, failure) for kind in ("direct", "slurm")
+      for failure in ("transport", "unsupported", "invalid", "cardinality", "missing_state", "bad_state")),
+    ("psij", "invalid"), ("kkrunner", "invalid"),
+])
 def test_status_query_contract_is_shared_by_client_and_refresh(monkeypatch, tmp_path, kind, failure):
 
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory

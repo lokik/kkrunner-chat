@@ -25,10 +25,11 @@ def _handle(tmp_path, key):
     })
 
 
-def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch):
+@pytest.mark.parametrize("running", [True, None])
+def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch, running):
     key = uuid4().hex
     handle = _handle(tmp_path, key)
-    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: True)
+    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: running)
     assert remote_mailbox.read_state(key) is None
     running = status_reply(RunState.RUNNING)
     remote_mailbox.publish_state(key, running)
@@ -43,7 +44,6 @@ def test_state_becomes_terminal_receipt_in_the_same_file(tmp_path, monkeypatch):
     expected = status_reply(RunState.FAILED, 7, failure_phase=FailurePhase.EXECUTION, file_error="sync failed")
     remote_mailbox.publish_state(key, expected)
     assert list(tmp_path.rglob("*.json")) == [path]
-    assert remote_mailbox.read_state(key) == expected
     assert remote_mailbox.read_state(key) == expected
     assert SupervisedBackend.acknowledge(handle)
     assert not SupervisedBackend.acknowledge(handle)
@@ -176,20 +176,6 @@ def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):
     assert calls == ["probe", "read"]
 
 
-@pytest.mark.parametrize("running", [True, None])
-def test_acknowledgement_cannot_delete_active_state(tmp_path, monkeypatch, running):
-    key = uuid4().hex
-    handle = _handle(tmp_path, key)
-    monkeypatch.setattr(ProcessIdentity, "is_running", lambda self: running)
-    for facts in (status_reply(RunState.RUNNING), status_reply(RunState.FINISHED, 0, output_pending=True)):
-        remote_mailbox.publish_state(key, facts)
-        assert not SupervisedBackend.acknowledge(handle)
-        assert remote_mailbox.read_state(key) == facts
-    remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0))
-    assert SupervisedBackend.acknowledge(handle)
-    assert not SupervisedBackend.acknowledge(handle)
-
-
 def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_path, monkeypatch):
     key = uuid4().hex
     handle = _handle(tmp_path, key)
@@ -211,14 +197,13 @@ def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_pat
     assert not SupervisedBackend.acknowledge(handle)
 
 
-def test_ticket_validation_is_independent_from_receipt_layout():
-    with pytest.raises(ValueError, match="Invalid persistent run id"):
-        remote_mailbox.publish_submission("../invalid", "job")
-
-
-@pytest.mark.parametrize("identity", ["", None, True, {"remote_id": "job"}])
-def test_submission_ticket_accepts_only_identity(tmp_path, monkeypatch, identity):
+@pytest.mark.parametrize("key,identity,message", [
+    ("../invalid", "job", "Invalid persistent run id"),
+    *(("run-key", value, "Invalid submission identity") for value in ("", None, True, {"remote_id": "job"})),
+])
+def test_submission_ticket_accepts_only_identity(tmp_path, monkeypatch, key, identity, message):
     monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path))
-    with pytest.raises(ValueError, match="Invalid submission identity"):
-        remote_mailbox.publish_submission("run-key", identity)
+    with pytest.raises(ValueError, match=message):
+        remote_mailbox.publish_submission(key, identity)
     assert remote_mailbox.recover_submission("run-key") is None
+

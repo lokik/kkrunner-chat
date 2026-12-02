@@ -95,7 +95,7 @@ def test_content_capture_reads_current_bytes_and_publishes_fingerprint(tmp_path,
 
 
 @pytest.mark.parametrize("check", ["refresh", "strict", "best_effort"])
-def test_disappeared_file_invalidates_cache_and_can_be_captured_again(tmp_path, check):
+def test_disappeared_file_invalidates_cache_and_can_be_captured_again(tmp_path, check, monkeypatch):
     ops = FileOperations()
     path = tmp_path / "result.dat"
     assert ops.capture_version(path).fingerprint is None
@@ -117,29 +117,21 @@ def test_disappeared_file_invalidates_cache_and_can_be_captured_again(tmp_path, 
         ops.fingerprint(path)
     assert ops.capture_version(path, digest=False).fingerprint is None
     assert prior.state(path) is FileState.MISSING
+    assert not ops.is_file(path)
+    original = os.stat
+
+    def denied(source, *args, **kwargs):
+        if source == path or source == str(path):
+            raise PermissionError("inaccessible")
+        return original(source, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", denied)
+        with pytest.raises(PermissionError):
+            ops.exists(path, refresh=True)
     path.write_bytes(b"old")
     assert ops.capture_version(path).available
     assert prior.state(path) is FileState.CURRENT
-
-
-def test_missing_and_errors(tmp_path, monkeypatch):
-    ops = FileOperations()
-    missing = tmp_path / "missing"
-    assert not ops.exists(missing)
-    assert not ops.is_file(missing)
-    with pytest.raises(FileNotFoundError):
-        ops.fingerprint(missing)
-
-    stat = os.stat
-
-    def deny(path, *args, **kwargs):
-        if path == missing or path == str(missing):
-            raise PermissionError("inaccessible")
-        return stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", deny)
-    with pytest.raises(PermissionError):
-        ops.exists(missing, refresh=True)
 
 
 def test_symlinked_paths_keep_original_name(tmp_path):
