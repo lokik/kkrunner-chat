@@ -6,7 +6,7 @@ import pytest
 from ._helpers import file_fixture
 import kkrunner.client.file_session as file_session_module
 from kkrunner.client.file_session import _compare_file_pair
-from kkrunner.files.availability import materialize_inputs, observe_members
+from kkrunner.files.availability import materialize_inputs
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy, OutputFiles
 from kkrunner.files.fingerprints import file_fingerprint
@@ -112,7 +112,6 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
         entries[str(target)] = FileEntry(source, target)
     calls, local_reads, uploads = [], [], []
     sources = dict.fromkeys(entry.local_path for entry in entries.values())
-    evidence = observe_members(dict.fromkeys((path, "file") for path in sources), digest=False) if shared_source else None
     local_stat, put_files = file_session_module._local_stat, transport.put_files
 
     def observe_local(path, **kwargs):
@@ -141,9 +140,9 @@ def test_changed_inputs_do_not_reopen_comparison(tmp_path, monkeypatch, request_
     digests = dict.fromkeys(entries) if request_digests else {}
     from contextlib import nullcontext
     with pytest.raises(FileNotFoundError) if disappear else nullcontext():
-        file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests, observed=evidence)
+        file_session_module._stage_regular_inputs(LoopbackFileTransfer(), files, entries, digests)
     assert calls == [(list(entries), dict.fromkeys(entries, len("different size")))]
-    assert local_reads == ([] if shared_source else list(sources))
+    assert local_reads == list(sources)
     assert uploads == [(entry.local_path, path, request_digests) for path, entry in entries.items()]
     assert digests == ({path: file_digest(path) for path in entries} if request_digests else {})
     if disappear:
@@ -269,9 +268,8 @@ def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote),
         outputs=OutputFiles(caches=(FileEntry(local / "part-*.dat", target_pattern, kind="pattern", write=True), cache)))
     session = file_fixture(SshTarget("cluster"), files)
-    plan, inputs, evidence = materialize_inputs(files, remote_target=session.target, separate=True)
+    plan, inputs, _ = materialize_inputs(files, remote_target=session.target, separate=True)
     target = str(remote / member.name)
-    assert evidence[str(member)]["fingerprint"] == file_fingerprint(member)
     assert list(plan) == [target, cache.remote_path]
     assert inputs == (target,)
     assert plan[target].local_path == str(member)
