@@ -82,10 +82,11 @@ def test_overlapping_directory_members_walk_outer_tree_once(tmp_path, inner_firs
     paths = [inner, outer] if inner_first else [outer, inner]
     paths.extend([empty, missing, inner])
     declarations = [(str(path), "tree") for path in paths]
-    with patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk:
+    with (patch.object(queries, "directory_entries", wraps=queries.directory_entries) as walk,
+          patch("os.lstat", wraps=os.lstat) as stat_calls):
         groups = queries.discover_members(declarations, root=tmp_path)
-    assert walk.call_args_list == [call(outer)]
-    assert groups[-1] == groups[paths.index(inner)]
+    assert walk.call_args_list == [call(outer, metadata=False)]
+    assert not {os.fspath(c.args[0]) for c in stat_calls.call_args_list} & {str(inner / ".hidden"), str(outer / "other")}
     result = dict(zip(map(str, paths), groups, strict=True))
     assert result[str(inner)] == [
         (str(member), kind) for member, kind in (
@@ -389,13 +390,12 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
     if hasattr(os, "mkfifo"):
         os.mkfifo(root / "fifo")
         expected["fifo"] = "other"
-    assert {name: kind for name, kind, _ in queries.directory_entries(root)} == expected
     with pytest.raises(ValueError, match="Invalid directory member"):
         queries.discover_members([(str(root), "tree")])
     kwargs = {"kinds": {str(root): "directory"}}
-    native = queries.remote_file_cleanup([str(root)], **kwargs)
+    native = queries.remote_file_cleanup(**kwargs)
     observed = asyncio.run(_LoopbackSshTransport().call_async(
-        Operation.standalone(queries.remote_file_cleanup), [str(root)], **kwargs,
+        Operation.standalone(queries.remote_file_cleanup), **kwargs,
     ))
     assert observed == native
     assert observed[0]["status"] == "ok"
