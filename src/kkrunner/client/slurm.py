@@ -12,10 +12,10 @@ from contextlib import contextmanager
 from subprocess import SubprocessError
 from time import monotonic
 
-from kkrunner.backends.contracts import decode_job_status, decode_status_batch
+from kkrunner.backends.contracts import decode_status_batch
 from kkrunner.backends.implementations.slurm.backend import SlurmBackend, decode_slurm_handle
-from kkrunner.backends.support.messages import status_query_error, status_reply
-from kkrunner.execution import RunState
+from kkrunner.backends.support.messages import status_query_error
+from kkrunner.execution import ExecutionStatus, RunState
 from kkrunner.support.growing_file_tail import observe_named_files
 from kkrunner.targets.contracts import Operation
 
@@ -75,12 +75,10 @@ class _Waiters:
                     try:
                         replies = await self.target.call_async(Operation.for_backend(SlurmBackend, "status"), ids)
                     except (OSError, SubprocessError) as exc:
-                        reply = status_reply(RunState.UNKNOWN, error=status_query_error(exc))
-                        replies = dict.fromkeys(ids, reply)
-                        observed = dict.fromkeys(ids, decode_job_status(reply))
+                        observed = dict.fromkeys(ids, ExecutionStatus(RunState.UNKNOWN, message=status_query_error(exc)))
                     else:
                         observed = dict(zip(ids, decode_status_batch(ids, replies)))
-                        replies = dict(zip(ids, replies))
+                        del replies
                 except Exception as exc:
                     # Invalid replies fail the whole observation; transport
                     # errors have already become UNKNOWN in the shared query.
@@ -106,22 +104,20 @@ class _Waiters:
                     if unknown is None or state.is_terminal or unknown >= 2:
                         self.pending.pop(future)
                         if not future.done():
-                            future.set_result(observed[identity] if unknown is None else replies[identity])
+                            future.set_result(observed[identity])
                     else:
                         self.pending[future] = (identity, unknown, recent)
                 observed = {identity: observed[identity] for identity, _, _ in self.pending.values()
                             if identity in observed}
-                del replies
         except BaseException as exc:
             # A failing polling task must not stop the shared event loop.
             stopped = isinstance(exc, asyncio.CancelledError)
             if stopped:
-                reply = status_reply(RunState.UNKNOWN, error="Slurm observation worker stopped")
-                status = decode_job_status(reply)
-            for future, (_, unknown, _) in self.pending.items():
+                status = ExecutionStatus(RunState.UNKNOWN, message="Slurm observation worker stopped")
+            for future in self.pending:
                 if not future.done():
                     if stopped:
-                        future.set_result(status if unknown is None else reply)
+                        future.set_result(status)
                     else:
                         future.set_exception(exc)
             if stopped:
@@ -195,12 +191,12 @@ async def follow_slurm(target, identity, on_output, *, subscription=None, **opti
                 except Exception as exc:
                     # Output observation is optional; the scheduler still owns completion.
                     delivery = {"output_error": str(exc) or type(exc).__name__}
-            facts = await native
+            status = await native
         except asyncio.CancelledError as exc:
             if native.cancelled() or not native.done() or native.exception() is not None:
                 raise
-            facts = native.result()
-            if not decode_job_status(facts).state.is_terminal:
+            status = native.result()
+            if not status.state.is_terminal:
                 raise
             delivery = {"output_error": str(exc) or "Output observation interrupted"}
-        return dict(facts, **{key: delivery[key] for key in ("output_drained", "output_error") if key in delivery})
+        return status, delivery

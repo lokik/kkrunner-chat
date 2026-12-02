@@ -106,15 +106,16 @@ async def replay_output(target, on_output, *, subscription, follow_options, requ
 
 
 async def follow_native(execution, on_output, *, subscription, follow_options):
-    """Observe a saved execution using the existing output cursors."""
+    """Return decoded native status and independent delivery facts."""
     backend, target = execution.backend.implementation, execution.target
     receive = output_receiver(on_output, follow_options)
     if backend.name == "slurm":
         from kkrunner.client.slurm import follow_slurm
         return await follow_slurm(target, execution.backend_id, receive,
                                   subscription=subscription, **follow_options)
-    return await target.follow(Operation.for_backend(backend, "follow"), execution.backend_id,
-                               receive, subscription=subscription, **follow_options)
+    facts = await target.follow(Operation.for_backend(backend, "follow"), execution.backend_id,
+                                receive, subscription=subscription, **follow_options)
+    return decode_job_status(facts), {key: facts[key] for key in ("output_drained", "output_error") if key in facts}
 
 
 def observation_delivery(status, options, facts=None, *, lost=False):
@@ -149,8 +150,8 @@ def recovered_observation(execution, failure, status, options, *, output):
 def follow_saved_execution(execution, on_output, *, follow_options):
     """Read-only observation of a saved execution; never publish history."""
     try:
-        return run_on_client_loop_sync(follow_native, execution, on_output,
-                                       subscription=None, follow_options=follow_options)
+        status, delivery = run_on_client_loop_sync(follow_native, execution, on_output,
+                                                   subscription=None, follow_options=follow_options)
     except ObservationUnavailable as loss:
         if execution.backend.name != "kkrunner":
             raise
@@ -158,18 +159,18 @@ def follow_saved_execution(execution, on_output, *, follow_options):
         recovered = recovered_observation(execution, loss, status, follow_options, output=True)
         if recovered is None:
             raise
-
-    error, replay = recovered
-    facts = status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
-                         error=status.message, output_pending=status.output_pending, file_error=status.file_error)
-    if replay:
-        try:
-            facts.update(run_on_client_loop_sync(
-                replay_output, execution.target, on_output, subscription=None,
-                follow_options=follow_options, required=True,
-            ))
-        except Exception as exc:
-            facts["output_error"] = str(exc) or type(exc).__name__
-    if error is not None:
-        facts.setdefault("output_error", str(error))
-    return facts
+        error, replay = recovered
+        delivery = {}
+        if replay:
+            try:
+                delivery = run_on_client_loop_sync(
+                    replay_output, execution.target, on_output, subscription=None,
+                    follow_options=follow_options, required=True,
+                )
+            except Exception as exc:
+                delivery["output_error"] = str(exc) or type(exc).__name__
+        if error is not None:
+            delivery.setdefault("output_error", str(error))
+    return dict(status_reply(status.state, status.return_code, failure_phase=status.failure_phase,
+                             error=status.message, output_pending=status.output_pending, file_error=status.file_error),
+                **delivery)

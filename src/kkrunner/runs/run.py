@@ -665,13 +665,13 @@ class Run:
         execution = record.execution
         subscription = self._output_observers
         if self._call is None:
-            facts = await backend_execution.follow_native(
+            status, facts = await backend_execution.follow_native(
                 execution, subscription.emit_bytes,
                 subscription=subscription, follow_options=follow_options,
             )
         else:
             facts = await self._call.wait(subscription)
-        status = decode_job_status(facts)
+            status = decode_job_status(facts)
         return status, *backend_execution.observation_delivery(status, follow_options, facts)
 
     def _close_call(self):
