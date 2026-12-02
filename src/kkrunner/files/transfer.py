@@ -226,13 +226,14 @@ def receive_archive(directory, compression="", *, stream, digest_policy, best_ef
                     # Local staging errors can reject just this member; tarfile
                     # skips its unread payload before parsing the next header.
                     reading = False
+                    temporary = None
                     try:
                         destination = transfer_path(root, name, source=False)
                         destination.parent.mkdir(parents=True, exist_ok=True)
-                        temporary = _temporary_path(destination)
+                        path = _temporary_path(destination)
                         hasher = hashlib.sha256() if digest_policy[name] is not False else None
-                        with temporary.open("xb") as output:
-                            receipts[name] = (temporary, destination, None, None)
+                        with path.open("xb") as output:
+                            temporary = path
                             reading = True
                             with archive.extractfile(member) as incoming:
                                 while True:
@@ -251,12 +252,11 @@ def receive_archive(directory, compression="", *, stream, digest_policy, best_ef
                             temporary, destination, stat_identity(temporary.stat()),
                             hasher.hexdigest() if hasher is not None else None,
                         )
-                    except OSError as exc:
-                        if reading or not best_effort:
+                    except BaseException as exc:
+                        if temporary is not None:
+                            _discard_temporary(temporary)
+                        if reading or not best_effort or not isinstance(exc, OSError):
                             raise
-                        receipt = receipts.get(name)
-                        if receipt is not None:
-                            _discard_temporary(receipt[0])
                         receipts[name] = str(exc)
                 else:
                     raise RuntimeError("Incomplete file transfer")
@@ -298,9 +298,9 @@ def publish_archive(receipts, digest_policy, *, overwrite=True, best_effort=Fals
                 receipts[name] = str(exc)
             else:
                 receipts[name] = (None, destination, final, digest)
-    finally:
+    except BaseException:
         discard_archive(receipts)
-    return receipts
+        raise
 
 
 @portable

@@ -27,25 +27,23 @@ def _discard_temporary(temporary):
 
 
 @portable
-@depends_on(stat_identity)
+@depends_on(stat_identity, _discard_temporary)
 def _publish_staged_file(temporary, destination, *, overwrite=True, fingerprint=None):
     """Verify staged identity and atomically install a single completed file."""
     import os
 
-    if fingerprint is not None:
-        before = stat_identity(temporary.stat())
-        if fingerprint != before:
-            raise OSError("Staged file identity changed before publication")
+    if fingerprint is not None and stat_identity(temporary.stat()) != fingerprint:
+        raise OSError("Staged file identity changed before publication")
     if overwrite:
         os.replace(temporary, destination)
     else:
         # Atomically publish without replacing even an external writer's file.
         os.link(temporary, destination)
-        temporary.unlink(missing_ok=True)
+        _discard_temporary(temporary)  # The destination is already published.
     if fingerprint is not None:
         after = stat_identity(destination.stat())
         # Rename/link changes ctime; the other identity fields must agree.
-        if before[:-1] != after[:-1]:
+        if fingerprint[:-1] != after[:-1]:
             raise OSError("Staged file identity changed during publication")
         return after
 

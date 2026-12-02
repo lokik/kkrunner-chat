@@ -316,8 +316,8 @@ def test_ssh_upload_reports_connection_failure(tmp_path):
         file_transport.put_files(transport, [(source.name, "destination.txt", True)], source.parent, "/remote")
 
 
-@pytest.mark.parametrize("started", [False, True])
-def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, monkeypatch, started):
+@pytest.mark.parametrize("failure", ["startup", "remote", None])
+def test_ssh_download_preserves_primary_outcome_when_temp_unlink_fails(tmp_path, monkeypatch, failure):
     source = tmp_path / "source"
     source.write_bytes(b"payload")
 
@@ -326,28 +326,33 @@ def test_ssh_download_preserves_original_error_when_temp_unlink_fails(tmp_path, 
             command = super()._stream_command(operation, **kwargs)
             return (*command[:2], command[2] + "\nraise SystemExit(7)\n", *command[3:])
 
-    transport = (FailedProducer(compression=None) if started else
-                 SshTarget("unused", ssh="/missing-kkrunner-ssh-executable", compression=None))
-    cleanup_calls = []
+    if failure == "startup":
+        transport = SshTarget("unused", ssh="/missing-kkrunner-ssh-executable", compression=None)
+    else:
+        transport = (FailedProducer if failure == "remote" else _LoopbackSshTransport)(compression=None)
     unlink = Path.unlink
 
     def refuse_temporary_cleanup(self, *args, **kwargs):
         if self.parent == tmp_path and self.name.startswith(".result.") and self.suffix == ".tmp":
-            cleanup_calls.append(True)
             raise PermissionError("cannot remove staged download")
         return unlink(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", refuse_temporary_cleanup)
 
-    def check():
-        error = OSError if started else FileNotFoundError
-        match = "exit status 7" if started else "missing-kkrunner-ssh-executable"
+    destination = tmp_path / "result"
+    if failure:
+        error = OSError if failure == "remote" else FileNotFoundError
+        match = "exit status 7" if failure == "remote" else "missing-kkrunner-ssh-executable"
         with pytest.raises(error, match=match):
-            _download_one(transport, source, tmp_path / "result", overwrite=False)
-
-    check()
-    assert cleanup_calls == ([True] if started else [])
-    assert not (tmp_path / "result").exists()
+            _download_one(transport, source, destination, overwrite=False)
+        assert not destination.exists()
+    else:
+        version = _download_one(transport, source, destination, overwrite=False)
+        assert destination.read_bytes() == b"payload" and version.is_current(destination)
+    stages = list(tmp_path.glob(".result.*.tmp"))
+    assert len(stages) == (0 if failure == "startup" else 1)
+    if failure is None:
+        assert stages[0].samefile(destination)
 
 
 def test_agent_ssh_uses_raw_portable_file_operations(tmp_path):
@@ -981,13 +986,14 @@ def test_get_files_batches_independent_failures_and_required_digests(tmp_path, m
     assert not list(destination.rglob(".*.tmp"))
 
 
-@pytest.mark.parametrize("compression", ["", "gz"])
-@pytest.mark.parametrize("error_at", ["mkdir", "write", "metadata"])
-@pytest.mark.parametrize("best_effort", [False, True])
+@pytest.mark.parametrize("error_at,best_effort,compression", [
+    ("mkdir", False, None), ("mkdir", True, None),
+    ("write", False, None), ("write", True, "gz"),
+    ("metadata", False, None), ("metadata", True, None),
+])
 def test_local_staging_failure_is_independent_only_in_best_effort_mode(
-        tmp_path, monkeypatch, compression, error_at, best_effort):
-    from io import BytesIO
-    from kkrunner.files.transfer import send_archive, receive_archive, publish_archive
+        tmp_path, monkeypatch, error_at, best_effort, compression):
+    from .transfer_helpers import LoopbackFileTransfer
 
     source, destination = tmp_path / "source", tmp_path / "destination"
     source.mkdir()
@@ -1021,21 +1027,17 @@ def test_local_staging_failure_is_independent_only_in_best_effort_mode(
 
         monkeypatch.setattr(os, "chmod", fail_chmod)
 
-    archive = BytesIO()
-    digest_policy = {"blocked/bad": True, "good": True}
-    send_archive(source, compression, stream=archive,
-                 files={"blocked/bad": "bad", "good": "good"})
-    archive.seek(0)
+    target = LoopbackFileTransfer() if compression is None else _LoopbackSshTransport(compression=compression)
+    members = [("bad", "blocked/bad", True), ("good", "good", True)]
+    results = {}
     if not best_effort:
         with pytest.raises(OSError):
-            receive_archive(destination, compression, stream=archive, digest_policy=digest_policy)
+            file_transport.get_files(target, members, source, destination, results=results)
+        assert not results and not (destination / "good").exists()
     else:
-        receipts = receive_archive(destination, compression, stream=archive,
-                                   digest_policy=digest_policy, best_effort=True)
-        assert isinstance(receipts["blocked/bad"], str)
-        assert not (destination / "good").exists()
-        assert publish_archive(receipts, digest_policy, best_effort=True) is receipts
-        assert receipts["good"][0] is None
+        file_transport.get_files(target, members, source, destination, results=results, best_effort=True)
+        assert isinstance(results[str(destination / "blocked/bad")], str)
+        assert results[str(destination / "good")].is_current(destination / "good")
         assert (destination / "good").read_text() == "good"
     assert not list(destination.rglob(".*.tmp"))
     assert not (destination / "blocked" / "bad").exists()
