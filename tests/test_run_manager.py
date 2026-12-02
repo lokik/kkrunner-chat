@@ -251,6 +251,10 @@ def test_refresh_needs_native_publication_not_return_code(tmp_path, monkeypatch,
         run = Run(record=record)
     assert record.state == RunState.FINISHED and record.return_code is None
     assert record.file_state == (RunFileState.WAITING if pending else RunFileState.FINALIZING)
+    if manager is not None:
+        with pytest.raises(RuntimeError, match="not finished"):
+            manager.retrieve_result_files(record)
+        assert manager.store.get(record.id) == record
     if pending and manager is not None:
         with pytest.raises(ValueError, match="not been confirmed ready"):
             manager.collect_files(record)

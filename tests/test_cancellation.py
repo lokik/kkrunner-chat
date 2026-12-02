@@ -299,43 +299,16 @@ def test_concurrent_cancellation_shares_result_and_allows_retry(observe, first_o
             execution.cancelled.set()
 
 
-def test_cancel_while_observation_closes_reports_undispatched_request():
-    job, execution, _ = _controlled_job(already_running=True)
-    closing, release_close = Event(), Event()
-
-    async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.UNKNOWN), {}
-
-    def close():
-        closing.set()
-        assert release_close.wait(5)
-        return None, None, None
-
-    execution._observe = observe
-    execution.close = close
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        observation = pool.submit(drive_native, job)
-        try:
-            assert closing.wait(5)
-            with pytest.raises(RuntimeError, match="before cancellation was dispatched"):
-                job.cancel()
-            assert execution.cancel_calls == 0
-        finally:
-            release_close.set()
-        observation.result(timeout=5)
-    assert job.state == RunState.UNKNOWN
-    job.cancel()
-    assert execution.cancel_calls == 1
-
-
 @pytest.mark.parametrize("idle, cancel_error, interrupt_cleanup", [
     (True, None, False),
     (False, None, True),
     (False, OSError, False),
     (False, SystemExit, False),
+    ("undispatched", None, False),
 ])
 def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, interrupt_cleanup, monkeypatch):
     run, execution, _ = _controlled_job(already_running=True)
+    undispatched = idle == "undispatched"
     entered, release, observing, draining = Event(), Event(), Event(), Event()
     failure = cancel_error("cancel failed") if cancel_error else None
     status = ExecutionStatus(RunState.FINISHED, return_code=0) if failure else ExecutionStatus(RunState.CANCELLED)
@@ -352,11 +325,17 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
 
     async def observe(*args, **kwargs):
         observing.set()
+        if undispatched:
+            return ExecutionStatus(RunState.UNKNOWN), {}
         assert await asyncio.to_thread(entered.wait, 5)
         return status if failure else ExecutionStatus(RunState.RUNNING), {}
 
     def close():
-        closed.append(pending.done())
+        if undispatched:
+            draining.set()
+            assert release.wait(5)
+        else:
+            closed.append(pending.done())
         return None, None, None
 
     def wait(futures):
@@ -366,12 +345,13 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
             raise KeyboardInterrupt
         return original_wait(futures)
 
-    execution.cancel = cancel
+    if not undispatched:
+        execution.cancel = cancel
     execution._observe = observe
     execution.close = close
     monkeypatch.setattr(run_module, "wait", wait)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        if idle:
+        if idle is True:
             cancellation = pool.submit(run.cancel)
         observation = pool.submit(drive_native, run)
         try:
@@ -381,10 +361,20 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
             assert draining.wait(5)
             pending = run._cancel_future
             assert not observation.done()
-            assert not cancellation.done()
-            assert not closed
+            if undispatched:
+                with pytest.raises(RuntimeError, match="before cancellation was dispatched"):
+                    run.cancel()
+                assert execution.cancel_calls == 0
+            else:
+                assert not cancellation.done() and not closed
         finally:
             release.set()
+        if undispatched:
+            observation.result(timeout=5)
+            assert run.state == RunState.UNKNOWN
+            run.cancel()
+            assert execution.cancel_calls == 1
+            return
         if failure is not None:
             with pytest.raises(cancel_error) as caught:
                 cancellation.result(timeout=5)
