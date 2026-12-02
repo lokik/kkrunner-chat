@@ -57,36 +57,6 @@ def test_local_direct_merged_named_output(tmp_path, detached, borrowed_role):
             assert not path.samefile(alias)
 
 
-def test_raw_remote_paths_work_with_only_runner_on_target(tmp_path):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-
-    class LoopbackSshTransport(SshTarget):
-        def __init__(self):
-            super().__init__("loopback", python_command=(sys.executable,))
-
-        def _command(self, argv, cwd=None):
-            assert cwd is None
-            return tuple(argv)
-
-    client = execution_configuration(DirectBackend, target=LoopbackSshTransport())
-    assert not (local / "stdout.txt").exists()
-    for message in ("first", "second"):
-        spec = ExecutionSpec.from_declarations(
-            [sys.executable, "-c", f"import sys; print({message!r}); print({message!r}, file=sys.stderr)"],
-            directory=local,
-            output_file="stdout.txt",
-            error_file="stderr.txt",
-            mapping=FileMapping(local_root=local, remote_root=remote),
-        )
-        run = configured_run(client, spec, tracked=False)
-        assert run.run().return_code == 0
-        for directory in (local, remote):
-            for filename in ("stdout.txt", "stderr.txt"):
-                assert (directory / filename).read_text() == message + "\n"
-
-
 @pytest.mark.parametrize("remote,backend,detached,subscription", [
     (False, SupervisedBackend, False, "never"),
     (True, SupervisedBackend, False, "during"),

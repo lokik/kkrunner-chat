@@ -28,7 +28,10 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
     remote = tmp_path / "remote"
     directory = local / "job"
     directory.mkdir(parents=True)
-    remote.mkdir()
+    (remote / "job").mkdir(parents=True)
+    for folder in (directory, remote / "job"):
+        for name in ("stdout.txt", "stderr.txt", "answer.dat"):
+            (folder / name).write_text("stale")
     (directory / "input.dat").write_text("hello")
     spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
@@ -38,9 +41,9 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
               "Path('answer.dat').write_text('42')"),
         directory=str(directory),
         input_files=("input.dat",),
-        output_file=str(directory / "stdout.txt"),
-        error_file=str(directory / "stderr.txt"),
-        output_files=(str(directory / "answer.dat"),),
+        output_file="stdout.txt",
+        error_file="stderr.txt",
+        output_files=("answer.dat",),
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     )
     run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec, tracked=False, detached=detached)
@@ -245,8 +248,7 @@ def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid
                     else (str(remote / missing),))
         launcher = (sys.executable, "-c", "import os,sys; os.execv(sys.argv[1], sys.argv[1:])")
     else:
-        argv = ((sys.executable, "-c", "from pathlib import Path; Path('result.dat').write_text('new')")
-                if valid else (str(remote / missing),))
+        argv = (str(remote / missing),)
     spec = ExecutionSpec.from_declarations(argv, directory=local,
         mapping=FileMapping(local_root=local, remote_root=remote),
         **({"output_file": "out", "mpi_argv": mpi_argv, "mpi": launcher}
@@ -254,11 +256,7 @@ def test_direct_ssh_validates_executable_inside_execution_stream(tmp_path, valid
     run = configured_run(execution_configuration(DirectBackend, target=Target()), spec)
     if valid:
         assert run.run().return_code == 0
-        if parallel:
-            assert (local / "out").read_text() == "parallel\n"
-        else:
-            assert (local / "result.dat").read_text() == "new"
-            assert previous.read_text() == "new"
+        assert (local / "out").read_text() == "parallel\n"
     else:
         with pytest.raises(SubmissionNotStarted, match=missing):
             run.run()

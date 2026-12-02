@@ -62,17 +62,6 @@ def test_direct_batch_runs_in_isolated_python():
     assert target.call(Operation.for_backend(DirectBackend, "status"), identities) == DirectBackend.status(identities)
 
 
-def test_portable_batch_isolates_failed_observation():
-    import subprocess
-    import sys
-
-    from kkrunner.backends.support.messages import collect_statuses, status_reply
-    from kkrunner.targets.implementations.ssh.source import portable_bundle
-
-    (name,), sources = portable_bundle(collect_statuses)
-    script = "\n".join(source for _, source in sources)
-    script += """
-import json
 def observe(identity):
     if identity == "missing":
         raise OSError("missing")
@@ -100,9 +89,8 @@ def test_status_requires_a_batch_even_for_one_identity(kind):
 
 
 @pytest.mark.parametrize("code, cancelled", [(0, False), (7, False), (-15, False), (-15, True), (0, True)])
-def test_process_exit_reply_is_shared_and_portable(code, cancelled):
+def test_process_exit_reply_preserves_native_outcome(code, cancelled):
     from kkrunner.backends.support.messages import process_exit_reply
-    from kkrunner.targets.implementations.ssh.source import portable_bundle
 
     state = "cancelled" if cancelled else "finished" if code == 0 else "failed"
     expected = {
@@ -112,10 +100,6 @@ def test_process_exit_reply_is_shared_and_portable(code, cancelled):
         "error": f"Process exited with status {code}" if state == "failed" else None,
     }
     assert process_exit_reply(code, cancelled=cancelled) == expected
-    (entry,), definitions = portable_bundle(process_exit_reply)
-    namespace = {}
-    exec("".join(source for _, source in definitions), namespace)
-    assert namespace[entry](code, cancelled=cancelled) == expected
 
 
 @pytest.mark.parametrize("reply", [

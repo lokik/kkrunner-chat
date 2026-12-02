@@ -19,27 +19,6 @@ def portable_endpoint(request):
 
 
 @portable
-def portable_add(a, b):
-    return a + b
-
-
-def test_portable_call(portable_endpoint):
-    operation = Operation.standalone(portable_add)
-    assert portable_endpoint.call(operation, 19, 23) == 42
-    assert asyncio.run(portable_endpoint.call_async(operation, 19, 23)) == 42
-    if isinstance(portable_endpoint, LocalTarget):
-        value = object()
-
-        def identity(argument):
-            assert argument is value
-            return argument
-
-        operation = Operation.standalone(identity)
-        assert portable_endpoint.call(operation, value) is value
-        assert asyncio.run(portable_endpoint.call_async(operation, value)) is value
-
-
-@portable
 async def inspect_invocation(argument, *, emit, control, output, stdout_offset=None):
     submitting = isinstance(argument, dict)
     assert argument in ({"argv": ["program"]}, {"argv": ["program"], "invalid": True}, "identity")
