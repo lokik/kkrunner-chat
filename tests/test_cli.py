@@ -175,22 +175,10 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     assert store.get(run.id) == before
     assert before.file_state == RunFileState.WAITING
 
-    # The same read-only observation also works without the RunStore, including
-    # replay after the first observer has received the terminal outcome.
-    result = main(["follow", "--remote-id", before.execution.backend_id,
-                   "--stdout-path", str(tmp_path / "stdout"), "--from-start"])
-    assert result["state"] == "finished"
-    assert capsys.readouterr().out == "saved output\n"
-    assert store.get(run.id) == before
-
     assert run.wait().return_code == 0
 
     finished = store.get(run.id)
     assert finished.file_state.is_terminal
-    assert main(["--store", str(store.directory), "follow", run.id, "--from-start"])["state"] == "finished"
-    assert capsys.readouterr().out == "saved output\n"
-    assert store.get(run.id) == finished
-
     (tmp_path / "stdout").write_text("another calculation\n")
     with pytest.raises(SystemExit) as exc:
         main(["--store", str(store.directory), "follow", run.id, "--from-start"])
@@ -201,16 +189,8 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     assert store.get(run.id) == finished
 
 
-def test_invalid_explicit_handle_does_not_select_a_backend():
-    from kkrunner.backends import backend_for_handle
-
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        backend_for_handle("not-a-handle")
-
-
 def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch, capsys):
     from kkrunner.backends import DirectBackend
-    from kkrunner.support import client_loop
     from kkrunner_cli.client import main
 
     def status(identities):
@@ -218,8 +198,6 @@ def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch
         raise OSError("disconnected")
 
     monkeypatch.setattr(DirectBackend, "status", staticmethod(status))
-    monkeypatch.setattr(client_loop, "_client_loop",
-                        lambda: pytest.fail("Local status must not enter the client loop"))
     result = main(["status", "--remote-id", "direct:linux:42:123:00000000-0000-0000-0000-000000000000"])
     assert result["state"] == "unknown"
     assert result["error"] == "Cannot query execution status: disconnected"

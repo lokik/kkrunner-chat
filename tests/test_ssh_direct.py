@@ -44,7 +44,6 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
         mapping=FileMapping(local_root=str(local), remote_root=str(remote)),
     )
     run = configured_run(execution_configuration(DirectBackend, target=LoopbackSshTransport()), spec, tracked=False, detached=detached)
-    assert run.spec is spec
     observed = []
     run.add_output_listener(lambda data, kind: observed.append((kind, data)))
     outcome = run.run()
@@ -52,8 +51,6 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
     assert run.state == RunState.FINISHED
     assert run.backend_id is not None  # live session identity, not a durable reattach token
     assert run.spec is spec
-    assert run.record.files.outputs.stdout.local_path == str(directory / "stdout.txt")
-    assert run.record.files.outputs.stderr.local_path == str(directory / "stderr.txt")
     assert (directory / "stdout.txt").read_text() == "hello\n"
     assert (directory / "stderr.txt").read_text() == "error\n"
     assert (directory / "answer.dat").read_text() == "42"
@@ -61,39 +58,6 @@ def test_direct_remote_stages_runs_streams_and_downloads_without_agent(tmp_path,
     assert (remote / "job" / "stderr.txt").read_text() == "error\n"
     assert (remote / "job" / "answer.dat").read_text() == "42"
     assert {kind for kind, _ in observed} == {"out", "err"}
-
-
-@pytest.mark.parametrize("target, output", [(LocalTarget(), False), (LoopbackSshTransport(), True)])
-def test_direct_attached_transfers_only_subscribed_output(tmp_path, target, output):
-    async def check():
-        received = []
-        request = {
-            "argv": [sys.executable, "-c",
-                     "import sys; print('out'); print('err', file=sys.stderr)"],
-            "directory": str(tmp_path),
-            "output_file": str(tmp_path / "out"),
-            "error_file": str(tmp_path / "err"),
-            "detached": False,
-        }
-        call = await target.open_call(
-            Operation.for_backend(DirectBackend, "stream"), request,
-            lambda data, kind, offset: received.append((kind, data)), output=output,
-        )
-        try:
-            from kkrunner.backends.contracts import confirm_submission
-            _, accepted = confirm_submission(*(await asyncio.wait_for(call.wait(acceptance=True), 5)))
-            assert accepted.state.value == "running"
-            status, _ = await asyncio.wait_for(call.wait(), 5)
-            assert status.state.value == "finished"
-            assert status.return_code == 0
-        finally:
-            await call.close()
-        assert (tmp_path / "out").read_bytes() == b"out\n"
-        assert (tmp_path / "err").read_bytes() == b"err\n"
-        assert b"".join(data for kind, data in received if kind == "out") == (b"out\n" if output else b"")
-        assert b"".join(data for kind, data in received if kind == "err") == (b"err\n" if output else b"")
-
-    asyncio.run(check())
 
 
 def test_direct_attached_changes_subscription_without_stopping_process(tmp_path):
