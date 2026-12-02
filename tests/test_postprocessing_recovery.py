@@ -399,13 +399,16 @@ def test_claimed_processor_exception_has_same_completion_on_live_run_and_retry(t
         assert saved.is_active == (not isinstance(error, Exception))
     if manager:
         assert len(attempts) == 2 and attempts[0] == attempts[1]
-        assert manager.retry_postprocessing(run.id, lambda outcome: outcome.return_code) == 0
+        assert manager.retry_postprocessing(saved, lambda outcome: outcome.return_code) == 0
         completed = manager.store.get(run.id)
         assert manager.refresh((saved,)) == (completed,)
         assert run.refresh() is RunState.FINISHED
         assert run.record == completed
         assert completed.file_state == RunFileState.POSTPROCESSED
         assert completed.file_failure_phase is None and completed.file_message is None
+        with pytest.raises(ValueError, match="Only ready, failed or interrupted postprocessing"):
+            manager.retry_postprocessing(saved, lambda _: pytest.fail("Already processed"))
+        assert manager.store.get(run.id) == completed
     else:
         assert len(attempts) == 1
 
@@ -530,3 +533,69 @@ def test_captured_file_read_does_not_require_a_run_record(tmp_path):
 
     with pytest.raises(CapturedResultUnavailable, match="changed during parsing"):
         read_captured_files(files, read, primary_only=True)
+
+
+@pytest.mark.parametrize("route", ["live", "tracked", "retry"])
+@pytest.mark.parametrize("during_callback", [False, True])
+@pytest.mark.parametrize("change", ["overwrite", "remove"])
+def test_processing_rejects_changed_captured_output(tmp_path, monkeypatch, route, during_callback, change):
+    import sys
+    tracked = route != "live"
+    manager = RunManager(RunStore(tmp_path / "runs")) if tracked else False
+    output = tmp_path / "out"
+    spec = ExecutionSpec.from_declarations(
+        (sys.executable, "-c", "print('original')"),directory=tmp_path, output_file=output)
+
+    def process(outcome):
+        assert during_callback, "Processor must not receive changed captured output"
+        assert outcome.output_file == str(output)
+        assert output.read_text() == "original\n"
+        if change == "remove":
+            output.unlink()
+        else:
+            output.write_text("changed by processor")
+        return outcome
+
+    if route == "retry":
+        output.write_text("original\n")
+        record = manager.store.save(RunRecord.new(directory=tmp_path, files=spec.files, processing_required=True))
+        record = save_snapshot(record, state=RunState.FINISHED, return_code=0,
+                               file_state=RunFileState.POSTPROCESSING,
+                               files=capture_output_fixture(record.files))
+        if not during_callback:
+            if change == "remove":
+                output.unlink()
+            else:
+                output.write_text("changed after capture")
+        exception, message = ((RuntimeError, "changed during postprocessing") if during_callback else
+                              (ValueError, "unchanged captured artifacts"))
+        with pytest.raises(exception, match=message):
+            manager.retry_postprocessing(record.id, process)
+        saved = manager.store.get(record.id)
+        assert saved.state == RunState.FINISHED
+        assert saved.files == record.files
+        assert saved.file_state == (RunFileState.FAILED if during_callback else RunFileState.POSTPROCESSING)
+        return
+    run = configured_run(execution_configuration(), spec, tracked=manager, process_result=process)
+    if not during_callback:
+        set_state = run._set_file_state
+
+        def change_after_capture(file_state, **kwargs):
+            record = set_state(file_state, **kwargs)
+            if file_state == RunFileState.READY:
+                if change == "remove":
+                    output.unlink()
+                else:
+                    output.write_text("changed after capture")
+            return record
+
+        monkeypatch.setattr(run, "_set_file_state", change_after_capture)
+    exception, message = ((RuntimeError, "changed during postprocessing") if during_callback
+                          else (ValueError, "unchanged captured artifacts"))
+    with pytest.raises(exception, match=message):
+        run.run()
+    assert run.file_state == RunFileState.FAILED
+    assert run.record.file_failure_phase == FailurePhase.POSTPROCESSING
+    assert run.record.state == RunState.FINISHED
+    if tracked:
+        assert manager.store.get(run.id) == run.record

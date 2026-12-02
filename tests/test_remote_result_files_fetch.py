@@ -560,11 +560,19 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
     assert all(entry.availability_state == expected for entry in ordinary_outputs(retried.files.outputs)[:2])
 
 
-@pytest.mark.parametrize("state", [RunState.CANCELLED, RunState.FINISHED])
-@pytest.mark.parametrize("subprocess_error", [False, True])
-@pytest.mark.parametrize("operation", ["refresh", "collect"])
-def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, state, subprocess_error, operation):
-    from kkrunner import RunStore
+@pytest.mark.parametrize("state, subprocess_error, operation, memory, refined, processing", [
+    *((state, subprocess_error, operation, False, False, False)
+      for state in (RunState.CANCELLED, RunState.FINISHED)
+      for subprocess_error in (False, True) for operation in ("refresh", "collect")),
+    (RunState.FINISHED, False, "collect", True, False, True),
+    (RunState.FINISHED, False, "collect", True, True, True),
+    (RunState.FINISHED, False, "collect", False, True, False),
+])
+def test_ended_file_collection_persists_partial_manifest(
+    tmp_path, monkeypatch, state, subprocess_error, operation, memory, refined, processing,
+):
+    from kkrunner import RunStore, MemoryRunStore
+    from kkrunner.backends import SupervisedBackend
     from kkrunner.runs import RunManager
     from kkrunner.execution import ExecutionStatus
 
@@ -589,25 +597,31 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
         return publish(temporary, destination, **kwargs)
 
     monkeypatch.setattr(transfer, "_publish_staged_file", fail_publication)
-    client = execution_configuration(target=SshTarget("loopback"))
-    manager = RunManager(RunStore(tmp_path / "runs"))
+    client = execution_configuration(SupervisedBackend, target=SshTarget("loopback"))
+    manager = RunManager(MemoryRunStore() if memory else RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
         directory=local, remote_directory=remote, target=client.target,
-        backend=client.backend,
+        backend=client.backend, processing_required=processing,
         files=FileManifest(
             outputs=named_outputs(stderr=FileEntry(local / "stderr", remote / "stderr", availability_state="pending"), stdout=FileEntry(local / "stdout", remote / "stdout", availability_state="pending")),
             mapping=FileMapping(local, remote)),
     ))
     record = save_snapshot(record, state=RunState.RUNNING,
                                 execution=record.execution.submitted("native-job"))
-    status = ExecutionStatus(state)
+    status = ExecutionStatus(state, return_code=0 if state == RunState.FINISHED and not refined else None)
     original_call = SshTarget.call
-    queries = []
+    queries, acknowledgements = [], []
 
     def call(target, operation, *args, **kwargs):
         if operation.method == "status":
             queries.append(args[0])
-            return [{"state": state.value}]
+            return [{"state": state.value, "return_code": status.return_code}]
+        if operation.method == "acknowledge":
+            completed = manager.store.get(record.id)
+            assert completed.files.outputs.captured_at is not None
+            assert completed.file_state in (RunFileState.READY, RunFileState.DONE)
+            acknowledgements.append(args[0])
+            return True
         return original_call(target, operation, *args, **kwargs)
 
     monkeypatch.setattr(SshTarget, "call", call)
@@ -629,12 +643,39 @@ def test_ended_file_collection_persists_partial_manifest(tmp_path, monkeypatch, 
     assert saved.files.outputs.stdout.availability_state == "failed"
     assert saved.files.outputs.stdout.availability_message == str(error)
     assert saved.files.outputs.captured_at is None
+    assert not acknowledgements
+    assert manager.reconcile_acknowledgements(saved) is False
+    if refined:
+        reserve = manager._reactivate_file_reservation
+
+        def refine(candidate, *args, **kwargs):
+            saved.update_native(ExecutionStatus(RunState.FAILED, return_code=7))
+            return reserve(candidate, *args, **kwargs)
+
+        monkeypatch.setattr(manager, "_reactivate_file_reservation", refine)
     # Both cancelled and successful jobs can retry diagnostic collection.
     (remote / "stderr").unlink()
-    monkeypatch.setattr(transfer, "_publish_staged_file", publish)
+    def retry_publication(temporary, destination, **kwargs):
+        current = manager.store.get(record.id)
+        assert current.file_state == RunFileState.COLLECTING
+        assert current.execution == saved.execution
+        assert current.finished_at is None and current.file_failure_phase is None
+        assert current.files.outputs.stderr.availability_state == "available"
+        assert current.files.outputs.stdout.availability_state == "pending"
+        assert current.files.outputs.stdout.availability_message is None
+        assert not acknowledgements
+        with pytest.raises(RuntimeError, match="live client"):
+            manager.collect_files(current)
+        return publish(temporary, destination, **kwargs)
+
+    monkeypatch.setattr(transfer, "_publish_staged_file", retry_publication)
     finished = manager.collect_files(saved)
-    assert finished.state == state
-    assert finished.file_state == RunFileState.DONE
+    assert finished.state == (RunState.FAILED if refined else state)
+    assert finished.return_code == (7 if refined else status.return_code)
+    assert finished.file_state == (RunFileState.READY if processing else RunFileState.DONE)
+    assert finished.execution == saved.execution
+    assert acknowledgements == ["native-job"]
+    assert manager.store.get(record.id) == finished
     assert finished.files.outputs.stdout.availability_state == "available"
     assert (local / "stdout").read_text() == "stdout"
     assert finished.files.outputs.stderr.availability_state == "available"
