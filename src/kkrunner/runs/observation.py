@@ -3,7 +3,7 @@
 from contextlib import ExitStack
 from subprocess import SubprocessError
 
-from kkrunner.backends.contracts import UnsupportedCapability, decode_job_status
+from kkrunner.backends.contracts import UnsupportedCapability
 from kkrunner.client import backend_execution
 from kkrunner.execution import ExecutionStatus, RunFileState, RunState
 from kkrunner.runs import files as run_files
@@ -140,16 +140,10 @@ def _recover_submission_owned(record):
     if recovery is None:
         return record, False
 
-    backend_id = recovery["remote_id"]
-    try:
-        observation = recovery.get("status")
-        status = None if observation is None else decode_job_status(observation)
-    except (TypeError, ValueError) as exc:
-        return record.observation_lost(message=str(exc), backend_id=backend_id), False
-    except BaseException:
-        record.update_native(None, backend_id=backend_id)
-        raise
+    backend_id, status, failure = recovery
     recovered = record.update_native(status, backend_id=backend_id, recover_unobserved=True)
+    if failure is not None:
+        raise failure
     return recovered, status is None
 
 

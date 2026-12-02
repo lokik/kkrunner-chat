@@ -53,7 +53,7 @@ def acknowledge_native(execution):
 
 
 def recover_submission(execution, *, submitted_at=None):
-    """Recover a submission receipt without constructing a client or resubmitting."""
+    """Return recovered identity, optional typed status and deferred local failure (or None)."""
     if not execution.available:
         raise ValueError("Unsupported backend or transport; only local history is available")
     backend = execution.backend.implementation
@@ -71,9 +71,14 @@ def recover_submission(execution, *, submitted_at=None):
         raise UnsupportedCapability(str(exc)) from exc
     if state is None:
         return None
-    if not isinstance(state, dict) or not isinstance(state.get("remote_id"), str) or not state["remote_id"]:
+    if not isinstance(state, dict) or not isinstance(backend_id := state.get("remote_id"), str) or not backend_id:
         raise RuntimeError("Recovered submission has no valid remote_id")
-    return state
+    try:
+        return backend_id, decode_job_status(facts) if (facts := state.get("status")) is not None else None, None
+    except (TypeError, ValueError) as exc:
+        return backend_id, ExecutionStatus(RunState.UNKNOWN, message=str(exc)), None
+    except BaseException as exc:
+        return backend_id, None, exc
 
 
 def cancel_native(execution):
