@@ -73,12 +73,8 @@ def follow_record(record, on_output, *, from_start=False):
                     limits[kind] = info.st_size
                 offsets = dict.fromkeys(paths, 0)
                 while output_remaining(offsets, limits):
-                    copied = False
                     for kind, _, data in read_output_chunks(paths, offsets, sources, max_sizes=limits):
                         on_output(data, kind)
-                        copied = True
-                    if not copied:
-                        raise OSError("Captured output could not be fully replayed")
             finally:
                 close_output_sources(sources)
         return record_facts(record)

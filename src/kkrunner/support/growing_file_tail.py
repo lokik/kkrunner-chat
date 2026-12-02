@@ -223,8 +223,6 @@ async def follow_growing_files(paths, emit, completion, *, offsets, sources, pol
             if limits is not None:
                 if not output_remaining(offsets, limits):
                     return True
-                if not copied:
-                    return False
             elif completion.done():
                 # Freeze the terminal range before another read or await.
                 continue
