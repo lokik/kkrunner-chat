@@ -33,40 +33,70 @@ class _TrackedOutput:
         pass
 
 
-@pytest.mark.parametrize("late", [False, True])
-def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(caplog, late):
+@pytest.mark.parametrize("outcome", ["early", "late", "recovered"])
+def test_delivery_and_binding_cleanup_failures_do_not_replace_native_result(caplog, monkeypatch, outcome):
     import asyncio
     from unittest.mock import AsyncMock
     from kkrunner.targets.calls import Call
+    from kkrunner.backends.contracts import ObservationUnavailable
     from kkrunner.support.client_loop import run_on_client_loop_sync
+    from kkrunner.client import backend_execution
 
     job = native_run(client=execution_configuration(SupervisedBackend), backend_id="job-1",
                      initial_status=ExecutionStatus(RunState.RUNNING), detached=True)
 
+    queries = []
+    publications = []
+    original = job._record_native
+
+    def publish(status, **kwargs):
+        publications.append(status)
+        return original(status, **kwargs)
+
+    def recover(execution, failure):
+        assert job._call is None
+        assert isinstance(failure, ObservationUnavailable)
+        queries.append(execution.backend_id)
+        return ExecutionStatus(RunState.FINISHED, 0), True
+
+    monkeypatch.setattr(job, "_record_native", publish)
+    monkeypatch.setattr(backend_execution, "recover_observation", recover)
+
     async def open_call():
         ready = asyncio.Event()
-        if not late:
-            ready.set()
 
         async def invoke(emit):
-            await ready.wait()
+            if outcome == "recovered":
+                await emit("out", b"output", offset=0)
+                raise ObservationUnavailable("disconnected")
+            if outcome == "late":
+                await ready.wait()
             await emit("terminal", {"state": "finished", "return_code": 0, "output_error": "delivery interrupted"})
 
         async def retire(task):
             ready.set()
+            if outcome == "recovered":
+                return
             await task
             raise OSError("close interrupted")
 
-        call = Call(invoke, AsyncMock(), retire=retire, submitting=False)
-        if late:
-            call.wait = AsyncMock(side_effect=OSError("observation interrupted"))
-        return call
+        def receive(*_):
+            raise OSError("delivery interrupted")
 
+        return Call(invoke, AsyncMock(), retire=retire, submitting=False, on_output=receive)
+
+    if outcome == "late":
+        async def fail_subscription(*_):
+            raise OSError("observation interrupted")
+        monkeypatch.setattr(job._output_observers, "wait_for_change", fail_subscription)
     job._call = run_on_client_loop_sync(open_call)
     result = drive_native(job)
     assert (result.state, result.return_code, result.failure_phase) == (RunState.FINISHED, 0, None)
+    assert len(publications) == 1
+    assert queries == (["job-1"] if outcome == "recovered" else [])
     assert caplog.messages.count("Output delivery failed: delivery interrupted") == 1
-    assert "Transport failed after response: close interrupted" in caplog.messages
+    if outcome != "recovered":
+        assert "Transport failed after response: close interrupted" in caplog.messages
 
 
 @pytest.mark.parametrize("symlink, denied", [(False, False), (True, False), (False, True)])

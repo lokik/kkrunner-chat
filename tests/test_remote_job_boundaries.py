@@ -67,7 +67,7 @@ class _BackendExecution:
         return None
 
     def close(self):
-        return None, None
+        return None, None, None
 
 
 def _configure(job, tmp_path):
@@ -539,8 +539,8 @@ def test_direct_cancel_after_observation_close_uses_native_identity():
 
         execution = native_call_run(BackendConfig("direct"), Transport(), backend_id="native-job", detached=True)
         execution._call = Call()
-        assert await asyncio.to_thread(execution._close_call) == (None, None)
-        assert execution._close_call() == (None, None)
+        assert await asyncio.to_thread(execution._close_call) == (None, None, None)
+        assert execution._close_call() == (None, None, None)
         status, error, interrupted = execution._cancel_native(execution.record)
         assert error is interrupted is None
         assert status.state == RunState.CANCELLED and status.return_code == -15
@@ -733,11 +733,12 @@ def test_native_receipt_is_committed_before_optional_replay(failure, caplog, mon
     else:
         run.add_output_listener(listener)
     options = dict(stdout_path="out", stderr_path=None, stdout_offset=0, stderr_offset=None)
+    monkeypatch.setattr(run, "_configure_observation", lambda **_: options)
     if failure == "interrupt":
         with pytest.raises(KeyboardInterrupt, match="replay interrupted"):
-            run._monitor_native(follow_options=options)
+            run._execute_native()
     else:
-        run._monitor_native(follow_options=options)
+        run._execute_native()
     assert run.record.state is RunState.FINISHED
     assert run.record.return_code == 0
     assert run._observer is None

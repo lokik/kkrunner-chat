@@ -88,7 +88,7 @@ class _ControlledExecution:
         self.cancelled.set()
 
     def close(self):
-        return None, None
+        return None, None, None
 
 
 def _controlled_job(*, fail_submit=False, already_running=False, prepare=True, detached=True, **options):
@@ -402,7 +402,7 @@ def test_cancel_while_observation_closes_reports_undispatched_request():
     def close():
         closing.set()
         assert release_close.wait(5)
-        return None, None
+        return None, None, None
 
     execution._observe = observe
     execution.close = close
@@ -541,7 +541,7 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
 
     def close():
         closed.append(pending.done())
-        return None, None
+        return None, None, None
 
     def wait(futures):
         first = not draining.is_set()
@@ -612,7 +612,7 @@ def test_cancel_during_acceptance_commit_dispatches_before_native_cleanup(monkey
 
     def close():
         closed.append(execution.cancel_calls)
-        return None, None
+        return None, None, None
 
     monkeypatch.setattr(job, "_record_native", publish)
     monkeypatch.setattr(execution, "close", close)
@@ -701,7 +701,7 @@ def test_prelaunch_failure_drains_queued_cancellation_before_scope_release(commi
         assert job._native_scope == "closing"
         assert pending is None or pending.done()
         closed.append(True)
-        return None, None
+        return None, None, None
 
     monkeypatch.setattr(job, "_begin_native_submission", fail)
     monkeypatch.setattr(execution, "close", close)
@@ -763,7 +763,7 @@ def test_native_observation_and_notification_commit_on_caller(monkeypatch):
     def close():
         assert get_ident() == caller
         events.append("close")
-        return None, None
+        return None, None, None
 
     def finish_bytes():
         assert get_ident() == caller
@@ -798,7 +798,7 @@ def test_submission_callback_can_wait_for_cancellation(monkeypatch, submit_only,
 
     def close():
         events.append("closed")
-        return None, None
+        return None, None, None
 
     monkeypatch.setattr(execution, "cancel", cancel)
     monkeypatch.setattr(execution, "close", close)

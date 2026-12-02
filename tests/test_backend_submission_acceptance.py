@@ -241,7 +241,7 @@ def test_submission_dispatch_preserves_confirmation_and_request_ownership(backen
         assert calls == [operation]
         assert run.backend_id is None
     finally:
-        assert run._close_call() == (None, None)
+        assert run._close_call() == (None, None, None)
 
 
 @pytest.mark.parametrize("backend, detached, write_fails", [
@@ -316,7 +316,8 @@ def test_backend_controls_cancellation_and_retirement(backend, detached, write_f
             if not terminal.done():
                 terminal.set_result(facts)
             await asyncio.gather(cancel, return_exceptions=True)
-            assert await asyncio.to_thread(run._close_call) == (None, None)
+            from kkrunner.backends.contracts import decode_reply
+            assert await asyncio.to_thread(run._close_call) == (decode_reply(facts), None, None)
         assert retired == [True]
 
     from kkrunner.support.client_loop import run_on_client_loop_sync

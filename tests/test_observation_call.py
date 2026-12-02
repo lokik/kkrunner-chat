@@ -574,7 +574,7 @@ def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypat
 
     with monkeypatch.context() as patch:
         patch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
-        assert binding._close_call() == (None, None)
+        assert binding._close_call() == (None, None, None)
 
     binding._call = Call()
 
@@ -585,10 +585,10 @@ def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypat
         return value, native_error, interrupt
 
     monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", wait)
-    assert binding._close_call() == (error, interrupt)
+    assert binding._close_call() == (None, error, interrupt)
     monkeypatch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
-    assert binding._close_call() == (None, None)
-    assert binding._close_call() == (None, None)
+    assert binding._close_call() == (None, None, None)
+    assert binding._close_call() == (None, None, None)
     assert calls == ["close"]
 
 

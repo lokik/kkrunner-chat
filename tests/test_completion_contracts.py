@@ -469,7 +469,7 @@ def test_submission_failure_preserves_acceptance_uncertainty(
 
     def close_binding():
         closed.append("binding")
-        return None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
+        return None, None, KeyboardInterrupt("binding cleanup interrupted") if cleanup == "binding" else None
 
     monkeypatch.setattr(run, "_submit_native", reject)
     monkeypatch.setattr(run, "_close_call", close_binding)
