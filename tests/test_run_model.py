@@ -53,45 +53,25 @@ def test_file_models_reject_unknown_sync_policies(name):
         FileManifest.from_declarations(**{name: "unsupported"})
 
 
-@pytest.mark.parametrize(
-    ("input_files", "output_files", "cache_files"),
-    (
-        ((), (), ("same.cache", "./same.cache")),
-        (("same.pot",), (), ("same.pot",)),
-        ((), ("same.dat",), ("same.dat",)),
-        (("same.dat",), ("same.dat",), ()),
-        ((), (), ("standard.out",)),
+@pytest.mark.parametrize("declarations", [
+    {"cache_files": ("same.cache", "./same.cache")},
+    {"input_files": ("same.pot",), "cache_files": ("same.pot",)},
+    {"output_files": ("same.dat",), "cache_files": ("same.dat",)},
+    {"input_files": ("same.dat",), "output_files": ("same.dat",)},
+    {"cache_files": ("standard.out",)},
+    *(
+        {"stdin": stdin, role: value}
+        for stdin in ("shared.dat", FileSpec("shared.dat", write=True))
+        for role, value in (
+            ("output_file", "shared.dat"), ("error_file", "shared.dat"),
+            ("output_files", ("shared.dat",)), ("cache_files", ("shared.dat",)),
+        )
     ),
-)
-def test_manifest_rejects_duplicate_file_roles(tmp_path, input_files, output_files, cache_files):
+])
+def test_manifest_rejects_duplicate_file_roles(tmp_path, declarations):
+    defaults = {"output_file": "standard.out", "error_file": "standard.err"}
     with pytest.raises(ValueError, match="Duplicate file declaration"):
-        ExecutionSpec.from_declarations(
-            argv=("unused",),
-            directory=str(tmp_path),
-            input_file=None,
-            input_files=input_files,
-            output_file="standard.out",
-            error_file="standard.err",
-            output_files=output_files,
-            cache_files=cache_files,
-        )
-
-
-@pytest.mark.parametrize("colliding_role", ["stdout", "stderr", "output", "cache"])
-@pytest.mark.parametrize("taskfile", [False, True])
-def test_manifest_rejects_named_stdin_write_collisions(tmp_path, colliding_role, taskfile):
-    with pytest.raises(ValueError, match="Duplicate file declaration"):
-        ExecutionSpec.from_declarations(
-            argv=("unused",),
-            directory=str(tmp_path),
-            input_file=None,
-            input_files=(),
-            stdin=FileSpec("shared.dat", write=True) if taskfile else "shared.dat",
-            output_file="shared.dat" if colliding_role == "stdout" else "other.out",
-            error_file="shared.dat" if colliding_role == "stderr" else None,
-            output_files=("shared.dat",) if colliding_role == "output" else (),
-            cache_files=("shared.dat",) if colliding_role == "cache" else (),
-        )
+        ExecutionSpec.from_declarations(("unused",), directory=tmp_path, **(defaults | declarations))
 
 
 def test_manifest_preserves_stdin_declaration_and_excludes_streams_from_outputs(tmp_path):
