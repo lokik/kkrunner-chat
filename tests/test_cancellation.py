@@ -188,7 +188,7 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
     if stage != "submit":
         entered, release = Event(), Event()
         execution.release.set()
-        method = "_begin_native_submission" if stage == "commit" else "_monitor_native"
+        method = "_begin_native_submission" if stage == "commit" else "_submit_native"
         original = getattr(job, method)
 
         def pause(*args, **kwargs):
@@ -469,13 +469,13 @@ def test_cancel_before_native_caller_does_not_launch(tmp_path, monkeypatch):
     assert not execution.entered.is_set()
 
 
-def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_path, monkeypatch):
+def test_native_scope_closes_binding_even_if_submission_fails_before_backend(tmp_path, monkeypatch):
     execution = _ControlledExecution()
     run = native_run(execution, detached=True)
     request = prepare_native_submission(run, {"directory": str(tmp_path)})
     closed = []
 
-    def monitor(*args, **kwargs):
+    def submit(*args, **kwargs):
         assert run._native_scope == "open"
         assert run._output_observers._waiting is None
         raise RuntimeError("native operation failed before backend call")
@@ -484,7 +484,7 @@ def test_native_scope_closes_binding_even_if_monitor_fails_before_backend(tmp_pa
         closed.append((run._observer, run._output_observers._waiting, run._native_scope))
         return None, None
 
-    monkeypatch.setattr(run, "_monitor_native", monitor)
+    monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(execution, "close", close)
     with pytest.raises(RuntimeError, match="native operation failed"):
         run._execute_native(request=request)
