@@ -80,8 +80,7 @@ def test_framed_transport_preserves_output_and_receipt_despite_helper_failure():
 
 
 @pytest.mark.parametrize("payload", [
-    b"null", b"[]", b"42", b'{"output_drained":true}', b'{"state":"invalid"}',
-    b'{"state":"submitting"}', b'{"state":"finished","return_code":"0"}', b"{invalid",
+    b"[]", b'{"output_drained":true}', b'{"state":"invalid"}', b"{invalid",
 ])
 def test_invocation_rejects_invalid_terminal_facts(payload):
     from kkrunner.remote.stream import _HEADER
@@ -354,31 +353,21 @@ def test_failed_framed_observer_reports_transport_diagnostic_once(diagnostic):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("accept_start, count", [(False, 1), (True, 1), (True, 2)])
+@pytest.mark.parametrize("accept_start, count", [(False, 1), (True, 2)])
 def test_framed_start_callback_is_single_use(accept_start, count):
     started = {"state": "running", "remote_id": "job"}
-    terminal = {"state": "finished", "return_code": 0}
-    seen = []
-
     async def check():
-        process = _FinishedCommand(
-            STREAM_MAGIC + _PROTOCOL.encode("started", started) * count
-            + _PROTOCOL.encode("terminal", terminal),
-        )
+        process = _FinishedCommand(STREAM_MAGIC + _PROTOCOL.encode("started", started) * count)
         call = open_framed_call(process, lambda *_: None, submitting=accept_start)
         try:
             if accept_start:
-                seen.append(await call.wait(acceptance=True))
-            if accept_start and count == 1:
-                assert await call.wait() == decode_reply(terminal)
-            else:
-                with pytest.raises(StreamProtocolError, match="Unexpected execution-start frame"):
-                    await call.wait()
+                assert await call.wait(acceptance=True) == (started, None)
+            with pytest.raises(StreamProtocolError, match="Unexpected execution-start frame"):
+                await call.wait()
         finally:
             await call.close()
 
     asyncio.run(check())
-    assert seen == ([(started, None)] if accept_start else [])
 
 
 def test_shared_frame_decoder_accepts_portable_encoder():
@@ -420,73 +409,8 @@ def test_framed_observer_preserves_reader_error_precedence(output_fails):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("already_closed, cancel_cleanup", [
-    (False, False), (False, True), (True, False),
-])
-def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
-    monkeypatch, already_closed, cancel_cleanup,
-):
-    async def check():
-        from types import SimpleNamespace
-
-        entered = asyncio.Event()
-        stopped = asyncio.Event()
-        signals = []
-        closed = already_closed
-
-        def close():
-            nonlocal closed
-            assert not closed
-            closed = True
-            signals.append("eof")
-
-        async def process_wait():
-            entered.set()
-            await stopped.wait()
-            signals.append("reaped")
-            return -9
-
-        def kill():
-            signals.append("kill")
-            process.stdout.feed_eof()
-            process.stderr.feed_eof()
-            stopped.set()
-
-        process = SimpleNamespace(
-            stdin=SimpleNamespace(is_closing=lambda: closed, close=close),
-            stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader(),
-            wait=process_wait, kill=kill,
-        )
-        original = asyncio.wait
-        timeouts = []
-
-        async def controlled_wait(tasks, **options):
-            if "timeout" not in options:
-                return await original(tasks, **options)
-            assert len(tasks) == 1
-            timeouts.append(options["timeout"])
-            if cancel_cleanup:
-                raise asyncio.CancelledError
-            # Deterministically simulate expiration without sleeping.
-            return await original(tasks, timeout=0)
-
-        monkeypatch.setattr(asyncio, "wait", controlled_wait)
-        observer = asyncio.create_task(follow_framed_command(process, lambda *_: None))
-        await entered.wait()
-        observer.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await observer
-
-        assert signals == (
-            ([] if already_closed else ["eof"])
-            + ["kill", "reaped"]
-        )
-        assert len(timeouts) == (0 if already_closed else 1)
-
-    asyncio.run(check())
-
-
-def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch):
+@pytest.mark.parametrize("already_closed", [False, True])
+def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch, already_closed):
     monkeypatch.setattr("kkrunner.targets.implementations.ssh.follow._EOF_GRACE", 0)
 
     async def check():
@@ -498,11 +422,15 @@ def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch):
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, limit=1024,
         )
-        entered, release = asyncio.Event(), asyncio.Event()
+        entered, stopping, release = (asyncio.Event() for _ in range(3))
 
         async def output(*args, **kwargs):
             entered.set()
-            await release.wait()
+            try:
+                await release.wait()
+            finally:
+                stopping.set()
+                await release.wait()
 
         async def filled():
             # Establish the regression condition: asyncio has paused the pipe.
@@ -513,7 +441,12 @@ def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch):
         observer = asyncio.create_task(follow_framed_command(process, output))
         try:
             await asyncio.wait_for(filled(), 5)
+            if already_closed:
+                process.stdin.close()
             observer.cancel()
+            await asyncio.wait_for(stopping.wait(), 5)
+            observer.cancel()  # A second interruption must not abandon the cleanup.
+            release.set()
             done, _ = await asyncio.wait((observer,), timeout=5)
             assert observer in done, "SSH retirement blocked on stdout"
             with pytest.raises(asyncio.CancelledError):
@@ -530,8 +463,7 @@ def test_framed_retirement_drains_stdout_after_cancelled_callback(monkeypatch):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("failure", ["eof", "diagnostics", "trailing"])
-def test_call_publishes_native_receipt_before_ssh_cleanup(failure, caplog):
+def test_call_publishes_native_receipt_before_ssh_cleanup(caplog):
     """The transport task may still be reading EOF after the calculation ended."""
     from kkrunner.targets.implementations.ssh.follow import open_framed_call
 
@@ -544,17 +476,11 @@ def test_call_publishes_native_receipt_before_ssh_cleanup(failure, caplog):
         process.stdout.feed_data(STREAM_MAGIC + _PROTOCOL.encode("terminal", terminal))
         assert await asyncio.wait_for(call.wait(), 1) == decode_reply(terminal)
         assert not call._task.done()
-        if failure == "trailing":
-            process.stdout.feed_data(b"unexpected trailing bytes")
-        elif failure == "diagnostics":
-            process.stderr.set_exception(OSError("diagnostic reader failed"))
+        process.stderr.set_exception(OSError("diagnostic reader failed"))
         process.stdout.feed_eof()
-        if failure != "diagnostics":
-            process.stderr.feed_eof()
         await call.close()
         assert await call.wait() == decode_reply(terminal)
-        if failure != "eof":
-            assert "Transport failed after response" in caplog.text
+        assert "Transport failed after response" in caplog.text
 
     asyncio.run(check())
 

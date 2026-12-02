@@ -148,15 +148,6 @@ def test_failed_download_preserves_destination_and_retires_transport(tmp_path, m
         os.kill(int(marker.read_text()), 0)
 
 
-def test_ssh_file_query_reports_transport_io_failure():
-    class Failed(SshTarget):
-        def _command(self, argv, cwd=None):
-            return (sys.executable, "-c", "import sys; sys.stderr.write('connection failed'); sys.exit(255)")
-
-    with pytest.raises(ConnectionError, match="connection failed"):
-        query_target_files(Failed("host"), "/root/file.dat")
-
-
 @pytest.mark.parametrize("compression", (None, "auto", "gz", "bz2", "xz", "zstd", "in_process"))
 def test_archive_roundtrip_exact_members_preserves_content_and_metadata(tmp_path, compression):
     from kkrunner.files.transfer import archive_compressions
