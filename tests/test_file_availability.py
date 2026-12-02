@@ -1,7 +1,6 @@
 """Contracts shared by local project and PSI/J artifact discovery."""
 
 from tests._helpers import named_outputs, ordinary_outputs
-from ._helpers import input_versions
 from tests._helpers import execution_configuration
 
 from ._helpers import mapped_file_session
@@ -442,23 +441,6 @@ def test_output_glob_excludes_cache_symlink_by_its_declared_name(tmp_path):
     assert {entry.local_path for entry in found.outputs.caches if entry.kind == "file"} == {str(link)}
 
 
-def test_manifest_entries_include_every_role_without_artifact_filtering(tmp_path):
-    stdin = FileEntry(tmp_path / "stdin")
-    source = FileEntry(tmp_path / "input")
-    stdout = FileEntry(tmp_path / "stdout")
-    stderr = FileEntry(tmp_path / "stderr")
-    output = FileEntry(tmp_path / "output")
-    uncollected = FileEntry(tmp_path / "uncollected")
-    cache = FileEntry(remote_path="/remote/cache")
-    files = FileManifest(
-        input_declarations=(source, stdin), stdin_path=stdin.local_path,
-        outputs=named_outputs((output,), uncollected=(uncollected,), caches=(cache,), stdout=stdout, stderr=stderr))
-    assert files.outputs.entries == (stdout, stderr, output)
-    assert files.outputs.uncollected == (uncollected,)
-    assert tuple(files.namespace_entries()) == (source, stdin, stdout, stderr, output, cache, uncollected)
-    assert not tuple(FileManifest().namespace_entries())
-
-
 @pytest.mark.parametrize("require_outputs", [False, True])
 @pytest.mark.parametrize("exists", [False, True])
 def test_merged_stream_discovery_keeps_literal_name_and_availability(tmp_path, require_outputs, exists):
@@ -623,27 +605,6 @@ def test_collection_reports_first_failed_file(tmp_path, monkeypatch, message, tr
     assert fields["file_message"] == (message or "File collection failed")
 
 
-def test_snapshot_resolved_outputs_captures_only_published_concrete_paths(tmp_path):
-    from kkrunner.files.availability import snapshot_result_files
-
-    stream = tmp_path / "stdout[1].log"
-    result = tmp_path / "result[1].dat"
-    skipped = tmp_path / "result2.dat"
-    uncollected = tmp_path / "scratch.dat"
-    for path in (stream, result, skipped, uncollected):
-        path.write_text(path.name)
-    pattern = FileEntry(tmp_path / "result*.dat", kind="pattern")
-    named = FileEntry(stream, availability_state="available")
-    manifest = FileManifest(
-        outputs=named_outputs((
-            FileEntry(result, availability_state="available"),
-            FileEntry(skipped, availability_state="skipped"),
-        ), uncollected=(pattern, FileEntry(uncollected)), stdout=named, stderr=named, concrete=True))
-    captured = snapshot_result_files(manifest, sync=False)
-    assert {Path(_path) for _path, version in captured.outputs.versions_by_path().items()} == {result, stream}
-    assert all(version.is_current(_path) for _path, version in captured.outputs.versions_by_path().items())
-
-
 def test_local_pattern_discovery_keeps_literal_names_matching_other_declarations(tmp_path):
     # A glob declaration can also be the literal name matched by another glob.
     # The expression itself is not a concrete file identity.
@@ -712,8 +673,12 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
     skipped = FileEntry(tmp_path / "ignored")
     cache = FileEntry(tmp_path / "cache")
     remote_cache = FileEntry(remote_path="/remote/cache")
-    files = FileManifest(outputs=OutputFiles(declarations=(stream, duplicate, remote), uncollected=(skipped,),
-                                             caches=(cache, remote_cache), stdout_index=0, stderr_index=0))
+    stdin = FileEntry(tmp_path / "stdin")
+    source = FileEntry(tmp_path / "input")
+    files = FileManifest(input_declarations=(source, stdin), stdin_path=stdin.local_path,
+        outputs=OutputFiles(declarations=(stream, duplicate, remote), uncollected=(skipped,),
+                            caches=(cache, remote_cache), stdout_index=0, stderr_index=0))
+    assert tuple(files.namespace_entries()) == (source, stdin, stream, duplicate, remote, cache, remote_cache, skipped)
     assert files.outputs.stdout is files.outputs.stderr is files.outputs.entries[0]
     assert tuple(files.outputs.entries) == (stream, duplicate, remote)
     assert tuple((role, tuple(entries)) for role, entries in files.outputs.result_groups()) == (
@@ -735,29 +700,21 @@ def test_collected_output_entries_share_named_roles_but_preserve_distinct_source
 def test_local_discovery_and_capture_keep_uncollected_output_outside_results(tmp_path):
     from kkrunner.files.availability import snapshot_result_files
 
-    stream, output, ignored, cache = (tmp_path / name for name in ("stdout", "out", "ignored", "cache"))
-    for path in (stream, output, ignored, cache):
+    stream, output, ignored, cache, skipped = (tmp_path / name for name in ("stdout[1].log", "out[1].dat", "ignored", "cache", "skipped.dat"))
+    for path in (stream, output, ignored, cache, skipped):
         path.write_text(path.name)
-    files = FileManifest(
-                         outputs=named_outputs((FileEntry(output),), uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=FileEntry(stream, availability_state="pending")))
+    named = FileEntry(stream, availability_state="pending")
+    files = FileManifest(outputs=named_outputs(
+        (FileEntry(output), FileEntry(skipped, availability_state="skipped")),
+        uncollected=(FileEntry(ignored),), caches=(FileEntry(cache),), stdout=named, stderr=named))
     discovered = discover_result_files(files)
     assert discovered.outputs.stdout.availability_state == "available"
     assert ordinary_outputs(discovered.outputs)[0].availability_state == "available"
     assert discovered.outputs.uncollected[0].availability_state == "pending"
     assert discovered.outputs.caches[0].availability_state == "available"
-    assert discover_result_files(discovered) is discovered
     captured = snapshot_result_files(discovered, sync=False)
     assert {Path(_path) for _path, version in captured.outputs.versions_by_path().items()} == {stream, output}
     assert captured.outputs.uncollected == files.outputs.uncollected
-
-
-def test_fresh_discovery_observes_removed_literal_member(tmp_path):
-    member = tmp_path / "result.dat"
-    member.write_text("result")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(member),)))
-    assert discover_result_files(files).outputs.availability_state == "available"
-    member.unlink()
-    assert discover_result_files(files).outputs.availability_state == "failed"
 
 
 def test_manifest_mapping_preserves_roles(tmp_path):

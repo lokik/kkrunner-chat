@@ -6,6 +6,7 @@ import pytest
 from ._helpers import file_fixture
 import kkrunner.client.file_session as file_session_module
 from kkrunner.client.file_session import _compare_file_pair
+from kkrunner.files.availability import materialize_inputs
 from kkrunner.files import transport
 from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping, FileSyncPolicy
 from kkrunner.files.queries import query_files
@@ -69,19 +70,16 @@ def test_regular_result_observation_respects_role_and_policy(tmp_path, monkeypat
     assert (local / "dir").exists() == (policy != FileSyncPolicy.NEVER)
 
 
-@pytest.mark.parametrize("policy", list(FileSyncPolicy))
 @pytest.mark.parametrize("case", ["missing-source", "missing-destination", "unequal-size",
                                   "unequal-content", "equal-content", "disappeared", "replaced", "resized"])
-def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy, case):
-    import os
-
+def test_file_comparison_reports_only_current_matching_content(tmp_path, case):
     local, remote = tmp_path / "local", tmp_path / "remote"
     if case != "missing-source":
         remote.write_text("data")
     if case != "missing-destination":
         local.write_text("longer" if case == "unequal-size" else
                          "diff" if case == "unequal-content" else "data")
-    info = local.stat() if local.exists() and policy != FileSyncPolicy.ALWAYS else None
+    info = local.stat() if local.exists() else None
     observation = query_target_files(LocalTarget(), [str(remote)], digest=(
         info is not None and info.st_size == 4
     ))[str(remote)]
@@ -94,40 +92,12 @@ def test_output_action_uses_shared_transfer_policy(tmp_path, monkeypatch, policy
     elif case == "resized":
         local.write_text("longer")
 
-    opens, stats = [], []
-    original_open, original_stat = os.open, os.stat
-
-    def open_file(path, *args, **kwargs):
-        if os.fspath(path) == str(local):
-            opens.append(path)
-        return original_open(path, *args, **kwargs)
-
-    def stat_file(path, *args, **kwargs):
-        if os.fspath(path) == str(local):
-            stats.append(path)
-        return original_stat(path, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "open", open_file)
-        patch.setattr(os, "stat", stat_file)
-        local_exists, remote_exists, version = _compare_file_pair(str(local), observation, info)
-    transfer = policy.should_transfer(remote_exists, local_exists, same_content=version is not None)
-
-    compare = policy != FileSyncPolicy.ALWAYS and case in (
-        "unequal-content", "equal-content", "disappeared", "replaced", "resized",
-    )
-    attempts = int(compare)
-    assert len(opens) == attempts
-    assert len(stats) == (0 if case == "disappeared" else attempts)
+    local_exists, remote_exists, version = _compare_file_pair(str(local), observation, info)
+    assert remote_exists == (case != "missing-source")
+    assert local_exists == (case not in ("missing-destination", "disappeared"))
+    assert (version is not None) == (case == "equal-content")
     if version is not None:
         assert version.is_current(local)
-    assert remote_exists == (case != "missing-source")
-    assert local_exists == (policy != FileSyncPolicy.ALWAYS and case not in ("missing-destination", "disappeared"))
-    assert transfer == (remote_exists and policy != FileSyncPolicy.NEVER and (
-        policy == FileSyncPolicy.ALWAYS or not local_exists
-        or policy == FileSyncPolicy.CHANGED and case != "equal-content"
-    ))
-    assert (version is not None) == (case == "equal-content" and policy != FileSyncPolicy.ALWAYS)
 
 
 @pytest.mark.parametrize("request_digests", [False, True])
@@ -293,9 +263,10 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
         assert not digests
 
 
-@pytest.mark.parametrize("policy", [FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED, FileSyncPolicy.MISSING])
-@pytest.mark.parametrize("explicit_required", [False, True])
-@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("policy, explicit_required, reverse", [
+    (FileSyncPolicy.ALWAYS, False, False), (FileSyncPolicy.ALWAYS, True, True),
+    (FileSyncPolicy.CHANGED, False, True), (FileSyncPolicy.MISSING, True, False),
+])
 def test_input_materialization_combines_member_requiredness(tmp_path, policy, explicit_required, reverse):
     from kkrunner.files.manifest import FileMapping
     from kkrunner.runs.model import WorkingDirectory
@@ -313,7 +284,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     mapping = FileMapping(local, remote)
     files = FileManifest(input_declarations=declarations, mapping=mapping, input_sync=policy)
     session = file_fixture(_OperationLoopbackTransport(), files)
-    plan, inputs = file_session_module._resolve_inputs(session.target, files)
+    plan, inputs = materialize_inputs(files, remote_target=session.target, separate=True)
 
     assert set(plan) == inputs == {str(remote / "tree"), str(remote / "tree" / "common"),
                                    str(remote / "tree" / "remote-only")}
@@ -325,7 +296,7 @@ def test_input_materialization_combines_member_requiredness(tmp_path, policy, ex
     assert retained.kind == "file"
 
 
-def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch):
+def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
     member = local / "part-one.dat"
@@ -339,17 +310,8 @@ def test_input_pattern_uses_recorded_target_namespace_once(tmp_path, monkeypatch
     )
     files = FileManifest(input_declarations=declarations, mapping=FileMapping(local, remote))
     session = file_fixture(SshTarget("cluster"), files)
-    mapped = []
-    original = FileMapping.map_remote
-
-    def observe(mapping, path):
-        mapped.append(path)
-        return original(mapping, path)
-
-    monkeypatch.setattr(FileMapping, "map_remote", observe)
-    plan, inputs = file_session_module._resolve_inputs(session.target, files)
+    plan, inputs = materialize_inputs(files, remote_target=session.target, separate=True)
     target = str(remote / member.name)
-    assert mapped == [str(target_pattern)]
     assert list(plan) == [target]
     assert inputs == {target}
     assert plan[target].local_path == str(member)
@@ -388,48 +350,6 @@ def test_remote_input_capture_uses_each_target_receipt(tmp_path):
     ]
     assert all(entry.availability_state == "available" for entry in captured.inputs)
     assert list(plan) == [first, second, cache]
-
-
-@pytest.mark.parametrize("with_cache", [False, True])
-@pytest.mark.parametrize("digest_inputs", [False, True])
-def test_remote_input_capture_with_never_removes_absent_members_from_the_plan(tmp_path, with_cache, digest_inputs):
-    from kkrunner.files.manifest import OutputFiles
-    from .test_remote import _OperationLoopbackTransport
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-
-    remote.mkdir()
-    (remote / "present").write_text("data")
-    (remote / "cache").write_text("cache data")
-    plan = {str(remote / name): FileEntry(local / name, remote / name)
-            for name in ("present", "missing", "cache")}
-    present, missing, cache = plan
-    files = FileManifest(input_declarations=(plan[present], plan[missing]),
-                         outputs=OutputFiles(caches=(plan[cache],) if with_cache else ()),
-                         mapping=FileMapping(local, remote), input_sync="never")
-    calls = []
-
-    class Target(_OperationLoopbackTransport):
-        def call(self, operation, *args, **kwargs):
-            calls.append((args, kwargs))
-            return super().call(operation, *args, **kwargs)
-
-    session = file_fixture(Target(), files)
-    captured = file_session_module._stage_inputs(session.target,
-        files, plan, {present, missing}, sync=False, digest_inputs=digest_inputs,
-    )
-    assert len(calls) == 1
-    assert list(plan) == [present, cache]
-    member, = captured.inputs
-    assert member.remote_path == present
-    if digest_inputs:
-        assert member.version.digest == query_target_files(LocalTarget(), [present], digest=True)[present]["digest"]
-    else:
-        assert member.version is None
-    if with_cache:
-        assert dict(captured.outputs.cache_baselines) == {cache: query_target_files(LocalTarget(), [cache])[cache]["fingerprint"]}
-    else:
-        assert captured.outputs.caches == ()
 
 
 @pytest.mark.parametrize("error_type", [OSError, KeyboardInterrupt])

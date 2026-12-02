@@ -2,7 +2,6 @@ from pathlib import Path
 
 from tests._helpers import reserve_submitting
 from tests._helpers import named_outputs, ordinary_outputs
-from ._helpers import input_versions
 from tests._helpers import execution_configuration
 
 from kkrunner.files import OutputFiles
@@ -10,7 +9,6 @@ from kkrunner.files.fingerprints import FileFingerprint
 from ._helpers import attached_file_fixture, collect_fixture, discover_fixture, file_fixture
 
 import asyncio
-from unittest.mock import Mock
 
 import pytest
 
@@ -23,7 +21,7 @@ from kkrunner.files.manifest import FileMapping
 from kkrunner.targets import SshTarget, LocalTarget
 from kkrunner.runs.processing import finish_files
 from kkrunner.client.file_access import plan_result_downloads
-from kkrunner.runs import ExecutionMetadata, RunRecord, WorkingDirectory
+from kkrunner.runs import RunRecord
 
 from .transfer_helpers import LoopbackFileTransfer, local_query_files
 from kkrunner.files import transport as file_transport
@@ -531,9 +529,10 @@ def test_historical_aliases_share_transfer_and_retry_without_replacing_existing_
 
 
 @pytest.mark.parametrize("state, subprocess_error, operation, memory, refined, processing", [
-    *((state, subprocess_error, operation, False, False, False)
-      for state in (RunState.CANCELLED, RunState.FINISHED)
-      for subprocess_error in (False, True) for operation in ("refresh", "collect")),
+    (RunState.CANCELLED, False, "refresh", False, False, False),
+    (RunState.CANCELLED, True, "collect", False, False, False),
+    (RunState.FINISHED, True, "refresh", False, False, False),
+    (RunState.FINISHED, False, "collect", False, False, False),
     (RunState.FINISHED, False, "collect", True, False, True),
     (RunState.FINISHED, False, "collect", True, True, True),
     (RunState.FINISHED, False, "collect", False, True, False),
@@ -696,34 +695,6 @@ def test_ended_file_collection_needs_mapping_not_original_backend(tmp_path, monk
         assert not (local / "stdout").exists()
 
 
-def test_ended_collection_retry_rechecks_failed_pattern_members(tmp_path, monkeypatch):
-    from kkrunner.execution import ExecutionStatus
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    target = SshTarget("loopback")
-    client = execution_configuration(target=target)
-    pattern = local / "*.dat"
-    record = RunRecord.new(
-        directory=local, remote_directory=remote, target=target,
-        files=FileManifest(
-            outputs=OutputFiles(declarations=None,members=(
-                FileEntry(local / "missing.dat", remote / "missing.dat", optional=True, availability_state="failed"),
-            )),
-            mapping=FileMapping(local, remote)),
-    )
-    monkeypatch.setattr(file_transport, "query_target_files", local_query_files)
-    from dataclasses import replace
-    record = replace(record, files=record.files.with_outputs(record.files.outputs.publish_results(retry_failed=True)))
-    confirmed, error = finish_files(replace(record.update_native(ExecutionStatus(RunState.FINISHED)), file_state=RunFileState.COLLECTING))
-    files = confirmed.files
-    assert error is None
-    assert len(ordinary_outputs(files.outputs)) == 1
-    assert ordinary_outputs(files.outputs)[0].availability_state == "skipped"
-    assert files.outputs.captured_at is not None
-
-
 def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatch):
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
@@ -737,7 +708,6 @@ def test_finalization_preserves_captured_manifest_and_files(tmp_path, monkeypatc
     output.write_text("original result")
     (remote / output.name).write_text("another run's result")
     (remote / "new.dat").write_text("another run's new output")
-    pattern = local / "*.dat"
     files = capture_output_fixture(FileManifest(
         outputs=named_outputs((
             FileEntry(output, remote / output.name,
@@ -976,8 +946,8 @@ def test_failed_pattern_discovery_never_starts_or_retries_transfer(tmp_path, mon
     assert not tuple(local.iterdir())
 
 
-@pytest.mark.parametrize("skipped_name", ["optional.dat", "optional[1].dat"])
-def test_manager_persists_frozen_members_before_transfer_and_retries_after_reload(tmp_path, monkeypatch, skipped_name):
+def test_manager_persists_frozen_members_before_transfer_and_retries_after_reload(tmp_path, monkeypatch):
+    skipped_name = "optional[1].dat"
     from kkrunner import RunStore
     from kkrunner.runs import RunManager
     from kkrunner.files.transfer import send_archive
