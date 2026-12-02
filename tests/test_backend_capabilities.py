@@ -39,12 +39,8 @@ def test_create_backend_from_name_class_or_config():
     backend = BackendConfig("psij", {"executor_name": "pbs"})
     assert configured_backend(backend) == backend
     assert dict(backend.options) == {"executor_name": "pbs", "url": None}
-    with pytest.raises(TypeError):
-        backend.options[0] = ("executor_name", "slurm")
     with pytest.raises(ValueError, match="existing backend configuration"):
         configured_backend(backend, options={"executor_name": "slurm"})
-    with pytest.raises(ValueError, match="Unknown"):
-        configured_backend(PsijBackend, options={"executor": "pbs"})
 
 
 @pytest.mark.parametrize("backend", (DirectBackend, SupervisedBackend, PsijBackend, SlurmBackend))

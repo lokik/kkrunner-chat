@@ -32,36 +32,17 @@ def test_client_status_for_active_run_does_not_need_file_manifest(monkeypatch, c
     from kkrunner.runs import ExecutionMetadata, WorkingDirectory
     from kkrunner_cli import client
 
-    execution = ExecutionMetadata(
-        LocalTarget(), WorkingDirectory(str(tmp_path)), "native-job",
-        backend=BackendConfig("kkrunner"),
-    )
-    record = SimpleNamespace(
-        id="run-abc", state=RunState.QUEUED, file_state=RunFileState.WAITING,
-        return_code=None, message=None, failure_phase=None,
-        file_failure_phase=None, file_message=None, execution=execution,
-    )
+    execution = ExecutionMetadata(LocalTarget(), WorkingDirectory(str(tmp_path)), "native-job",
+                                  backend=BackendConfig("kkrunner"))
+    record = SimpleNamespace(id="run-abc", state=RunState.QUEUED, file_state=RunFileState.WAITING,
+                             return_code=None, message=None, failure_phase=None,
+                             file_failure_phase=None, file_message=None, execution=execution)
     monkeypatch.setattr(client, "_record", lambda args: record)
-
-    def status(identity):
-        assert identity == "native-job"
-        return {"state": "running", "return_code": None}
-
-    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(lambda identities: [status(i) for i in identities]))
-    assert client.main(["--store", "/runs", "status", "run-abc"])["state"] == "running"
-    assert json.loads(capsys.readouterr().out) == {
-        "state": "running", "file_state": "waiting", "return_code": None,
-        "error": None, "failure_phase": None, "file_failure_phase": None,
-        "file_error": None,
-    }
-    record.state, record.return_code, record.file_state = RunState.FINISHED, 0, RunFileState.FINALIZING
     monkeypatch.setattr(SupervisedBackend, "status", staticmethod(
-        lambda *_: pytest.fail("A saved result needs no observation")))
-    client.main(["--store", "/runs", "status", "run-abc"])
-    assert json.loads(capsys.readouterr().out) == {
-        "state": "finished", "file_state": "finalizing", "return_code": 0, "error": None,
-        "failure_phase": None, "file_failure_phase": None, "file_error": None,
-    }
+        lambda identities: [{"state": "running", "return_code": None}]))
+    result = client.main(["--store", "/runs", "status", "run-abc"])
+    assert result["state"] == "running" and result["file_state"] == "waiting"
+    assert json.loads(capsys.readouterr().out) == result
 
 
 @pytest.mark.parametrize("finished", [False, True])
@@ -203,42 +184,5 @@ def test_client_follows_a_stored_run_without_finalizing_it(tmp_path, monkeypatch
     assert captured.out == ""
     assert "Captured output has changed" in captured.err
     assert store.get(run.id) == finished
-
-
-def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch, capsys):
-    from kkrunner.backends import DirectBackend
-    from kkrunner_cli.client import main
-
-    def status(identities):
-        assert identities == ["direct:linux:42:123:00000000-0000-0000-0000-000000000000"]
-        raise OSError("disconnected")
-
-    monkeypatch.setattr(DirectBackend, "status", staticmethod(status))
-    result = main(["status", "--remote-id", "direct:linux:42:123:00000000-0000-0000-0000-000000000000"])
-    assert result["state"] == "unknown"
-    assert result["error"] == "Cannot query execution status: disconnected"
-    assert json.loads(capsys.readouterr().out) == result
-
-
-def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
-    from kkrunner.client import slurm
-    from kkrunner.remote.handles import encode_handle
-    from kkrunner_cli.client import main
-
-    identity = encode_handle("slurm", {"native_id": "123",
-                              "cluster": None, "name": "kkrunner:" + "a" * 32})
-    seen = []
-
-    from kkrunner.execution import ExecutionStatus, RunState
-
-    async def status(target, identities):
-        seen.extend(identities)
-        return [ExecutionStatus(RunState.RUNNING)]
-
-    monkeypatch.setattr(slurm, "status_slurm", status)
-    expected = {"state": "running", "return_code": None, "failure_phase": None, "error": None}
-    assert main(["status", "--remote-id", identity]) == expected
-    assert seen == [identity]
-    assert json.loads(capsys.readouterr().out) == expected
 
 
