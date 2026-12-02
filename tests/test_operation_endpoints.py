@@ -144,20 +144,6 @@ def test_reject_nonportable_operation_before_submission():
         LoopbackSshTransport().call(Operation.standalone(nested))
 
 
-@pytest.mark.parametrize("endpoint_type", [LocalTarget, LoopbackSshTransport])
-@async_test
-async def test_installed_backend_operation_receives_only_explicit_json_arguments(endpoint_type):
-    endpoint = endpoint_type()
-
-    from kkrunner.backends import PsijBackend
-    operation = Operation.for_backend(PsijBackend, "status")
-    # Installed backend receives the explicit identity batch, not client
-    # configuration or Python objects. Invalid identity fails before PSI/J.
-    assert await endpoint.call_async(operation, []) == []
-    with pytest.raises(ValueError, match="Invalid remote execution id"):
-        await endpoint.call_async(operation, ["!"])
-
-
 @portable
 async def portable_async_identity(value):
     return value

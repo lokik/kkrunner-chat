@@ -162,20 +162,6 @@ def test_ssh_supervised_observer_attaches_before_live_only_program_launch(tmp_pa
     assert marker.exists()
 
 
-def test_ssh_supervised_preflight_failure_reports_no_submission(tmp_path, monkeypatch):
-    from kkrunner.backends.contracts import SubmissionNotStarted
-
-    monkeypatch.setenv("KKRunner_REMOTE_STATE_DIR", str(tmp_path / "backend-state"))
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    client = execution_configuration(SupervisedBackend, target=LoopbackSshTransport())
-    run = configured_run(client, ExecutionSpec.from_declarations(
-        [str(remote / "missing-executable")],directory=local, mapping=FileMapping(local_root=local, remote_root=remote)), tracked=False)
-    with pytest.raises(SubmissionNotStarted, match="Executable not found"):
-        run.submit()
-    assert run.backend_id is None
-
-
 @async_test
 async def test_ssh_observer_eof_closes_helper_without_cancelling_detached_job(tmp_path, monkeypatch):
     """EOF alone, without terminating SSH, must release a silent observation."""

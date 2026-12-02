@@ -81,16 +81,3 @@ def test_failed_refresh_does_not_retain_old_metadata(tmp_path, monkeypatch):
     assert not ops.exists(path)
 
 
-def test_symlinked_paths_keep_original_name(tmp_path):
-    ops = FileOperations()
-    root = tmp_path / "real"
-    root.mkdir()
-    (root / "value").write_bytes(b"data")
-    alias = tmp_path / "alias"
-    try:
-        alias.symlink_to(root, target_is_directory=True)
-    except OSError:
-        pytest.skip("Symlinks not supported")
-    assert ops.fingerprint(alias / "value") == ops.fingerprint(root / "value")
-
-

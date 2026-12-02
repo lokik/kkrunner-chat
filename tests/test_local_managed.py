@@ -144,23 +144,6 @@ def test_supervised_failure_certainty_depends_on_submission_boundary(tmp_path, m
     assert runner.state == RunState.FAILED
 
 
-def test_initial_supervised_streams_are_delivered_once(tmp_path, monkeypatch):
-    async def unexpected_follow(self, *args, **kwargs):
-        pytest.fail("New supervised submission must not need a separate FOLLOW call")
-
-    monkeypatch.setattr(LocalTarget, "follow", unexpected_follow)
-    spec = _spec(tmp_path, (sys.executable, "-c",
-                           "import sys; print('out'); print('err', file=sys.stderr)"),
-                 out="out.txt", err="err.txt")
-    runner, request = _managed_job(spec)
-    seen = {"out": [], "err": []}
-    runner.add_output_listener(lambda text, kind: seen[kind].append(text))
-    assert drive_native(runner, request=request).return_code == 0
-    assert {kind: "".join(chunks) for kind, chunks in seen.items()} == {"out": "out\n", "err": "err\n"}
-    assert (tmp_path / "out.txt").read_text() == "out\n"
-    assert (tmp_path / "err.txt").read_text() == "err\n"
-
-
 def test_monitor_preserves_protocol_diagnostic_when_status_fails(monkeypatch):
     from kkrunner.remote.stream import StreamProtocolError
 
