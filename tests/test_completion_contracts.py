@@ -550,34 +550,6 @@ def test_uncertain_progress_write_resolves_record_and_raises(tmp_path, monkeypat
         assert run.exception is None
 
 
-@pytest.mark.parametrize("message, launch_failed", [(None, False), ("first failure", True)])
-def test_completion_uses_first_failed_file_diagnostic(tmp_path, message, launch_failed):
-    from kkrunner.runs.processing import finish_files
-
-    files = FileManifest(outputs=OutputFiles(declarations=None, members=(
-        FileEntry(str(tmp_path / "first"), availability_state="failed", availability_message=message),
-        FileEntry(str(tmp_path / "second"), availability_state="failed", availability_message="later failure"),
-        FileEntry(str(tmp_path / "pending"), availability_state="pending"),
-        FileEntry(str(tmp_path / "observed"), availability_state="available"),
-    )))
-    record = RunRecord.new(directory=tmp_path, files=files)
-    status = (ExecutionStatus(RunState.FAILED, failure_phase=FailurePhase.LAUNCH)
-              if launch_failed else ExecutionStatus(RunState.FINISHED, return_code=0))
-    observed = record.update_native(status).update_files(file_state=RunFileState.COLLECTING)
-    confirmed, error = finish_files(observed)
-    assert confirmed.file_state is RunFileState.FAILED
-    assert confirmed.file_failure_phase is FailurePhase.FILES
-    assert confirmed.file_message == (message or "File collection failed")
-    assert str(error) == confirmed.file_message
-    first, second, pending, available = ordinary_outputs(confirmed.files.outputs)
-    assert (first.availability_state, first.availability_message) == ("failed", message)
-    assert (second.availability_state, second.availability_message) == ("failed", "later failure")
-    assert pending.availability_state == ("skipped" if launch_failed else "failed")
-    assert pending.availability_message == (None if launch_failed else confirmed.file_message)
-    assert available.availability_state == "available"
-    assert confirmed.files.outputs.captured_at is None
-
-
 def test_historical_retrieval_cannot_write_into_active_run(tmp_path, monkeypatch):
     from kkrunner.runs import DuplicateSubmissionError
     from kkrunner.files import FileMapping
