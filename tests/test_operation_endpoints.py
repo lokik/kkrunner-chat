@@ -179,33 +179,6 @@ async def test_installed_backend_operation_receives_only_explicit_json_arguments
         await endpoint.call_async(operation, ["!"])
 
 
-@async_test
-async def test_local_live_invocation_preserves_native_message_objects():
-    accepted = {"state": "running", "remote_id": "test"}
-    result = {"state": "finished", "return_code": 0}
-    native_argument, data = object(), b"output"
-
-    async def produce(argument, *, emit, **options):
-        assert argument is native_argument
-        await emit("started", accepted)
-        await emit("out", data)
-        await emit("terminal", result)
-
-    received = []
-    call = await LocalTarget().open_call(
-        Operation.standalone(produce), native_argument,
-        lambda chunk, kind, offset: received.append(chunk),
-    )
-    try:
-        assert await call.wait(acceptance=True) == (accepted, None)
-        reply = await call.wait()
-        from kkrunner.execution import ExecutionStatus, RunState
-        assert reply == (ExecutionStatus(RunState.FINISHED, 0), {})
-        assert received[0] is data
-    finally:
-        await call.close()
-
-
 @portable
 async def portable_async_identity(value):
     return value

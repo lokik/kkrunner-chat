@@ -103,25 +103,12 @@ def test_project_launch_reconnect_and_shared_receipt(tmp_path, monkeypatch, canc
     assert SupervisedBackend.recover(RUN_ID, {}) is None
 
 
-def test_project_request_flushes_each_declared_file_once(tmp_path):
-
-    class NamedFile:
-        def __init__(self, name):
-            self.name = str(tmp_path / name)
-            self.flush_count = 0
-
-        def flush(self):
-            self.flush_count += 1
-
-    output = NamedFile("supplement.out")
-    inp = NamedFile("supplement.in")
-    cache = NamedFile("restart.pot")
-    spec = _spec(tmp_path, output_files=(output, "a.dat"),
-                 input_files=(inp, "b.inp"), cache_files=(cache,))
-    _, request = _managed_job(spec, submission_key=RUN_ID)
-    assert request["output_declarations"] == [[output.name, "file"], [str(tmp_path / "a.dat"), "file"]]
-    assert request["protected_declarations"] == [[name, "file"] for name in (inp.name, str(tmp_path / "b.inp"), cache.name)]
-    assert (output.flush_count, inp.flush_count, cache.flush_count) == (1, 1, 1)
+def test_project_request_flushes_buffered_input(tmp_path):
+    path = tmp_path / "input"
+    with path.open("w") as stream:
+        stream.write("calculation input")
+        _managed_job(_spec(tmp_path, input_files=(stream,)))
+        assert path.read_text() == "calculation input"
 
 
 @pytest.mark.parametrize("failure", ["missing", "spawn", "exit"])

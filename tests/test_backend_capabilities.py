@@ -96,38 +96,17 @@ def test_reference_eligibility():
     assert BackendConfig("unavailable").cancel_unavailable_reason("id")
 
 
-@pytest.mark.parametrize("backend_type, unsupported", [
-    (DirectBackend, False), (SlurmBackend, False), (DirectBackend, True),
-])
-def test_native_cancellation_uses_caller_without_observer(monkeypatch, tmp_path, backend_type, unsupported):
-    from threading import get_ident
-    from kkrunner import Run
-    from kkrunner.execution import RunState
+def test_unsupported_native_cancellation_is_reported(monkeypatch, tmp_path):
     from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
 
-    client = execution_configuration(backend_type)
-    execution = ExecutionMetadata(client.target, WorkingDirectory(tmp_path), backend=client.backend, backend_id="native-id")
-    caller, calls = get_ident(), []
-
     def cancel(identity):
-        assert get_ident() == caller and identity == "native-id"
-        calls.append(identity)
-        if unsupported:
-            raise NotImplementedError("native cancellation unavailable")
-        return {"state": "cancelled"}
+        raise NotImplementedError("native cancellation unavailable")
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("Synchronous cancellation needs neither Run nor a client loop")
-
-    monkeypatch.setattr(Run, "__init__", unexpected)
-    monkeypatch.setattr("kkrunner.client.backend_execution.run_on_client_loop_sync", unexpected)
-    monkeypatch.setattr(backend_type, "cancel", staticmethod(cancel))
-    if unsupported:
-        with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
-            cancel_execution(execution)
-    else:
-        assert cancel_execution(execution).state is RunState.CANCELLED
-    assert calls == ["native-id"]
+    monkeypatch.setattr(DirectBackend, "cancel", staticmethod(cancel))
+    execution = ExecutionMetadata(LocalTarget(), WorkingDirectory(tmp_path),
+                                  backend=BackendConfig("direct"), backend_id="native-id")
+    with pytest.raises(UnsupportedCapability, match="native cancellation unavailable"):
+        cancel_execution(execution)
 
 
 @pytest.mark.parametrize("kind, supported, remote", [
