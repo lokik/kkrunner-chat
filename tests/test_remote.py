@@ -134,12 +134,15 @@ def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, tr
     input_file.seek(0)
     potential = local / "start.pot"
     potential.write_text("potential")
-    output_file = (local / "output.txt").open("wb")
+    output_path, error_path = local / "output[1].txt", local / "error[1].txt"
+    output_file = output_path.open("wb")
+    for name in ("output1.txt", "error1.txt"):
+        (local / name).write_text("unrelated")
     executor = _executor()
     spec = ExecutionSpec.from_declarations(
         argv=(sys.executable, "-c",
-              "import pathlib, sys; print(sys.stdin.buffer.read().decode().upper() + ':' + pathlib.Path('start.pot').read_text())"),
-        input_file=input_file, output_file=output_file, stdin=input_file,
+              "import pathlib, sys; print(sys.stdin.buffer.read().decode().upper() + ':' + pathlib.Path('start.pot').read_text()); print('diagnostic', file=sys.stderr)"),
+        input_file=input_file, output_file=output_file, error_file=error_path, stdin=input_file,
         input_files=(input_file, potential), directory=local, **_launch(tmp_path, remote),
     )
     seen, submitted = [], []
@@ -148,8 +151,13 @@ def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, tr
     result = run.run(on_submitted=lambda _: submitted.append(output_file.closed))
     assert submitted == [True]
     assert run.state == RunState.FINISHED and result.return_code == 0
-    assert result.output == b"HELLO:potential\n" and result.error == b""
-    assert seen == [("HELLO:potential\n", "out")]
+    assert result.output == b"HELLO:potential\n" and result.error == b"diagnostic\n"
+    assert sorted(seen) == sorted([("HELLO:potential\n", "out"), ("diagnostic\n", "err")])
+    files = run.record.files.outputs
+    assert files.stdout.local_path == str(output_path) and files.stderr.local_path == str(error_path)
+    assert set(map(Path, files.versions_by_path())) == {output_path, error_path}
+    for name in ("output1.txt", "error1.txt"):
+        assert (local / name).read_text() == "unrelated"
     assert run.backend_id is not None
     assert run.record.execution.target is executor.target
     assert Path(run.record.execution.directory.remote) == remote / "calculation"

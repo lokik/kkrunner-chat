@@ -24,40 +24,46 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
     local, remote = (tmp_path / side / "calculation" for side in ("local", "remote"))
     local.mkdir(parents=True)
     remote.mkdir(parents=True)
-    initial = {"file-a.pot": "a", "file-b.pot": "b", "ignored.txt": "ignored",
+    initial = {"file-a.pot": "a", "file-b.pot": "b", "file[1].pot": "literal", "cache[1].dat": "cache", "ignored.txt": "ignored",
                "part-stale.dat": "old local result", "restart-a.dat": "old",
                "restart-base.dat": "unchanged", "separate.dat": "before"}
     for name, value in initial.items():
         (local / name).write_text(value)
     (remote / "part-stale.dat").write_text("stale")
+    (remote / "file1.pot").write_text("stale")
     (local / "alias").symlink_to(local, target_is_directory=True)
-    generated = {"bands.dat": "exact", "part-a.dat": "a", "part-b.dat": "b",
+    generated = {"bands.dat": "exact", "part-a.dat": "a", "part-b.dat": "b", "file1.pot": "result", "cache1.dat": "result",
                  "restart-a.dat": "new", "restart-b.dat": "created", "separate.dat": "after", "fresh-cache.dat": "fresh"}
     code = (
         "from pathlib import Path\n"
         "assert Path('restart-a.dat').read_text() == 'old'\n"
         "assert Path('restart-base.dat').read_text() == 'unchanged'\n"
+        "assert Path('file[1].pot').read_text() == 'literal' and not Path('file1.pot').exists()\n"
         "print(':'.join(Path(name).read_text() for name in ('file-a.pot', 'file-b.pot')))\n"
         f"for name, value in {generated!r}.items(): Path(name).write_text(value)\n"
     )
     client, spec, _, _ = _text_run(
         tmp_path, declared_input_files=(
-            local / "file*.pot", FileSpec("optional.pot", optional=True),
+            FileSpec(local / "file*.pot", kind="pattern", optional=True), local / "alias" / "file*.pot",
+            FileSpec("optional.pot", optional=True),
             FileSpec("optional-*.pot", kind="pattern", optional=True),
         ),
         declared_output_files=(
             local / "bands.dat", local / "part-a.dat", local / "alias" / "part-*.dat",
+            FileSpec(local / "part-*.dat", kind="pattern", optional=True), local / "file*.pot", local / "cache*.dat",
             FileSpec("optional-result.dat", optional=True),
             FileSpec("*_SCFSTART.dos", kind="pattern", optional=True),
         ),
         declared_cache_files=(local / "restart-a.dat", local / "alias" / "restart-*.dat", local / "separate.dat",
-                              local / "fresh-cache.dat", local / "not-present-*.pot"),
+                              local / "fresh-cache.dat", local / "not-present-*.pot", local / "cache[[]1].dat"),
         output_files=FileSyncPolicy.CHANGED, code=code,
     )
     run = _processed_run(client, spec)
     result = run.run()
     assert result.return_code == 0 and result.output == b"a:b\n"
-    assert all((remote / name).read_text() == initial[name] for name in ("file-a.pot", "file-b.pot"))
+    assert all((remote / name).read_text() == initial[name] for name in ("file-a.pot", "file-b.pot", "file[1].pot"))
+    assert sum(entry.local_path == str(local / "file[1].pot") for entry in run.record.files.inputs) == 1
+    assert input_version(run.record.files, local / "file[1].pot").is_current(local / "file[1].pot")
     assert not (remote / "ignored.txt").exists()
     assert not list(remote.glob("optional*.pot"))
     assert not any(source == local / "fresh-cache.dat" for source, _ in transfer_log.uploads)
@@ -67,7 +73,10 @@ def test_remote_wildcard_roles_share_one_execution_and_keep_individual_members(t
 
     outputs = {Path(entry.local_path).name: entry for entry in ordinary_outputs(run.record.files.outputs)}
     caches = {Path(entry.local_path).name: entry for entry in run.record.files.outputs.caches}
-    expected_outputs = {"bands.dat", "part-a.dat", "part-b.dat"}
+    expected_outputs = {"bands.dat", "part-a.dat", "part-b.dat", "file1.pot", "cache1.dat"}
+    assert not outputs["part-b.dat"].optional
+    assert "cache[1].dat" not in outputs
+    assert (local / "cache[1].dat").read_text() == "cache"
     assert expected_outputs <= outputs.keys()
     assert outputs["optional-result.dat"].availability_state == "skipped"
     assert not any(entry.is_pattern() for entry in (*outputs.values(), *caches.values()))
@@ -120,12 +129,16 @@ def test_concrete_results_share_observation_across_declarations(tmp_path, transf
     session = file_fixture(Target(), files)
     status = ExecutionStatus(RunState.FINISHED, return_code=0)
     discover_fixture(session, status)
+    for name in ("part-later.dat", "tree/later.dat"):
+        (remote / name).write_text("not selected")
     result = collect_fixture(session, status, sync=False)
     assert calls == [tuple(str(remote / name) for name in names)]
     assert [pairs for direction, pairs, _ in transfer_log.batches if direction == "get"] == [
         tuple((remote / name, local / name) for name in names)
     ]
     assert all((local / name).read_text() == name for name in names)
+    assert not (local / "part-later.dat").exists()
+    assert not (local / "tree/later.dat").exists()
     assert {_path for _path, version in result.outputs.versions_by_path().items()} == {
         str(local / name) for name in names
     }
@@ -136,79 +149,16 @@ def test_all_local_patterns_are_resolved_before_upload(tmp_path, transfer_log):
     workdir = tmp_path / "local" / "calculation"
     workdir.mkdir(parents=True)
     (workdir / "present-a.dat").write_text("input")
+    (workdir / "alias").symlink_to(workdir, target_is_directory=True)
+    from kkrunner import FileSpec
     executor, spec, _, _ = _text_run(
         tmp_path, transport,
-        declared_input_files=(workdir / "present-*.dat", workdir / "missing-*.dat"),
+        declared_input_files=(workdir / "present-*.dat", FileSpec(workdir / "missing-*.dat", kind="pattern", optional=True),
+                              workdir / "alias" / "missing-*.dat"),
     )
     with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
         _processed_run(executor, spec).run()
     assert transfer_log.uploads == []
-
-
-def test_staged_literal_wildcard_member_is_protected_during_output_cleanup(tmp_path):
-    from kkrunner.files.availability import prepare_target_outputs
-
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    original = workdir / "file[1].dat"
-    original.write_text("input")
-    remote_workdir = tmp_path / "remote" / "calculation"
-    remote_workdir.mkdir(parents=True)
-    stale = remote_workdir / "file1.dat"
-    stale.write_text("stale")
-    client, spec, _, _ = _text_run(
-        tmp_path, declared_input_files=("file*.dat",),
-        declared_output_files=("*.dat",),
-    )
-    staging_directory, session = mapped_file_session(client, spec)
-    request, staged_files = file_session_module.prepare_submission(session.record, spec=spec)
-    prepare_target_outputs(request)
-    assert (remote_workdir / original.name).read_text() == "input"
-    assert not stale.exists()
-    assert input_version(staged_files, original).is_current(original)
-
-
-def test_literal_cache_member_does_not_exclude_another_output(tmp_path):
-    workdir = tmp_path / "local" / "calculation"
-    workdir.mkdir(parents=True)
-    (workdir / "cache[1].dat").write_text("cache")
-    client, spec, _, _ = _text_run(
-        tmp_path, declared_cache_files=("cache[[]1].dat",),
-        declared_output_files=("cache*.dat",),
-        code="from pathlib import Path; Path('cache1.dat').write_text('result')",
-    )
-    run = _processed_run(client, spec)
-    assert run.run().return_code == 0
-    assert (workdir / "cache1.dat").read_text() == "result"
-    assert (workdir / "cache[1].dat").read_text() == "cache"
-    assert "cache1.dat" in {Path(path).name for path in run.record.files.outputs.versions_by_path()}
-    assert "cache[1].dat" not in {Path(path).name for path in run.record.files.outputs.versions_by_path()}
-
-
-def test_remote_named_streams_are_transferred_and_captured_literally(tmp_path):
-    from dataclasses import replace
-    from kkrunner.files import FileManifest, FileSpec
-
-    client, spec, workdir, _ = _text_run(
-        tmp_path, code="import sys; print('output'); print('diagnostic', file=sys.stderr)",
-    )
-    out, err = workdir / "stdout[1].log", workdir / "stderr[1].log"
-    spec = replace(spec, files=FileManifest.from_declarations(
-        directory=workdir, output_file=FileSpec(out), error_file=FileSpec(err),
-    ))
-    for name in ("stdout1.log", "stderr1.log"):
-        (workdir / name).write_text("unrelated")
-    run = _processed_run(client, spec)
-    assert run.run().return_code == 0
-    assert run.state.value == "finished", (run.record.failure_phase, run.record.message)
-    outputs = run.record.files.outputs
-    assert outputs.captured_at is not None
-    for path, entry, content in ((out, outputs.stdout, "output"), (err, outputs.stderr, "diagnostic")):
-        assert path.read_text() == content + "\n"
-        assert entry.local_path == str(path)
-        assert entry.availability_state == "available"
-        assert path.with_name(path.name.replace("[1]", "1")).read_text() == "unrelated"
-    assert set(map(Path, outputs.versions_by_path())) == {out, err}
 
 
 def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
@@ -243,63 +193,6 @@ def test_input_pattern_maps_exact_names_and_rejects_symlink_members(tmp_path):
         expand()
 
 
-@pytest.mark.parametrize("present", [True, False])
-def test_mapped_output_aliases_resolve_to_one_member(tmp_path, present):
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from kkrunner.execution import ExecutionStatus, RunState
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    (local / "alias").symlink_to(local, target_is_directory=True)
-    if present:
-        (remote / "part-one.dat").write_text("result")
-    pattern = str(remote / "part-*.dat")
-    files = FileManifest(outputs=OutputFiles(declarations=(
-        FileEntry(local / "part-*.dat", pattern, kind="pattern", optional=True),
-        FileEntry(local / "alias" / "part-*.dat", pattern, kind="pattern"),
-    )), mapping=FileMapping(local, remote))
-    session = file_fixture(_OperationLoopbackTransport(), files)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    if not present:
-        with pytest.raises(FileNotFoundError, match="did not match any files"):
-            discover_fixture(session, status)
-        assert not ordinary_outputs(session.files.outputs)
-        return
-    discover_fixture(session, status)
-    member, = ordinary_outputs(session.files.outputs)
-    assert member.local_path == str(local / "part-one.dat")
-    assert member.kind == "file" and not member.optional
-
-
-@pytest.mark.parametrize("present", (False, True))
-def test_mapped_input_aliases_resolve_to_one_member(tmp_path, present):
-    from kkrunner import FileSpec
-
-    local = tmp_path / "local" / "calculation"
-    local.mkdir(parents=True)
-    (local / "alias").symlink_to(local, target_is_directory=True)
-    if present:
-        (local / "part-one.dat").write_text("input")
-    executor, spec, _, remote_root = _text_run(
-        tmp_path, declared_input_files=(
-            FileSpec(local / "part-*.dat", kind="pattern", optional=True),
-            local / "alias" / "part-*.dat",
-            local / "part-o*.dat",
-        ),
-    )
-    staging_directory, session = mapped_file_session(executor, spec)
-    if present:
-        _, staged_files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-        member = local / "part-one.dat"
-        assert input_version(staged_files, member) is not None
-        assert sum(entry.local_path == str(member) for entry in staged_files.inputs) == 1
-        assert (remote_root / "calculation" / member.name).read_text() == "input"
-    else:
-        with pytest.raises(SubmissionNotStarted, match="input pattern did not match"):
-            file_session_module.prepare_submission(session.record, spec=spec, sync=False)
-
-
 @pytest.mark.parametrize("remote", [False, True])
 def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path, remote):
     from kkrunner import ExecutionSpec
@@ -331,31 +224,3 @@ def test_input_wildcard_members_are_frozen_even_without_content_digests(tmp_path
         assert member.remote_path == str(tmp_path / "remote" / source.name)
 
 
-@pytest.mark.parametrize("tree", [False, True])
-def test_remote_collection_uses_frozen_members(tmp_path, tree):
-    from kkrunner.execution import ExecutionStatus, RunState
-    from kkrunner.files.manifest import FileEntry, FileManifest, FileMapping
-    from kkrunner.runs.model import WorkingDirectory
-
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    local.mkdir()
-    remote.mkdir()
-    name = "tree" if tree else "part-*.dat"
-    parent = remote / "tree" if tree else remote
-    parent.mkdir(exist_ok=True)
-    (parent / "part-first.dat").write_text("first")
-    files = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local / name, remote / name,
-                                            kind="tree" if tree else "pattern"),)),
-                         mapping=FileMapping(local, remote), output_sync="always")
-    session = file_fixture(_OperationLoopbackTransport(),
-                          files)
-    status = ExecutionStatus(RunState.FINISHED, return_code=0)
-    discover_fixture(session, status)
-    assert all(entry.kind in ("file", "directory")
-               for entry in ordinary_outputs(session.files.outputs))
-    (parent / "part-later.dat").write_text("later")
-    captured = collect_fixture(session, status, sync=False)
-    destination = local / "tree" if tree else local
-    assert (destination / "part-first.dat").read_text() == "first"
-    assert not (destination / "part-later.dat").exists()
-    assert {Path(_path) for _path, version in captured.outputs.versions_by_path().items()} == {destination / "part-first.dat"}
