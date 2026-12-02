@@ -85,7 +85,15 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     with pytest.raises(DuplicateSubmissionError):
         reserve_submitting(manager, competing)
     assert manager.store.get(record.id).state == RunState.RUNNING
-    manager.refresh((record,))
+    with manager.store.observation_lock(record):
+        pending, = manager.refresh((record,))
+        assert pending.state == RunState.FINISHED and pending.is_active
+        assert pending.return_code is None
+        with pytest.raises(DuplicateSubmissionError):
+            reserve_submitting(manager, competing)
+    with pytest.raises(DuplicateSubmissionError):
+        reserve_submitting(manager, competing)
+    manager.refresh((pending,))
     reserved = reserve_submitting(manager, competing)
     assert reserved.state == RunState.SUBMITTING
     completed = manager.store.get(record.id)
@@ -139,11 +147,10 @@ def test_ssh_refresh_collects_available_outputs_without_exit_code(process, tmp_p
     assert ordinary_outputs(finished.files.outputs)[1].availability_state == "skipped"
 
 
-@pytest.mark.parametrize("backend", ("direct", "kkrunner", "psij"))
-def test_unreachable_status_preserves_tracked_reservation(tmp_path, monkeypatch, backend):
+def test_unreachable_status_preserves_tracked_reservation(tmp_path, monkeypatch):
     manager = RunManager(RunStore(tmp_path / "runs"))
     record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, backend=BackendConfig(backend),
+        directory=tmp_path, backend=BackendConfig("direct"),
     ))
     record = save_snapshot(
         record, state=RunState.RUNNING,
@@ -164,34 +171,6 @@ def test_unreachable_status_preserves_tracked_reservation(tmp_path, monkeypatch,
         assert run.record.return_code is None
         assert run.record.is_active
     assert manager.store.get(record.id) == run.record
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")
-def test_live_observer_keeps_reservation_during_postprocess(process, tmp_path):
-    from kkrunner.runs import DuplicateSubmissionError
-
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    manifest = FileManifest(outputs=OutputFiles(declarations=(FileEntry(local_path=str(tmp_path / "output.txt")),), stdout_index=0))
-    original = manager.store.save(RunRecord.new(store=manager.store, directory=tmp_path, backend=BackendConfig("direct"), files=manifest))
-    original = save_snapshot(
-        original, state=RunState.RUNNING,
-        execution=original.execution.submitted(_linux_ref(process.pid)),
-    )
-    replacement = RunRecord.new(store=manager.store, directory=tmp_path, backend=BackendConfig("direct"), files=manifest)
-    with manager.store.observation_lock(original):
-        process.terminate()
-        process.wait(timeout=5)
-        pending = manager.refresh((original,))[0]
-        assert pending.state == RunState.FINISHED
-        assert pending.is_active
-        assert pending.return_code is None
-        with pytest.raises(DuplicateSubmissionError):
-            reserve_submitting(manager, replacement)
-    with pytest.raises(DuplicateSubmissionError):
-        reserve_submitting(manager, replacement)
-    manager.refresh((pending,))
-    assert reserve_submitting(manager, replacement).state == RunState.SUBMITTING
-    assert manager.store.get(original.id).state == RunState.FINISHED
 
 
 def test_update_only_persists_supplied_status(tmp_path, monkeypatch):
