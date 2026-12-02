@@ -33,11 +33,11 @@ def _exception_message(exc):
 
 
 async def _run(spec):
-    streams = SupervisorStreams(spec["channels"])
+    process = None
+    streams = SupervisorStreams(spec["channels"], can_cancel=lambda: process is None or process.returncode is None)
     detached = spec["detached"]
     outcome = None
     file_error = None
-    process = None
     receipt_id = spec["receipt_id"]
     remote_id = socket_dir = None
     try:

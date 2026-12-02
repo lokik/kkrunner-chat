@@ -87,11 +87,6 @@ class SupervisedBackend(Backend):
     @staticmethod
     def cancel(remote_id: str, timeout: float = 1.0) -> StatusReply:
         handle = decode_supervised_handle(remote_id)
-        status = _status(handle, remote_id)
-        if RunState(status["state"]).is_terminal:
-            # Native termination precedes output publication. There is
-            # nothing left to cancel even if the receipt is not yet ready.
-            return status
         error = None
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:

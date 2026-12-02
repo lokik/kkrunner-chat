@@ -49,8 +49,9 @@ class SupervisorStreams:
     the endpoint, connections and opened streams.
     """
 
-    def __init__(self, channels):
+    def __init__(self, channels, *, can_cancel):
         self.channels = dict(channels)
+        self._can_cancel = can_cancel
         self._sizes = dict.fromkeys(self.channels, 0)
         self._spools = {}
         # Explicit cancellation or loss of the attached owner stops execution.
@@ -203,7 +204,8 @@ class SupervisorStreams:
                 request = json.loads(raw)
                 command = request.get("command")
                 if command == "cancel":
-                    self.request_stop()
+                    if self._can_cancel():
+                        self.request_stop()
                     writer.write(CANCEL_ACK)
                     await writer.drain()
                     return
