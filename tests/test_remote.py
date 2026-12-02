@@ -130,8 +130,12 @@ def test_remote_execution_stages_declared_inputs_and_streams_result(tmp_path, tr
     assert len(home_queries) == int(root_mode == "default")
 
 
-@pytest.mark.parametrize("policy", tuple(FileSyncPolicy))
-def test_remote_input_tree_policies(tmp_path, policy, transfer_log, monkeypatch):
+@pytest.mark.parametrize("policy, required, reverse", [
+    (FileSyncPolicy.ALWAYS, False, False), (FileSyncPolicy.ALWAYS, True, True),
+    (FileSyncPolicy.CHANGED, False, True), (FileSyncPolicy.MISSING, True, False),
+    (FileSyncPolicy.NEVER, False, False),
+])
+def test_remote_input_tree_policies(tmp_path, policy, required, reverse, transfer_log, monkeypatch):
     from kkrunner.files.queries import file_digest
 
     local, remote = paired_directories(tmp_path)
@@ -153,12 +157,24 @@ def test_remote_input_tree_policies(tmp_path, policy, transfer_log, monkeypatch)
         return original(path, **kwargs)
 
     monkeypatch.setattr(file_session_module, "_local_stat", observe)
+    declarations = (FileSpec("tree", kind="directory"), "tree/data", "literal",
+                    FileSpec("new-literal", optional=policy == FileSyncPolicy.NEVER),
+                    FileSpec("tree/obsolete", optional=not required, write=True))
     spec = ExecutionSpec.from_declarations(("unused",), directory=local,
-        input_files=(FileSpec("tree", kind="directory"), "tree/data", "literal",
-                     FileSpec("new-literal", optional=policy == FileSyncPolicy.NEVER)),
+        input_files=declarations[::-1] if reverse else declarations,
         **_launch(local, remote, input_files=policy))
     _, session = mapped_file_session(_executor(), spec)
+    if required and policy == FileSyncPolicy.ALWAYS:
+        with pytest.raises(FileNotFoundError, match="Local input file does not exist: .*tree/obsolete"):
+            file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+        assert not transfer_log.uploads
+        return
     _, files = file_session_module.prepare_submission(session.record, spec=spec, sync=False)
+    members = {entry.remote_path: entry for entry in files.inputs}
+    assert not members[str(remote / "tree")].optional
+    assert not members[str(remote / "tree/common")].optional
+    retained = members[str(remote / "tree/obsolete")]
+    assert retained.write and retained.optional == (policy == FileSyncPolicy.ALWAYS)
     uploaded = policy in (FileSyncPolicy.ALWAYS, FileSyncPolicy.CHANGED)
     assert (remote / "tree/data").read_text() == ("new" if uploaded else "old")
     assert transfer_log.uploads.count((local / "tree/data", remote / "tree/data")) == int(uploaded)
@@ -173,34 +189,6 @@ def test_remote_input_tree_policies(tmp_path, policy, transfer_log, monkeypatch)
         assert sorted(observations) == sorted((local / "tree/new", local / "new-literal"))
         for name in ("tree/new", "new-literal"):
             assert input_version(files, local / name).digest == file_digest(remote / name)
-
-
-def test_never_policy_uses_target_provenance_without_copying_files(tmp_path, transfer_log):
-    from hashlib import sha256
-
-    local, remote = paired_directories(tmp_path)
-    (local / "input.txt").write_text("local input")
-    (remote / "input.txt").write_text("already on target")
-    cache = remote / "cache.dat"
-    cache.write_text("old cache")
-    spec = ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "from pathlib import Path; Path('input.txt').write_text('changed'); Path('cache.dat').write_text('new cache')"),
-        directory=local, input_file="input.txt",
-        input_files=(FileSpec("missing-input.dat"), FileSpec("missing-input-tree", kind="directory")),
-        output_files=(FileSpec("missing-output.dat"), FileSpec("missing-output-tree", kind="directory")),
-        cache_files=("cache.dat",), **_launch(local, remote, input_files="never", output_files="never"))
-    run = configured_run(_executor(), spec, process_result=lambda outcome: outcome)
-    assert run.run().return_code == 0
-    files = run.record.files
-    version = input_version(files, local / "input.txt")
-    assert version.digest == sha256(b"already on target").hexdigest()
-    assert not version.is_current(local / "input.txt")
-    assert files.input_declarations is None
-    assert not any("missing-input" in entry.local_path for entry in files.inputs)
-    assert not list(local.glob("missing-*"))
-    assert cache.read_text() == "new cache"
-    assert files.outputs.caches[0].local_path == str(local / "cache.dat")
-    assert not transfer_log.uploads and not transfer_log.downloads
 
 
 @pytest.mark.parametrize("direction", [None, "input", "output"])
@@ -388,12 +376,18 @@ def test_cache_directory_creates_local_tree_only_for_selected_members(tmp_path, 
         assert (local / "data").read_bytes() == member.read_bytes()
 
 
-@pytest.mark.parametrize("policy", tuple(FileSyncPolicy))
-def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monkeypatch, policy):
+@pytest.mark.parametrize("policy, processed", [
+    *((policy, False) for policy in FileSyncPolicy),
+    (FileSyncPolicy.NEVER, True),
+])
+def test_remote_run_preserves_target_input_identity_and_hashes_only_requested_files(tmp_path, monkeypatch, transfer_log, policy, processed):
     local, remote = paired_directories(tmp_path)
     primary, auxiliary, remote_only = "main.dat", "aux.dat", "remote-only.dat"
-    (local / primary).write_text("same")
-    (remote / primary).write_text("same")
+    (local / primary).write_text("local input" if processed else "same")
+    (remote / primary).write_text("already on target" if processed else "same")
+    expected = queries.file_digest(remote / primary)
+    if processed:
+        (remote / "cache.dat").write_text("old cache")
     (local / auxiliary).write_text("new")
     (remote / auxiliary).write_text("old")
     (remote / remote_only).write_text("existing")
@@ -408,20 +402,33 @@ def test_plain_remote_run_does_not_hash_retained_auxiliary_inputs(tmp_path, monk
     run = configured_run(_executor(), ExecutionSpec.from_declarations(
         (sys.executable, "-c", "from pathlib import Path; "
          "assert Path('remote-only.dat').read_text() == 'existing'; "
-         "import sys; assert sys.argv[1:] == " + repr([str(remote / primary), str(remote / auxiliary), "absent.dat"]),
+         "import sys; assert sys.argv[1:] == " + repr([str(remote / primary), str(remote / auxiliary), "absent.dat"])
+         + ("; Path('main.dat').write_text('changed'); Path('cache.dat').write_text('new cache')" if processed else ""),
          primary, auxiliary, "absent.dat"),
         directory=local,
         input_file=primary,
         input_files=("aux*.dat", FileSpec(remote_only, optional=policy == FileSyncPolicy.ALWAYS),
-                     FileSpec("absent.dat", optional=policy != FileSyncPolicy.NEVER)),
-        **_launch(local, remote, input_files=policy),
-    ), tracked=False)
+                     FileSpec("absent.dat", optional=policy != FileSyncPolicy.NEVER),
+                     *((FileSpec("missing-input-tree", kind="directory"),) if processed else ())),
+        output_files=("missing-output.dat", FileSpec("missing-output-tree", kind="directory")) if processed else (),
+        cache_files=("cache.dat",) if processed else (),
+        **_launch(local, remote, input_files=policy, output_files="never" if processed else "changed"),
+    ), tracked=False, process_result=(lambda outcome: outcome) if processed else None)
     outcome = run.run()
     assert outcome.return_code == 0
     assert outcome.input_file == str(local / primary)
     assert run.record.files.input_declarations is None
     assert {Path(entry.local_path).name for entry in run.record.files.inputs} == {primary, auxiliary, remote_only}
-    assert input_version(run.record.files, local / primary).digest == original(remote / primary)
+    version = input_version(run.record.files, local / primary)
+    assert version.digest == expected
+    if processed:
+        assert not version.is_current(local / primary)
+        assert (remote / primary).read_text() == "changed"
+        assert (remote / "cache.dat").read_text() == "new cache"
+        assert run.record.files.outputs.caches[0].local_path == str(local / "cache.dat")
+        assert not list(local.glob("missing-*"))
+        assert not transfer_log.uploads and not transfer_log.downloads
+        return
     assert input_version(run.record.files, local / remote_only) is None
     assert not (local / remote_only).exists()
     assert (remote / remote_only).read_text() == "existing"

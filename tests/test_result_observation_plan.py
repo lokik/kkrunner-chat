@@ -142,33 +142,6 @@ def test_input_comparison_distinguishes_empty_file_from_absent_regular_file(tmp_
         assert not digests
 
 
-@pytest.mark.parametrize("policy, explicit_required, reverse", [
-    (FileSyncPolicy.ALWAYS, False, False), (FileSyncPolicy.ALWAYS, True, True),
-    (FileSyncPolicy.CHANGED, False, True), (FileSyncPolicy.MISSING, True, False),
-])
-def test_input_materialization_combines_member_requiredness(tmp_path, policy, explicit_required, reverse):
-    local, remote = tmp_path / "local", tmp_path / "remote"
-    for root in (local, remote):
-        (root / "tree").mkdir(parents=True)
-        (root / "tree" / "common").write_text("same")
-    (remote / "tree" / "remote-only").write_text("retained")
-    tree = FileEntry(local / "tree", remote / "tree", kind="tree")
-    explicit = FileEntry(local / "tree" / "remote-only", remote / "tree" / "remote-only",
-                         optional=not explicit_required, write=True)
-    declarations = (explicit, tree) if reverse else (tree, explicit)
-    mapping = FileMapping(local, remote)
-    files = FileManifest(input_declarations=declarations, mapping=mapping, input_sync=policy)
-    plan, inputs, _ = materialize_inputs(files, remote_target=LoopbackFileTransfer(), separate=True)
-
-    assert tuple(plan) == inputs and set(plan) == {str(remote / "tree"), str(remote / "tree" / "common"),
-                                   str(remote / "tree" / "remote-only")}
-    assert not plan[str(remote / "tree")].optional
-    assert not plan[str(remote / "tree" / "common")].optional
-    retained = plan[explicit.remote_path]
-    assert retained.optional == (policy == FileSyncPolicy.ALWAYS and not explicit_required)
-    assert retained.write
-
-
 def test_input_pattern_uses_recorded_target_namespace(tmp_path):
     local, remote = tmp_path / "local", tmp_path / "remote"
     local.mkdir()
