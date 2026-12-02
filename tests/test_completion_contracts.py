@@ -90,9 +90,6 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
         if native.method == "recover":
             assert args[0] == record.execution.submission_key
             return {"remote_id": "receipt", "status": reply}
-        if native.method == "acknowledge_submission":
-            assert store.get(record.id).execution.backend_id == "receipt"
-            return True
         assert native.method == "acknowledge"
         assert not release_fails
         saved = store.get(record.id)
@@ -136,7 +133,7 @@ def test_history_acknowledges_terminal_receipt_after_commit_and_release(
         assert complete() == store.get(record.id)
     assert store.get(record.id).state == terminal_state
     assert store.get(record.id).file_state == RunFileState.DONE
-    expected = {"refresh": ["status"], "recover": ["recover", "acknowledge_submission"]}.get(operation, [])
+    expected = {"refresh": ["status"], "recover": ["recover"]}.get(operation, [])
     assert calls == expected + ([] if release_fails else ["acknowledge"])
     if operation == "recover" and not release_fails:
         saved = store.get(record.id)
@@ -496,7 +493,7 @@ def _tracked_test_run(tmp_path, monkeypatch, *, process_result=None, output_file
     original = type(client.target).call
 
     def call(target, operation, *args, **kwargs):
-        if operation.method in ("acknowledge_submission", "acknowledge"):
+        if operation.method == "acknowledge":
             return False
         return original(target, operation, *args, **kwargs)
 
@@ -575,10 +572,6 @@ def test_uncertain_submission_preserves_confirmed_facts_and_application_files(tm
     reserved = []
 
     def call(target, operation, request):
-        if operation.method == "acknowledge_submission":
-            assert request == reserved[0].execution.submission_key
-            assert manager.store.get(run.id).execution.backend_id == identity
-            return True
         assert operation.method == "submit"
         saved = manager.store.get(run.id)
         assert saved.state == RunState.SUBMITTING
@@ -1000,11 +993,6 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
         saved = manager.store.get(run.id)
         assert saved.execution == before.execution.submitted("recovered")
         assert saved.files == before.files
-        if operation.method == "acknowledge_submission":
-            assert args == (before.execution.submission_key,)
-            assert saved.state == (RunState.RUNNING if receipt_status == {"state": "running"}
-                                   else RunState.SUBMITTING)
-            return True
         if operation.method == "status":
             assert args == (["recovered"],)
             assert saved.state == RunState.SUBMITTING
@@ -1017,11 +1005,11 @@ def test_recovered_identity_and_manifest_are_visible_on_existing_run(tmp_path, m
     if receipt_status == {"state": "invalid"}:
         with pytest.raises(ValueError):
             run.refresh()
-        assert calls == ["recover", "acknowledge_submission"]
+        assert calls == ["recover"]
         assert manager.store.get(run.id).state == RunState.SUBMITTING
         assert manager.store.get(run.id).execution.backend_id == "recovered"
     assert run.refresh() == RunState.RUNNING
-    assert calls == ["recover", "acknowledge_submission"] + (
+    assert calls == ["recover"] + (
         ["status"] if receipt_status != {"state": "running"} else []
     )
     assert run.backend_id == "recovered"
