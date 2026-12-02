@@ -269,14 +269,25 @@ def test_interrupted_claim_preserves_captured_result_on_live_run_and_retry(tmp_p
     assert result == 0 and completed.file_state == RunFileState.POSTPROCESSED
 
 
-@pytest.mark.parametrize("change", ["none", "before", "input", "restored_input"])
+@pytest.mark.parametrize("change", ["none", "before", "input", "restored_input", "imported"])
 def test_inspect_captured_primary_without_publishing(tmp_path, change):
-    from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_result
+    from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_result, read_captured_files
 
     manager = RunManager(RunStore(tmp_path / "runs"))
     source, output, auxiliary, stderr = (tmp_path / name for name in ("run.inp", "run.out", "aux.dat", "run.err"))
     for path in (source, output, auxiliary, stderr):
         path.write_text("original")
+    if change == "imported":
+        files = FileManifest(outputs=named_outputs(stdout=FileEntry(output, version=FileVersion.capture(output)),
+            concrete=True, captured_at="imported"))
+        assert read_captured_files(files, lambda _: output.read_text(), primary_only=True) == "original"
+        def read(input_file):
+            assert input_file is None
+            output.write_text("replacement")
+            return "original"
+        with pytest.raises(CapturedResultUnavailable, match="changed during parsing"):
+            read_captured_files(files, read, primary_only=True)
+        return
     files = FileManifest(input_declarations=None,
         input_path=str(source),
         input_members=(FileEntry(source, version=FileVersion.capture(source)),),
@@ -310,26 +321,3 @@ def test_inspect_captured_primary_without_publishing(tmp_path, change):
             read_captured_result(record, parse, primary_only=True)
     assert len(calls) == (0 if change == "before" else 1)
     assert manager.store.get(record.id) == record
-
-
-def test_captured_file_read_does_not_require_a_run_record(tmp_path):
-    from kkrunner.files import FileEntry, FileManifest, FileVersion, OutputFiles
-    from kkrunner.runs.processing import CapturedResultUnavailable, read_captured_files
-
-    stdout = tmp_path / "imported.out"
-    stdout.write_text("external result")
-    files = FileManifest(outputs=OutputFiles(declarations=None,
-        members=(FileEntry(stdout, version=FileVersion.capture(stdout)),), stdout_index=0, captured_at="imported"))
-
-    assert read_captured_files(files, lambda input_file: stdout.read_text(),
-                               primary_only=True) == "external result"
-
-    def read(input_file):
-        assert input_file is None
-        stdout.write_text("replacement")
-        return "external result"
-
-    with pytest.raises(CapturedResultUnavailable, match="changed during parsing"):
-        read_captured_files(files, read, primary_only=True)
-
-
