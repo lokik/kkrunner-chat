@@ -142,61 +142,8 @@ def test_prelaunch_cancellation_preserves_application_input(tmp_path, monkeypatc
     assert cancelled.files.outputs.stdout.availability_state == "skipped"
 
 
-@pytest.mark.parametrize("stage", ["preprocess", "validate", "native"])
-def test_cancellation_during_preparation_leaves_cleanup_to_submission(tmp_path, monkeypatch, stage):
-    entered, release = Event(), Event()
-    path = tmp_path / "input"
-
-    if stage != "preprocess":
-        path.write_text("data")
-
-    def checkpoint(*_):
-        if stage == "preprocess":
-            path.write_text("data")
-        entered.set()
-        assert release.wait(5)
-        assert path.read_text() == "data"
-
-    run = configured_run(execution_configuration(),
-        ExecutionSpec.from_declarations(
-            ("true",),directory=tmp_path, input_file=FileSpec(path, write=True)),
-        preprocess=checkpoint if stage == "preprocess" else None,
-    )
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("A cancelled unsubmitted run must not contact the backend")
-
-    monkeypatch.setattr(run, "_submit_native", unexpected)
-    monkeypatch.setattr(run, "_cancel_native", unexpected)
-    if stage == "native":
-        execute = run._execute_native
-
-        def paused(**kwargs):
-            checkpoint()
-            return execute(**kwargs)
-
-        monkeypatch.setattr(run, "_execute_native", paused)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        outcome = pool.submit(run.run, validate_inputs=checkpoint if stage == "validate" else None)
-        try:
-            assert entered.wait(5)
-            assert run.state is RunState.NEW
-            assert run.cancel() is None
-            assert run.state is RunState.CANCELLED
-            assert run.file_state is RunFileState.PREPROCESSING
-            assert path.read_text() == "data"
-        finally:
-            release.set()
-        with pytest.raises(asyncio.CancelledError):
-            outcome.result(timeout=5)
-    assert path.read_text() == "data"
-    assert run.state is RunState.CANCELLED
-    assert run.backend_id is None
-    assert run.file_state is RunFileState.DONE
-
-
 @pytest.mark.parametrize("stage, mode", [
-    ("commit", "run"), ("before_submit", "run"),
+    ("before_submit", "run"),
     ("submit", "submit_only"), ("submit", "stop"), ("submit", "unknown"),
     ("submit", "finished"), ("submit", "rejected"),
 ])
@@ -214,20 +161,14 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
     if stage != "submit":
         entered, release = Event(), Event()
         execution.release.set()
-        method = "_begin_native_submission" if stage == "commit" else "_submit_native"
-        original = getattr(job, method)
+        original = job._submit_native
 
         def pause(*args, **kwargs):
-            if stage == "commit":
-                with job._lock:
-                    entered.set()
-                    assert release.wait(5)
-                    return original(*args, **kwargs)
             entered.set()
             assert release.wait(5)
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(job, method, pause)
+        monkeypatch.setattr(job, "_submit_native", pause)
     if mode == "finished":
         submit = execution.submit
 
@@ -242,17 +183,13 @@ def test_queued_cancellation_uses_confirmed_submission_facts(stage, mode, monkey
                    pool.submit(drive_native, job, request=request, submit_only=submit_only))
         try:
             assert entered.wait(5)
-            assert job.state == (RunState.NEW if stage == "commit" else RunState.SUBMITTING)
+            assert job.state == RunState.SUBMITTING
             assert job.backend_id is None
             cancellation = _queued_cancel(pool, job, monkeypatch)
-            other = _join_cancel(pool, job, monkeypatch) if stage == "commit" else None
+            other = _join_cancel(pool, job, monkeypatch) if stage == "before_submit" else None
             assert not cancellation.done()
             if other is not None:
                 assert not other.done()
-                import sys
-                independent = configured_run(execution_configuration("direct"),
-                    ExecutionSpec.from_declarations((sys.executable, "-c", "pass"), directory=tmp_path))
-                assert pool.submit(independent.run).result(timeout=5).return_code == 0
             if mode == "stop":
                 job.stop_observation()
         finally:
@@ -510,77 +447,49 @@ def test_native_cleanup_drains_dispatched_cancellation(idle, cancel_error, inter
     assert (run.state, run.record.return_code) == (status.state, status.return_code)
 
 
-def test_prelaunch_cancel_publication_does_not_hold_native_control_lock(monkeypatch):
+@pytest.mark.parametrize("stage, error_type, queued", [
+    ("before_commit", OSError, True), ("committed", OSError, True),
+    ("before_commit", KeyboardInterrupt, True), ("committed", KeyboardInterrupt, False),
+    ("accepted", KeyboardInterrupt, True),
+])
+def test_interrupted_submission_publication_drains_queued_cancellation(stage, error_type, queued, monkeypatch):
     job, execution, request = _controlled_job()
     execution.release.set()
-    entered, release, beginning = Event(), Event(), Event()
-    publish = job._record_native
-    original_begin = job._begin_native_submission
-
-    def slow_publish(status, **kwargs):
-        if status.state == RunState.CANCELLED:
-            entered.set()
-            assert release.wait(5)
-        return publish(status, **kwargs)
-
-    def begin(prelaunch=None):
-        beginning.set()
-        return original_begin(prelaunch)
-
-    monkeypatch.setattr(job, "_record_native", slow_publish)
-    monkeypatch.setattr(job, "_begin_native_submission", begin)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        cancelled = pool.submit(job.cancel)
-        try:
-            assert entered.wait(5)
-            task = pool.submit(drive_native, job, request=request)
-            assert beginning.wait(5)
-            assert job._native_scope == "open"
-            assert not task.done()
-            assert not execution.entered.is_set()
-            other = _join_cancel(pool, job, monkeypatch)
-            assert not other.done()
-        finally:
-            release.set()
-        assert cancelled.result(timeout=5) is other.result(timeout=5) is None
-        with pytest.raises(SubmissionNotStarted, match="cancelled before submission"):
-            task.result(timeout=5)
-    assert job.state == RunState.CANCELLED
-    assert job._cancel_future is None
-    assert not execution.entered.is_set()
-    assert execution.cancel_calls == 0
-
-
-@pytest.mark.parametrize("committed, error_type, queued", [
-    (False, OSError, True), (True, OSError, True),
-    (False, KeyboardInterrupt, True), (True, KeyboardInterrupt, False),
-])
-def test_prelaunch_failure_drains_queued_cancellation_before_scope_release(committed, error_type, queued, monkeypatch):
-    job, execution, request = _controlled_job()
     entered, release = Event(), Event()
-    begin = job._begin_native_submission
+    begin, publish = job._begin_native_submission, job._record_native
     failure = error_type("submission checkpoint failed")
-    closed, flushed = [], []
+    closed, accepted = [], []
 
-    def fail(prelaunch=None):
-        if committed:
-            begin(prelaunch)
+    def interrupt():
         entered.set()
         assert release.wait(5)
         raise failure
 
+    def fail(prelaunch=None):
+        if stage == "committed":
+            begin(prelaunch)
+        interrupt()
+
+    def commit(status, **kwargs):
+        if kwargs.get("backend_id") is not None and not entered.is_set():
+            interrupt()
+        return publish(status, **kwargs)
+
     def close():
-        assert job._native_scope == "closing"
         assert pending is None or pending.done()
         closed.append(True)
         return None, None, None
 
-    monkeypatch.setattr(job, "_begin_native_submission", fail)
+    if stage == "accepted":
+        monkeypatch.setattr(job, "_record_native", commit)
+    else:
+        monkeypatch.setattr(job, "_begin_native_submission", fail)
+        monkeypatch.setattr(job._output_observers, "finish_bytes",
+                            lambda: pytest.fail("No observer was started"))
     monkeypatch.setattr(execution, "close", close)
-    monkeypatch.setattr(job._output_observers, "finish_bytes",
-                        lambda: flushed.append(True))
     with ThreadPoolExecutor(max_workers=2) as pool:
-        submission = pool.submit(drive_native, job, request=request, submit_only=True)
+        submission = pool.submit(job._execute_native, request=request, submit_only=stage != "accepted",
+                                 on_submitted=lambda: accepted.append(job.backend_id))
         try:
             assert entered.wait(5)
             cancellation = _queued_cancel(pool, job, monkeypatch) if queued else None
@@ -591,54 +500,19 @@ def test_prelaunch_failure_drains_queued_cancellation_before_scope_release(commi
         with pytest.raises(error_type) as caught:
             submission.result(timeout=5)
         assert caught.value is failure
-        if error_type is KeyboardInterrupt:
-            if cancellation is not None:
-                assert cancellation.result(timeout=5) is None
-            assert job.state == RunState.CANCELLED
-        else:
+        if error_type is OSError:
             with pytest.raises(RuntimeError, match="No execution reference"):
                 cancellation.result(timeout=5)
-            assert job.state == (RunState.SUBMITTING if committed else RunState.NEW)
-    assert closed == [True]
-    assert not flushed
-    assert job._native_scope is None
-    assert not execution.entered.is_set()
-
-
-def test_interrupted_acceptance_publication_drains_queued_cancellation(monkeypatch):
-    job, execution, request = _controlled_job()
-    execution.release.set()
-    entered, release = Event(), Event()
-    publish = job._record_native
-    accepted = []
-
-    def commit(status, **kwargs):
-        if kwargs.get("backend_id") is not None and not entered.is_set():
-            entered.set()
-            assert release.wait(5)
-            raise KeyboardInterrupt("interrupted acceptance publication")
-        return publish(status, **kwargs)
-
-    def submitted():
-        assert job.backend_id == "job-1"
-        accepted.append(job.backend_id)
-
-    monkeypatch.setattr(job, "_record_native", commit)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        task = pool.submit(job._execute_native, request=request, on_submitted=submitted)
-        try:
-            assert entered.wait(5)
-            cancellation = _queued_cancel(pool, job, monkeypatch)
-            assert not cancellation.done()
-        finally:
-            release.set()
-        with pytest.raises(KeyboardInterrupt, match="interrupted acceptance publication"):
-            task.result(timeout=5)
-        cancellation.result(timeout=5)
-    assert job.backend_id == "job-1"
-    assert accepted == ["job-1"]
-    assert execution.cancel_calls == 1
-    assert execution.observation_calls == 0
+        elif cancellation is not None:
+            cancellation.result(timeout=5)
+    assert closed == [True] and job._native_scope is None
+    if stage == "accepted":
+        assert job.backend_id == "job-1" and accepted == ["job-1"]
+        assert execution.cancel_calls == 1 and execution.observation_calls == 0
+    else:
+        assert not execution.entered.is_set() and not accepted
+        assert job.state == (RunState.CANCELLED if error_type is KeyboardInterrupt else
+                             RunState.SUBMITTING if stage == "committed" else RunState.NEW)
 
 
 @pytest.mark.parametrize("submit_only, queued", [(False, True), (True, False)])

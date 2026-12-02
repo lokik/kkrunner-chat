@@ -11,12 +11,13 @@ import pytest
 from kkrunner import ExecutionSpec, MemoryRunStore, RunFileState, RunManager, RunState
 from kkrunner.backends import DirectBackend
 
-@pytest.mark.parametrize("stage", ["preprocess", "process", "files"])
+@pytest.mark.parametrize("stage", ["preprocess", "validate", "native", "process", "files"])
 def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, stage):
     from concurrent.futures import ThreadPoolExecutor
     from kkrunner import RunStore
     from kkrunner.runs.records import RunRecord
 
+    prelaunch = stage in ("preprocess", "validate", "native")
     manager = RunManager(RunStore(tmp_path / "history") if stage == "files" else MemoryRunStore())
     client = execution_configuration(DirectBackend)
     entered, release = Event(), Event()
@@ -38,6 +39,14 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
     second = configured_run(client, ExecutionSpec.from_declarations(
         (sys.executable, "-c", "print('second')"), directory=tmp_path,
         output_file="second.out"))
+    if stage == "native":
+        execute = first._execute_native
+
+        def checkpoint(**kwargs):
+            pause()
+            return execute(**kwargs)
+
+        monkeypatch.setattr(first, "_execute_native", checkpoint)
     if stage == "files":
         update = RunRecord.update_files
 
@@ -49,32 +58,39 @@ def test_blocking_work_isolated_from_unrelated_execution(tmp_path, monkeypatch, 
         monkeypatch.setattr(RunRecord, "update_files", publish)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        task = pool.submit(first.run)
+        task = pool.submit(first.run, validate_inputs=pause if stage == "validate" else None)
         owner = None
         try:
             assert entered.wait(5)
             owner = manager.store.observation_lock(first.record)
             assert not owner.acquire(blocking=False)
             assert pool.submit(second.run).result(timeout=5).return_code == 0
-            if stage in ("preprocess", "process"):
+            if prelaunch:
+                assert first.state is RunState.NEW
+            if prelaunch or stage == "process":
                 pool.submit(first.cancel).result(timeout=5)
+            if prelaunch:
+                assert first.state is RunState.CANCELLED
+                assert first.file_state is RunFileState.PREPROCESSING
+                assert source.read_text() == "data"
             assert not task.done()
             if owner is not None:
                 assert not owner.acquire(blocking=False)
         finally:
             release.set()
-        if stage == "preprocess":
+        if prelaunch:
             with pytest.raises(asyncio.CancelledError):
                 task.result(timeout=5)
         else:
             assert task.result(timeout=5).return_code == 0
     record = manager.store.get(first.id)
-    assert record.state == (RunState.CANCELLED if stage == "preprocess" else RunState.FINISHED)
+    assert record.state == (RunState.CANCELLED if prelaunch else RunState.FINISHED)
     assert record.file_state == (RunFileState.POSTPROCESSED if stage == "process" else RunFileState.DONE)
     assert not record.is_active
     assert (tmp_path / "second.out").read_text() == "second\n"
-    if stage == "preprocess":
+    if prelaunch:
         assert first.backend_id is None
+        assert source.read_text() == "data"
         assert not (tmp_path / "first.out").exists()
     else:
         assert (tmp_path / "first.out").read_text() == "first\n"
