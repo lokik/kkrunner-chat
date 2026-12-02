@@ -395,6 +395,11 @@ def _collect_result_group(target, mapping, entries, *, policy, kind,
             signature = (item["fingerprint"]
                          if item["status"] == "ok" and stat.S_ISREG(item["fingerprint"].mode) else None)
             available = transfer = signature is not None and signature != baselines.get(remote)
+        if output and (previous := version_at(local)) is not None:
+            # Publication can preserve a digest, not a local object identity.
+            if (transfer and previous.digest is None) or (
+                    not transfer and version is not None and not previous.matches(version)):
+                raise FileVersionCaptureError(f"Published output changed before capture: {local}")
         if transfer:
             downloads[local] = remote
         else:
@@ -431,9 +436,6 @@ def _collect_remote_results(target, manifest, *, policy, digest_regular_files=Tr
 
     def mark(local, state, message=None, *, version=None, capture=True):
         if version is not None and capture:
-            previous = version_at(local)
-            if previous is not None and not previous.matches(version):
-                raise FileVersionCaptureError(f"Published output changed before capture: {local}")
             updates.setdefault(local, {})["version"] = version
         updates.setdefault(local, {})["availability"] = state, message
 
