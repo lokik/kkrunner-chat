@@ -298,13 +298,13 @@ def test_completion_close_failure_prevents_collection_and_keeps_native_outcome(t
 
     async def observe(*args, **kwargs):
 
-        return ExecutionStatus(RunState.FINISHED, return_code=0), None, None
+        return ExecutionStatus(RunState.FINISHED, return_code=0), {}
 
     def unexpected_collection(*args, **kwargs):
         pytest.fail("Collection requires successful stream closure")
 
     monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_observe_native", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     monkeypatch.setattr(file_session_module, "collect_results", unexpected_collection)
     with pytest.raises(OSError, match="close failed"):
         run.run()
@@ -330,10 +330,10 @@ def test_completion_callback_cannot_replace_pending_result(tmp_path, monkeypatch
         return "native-1", ExecutionStatus(RunState.RUNNING), None
 
     async def observe(*args, **kwargs):
-        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), None, None
+        return ExecutionStatus(RunState.FINISHED, return_code=0, output_pending=True), {}
 
     monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_observe_native", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     with pytest.raises(ProcessingPending, match="still being published") as first:
         run.run()
     assert first.value is run.exception
@@ -532,10 +532,10 @@ def test_native_acceptance_is_durable_before_observation(tmp_path, monkeypatch, 
         observed.append(saved)
         if interrupted:
             raise asyncio.CancelledError("observation interrupted")
-        return status, None, None
+        return status, {}
 
     monkeypatch.setattr(run, "_submit_native", submit)
-    monkeypatch.setattr(run, "_observe_native", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     if interrupted:
         with pytest.raises(asyncio.CancelledError):
             run.run()
@@ -1051,14 +1051,14 @@ def test_live_tracked_cancel_does_not_reclaim_owned_files(tmp_path, monkeypatch)
         saved = manager.store.get(run.id)
         assert saved.state == RunState.CANCELLED
         assert run._observation_lock is not None
-        return status, None, None
+        return status, {}
 
     def unexpected(*args, **kwargs):
         pytest.fail("The live Run already owns file completion")
 
     monkeypatch.setattr(run, "_submit_native", submit)
     monkeypatch.setattr(run, "_cancel_native", cancel)
-    monkeypatch.setattr(run, "_observe_native", observe)
+    monkeypatch.setattr("kkrunner.client.backend_execution.follow_native", observe)
     monkeypatch.setattr(run_observation, "apply_file_observation", unexpected)
 
     assert run.run().state == RunState.CANCELLED

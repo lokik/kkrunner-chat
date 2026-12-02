@@ -55,7 +55,7 @@ class _BackendExecution:
 
     async def _observe(self, record, *, follow_options=None):
         self.native_status = ExecutionStatus(RunState.FINISHED, return_code=0)
-        return self.native_status, None, None
+        return {"state": "finished", "return_code": 0}
 
     def status(self, backend_id):
         self.status_calls += 1
@@ -797,8 +797,12 @@ def test_observation_cannot_replace_accepted_native_identity(backend_name):
 
         execution = native_call_run(configured_backend(backend_name), Transport(), backend_id="accepted", detached=True)
         options = dict(stdout_offset=None, stderr_offset=None, stdout_path=None, stderr_path=None)
-        status, error, replay = await execution._observe_native(execution.record, follow_options=options)
-        assert error is None and not replay
+        from kkrunner.client.backend_execution import follow_native
+        status, delivery = await follow_native(
+            execution.record.execution, execution._output_observers.emit_bytes,
+            subscription=execution._output_observers, follow_options=options,
+        )
+        assert delivery == {}
         assert not hasattr(execution, "output_error")
         assert status.state == RunState.FINISHED
         assert execution.backend_id == "accepted"
@@ -844,9 +848,13 @@ def test_direct_independent_follow_uses_subscription_and_saved_offset(detached):
         subscription = binding._output_observers
         options = dict(stdout_offset=2, stderr_offset=None,
                        stdout_path="out", stderr_path=None)
-        status, error, replay = await binding._observe_native(binding.record, follow_options=options)
+        from kkrunner.client.backend_execution import follow_native
+        status, delivery = await follow_native(
+            binding.record.execution, subscription.emit_bytes,
+            subscription=subscription, follow_options=options,
+        )
         assert status.return_code == 0
-        assert error is None and not replay
+        assert delivery == {"output_drained": True}
         assert received == [("ved", "out")]
         assert options["stdout_offset"] == 5
 

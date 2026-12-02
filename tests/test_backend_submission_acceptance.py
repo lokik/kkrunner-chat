@@ -306,13 +306,17 @@ def test_call_ownership_controls_cancellation_and_retirement(observe_only, detac
             assert not retired
             if not terminal.done():
                 terminal.set_result(facts)
-            observed, error, replay = await run._observe_native(run.record, follow_options={
-                "stdout_path": None, "stderr_path": None,
-                "stdout_offset": 0, "stderr_offset": None,
-            })
+            from kkrunner.client.backend_execution import follow_native
+            observed, delivery = await follow_native(
+                run.record.execution, run._output_observers.emit_bytes, subscription=run._output_observers,
+                call=call, follow_options={
+                    "stdout_path": None, "stderr_path": None,
+                    "stdout_offset": 0, "stderr_offset": None,
+                },
+            )
             assert observed.state == RunState(facts["state"])
             assert observed.return_code == facts["return_code"]
-            assert error is None and not replay
+            assert delivery == {"output_drained": True}
         finally:
             if not terminal.done():
                 terminal.set_result(facts)
