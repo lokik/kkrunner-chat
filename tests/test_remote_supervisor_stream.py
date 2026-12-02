@@ -124,6 +124,29 @@ async def test_supervisor_replays_and_delivers_live_output(
             ("directory", output.parent),
             *([("directory", error.parent)] if separate_directory else []),
         ]
+        if resume and not separate_directory:
+            import json
+
+            invalid_requests = [
+                *({"offsets": offsets, "output": output}
+                  for offsets in (None, {}, {"out": 0}, {"out": 7, "err": 0})
+                  for output in (False, True)),
+                *({"output": value} for value in (None, 0, "true")),
+                {"omit_output": True},
+            ]
+            for invalid in invalid_requests:
+                request = dict(command="observe", output=True, offsets={"out": 0, "err": 0}) | invalid
+                if request.pop("omit_output", False):
+                    del request["output"]
+                reader, writer = await asyncio.open_unix_connection(streams.socket_path)
+                try:
+                    writer.write(json.dumps(request).encode() + b"\n")
+                    await writer.drain()
+                    assert await asyncio.wait_for(reader.read(), 2) == b""
+                    assert not _registered(streams)
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
         offsets = {"out": 3 if resume else 0}
         if not merged:
             offsets["err"] = 2 if resume else 0
@@ -188,35 +211,6 @@ async def test_replay_rechecks_subscription_after_drain(tmp_path, monkeypatch, _
         release.set()
         writer.close()
         await writer.wait_closed()
-        await streams.finish()
-
-
-@pytest.mark.parametrize("invalid, output", [
-    ({"offsets": offsets}, output)
-    for offsets in (None, {}, {"out": 0}, {"out": 2, "err": 0}) for output in (False, True)
-] + [({"output": value}, True) for value in (None, 0, "true")] + [({"omit_output": True}, True)])
-@async_test
-async def test_supervisor_rejects_invalid_observation(tmp_path, _socket_path, invalid, output):
-    import json
-
-    streams = _streams(tmp_path / "out", tmp_path / "err")
-    await streams.start(_socket_path())
-    try:
-        await streams.publish("out", b"a")
-        request = dict(command="observe", output=output, offsets={"out": 0, "err": 0})
-        request.update(invalid)
-        if request.pop("omit_output", False):
-            del request["output"]
-        reader, writer = await asyncio.open_unix_connection(streams.socket_path)
-        try:
-            writer.write(json.dumps(request).encode() + b"\n")
-            await writer.drain()
-            assert await asyncio.wait_for(reader.read(), 2) == b""
-            assert not _registered(streams)
-        finally:
-            writer.close()
-            await writer.wait_closed()
-    finally:
         await streams.finish()
 
 
@@ -494,5 +488,3 @@ async def test_supervisor_follow_disconnect_and_cleanup(_socket_path, monkeypatc
             assert b"".join(chunks) == (reply if terminal else b"")
             assert entered.is_set()
         await asyncio.wait_for(closed.wait(), 2)
-
-
