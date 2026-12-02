@@ -29,9 +29,14 @@ def decode_job_status(reply):
     """Decode the shared JSON status reply at a backend invocation boundary."""
     if not isinstance(reply, dict) or "state" not in reply:
         raise ValueError("Invalid backend status reply")
+    for name, kind in (("return_code", int), ("output_pending", bool), ("error", str), ("file_error", str)):
+        value = reply.get(name)
+        if value is not None and type(value) is not kind:
+            raise TypeError(f"Backend status {name} must be {kind.__name__} or None")
+    phase = reply.get("failure_phase")
     status = ExecutionStatus(
-        reply["state"], return_code=reply.get("return_code"),
-        failure_phase=reply.get("failure_phase"), message=reply.get("error"),
+        RunState(reply["state"]), return_code=reply.get("return_code"),
+        failure_phase=None if phase is None else FailurePhase(phase), message=reply.get("error"),
         output_pending=reply.get("output_pending", False), file_error=reply.get("file_error"),
     )
     if status.state == RunState.SUBMITTING:

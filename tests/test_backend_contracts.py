@@ -14,15 +14,9 @@ from kkrunner.backends.contracts import (
 )
 
 
-def test_status_validates_execution_facts_without_client_phases():
-    assert ExecutionStatus(RunState.SUBMITTING).state is RunState.SUBMITTING
-    status = ExecutionStatus("failed", return_code=7, failure_phase="execution", message="exit 7")
-    assert status.state is RunState.FAILED
-    assert status.failure_phase is FailurePhase.EXECUTION
-    with pytest.raises(ValueError):
-        ExecutionStatus("downloading")
-    with pytest.raises(TypeError):
-        ExecutionStatus(RunState.FINISHED, return_code=True)
+def test_pending_publication_requires_terminal_status():
+    with pytest.raises(ValueError, match="confirmed native exit"):
+        ExecutionStatus(RunState.RUNNING, output_pending=True)
 
 
 @pytest.mark.parametrize("kind", ["psij", "kkrunner"])
@@ -197,10 +191,19 @@ def test_process_exit_reply_is_shared_and_portable(code, cancelled):
     {}, None, {"remote_id": "job"},
     *[{"state": state} for state in ("preprocessing", "collecting", "postprocessing", "submitting", "lost")],
     *[{"state": "failed", "failure_phase": phase} for phase in ("preprocessing", "files", "download", "postprocessing")],
+    {"state": "running", "output_pending": True},
 ])
 def test_native_status_rejects_missing_state_and_client_only_phases(reply):
     with pytest.raises(ValueError):
         decode_job_status(reply)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("return_code", True), ("return_code", "7"), ("error", {}), ("file_error", 0), ("output_pending", 1),
+])
+def test_native_status_rejects_untyped_fields(name, value):
+    with pytest.raises(TypeError, match=name):
+        decode_job_status({"state": "finished", name: value})
 
 
 @pytest.mark.parametrize("state, code, phase, message", [
