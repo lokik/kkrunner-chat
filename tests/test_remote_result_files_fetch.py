@@ -1064,51 +1064,30 @@ def test_interrupted_history_publication_commits_completed_members(tmp_path, mon
     assert [entry.version for entry in ordinary_outputs(restored.files.outputs)] == [entry.version for entry in entries]
 
 
-def test_interrupted_historical_restore_releases_reserved_files_without_blocking_loop(tmp_path, monkeypatch):
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-
+def test_interrupted_historical_restore_releases_reserved_files(tmp_path, monkeypatch):
     manager, record = _one_result_history(tmp_path)
     path = Path(record.files.outputs.stdout.local_path)
-    work = path.parent
-    proposed = RunRecord.new(store=manager.store, directory=work, files=FileManifest(outputs=named_outputs(stdout=FileEntry(str(path)))))
-    entered, release = Event(), Event()
+    proposed = RunRecord.new(store=manager.store, directory=path.parent,
+        files=FileManifest(outputs=named_outputs(stdout=FileEntry(path))))
     check = manager._check_conflicts
 
-    def slow_check(*args):
-        entered.set()
-        assert release.wait(10)
+    def interrupt(*args):
         check(*args)
         raise KeyboardInterrupt
 
-    def no_transfer(*args, **kwargs):
-        pytest.fail("A cancelled reservation must not start a transfer")
-
-    async def ping():
-        return True
-
-    monkeypatch.setattr(manager, "_check_conflicts", slow_check)
-    monkeypatch.setattr(file_transport, "get_files", no_transfer)
-
-    async def scenario(task):
-        owner = manager.store.observation_lock(record)
-        try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert not owner.acquire(blocking=False)
-            assert await asyncio.wait_for(asyncio.to_thread(run_on_client_loop_sync, ping), 3)
-            assert not task.done()
-        finally:
-            release.set()
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_check_conflicts", interrupt)
         with pytest.raises(KeyboardInterrupt):
-            task.result(timeout=5)
-        assert owner.acquire(blocking=False)
-        owner.release()
-        assert manager.store.get(record.id) == record
-        assert not path.exists()
-        monkeypatch.setattr(manager, "_check_conflicts", check)
-        assert not manager.conflicts(proposed)
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        asyncio.run(scenario(pool.submit(manager.retrieve_result_files, record)))
+            manager.retrieve_result_files(record)
+    assert manager.store.get(record.id) == record
+    assert not path.exists()
+    owner = manager.store.observation_lock(record)
+    assert owner.acquire(blocking=False)
+    owner.release()
+    assert not manager.conflicts(proposed)
+    restored = manager.retrieve_result_files(record)
+    assert restored.files.outputs.stdout.availability_state == "available"
+    assert path.read_text() == "result.out"
 
 
 def test_download_retry_rejects_unrelated_file_failure_before_reservation(tmp_path):

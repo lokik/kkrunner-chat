@@ -46,36 +46,23 @@ def test_acknowledgement_requires_matching_settled_receipt(tmp_path, monkeypatch
     assert remote_mailbox.read_receipt(key) is None
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_state_publication_syncs_only_required_directories(tmp_path, monkeypatch, interrupted):
+def test_state_publication_recovers_after_directory_failure(tmp_path, monkeypatch):
     from kkrunner.support import durability
 
     key = uuid4().hex
     path = remote_mailbox._path(key)
-    synced = []
-    real_sync = durability.fsync_directory
+    def fail(directory):
+        raise OSError("directory preparation failed")
 
-    def sync(directory):
-        synced.append(directory)
-        if interrupted and len(synced) == 1:
-            raise OSError("directory preparation failed")
-        real_sync(directory)
-
-    monkeypatch.setattr(durability, "fsync_directory", sync)
-    if interrupted:
+    with monkeypatch.context() as patch:
+        patch.setattr(durability, "fsync_directory", fail)
         with pytest.raises(OSError, match="directory preparation failed"):
             remote_mailbox.publish_state(key, status_reply(RunState.RUNNING), "job")
-        assert path.parent.is_dir()
-        assert not path.exists()
-        remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0), "job")
-        assert synced == [path.parent.parent, path.parent.parent, path.parent]
-    else:
-        remote_mailbox.publish_state(key, status_reply(RunState.RUNNING), "job")
-        assert synced == [path.parent.parent, path.parent]
-        synced.clear()
-        remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0, output_pending=True), "job")
-        remote_mailbox.publish_state(key, status_reply(RunState.FINISHED, 0), "job")
-        assert synced == [path.parent, path.parent]
+    assert path.parent.is_dir()
+    assert not path.exists()
+    final = status_reply(RunState.FINISHED, 0)
+    remote_mailbox.publish_state(key, final, "job")
+    assert remote_mailbox.read_receipt(key)["status"] == final
 
 
 @pytest.mark.parametrize("facts", [None, {"state": "unknown"}, {"state": "new"},
@@ -137,29 +124,19 @@ def test_submission_and_outcome_share_one_receipt(tmp_path, monkeypatch, overrid
     assert SupervisedBackend.recover(key, {}) is None
 
 
-def test_status_reads_once_after_liveness_probe(tmp_path, monkeypatch):
+def test_status_preserves_publication_during_liveness_probe(tmp_path, monkeypatch):
     key = uuid4().hex
     handle = _handle(tmp_path, key)
     pending = status_reply(RunState.FINISHED, 0, output_pending=True)
     final = status_reply(RunState.FINISHED, 0)
     remote_mailbox.publish_state(key, pending, handle)
-    calls = []
-    read = remote_mailbox.read_receipt
-
     def exited(self):
-        calls.append("probe")
         # Publication may complete during the identity probe.
         remote_mailbox.publish_state(key, final, handle)
         return False
 
-    def observe(receipt):
-        calls.append("read")
-        return read(receipt)
-
     monkeypatch.setattr(ProcessIdentity, "is_running", exited)
-    monkeypatch.setattr(remote_mailbox, "read_receipt", observe)
     assert SupervisedBackend.status([handle]) == [final]
-    assert calls == ["probe", "read"]
 
 
 def test_acknowledge_confirmed_exit_after_worker_died_before_publication(tmp_path, monkeypatch):

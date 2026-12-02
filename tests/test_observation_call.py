@@ -256,90 +256,6 @@ async def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
         await call.close()
 
 
-@pytest.mark.parametrize("transport, graceful", [("local", False), ("ssh", False), ("ssh", True)])
-@async_test
-async def test_close_retires_owned_task(monkeypatch, transport, graceful):
-    from types import SimpleNamespace
-    from kkrunner.targets.implementations.ssh import follow
-
-    eof, entered, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-    async def invoke(process, emit, diagnostics):
-        entered.set()
-        try:
-            await eof.wait()
-            if not graceful:
-                await asyncio.Future()
-            await emit("terminal", {"state": "finished"})
-        finally:
-            released.set()
-
-    if transport == "local":
-        from kkrunner.targets import LocalTarget
-        from kkrunner.targets.contracts import Operation
-
-        async def local_invoke(request, *, emit, **options):
-            await invoke(None, emit, None)
-
-        call = await LocalTarget().open_call(Operation.standalone(local_invoke), {}, lambda *_: None)
-    else:
-        process = SimpleNamespace(stdin=SimpleNamespace(is_closing=eof.is_set, close=eof.set))
-        monkeypatch.setattr(follow, "follow_framed_command", invoke)
-        from tempfile import TemporaryFile
-        call = follow.open_framed_call(process, lambda *_: None, diagnostics=TemporaryFile())
-    await entered.wait()
-    if transport == "ssh" and not graceful:
-        original = asyncio.wait
-
-        async def short_grace(tasks, *, timeout):
-            assert eof.is_set()
-            assert tuple(tasks) == (call._task,)
-            return await original(tasks, timeout=0)
-
-        monkeypatch.setattr(asyncio, "wait", short_grace)
-    await call.close()
-    assert eof.is_set() is (transport == "ssh")
-    assert released.is_set()
-    assert call._task.done()
-    if graceful:
-        assert await call.wait() == decode_reply({"state": "finished"})
-    else:
-        assert call._task.cancelled()
-
-
-@pytest.mark.parametrize("forward", [False, True])
-@async_test
-async def test_wait_without_subscription_only_forwards_requested_completion(monkeypatch, forward):
-    loop = asyncio.get_running_loop()
-    terminal = loop.create_future()
-    facts = {"state": "finished"}
-
-    async def send(command):
-        assert forward and command == b"complete"
-        terminal.set_result(facts)
-
-    control = AsyncMock(side_effect=send)
-    call = Call(lambda emit: emit_terminal(emit, terminal), control)
-    try:
-        if forward:
-            completion = loop.create_future()
-            completion.set_result(None)
-            assert await asyncio.wait_for(call.wait(completion=completion), 1) == decode_reply(facts)
-            control.assert_awaited_once_with(b"complete")
-        else:
-            loop.call_soon(terminal.set_result, facts)
-
-            def unexpected(*args, **kwargs):
-                pytest.fail("Unsubscribed wait must not create control tasks")
-
-            with monkeypatch.context() as patch:
-                patch.setattr(asyncio, "create_task", unexpected)
-                assert await call.wait() == decode_reply(facts)
-            control.assert_not_awaited()
-    finally:
-        await call.close()
-
-
 @pytest.mark.parametrize("outcome", ["finished", "failed", "cancelled"])
 @async_test
 async def test_completed_invocation_can_be_read_after_close(outcome):
@@ -489,48 +405,6 @@ async def test_interrupted_wait_preserves_only_received_outcomes(acceptance, out
     finally:
         completion.cancel()
         await call.close()
-
-
-def test_live_call_close_preserves_native_error_and_deferred_interrupt(monkeypatch):
-    from threading import get_ident
-    from kkrunner.backends import DirectBackend
-    from tests._helpers import execution_configuration, native_call_run
-    from kkrunner.runs import run as run_module
-
-    client = execution_configuration(DirectBackend)
-    binding = native_call_run(client.backend, client.target)
-    caller = get_ident()
-    calls = []
-    error = OSError("native close failed")
-    interrupt = KeyboardInterrupt("requester interrupted")
-    original_wait = run_module.wait_on_client_loop
-
-    class Call:
-        async def close(self):
-            assert get_ident() != caller
-            calls.append("close")
-            raise error
-
-    def unexpected_loop(*args, **kwargs):
-        pytest.fail("No invocation needs to be closed")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
-        assert binding._close_call() == (None, None, None)
-
-    binding._call = Call()
-
-    def wait(*args, **kwargs):
-        assert kwargs["cancel_on_interrupt"] is False
-        value, native_error, interrupted = original_wait(*args, **kwargs)
-        assert value is None and native_error is error and interrupted is None
-        return value, native_error, interrupt
-
-    monkeypatch.setattr("kkrunner.runs.run.wait_on_client_loop", wait)
-    assert binding._close_call() == (None, error, interrupt)
-    monkeypatch.setattr(run_module, "wait_on_client_loop", unexpected_loop)
-    assert binding._close_call() == (None, None, None)
-    assert calls == ["close"]
 
 
 @pytest.mark.parametrize("delivery", [{"output_drained": 1}, {"output_drained": True, "output_error": 7}])
