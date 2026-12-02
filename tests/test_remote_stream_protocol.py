@@ -489,8 +489,9 @@ def test_framed_observer_preserves_reader_error_precedence(output_fails):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("already_closed", [False, True])
-@pytest.mark.parametrize("cancel_cleanup", [False, True])
+@pytest.mark.parametrize("already_closed, cancel_cleanup", [
+    (False, False), (False, True), (True, False),
+])
 def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
     monkeypatch, already_closed, cancel_cleanup,
 ):
@@ -514,9 +515,6 @@ def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
             signals.append("reaped")
             return -9
 
-        def terminate():
-            signals.append("terminate")
-
         def kill():
             signals.append("kill")
             stopped.set()
@@ -524,7 +522,7 @@ def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
         process = SimpleNamespace(
             stdin=SimpleNamespace(is_closing=lambda: closed, close=close),
             stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader(),
-            wait=process_wait, terminate=terminate, kill=kill,
+            wait=process_wait, kill=kill,
         )
         original = asyncio.wait
         timeouts = []
@@ -548,10 +546,9 @@ def test_framed_cleanup_reaps_process_without_repeating_eof_grace(
 
         assert signals == (
             ([] if already_closed else ["eof"])
-            + ([] if cancel_cleanup and not already_closed else ["terminate"])
             + ["kill", "reaped"]
         )
-        assert len(timeouts) == (1 if already_closed or cancel_cleanup else 2)
+        assert len(timeouts) == (0 if already_closed else 1)
 
     asyncio.run(check())
 

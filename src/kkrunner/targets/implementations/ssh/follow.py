@@ -7,6 +7,18 @@ from kkrunner.remote.stream import StreamProtocolError, receive_frames
 from kkrunner.backends.contracts import ObservationUnavailable
 
 
+_EOF_GRACE = 3
+
+
+def _close_control(process):
+    """Close the control channel once; report whether EOF was requested here."""
+    writer = process.stdin
+    if writer is not None and not writer.is_closing():
+        writer.close()
+        return True
+    return False
+
+
 def open_framed_call(process, on_output, *, output=True, submitting=True):
     from ...calls import Call
 
@@ -18,12 +30,10 @@ def open_framed_call(process, on_output, *, output=True, submitting=True):
         await writer.drain()
 
     async def retire(task):
-        writer = process.stdin
-        if writer is not None and not writer.is_closing():
-            writer.close()
+        _close_control(process)
         if not task.done():
-            # Only SSH owns the cooperative EOF grace period.
-            await asyncio.wait((task,), timeout=3)
+            # A final receipt can still arrive with stdin already closed.
+            await asyncio.wait((task,), timeout=_EOF_GRACE)
 
     async def invoke(emit):
         await follow_framed_command(process, emit)
@@ -73,20 +83,11 @@ async def follow_framed_command(process, emit):
                     while await process.stdout.read(65536):
                         pass
                 readers.append(asyncio.create_task(discard()))
-            writer = process.stdin
-            if writer is not None and not writer.is_closing():
-                writer.close()
-                if not waiting.done():
-                    await asyncio.wait((waiting,), timeout=2)
-            # If Call.close already requested EOF,
-            # do not start another cooperative EOF grace period.
-            if not waiting.done():
-                with suppress(ProcessLookupError):
-                    process.terminate()
-                await asyncio.wait((waiting,), timeout=2)
+            if _close_control(process) and not waiting.done():
+                await asyncio.wait((waiting,), timeout=_EOF_GRACE)
         finally:
-            # Even cancellation during the graceful cleanup must reap SSH
-            # before retiring its pipe readers.
+            # Once EOF has had its chance, kill and reap the SSH observer.
+            # Do not add a second signal-and-wait policy.
             try:
                 if not waiting.done():
                     with suppress(ProcessLookupError):
