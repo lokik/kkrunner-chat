@@ -277,10 +277,14 @@ def test_named_file_validation_distinguishes_live_local_and_remote_streams(tmp_p
             configured_run(execution_configuration(backend, target=SshTarget("cluster")), spec)
 
 
-@pytest.mark.parametrize("value", [io.BytesIO(), object(), 1])
-def test_primary_input_requires_named_file(tmp_path, value):
+@pytest.mark.parametrize("role, value", [
+    ("input_file", io.BytesIO()), ("input_file", object()), ("input_file", 1),
+    *((role, value) for role in ("input_files", "output_files", "cache_files") for value in (object(), 1)),
+])
+def test_file_declarations_require_named_paths(tmp_path, role, value):
     with pytest.raises(ValueError, match="named file"):
-        ExecutionSpec.from_declarations(("true",), directory=tmp_path, input_file=value)
+        ExecutionSpec.from_declarations(("true",), directory=tmp_path,
+            **{role: (value,) if role.endswith("files") else value})
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])

@@ -191,50 +191,6 @@ async def test_submission_prefers_real_acceptance_over_invocation_result(state, 
         await call.close()
 
 
-@pytest.mark.parametrize("acceptance_wait", [False, True])
-@async_test
-async def test_cancelled_wait_does_not_retire_invocation(acceptance_wait):
-    from kkrunner.client.output import OutputObservers
-
-    release = asyncio.Event()
-    acceptance = {"state": "running", "remote_id": "job"}
-    outcome = {"state": "finished"}
-
-    async def invoke(emit):
-        await release.wait()
-        await emit("started", acceptance)
-        await emit("terminal", outcome)
-
-    retire = AsyncMock()
-    call = Call(invoke, AsyncMock(), retire=retire)
-    completion = asyncio.get_running_loop().create_future()
-    subscription = None if acceptance_wait else OutputObservers(lambda *_: None)
-    try:
-        waiting = asyncio.create_task(call.wait(subscription, acceptance=acceptance_wait))
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        waiting.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await waiting
-        second = asyncio.create_task(call.wait(subscription, acceptance=acceptance_wait,
-                                              completion=None if acceptance_wait else completion))
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        release.set()
-        assert await asyncio.wait_for(second, 1) == ((acceptance, None) if acceptance_wait else decode_reply(outcome))
-        if acceptance_wait:
-            assert await call.wait() == decode_reply(outcome)
-        assert not completion.done()
-        await call.close()
-        await call.close()
-        retire.assert_awaited()
-        assert await call.wait(acceptance=True) == (acceptance, None)
-        assert await call.wait() == decode_reply(outcome)
-    finally:
-        completion.cancel()
-        await call.close()
-
-
 @pytest.mark.parametrize("outcome", ["absent", "unknown", "invalid", "terminal"])
 @async_test
 async def test_failed_control_close_still_retires_invocation(outcome, caplog):
@@ -321,7 +277,9 @@ async def test_interrupted_follow_keeps_only_confirmed_exit(terminal, interrupti
 ])
 @async_test
 async def test_interrupted_wait_preserves_only_received_outcomes(acceptance, outcome, forward):
-    release = asyncio.Event()
+    from kkrunner.client.output import OutputObservers
+
+    release, retry = asyncio.Event(), asyncio.Event()
     facts = {"state": "finished", "return_code": 0}
     started = {"state": "running", "remote_id": "accepted"}
     rejected = {"state": "failed", "failure_phase": "launch"}
@@ -332,15 +290,20 @@ async def test_interrupted_wait_preserves_only_received_outcomes(acceptance, out
         if outcome == "accepted":
             await emit("started", started)
         waiter.cancel()
-        if outcome in ("pending", "accepted"):
+        if outcome == "accepted":
             await asyncio.Future()
+        if outcome == "pending":
+            await retry.wait()
+            await emit("started", started)
         if outcome == "failed":
             raise failure
         await emit("terminal", rejected if outcome == "rejected" else facts)
 
     completion = asyncio.get_running_loop().create_future()
-    call = Call(invoke, None, submitting=acceptance)
-    waiter = asyncio.create_task(call.wait(acceptance=acceptance, completion=completion if forward else None))
+    retire = AsyncMock()
+    call = Call(invoke, AsyncMock(), submitting=acceptance or outcome == "pending", retire=retire)
+    subscription = OutputObservers(lambda *_: None) if outcome == "pending" and not acceptance else None
+    waiter = asyncio.create_task(call.wait(subscription, acceptance=acceptance, completion=completion if forward else None))
     try:
         await asyncio.sleep(0)
         await asyncio.sleep(0)
@@ -348,6 +311,16 @@ async def test_interrupted_wait_preserves_only_received_outcomes(acceptance, out
         if outcome == "pending":
             with pytest.raises(asyncio.CancelledError):
                 await waiter
+            second = asyncio.create_task(call.wait(subscription, acceptance=acceptance,
+                completion=completion if forward else None))
+            retry.set()
+            assert await asyncio.wait_for(second, 2) == ((started, None) if acceptance else decode_reply(facts))
+            assert await call.wait() == decode_reply(facts)
+            await call.close()
+            await call.close()
+            retire.assert_awaited()
+            assert await call.wait(acceptance=True) == (started, None)
+            assert await call.wait() == decode_reply(facts)
         elif outcome == "failed":
             with pytest.raises(OSError) as caught:
                 await waiter

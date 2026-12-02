@@ -279,28 +279,6 @@ def test_special_file_metadata_does_not_open_fifo(tmp_path):
     assert stat.S_ISFIFO(item["fingerprint"][2]) and "digest" not in item
 
 
-def test_remote_discovery_preserves_symlinked_root_namespace(tmp_path):
-    """macOS /tmp and /var aliases must stay inside the client's mapping."""
-    real = tmp_path / "real"
-    real.mkdir()
-    (real / "file.dat").write_bytes(b"payload")
-    alias = tmp_path / "alias"
-    alias.symlink_to(real, target_is_directory=True)
-    destination = tmp_path / "downloaded"
-
-    def check():
-        transport = _LoopbackSshTransport()
-        assert _matching_paths(transport, "*.dat", alias) == (str(alias / "file.dat"),)
-        from kkrunner.files.transport import get_files
-        transfers = get_files(transport, [("file.dat", "file.dat", True)], alias, destination)
-        version = transfers[str(destination / "file.dat")]
-        assert version.digest == hashlib.sha256(b"payload").hexdigest()
-        assert version.is_current(destination / "file.dat")
-        assert (destination / "file.dat").read_bytes() == b"payload"
-
-    check()
-
-
 @pytest.mark.parametrize("replace_remote_tree", [False, True])
 def test_missing_cache_policy_preserves_local_copies(tmp_path, replace_remote_tree):
     from .transfer_helpers import LoopbackFileTransfer
@@ -395,7 +373,10 @@ def test_directory_cleanup_reuses_nonfollowing_member_kinds_over_ssh(tmp_path):
 
 @pytest.mark.parametrize("factory", [LocalTarget, lambda: _LoopbackSshTransport(isolated=True)])
 def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
+    real = tmp_path / "real"
+    real.mkdir()
     root = tmp_path / "work[1]"
+    root.symlink_to(real, target_is_directory=True)
     tree = root / "TAU[1]"
     (tree / "empty").mkdir(parents=True)
     (tree / ".hidden.dat").write_text("hidden")
@@ -447,6 +428,11 @@ def test_mixed_discovery_keeps_literal_names_and_membership(tmp_path, factory):
         with pytest.raises(ValueError, match="outside source root"):
             _matching_paths(target, pattern, root)
     assert outside.read_bytes() == b"secret"
+    from kkrunner.files.transport import get_files
+    destination = tmp_path / "downloaded"
+    restored = get_files(target, [("literal[1].dat", "file.dat", True)], root, destination)
+    path = destination / "file.dat"
+    assert path.read_bytes() == b"literal" and restored[str(path)].is_current(path)
 
 
 @pytest.mark.parametrize("directory_first", [False, True])

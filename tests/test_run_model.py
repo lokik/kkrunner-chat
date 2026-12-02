@@ -72,13 +72,6 @@ def test_input_declarations_cannot_disagree_on_requiredness(tmp_path, case):
         )
 
 
-@pytest.mark.parametrize("role", ["input_files", "output_files", "cache_files"])
-@pytest.mark.parametrize("invalid", [object(), 1])
-def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
-    with pytest.raises(ValueError, match="named file or path"):
-        ExecutionSpec.from_declarations(("true",),directory=tmp_path, **{role: (invalid,)})
-
-
 @pytest.mark.parametrize("home", [False, True])
 def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch, home):
     from kkrunner.files import FileMapping
