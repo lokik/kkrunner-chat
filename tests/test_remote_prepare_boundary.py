@@ -261,11 +261,8 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("A changed mapping must not reach remote execution or staging")
 
-    def unexpected_submit(*args, **kwargs):
-        unexpected(*args, **kwargs)
-
     monkeypatch.setattr(SshTarget, "run", unexpected)
-    monkeypatch.setattr(run, "_submit_native", unexpected_submit)
+    monkeypatch.setattr(run, "_submit_native", unexpected)
     with pytest.raises(ValueError, match="outside mapped root"):
         run.submit()
     assert run.spec is None

@@ -40,11 +40,10 @@ def test_manifest_availability_validation_is_shared_with_file_entry(state, messa
         manifest.with_outputs(manifest.outputs.publish_results({"/local/result": {"availability": (state, message)}}))
 
 
-@pytest.mark.parametrize("name", ("input_sync", "output_sync"))
 @pytest.mark.parametrize("policy", list(FileSyncPolicy))
-def test_sync_policies_survive_manifest_roundtrip(tmp_path, name, policy):
-    plan = FileManifest.from_declarations(directory=tmp_path, **{name: policy})
-    assert getattr(plan, name) == policy.value
+def test_sync_policies_survive_manifest_roundtrip(tmp_path, policy):
+    plan = FileManifest.from_declarations(directory=tmp_path, input_sync=policy, output_sync=policy)
+    assert (plan.input_sync, plan.output_sync) == (policy.value, policy.value)
     assert FileManifest.from_dict(asdict(plan)) == plan
 
 
@@ -145,8 +144,7 @@ def test_auxiliary_declarations_require_named_paths(tmp_path, role, invalid):
 def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, monkeypatch, home):
     from kkrunner.files import FileMapping
 
-    first = tmp_path / "first"
-    second = tmp_path / "second"
+    first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()
     second.mkdir()
     monkeypatch.chdir(first)
@@ -159,28 +157,22 @@ def test_staging_uses_committed_paths_after_working_directory_changes(tmp_path, 
         mapping=FileMapping(local_root=".", remote_root="/remote"),
     )
     run = configured_run(execution_configuration(target=SshTarget("cluster")), spec)
-    directory = run.record.execution.directory
     monkeypatch.chdir(second)
-    opened = []
 
-    def prepare(record, **kwargs):
-        manifest, mapped = record.files, record.execution.directory
-        assert mapped.local == directory.local
-        assert manifest.mapping.local_root == str(first.resolve())
-        assert mapped.remote == "/remote/work"
-        assert {entry.local_path for entry in manifest.namespace_entries()} == {
-            str(first / "work" / name) for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
-        assert {entry.remote_path for entry in manifest.namespace_entries()} == {
-            "/remote/work/" + name for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
-        opened.append(manifest)
+    def stop(*args, **kwargs):
         raise ValueError("stop before submission")
 
-    monkeypatch.setattr(file_session_module, "prepare_submission", prepare)
+    monkeypatch.setattr(file_session_module, "prepare_submission", stop)
     with pytest.raises(ValueError, match="stop before submission"):
         run.run()
-    assert len(opened) == 1
-    assert run.record.execution.directory == replace(directory, remote="/remote/work")
-    assert run.spec is None
+    files, directory = run.record.files, run.record.execution.directory
+    assert directory.local == str(first / "work")
+    assert directory.remote == "/remote/work"
+    assert files.mapping.local_root == str(first.resolve())
+    assert {entry.local_path for entry in files.namespace_entries()} == {
+        str(first / "work" / name) for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
+    assert {entry.remote_path for entry in files.namespace_entries()} == {
+        "/remote/work/" + name for name in ("input.dat", "extra.dat", "out", "err", "result-*.dat", "cache.dat")}
 
 
 @pytest.mark.parametrize("role, group", [

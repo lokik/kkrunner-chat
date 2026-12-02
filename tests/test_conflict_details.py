@@ -238,9 +238,8 @@ def test_captured_file_references_preserve_literal_aliases_and_directory_members
     literal = input_alias / "data[1]"
     actual_file = tmp_path / "actual-file"
     literal.symlink_to(actual_file)
-    manager = RunManager(RunStore(tmp_path / "runs"))
     record = replace(
-        RunRecord.new(store=manager.store, directory=tmp_path / "other", processing_required=True, files=FileManifest(input_declarations=None, input_members=(FileEntry(literal, version=FileVersion(None)),),
+        RunRecord.new(directory=tmp_path / "other", processing_required=True, files=FileManifest(input_declarations=None, input_members=(FileEntry(literal, version=FileVersion(None)),),
             outputs=OutputFiles(declarations=None,members=(FileEntry(alias, kind="directory", availability_state="available"),),
                                 captured_at="2026-11-29T12:00:00+00:00"))),
         state=RunState.FINISHED, file_state=RunFileState.READY,
@@ -248,7 +247,7 @@ def test_captured_file_references_preserve_literal_aliases_and_directory_members
     for path, expected in ((alias / "child", True), (actual / "child", True),
                            (literal, True), (input_tree, True), (input_tree / literal.name, True), (actual_file, True),
                            (input_tree / "data1", False), (tmp_path / "other/data[1]", False)):
-        writer = RunRecord.new(store=manager.store, directory=tmp_path, files=FileManifest(
+        writer = RunRecord.new(directory=tmp_path, files=FileManifest(
             outputs=OutputFiles(declarations=(FileEntry(path, kind="directory" if path == input_tree else "file"),))))
         assert submission_conflicts(record, writer) == expected
         assert submission_conflicts(writer, record) == expected
