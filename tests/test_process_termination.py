@@ -3,7 +3,6 @@
 import asyncio
 from tests._helpers import async_test
 import os
-import select
 import signal
 import subprocess
 import sys
@@ -14,97 +13,56 @@ from kkrunner.backends.support.process import collect_piped_process, start_piped
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
-@async_test
-async def test_stop_ignoring_sigterm_escalates_without_cancelling_wait():
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-u",
-        "-c",
-        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)",
-        stdout=asyncio.subprocess.PIPE,
-        start_new_session=True,
-    )
-    waiting = asyncio.create_task(process.wait())
-    try:
-        assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
-        await asyncio.wait_for(
-            stop_process_group(process.pid, waiting, timeout=0.05), 5
-        )
-        assert process.returncode == -signal.SIGKILL
-        assert waiting.done()
-        assert not waiting.cancelled()
-        assert waiting.result() == -signal.SIGKILL
-    finally:
-        if process.returncode is None:
-            process.kill()
-        await process.wait()
-
-
-@pytest.mark.skipif(os.name != "posix", reason="Process-group signals require POSIX")
-@pytest.mark.parametrize("observe_exit", [False, True])
-def test_stop_process_group_signals_surviving_descendants(observe_exit):
-    descendant = (
-        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(30)"
-    )
-    leader_code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-u', '-c', {descendant!r}])"
-    leader = subprocess.Popen(
-        [sys.executable, "-u", "-c", leader_code], stdout=subprocess.PIPE, start_new_session=True, bufsize=0
-    )
-    try:
-        assert select.select([leader.stdout], [], [], 5)[0], "descendant did not start"
-        assert leader.stdout.readline() == b"ready\n"
-        assert leader.wait(timeout=5) == 0
-
-        async def stop():
-            exited = None
-            if observe_exit:
-                exited = asyncio.get_running_loop().create_future()
-                exited.set_result(None)
-            await stop_process_group(leader.pid, exited, timeout=0.05)
-
-        asyncio.run(stop())
-        assert select.select([leader.stdout], [], [], 5)[0], "descendant survived SIGTERM"
-        assert leader.stdout.read(1) == b""
-    finally:
-        try:
-            os.killpg(leader.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        leader.stdout.close()
-        leader.wait(timeout=5)
-
-
-@pytest.mark.parametrize("observe_exit, leader_exits, group_survives, missing", [
-    (False, False, True, False), (False, False, False, True),
-    (True, True, False, False), (True, True, True, False),
-    (True, False, True, False),
+@pytest.mark.parametrize("scenario, observe_exit, expected_signals, exit_signal", [
+    ("resistant", True, ("SIGTERM", "SIGKILL"), "SIGKILL"),
+    ("descendant", False, ("SIGTERM", "SIGKILL"), None),
+    ("descendant", True, ("SIGTERM", 0, "SIGKILL"), None),
+    ("graceful", True, ("SIGTERM", 0), "SIGTERM"),
+    ("absent", False, ("SIGTERM",), None),
 ])
 @async_test
-async def test_stop_group_escalates_only_as_needed(monkeypatch, observe_exit, leader_exits, group_survives, missing):
-    exited = asyncio.get_running_loop().create_future() if observe_exit else None
+async def test_stop_group_escalates_only_as_needed(tmp_path, monkeypatch, scenario, observe_exit, expected_signals, exit_signal):
+    resistant = "import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); time.sleep(30)"
+    command = {
+        "resistant": resistant,
+        "descendant": f"import subprocess,sys; subprocess.Popen([sys.executable, '-c', {resistant!r}])",
+        "graceful": "import time; print('ready',flush=True); time.sleep(30)",
+        "absent": "print('ready',flush=True)",
+    }[scenario]
+
+    process, exited = await start_piped_process(
+        [sys.executable, "-c", command], cwd=tmp_path, stdin=subprocess.DEVNULL,
+    )
+    killpg = os.killpg
     signals = []
 
-    def killpg(pid, sig):
-        assert pid == 123
+    def signal_group(pid, sig):
+        assert pid == process.pid
         signals.append(sig)
-        if missing:
-            raise ProcessLookupError
-        if sig == signal.SIGTERM and leader_exits:
-            exited.set_result(None)
-        elif sig == 0 and not group_survives:
-            raise ProcessLookupError
-        elif sig == signal.SIGKILL and exited is not None and not exited.done():
-            exited.set_result(None)
+        return killpg(pid, sig)
 
-    monkeypatch.setattr(os, "killpg", killpg)
-    await stop_process_group(123, exited, timeout=0)
-    if exited is not None:
-        assert exited.done() and not exited.cancelled()
-    assert signals == [
-        signal.SIGTERM,
-        *([0] if observe_exit and leader_exits else []),
-        *([signal.SIGKILL] if group_survives else []),
-    ]
+    try:
+        assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
+        if scenario in ("descendant", "absent"):
+            await asyncio.wait_for(asyncio.shield(exited), 5)
+        monkeypatch.setattr(os, "killpg", signal_group)
+        await asyncio.wait_for(stop_process_group(
+            process.pid, exited if observe_exit else None,
+            timeout=1.0 if scenario == "graceful" else 0.05,
+        ), 5)
+        assert signals == [getattr(signal, sig) if sig else 0 for sig in expected_signals]
+        if observe_exit:
+            assert exited.done() and not exited.cancelled()
+        await asyncio.wait_for(asyncio.shield(exited), 5)
+        assert process.returncode == (-getattr(signal, exit_signal) if exit_signal else 0)
+        assert await asyncio.wait_for(process.stdout.read(), 5) == b""
+    finally:
+        if not exited.done() or not process.stdout.at_eof():
+            try:
+                killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await asyncio.wait_for(process.wait(), 5)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
