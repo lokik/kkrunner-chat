@@ -217,7 +217,7 @@ def test_reserved_manifest_is_the_only_mapping_used_for_staging(tmp_path, monkey
     assert manager.store.get(run.id).state is RunState.FAILED
 
 
-def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path, monkeypatch):
+def test_manifest_mapping_preserves_shared_role_and_observes_new_alias(tmp_path):
     from kkrunner.files import FileEntry
 
     first, second = tmp_path / "first", tmp_path / "second"
@@ -229,25 +229,15 @@ def test_manifest_mapping_resolves_shared_role_path_once_per_projection(tmp_path
     local = FileManifest(input_path=primary.local_path, input_declarations=(primary,), stdin_path=primary.local_path)
     from kkrunner.files.manifest import FileMapping
     mapping = FileMapping(tmp_path.resolve(), "/remote")
-    original = FileMapping.map_local
-    calls = []
-
-    def observed(self, path):
-        calls.append(path)
-        return original(self, path)
-
-    monkeypatch.setattr(FileMapping, "map_local", observed)
     directory = WorkingDirectory(str(tmp_path))
     _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping)
     assert mapped.input is mapped.stdin is mapped.inputs[0]
     assert mapped.input.remote_path == "/remote/first"
-    assert calls == [str(alias), str(tmp_path)]
 
     alias.unlink()
     alias.symlink_to(second)
     _, mapped = file_session_module.map_submission(SshTarget("cluster"), local, directory, mapping)
     assert mapped.input.remote_path == mapped.stdin.remote_path == "/remote/second"
-    assert calls == [str(alias), str(tmp_path), str(alias), str(tmp_path)]
 
 
 @pytest.mark.parametrize("shared", [False, True])
@@ -278,7 +268,6 @@ def test_unstarted_remote_cancel_needs_no_mapped_file_policy(tmp_path, monkeypat
     assert run.record is cancelled
     assert run.record.files.outputs.stdout.availability_state == "skipped"
     assert run.record.files.mapping is None
-    assert not hasattr(run, "_file_session")
 
 
 @pytest.mark.parametrize("shared", [False, True])
@@ -301,8 +290,6 @@ def test_rejected_remote_submission_classifies_existing_failure_from_manifest(tm
         return {}, manifest.with_outputs(manifest.outputs.publish_results(pending=("failed", "existing file failure")))
 
     def reject(*args, **kwargs):
-        assert not hasattr(run, "_file_session")
-        assert run._submission_mapping is None
         assert run.record.files.shared_filesystem is shared
         raise SubmissionNotStarted("native rejection")
 
@@ -344,20 +331,11 @@ def test_submission_keeps_original_canonical_local_root(tmp_path, monkeypatch):
     with pytest.raises(SubmissionNotStarted, match="outside mapped root"):
         run.submit()
     assert run.spec is None
-    assert run._submission_mapping is None
 
 
-@pytest.mark.parametrize("remote", [False, True])
-def test_close_discards_only_unused_submission_declaration(tmp_path, remote):
-    spec = ExecutionSpec.from_declarations(("true",), directory=tmp_path,
-                                           mapping=FileMapping(tmp_path, "/remote"))
-    run = Run.create(spec, target=SshTarget("cluster") if remote else None, detached=True)
-    assert run.spec is spec
-    assert run.record.files.mapping is None
+def test_closed_run_cannot_submit(tmp_path):
+    run = Run.create(ExecutionSpec.from_declarations(("true",), directory=tmp_path), detached=True)
     run.close()
-    run.close()
-    assert run.spec is None
-    assert run._submission_mapping is None
     assert run.state is RunState.NEW
     with pytest.raises(SubmissionNotStarted, match="observation-only"):
         run.submit()

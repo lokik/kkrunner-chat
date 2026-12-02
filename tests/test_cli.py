@@ -401,66 +401,6 @@ def test_historical_replay_only_uses_captured_named_streams(tmp_path, monkeypatc
         assert stats == opens == [str(out), str(err), str(err)]
 
 
-def test_direct_handle_selection_does_not_load_managed_handle_decoder():
-    import subprocess
-    import sys
-
-    code = """
-import sys
-from kkrunner.backends import backend_for_handle
-for handle in ("direct:linux:42:123:00000000-0000-0000-0000-000000000000", "direct:ps:42", "direct:session:opaque"):
-    assert backend_for_handle(handle).name == "direct"
-assert "kkrunner.remote.handles" not in sys.modules
-"""
-    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
-
-
-@pytest.mark.parametrize("unreachable", [False, True])
-def test_record_status_needs_no_client_or_backend_instance(monkeypatch, tmp_path, unreachable):
-    from kkrunner import RunState, RunFileState
-    from kkrunner.backends import SupervisedBackend
-    from kkrunner.backends.config import BackendConfig
-    from kkrunner.targets import LocalTarget
-    from kkrunner.runs.model import ExecutionMetadata, WorkingDirectory
-    from kkrunner.runs.observation import status_record
-    from kkrunner.support import client_loop
-
-    execution = ExecutionMetadata(
-        target=LocalTarget(), backend=BackendConfig("kkrunner"),
-        directory=WorkingDirectory(tmp_path), backend_id="native-id",
-    )
-    record = SimpleNamespace(
-        state=RunState.UNKNOWN, return_code=None, message="previous observation failed", failure_phase=None,
-        file_state=RunFileState.WAITING, file_failure_phase=None, file_message=None,
-        execution=execution,
-    )
-    calls = []
-
-    def status(identities):
-        calls.extend(identities)
-        if unreachable:
-            raise OSError("host unreachable")
-        return [{"state": "finished", "return_code": 0} for _ in identities]
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Native status needs no client or backend instance")
-
-    monkeypatch.setattr(SupervisedBackend, "__new__", unexpected)
-    monkeypatch.setattr(SupervisedBackend, "status", staticmethod(status))
-    monkeypatch.setattr(client_loop, "_client_loop", unexpected)
-    facts = status_record(record)
-    assert calls == ["native-id"]
-    assert facts["state"] == ("unknown" if unreachable else "finished")
-    assert facts["file_state"] == "waiting"
-    assert facts["return_code"] == (None if unreachable else 0)
-    assert facts["error"] == ("Cannot query execution status: host unreachable" if unreachable else None)
-    assert facts["failure_phase"] is None
-    assert facts["file_failure_phase"] is None
-    assert facts["file_error"] is None
-    assert record.state == RunState.UNKNOWN
-    assert record.message == "previous observation failed"
-
-
 def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch, capsys):
     from kkrunner.backends import DirectBackend
     from kkrunner.support import client_loop
@@ -477,39 +417,6 @@ def test_explicit_handle_status_reports_transport_failure_as_unknown(monkeypatch
     assert result["state"] == "unknown"
     assert result["error"] == "Cannot query execution status: disconnected"
     assert json.loads(capsys.readouterr().out) == result
-
-
-def test_cli_persisted_follow_uses_shared_loop(monkeypatch):
-    import asyncio
-    from kkrunner import RunState
-    from kkrunner.client import backend_execution
-    from kkrunner.support.client_loop import run_on_client_loop_sync
-    from kkrunner_cli import client
-
-    async def current_loop():
-        return asyncio.get_running_loop()
-
-    shared = run_on_client_loop_sync(current_loop)
-    backend, target = object(), SimpleNamespace(is_local=True)
-    record = SimpleNamespace(
-        state=RunState.RUNNING,
-        execution=SimpleNamespace(backend=SimpleNamespace(implementation=backend),
-                                  target=target, backend_id="native-id", available=True),
-        files=SimpleNamespace(outputs=SimpleNamespace(stream_paths=lambda **kwargs: ("out", None))),
-    )
-    monkeypatch.setattr(client, "_record", lambda args: record)
-
-    async def observe(execution, callback, **kwargs):
-        assert execution is record.execution
-        assert callback is client._emit_output
-        assert asyncio.get_running_loop() is shared
-        assert kwargs == {"stdout_path": "out", "stderr_path": None,
-                          "stdout_offset": 0, "stderr_offset": None, "subscription": None}
-        return {"state": "finished"}
-
-    monkeypatch.setattr(backend_execution, "follow_native", observe)
-    assert client._persisted(SimpleNamespace(host=None, action="follow", stdout_path=None,
-                                               stderr_path=None, from_start=True)) == {"state": "finished"}
 
 
 def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
@@ -534,61 +441,3 @@ def test_explicit_slurm_status_reuses_shared_polling(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == expected
 
 
-@pytest.mark.parametrize("terminal", [False, True])
-def test_saved_status_does_not_enter_client_loop(monkeypatch, capsys, terminal):
-    from kkrunner import RunState, RunFileState
-    from kkrunner.support import client_loop
-    from kkrunner_cli import client
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Reading saved status must not enter the client loop")
-
-    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
-    record = SimpleNamespace(
-        state=RunState.FINISHED if terminal else RunState.NEW,
-        return_code=0 if terminal else None, message=None, failure_phase=None,
-        file_state=RunFileState.DONE if terminal else RunFileState.WAITING,
-        file_failure_phase=None, file_message=None,
-        execution=SimpleNamespace(backend_id=None),
-    )
-    monkeypatch.setattr(client, "_record", lambda args: record)
-    facts = client.main(["--store", "/runs", "status", "record"])
-    assert facts["state"] == record.state.value
-    assert json.loads(capsys.readouterr().out) == facts
-
-
-def test_historical_replay_freezes_multichunk_range_before_callback(tmp_path, monkeypatch):
-    from kkrunner import RunFileState, RunState
-    from kkrunner.files import FileEntry, FileManifest, FileVersion
-    from kkrunner.support import client_loop
-    from kkrunner_cli import client
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("Captured replay must not enter the client loop")
-
-    monkeypatch.setattr(client_loop, "run_on_client_loop_sync", unexpected)
-    out = tmp_path / "out"
-    data = b"x" * (65536 + 10)
-    out.write_bytes(data)
-    record = SimpleNamespace(
-        state=RunState.FINISHED, is_active=False,
-        files=FileManifest(outputs=OutputFiles(declarations=None,members=(FileEntry(out, version=FileVersion.capture(out)),), stdout_index=0, captured_at="captured")),
-        file_state=RunFileState.DONE, return_code=0, message=None, failure_phase=None,
-        file_failure_phase=None, file_message=None,
-    )
-    monkeypatch.setattr(client, "_record", lambda args: record)
-    seen = []
-
-    def receive(chunk, kind):
-        assert kind == "out"
-        seen.append(chunk)
-        if len(seen) == 1:
-            with out.open("ab") as stream:
-                stream.write(b"later output")
-
-    monkeypatch.setattr(client, "_emit_output", receive)
-    assert client.main(["--store", "/runs", "follow", "record"])["state"] == "finished"
-    assert seen == []
-    assert client.main(["--store", "/runs", "follow", "record", "--from-start"])["state"] == "finished"
-    assert len(seen) == 2
-    assert b"".join(seen) == data

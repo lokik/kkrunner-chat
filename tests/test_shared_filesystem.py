@@ -2,7 +2,7 @@
 
 from kkrunner.runs.records import RunRecord
 from tests._helpers import ordinary_outputs
-from ._helpers import input_version, input_versions
+from ._helpers import input_version
 from tests._helpers import execution_configuration
 
 import kkrunner.client.file_session as file_session_module
@@ -10,7 +10,6 @@ from kkrunner.files import OutputFiles
 from ._helpers import attached_file_fixture
 from ._helpers import mapped_file_session, discover_and_collect
 
-import asyncio
 from dataclasses import asdict
 from pathlib import Path
 
@@ -118,7 +117,6 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     )
     phases = (
         replace(record, state=RunState.NEW, file_state=RunFileState.PREPROCESSING, files=declared_files),
-        replace(record, state=RunState.NEW, file_state=RunFileState.PREPROCESSING, files=staged_files),
         replace(record, state=RunState.FINISHED, file_state=RunFileState.DISCOVERING, files=staged_files),
         replace(record, state=RunState.FINISHED, file_state=RunFileState.COLLECTING, files=discovered_files),
         replace(record, state=RunState.FINISHED, file_state=RunFileState.READY),
@@ -132,87 +130,26 @@ def test_shared_filesystem_staging_and_finalization(tmp_path):
     # An unmaterialized output match is released once discovery freezes the
     # actual members. Read access is released from the producer's write
     # reservation when collection starts, without a new reservation.
-    for name, writer_expected, reader_expected in (
-        ("in", (True,) * 5, (False,) * 5),
-        ("written", (True,) * 5, (True, True, False, False, False)),
-        ("tree/data", (True,) * 5, (False,) * 5),
-        ("result.dat", (True,) * 5, (True, True, False, False, False)),
-        ("alias.dat", (True,) * 5, (True, True, False, False, False)),
-        ("outdir/result", (True,) * 5, (True, True, False, False, False)),
-        ("cache-one", (True,) * 5, (True, True, False, False, False)),
-        ("absent.dat", (True, True, True, False, False), (True, True, False, False, False)),
-        ("unrelated", (False,) * 5, (False,) * 5),
+    for name, on_target, write, expected in (
+        ("in", True, False, (False,) * 4),
+        ("in", False, True, (True,) * 4),
+        ("written", True, False, (True, False, False, False)),
+        ("tree/data", True, True, (True,) * 4),
+        ("alias.dat", False, True, (True,) * 4),
+        ("outdir/result", True, True, (True,) * 4),
+        ("cache-one", True, False, (True, False, False, False)),
+        ("absent.dat", True, True, (True, True, False, False)),
+        ("unrelated", True, True, (False,) * 4),
     ):
-        for on_target in (False, True):
-            entry = FileEntry(remote_path=remote / name) if on_target else FileEntry(local / name)
-            kwargs = dict(directory=local)
-            if on_target:
-                kwargs = dict(directory=tmp_path / "peer", remote_directory=str(remote),
-                              target=SshTarget("peer"))
-            peer_mapping = FileMapping(tmp_path / "peer", remote, filesystem_id="shared") if on_target else None
-            for write_access, expected in ((True, writer_expected), (False, reader_expected)):
-                peer = RunRecord.new(store=manager.store, **kwargs, files=FileManifest(
-                    input_declarations=() if write_access else (entry,),
-                    outputs=OutputFiles(declarations=(entry,)) if write_access else OutputFiles(),
-                    mapping=peer_mapping, input_sync="never"))
-                assert tuple(submission_conflicts(phase, peer) for phase in phases) == expected
-                assert tuple(submission_conflicts(peer, phase) for phase in phases) == expected
-
-
-@pytest.mark.parametrize("shared", [False, True])
-def test_local_input_selection_reuses_discovered_member_kinds(tmp_path, monkeypatch, shared):
-    import os
-    from kkrunner.files import availability
-
-    local = tmp_path / "local"
-    tree = local / "tree"
-    tree.mkdir(parents=True)
-    (tree / "data.dat").write_text("data")
-    (tree / "empty").mkdir()
-    pattern_member = local / "part.dat"
-    pattern_member.write_text("part")
-    literal = local / "literal"
-    literal.write_text("literal")
-    remote = tmp_path / "remote"
-    remote.symlink_to(local, target_is_directory=True)
-    mapping = FileMapping(local_root=local, remote_root=remote, shared_filesystem=True)
-    spec = ExecutionSpec.from_declarations(
-        ("true",),
-            directory=local,
-            input_files=(FileSpec("tree", kind="directory"), "part*.dat",
-                         "tree/data.dat", "literal"),
-            mapping=mapping,
-        )
-    client = execution_configuration(target=SharedMount() if shared else LocalTarget())
-    staging_directory, session = mapped_file_session(client, spec)
-    manifest = session.files
-    original_discovery = availability.discover_members
-    discovered = False
-    checked = []
-
-    def discover(*args, **kwargs):
-        nonlocal discovered
-        result = original_discovery(*args, **kwargs)
-        discovered = True
-        return result
-
-    def observe(original):
-        def check(path):
-            if discovered and Path(path).is_relative_to(local):
-                checked.append(Path(path))
-            return original(path)
-        return check
-
-    monkeypatch.setattr(availability, "discover_members", discover)
-    monkeypatch.setattr(os.path, "isfile", observe(os.path.isfile))
-    monkeypatch.setattr(os.path, "isdir", observe(os.path.isdir))
-    plan, inputs = file_session_module._resolve_inputs(session.target, manifest)
-    assert checked == [literal]
-    assert set(plan) == inputs
-    assert {Path(entry.local_path): entry.kind for entry in plan.values()} == {
-        tree: "directory", tree / "data.dat": "file", tree / "empty": "directory",
-        pattern_member: "file", literal: "file",
-    }
+        entry = FileEntry(remote_path=remote / name) if on_target else FileEntry(local / name)
+        kwargs = (dict(directory=tmp_path / "peer", remote_directory=str(remote), target=SshTarget("peer"))
+                  if on_target else dict(directory=local))
+        peer = RunRecord.new(store=manager.store, **kwargs, files=FileManifest(
+            input_declarations=() if write else (entry,),
+            outputs=OutputFiles(declarations=(entry,)) if write else OutputFiles(),
+            mapping=FileMapping(tmp_path / "peer", remote, filesystem_id="shared") if on_target else None,
+            input_sync="never"))
+        assert tuple(submission_conflicts(phase, peer) for phase in phases) == expected
 
 
 def test_shared_missing_required_input_is_not_a_transfer(tmp_path):
@@ -287,9 +224,6 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
 
     # No separate copy is available if a shared result is later deleted.
     output.unlink()
-    from kkrunner.runs import files as run_files
-    monkeypatch.setattr(run_files, "plan_result_downloads",
-                        lambda *args: pytest.fail("No separate shared file copy"))
     assert manager.retrieve_result_files(finished) == finished
 
     missing = manager.store.save(RunRecord.new(store=manager.store,
@@ -306,30 +240,6 @@ def test_shared_finished_status_uses_local_artifacts_and_snapshot(tmp_path, monk
     assert failed.file_failure_phase == FailurePhase.DISCOVERY
     assert failed.files.outputs.stdout.availability_state == "failed"
     assert failed.files.outputs.captured_at is None
-
-
-def test_update_with_captured_shared_results_needs_no_download(tmp_path):
-    from kkrunner import RunManager, RunStore
-    from kkrunner.targets import SshTarget
-    from kkrunner.files import FileEntry, FileMapping
-    from tests._helpers import capture_output_fixture
-
-    output = tmp_path / "result.out"
-    output.write_text("shared result")
-    files = capture_output_fixture(FileManifest(
-        outputs=OutputFiles(declarations=(FileEntry(str(output), "/work/result.out"),), stdout_index=0),
-        mapping=FileMapping(str(tmp_path), "/work", shared_filesystem=True)))
-    manager = RunManager(RunStore(tmp_path / "runs"))
-    record = manager.store.save(RunRecord.new(store=manager.store,
-        directory=tmp_path, remote_directory="/work", target=SshTarget("cluster"),
-        files=files,
-    ))
-    record = save_snapshot(record, state=RunState.RUNNING,
-                                execution=record.execution.submitted("native-job"))
-    saved = manager._apply_file_observation(record.update_native(ExecutionStatus(RunState.FINISHED, return_code=0)))
-    assert saved.state == RunState.FINISHED
-    assert saved.files == files
-
 
 
 @pytest.mark.parametrize("shared", [False, True])

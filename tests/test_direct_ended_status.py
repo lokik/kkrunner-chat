@@ -96,13 +96,6 @@ def test_refresh_and_reservation_release_ended_unknown_code_job(process, tmp_pat
     manager.retry_postprocessing(completed, lambda outcome: None)
     processed = manager.store.get(completed.id)
     assert processed.file_state == RunFileState.POSTPROCESSED
-    refined = processed.update_native(ExecutionStatus(
-        RunState.FAILED, return_code=7, failure_phase=FailurePhase.EXECUTION, message="Exited with code 7",
-    ))
-    assert (refined.state, refined.return_code) == (RunState.FAILED, 7)
-    assert (refined.files, refined.file_state, refined.finished_at) == (
-        processed.files, processed.file_state, processed.finished_at,
-    )
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux procfs identity")

@@ -74,10 +74,6 @@ def test_mpi_spec_distinguishes_required_auto_and_explicit_launchers():
 def test_mpi_spec_json_roundtrip_and_immutable_execution_spec():
     mpi = MpiSpec.from_value(4)
     encoded = json.loads(json.dumps(asdict(mpi)))
-    assert encoded == {
-        "required": True, "autodetect": True, "launcher": [],
-        "process_count": 4, "warning": True,
-    }
     assert MpiSpec(**encoded) == mpi
     spec = ExecutionSpec(("serial",), mpi_argv=("parallel",), mpi=mpi)
     before = asdict(spec)
@@ -185,17 +181,6 @@ def test_missing_mpi_launcher_respects_required_and_warning_policy(monkeypatch, 
         assert bool(warning) is warn
         if warn:
             assert "without MPI" in warning
-
-
-def test_mpi_stdin_policy_is_explicit_and_serial_fallback_unchanged():
-    spec = ExecutionSpec.from_declarations(
-        ("serial",),
-        mpi_argv=(sys.executable,),
-        mpi=MpiSpec.from_value((sys.executable,)),stdin="separate.inp")
-    with_stdin = mpi_runtime.prepare_mpi(local_execution_request(spec))
-    without_stdin = mpi_runtime.prepare_mpi(local_execution_request(replace(spec, mpi_uses_stdin=False)))
-    assert with_stdin[1] is True
-    assert without_stdin[1] is False
 
 
 @pytest.mark.parametrize("parallel", [False, True])

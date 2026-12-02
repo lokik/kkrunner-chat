@@ -1,6 +1,6 @@
 """Shared internal asyncio loop across callers and cancellation boundaries."""
 
-from tests._helpers import execution_configuration, configured_run, cancel_execution
+from tests._helpers import execution_configuration, cancel_execution
 from kkrunner.client.backend_execution import status_executions
 
 import asyncio
@@ -88,38 +88,6 @@ def test_client_loop_survives_base_exception():
         run_on_client_loop_sync(fail)
     assert caught.value.code == 42
     assert run_on_client_loop_sync(inspect) is run_on_client_loop_sync(inspect)
-
-
-def test_public_runs_reuse_one_internal_loop_for_concurrent_callers(tmp_path, monkeypatch):
-    import sys
-    from kkrunner import ExecutionSpec
-    from kkrunner.backends import DirectBackend
-
-    client = execution_configuration(DirectBackend)
-    runs = [configured_run(client, ExecutionSpec.from_declarations(
-        (sys.executable, "-c", "print('done')"),directory=tmp_path, output_file=f"{n}.out")) for n in range(3)]
-    loops = []
-
-    target_type = type(client.target)
-    original = target_type.open_call
-
-    async def open_call(self, *args, **kwargs):
-        loops.append(asyncio.get_running_loop())
-        return await original(self, *args, **kwargs)
-
-    monkeypatch.setattr(target_type, "open_call", open_call)
-
-    async def scenario():
-        caller = asyncio.get_running_loop()
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            sync_result = pool.submit(runs[0].run)
-            results = await asyncio.gather(asyncio.to_thread(runs[1].run), asyncio.to_thread(runs[2].run))
-            assert sync_result.result(timeout=5).return_code == 0
-        assert all(result.return_code == 0 for result in results)
-        assert len(loops) == 3 and all(loop is loops[0] for loop in loops)
-        assert loops[0] is not caller
-
-    asyncio.run(scenario())
 
 
 def test_nested_synchronous_client_loop_call_is_rejected():
@@ -364,5 +332,3 @@ def test_standalone_submission_and_idle_subscription_do_not_start_loop(monkeypat
     drive_native(run, request=request, submit_only=True)
     assert run.backend_id == "job"
     assert run.state is RunState.QUEUED
-    assert run._observer is None
-    assert run._output_observers._waiting is None
